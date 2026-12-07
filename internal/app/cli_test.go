@@ -80,6 +80,7 @@ backups: []
 		"local_vault":                "/tmp/sovrel-vault\n",
 		"secret_file":                "/tmp/sovrel-secret\n",
 		"secret_mode":                "file\n",
+		"backup_time":                "02:15\n",
 		"recovery_public_key":        "/tmp/sovrel-public\n",
 		"repository_bucket":          "\n",
 		"repository_local_path":      "/tmp/sovrel-repository\n",

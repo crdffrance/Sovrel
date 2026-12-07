@@ -35,7 +35,7 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	}
 	answers := strings.Join([]string{
 		"s3", "test-host", "bucket", "eu-central-1", "https://s3.example.test", "sovrel/test-host",
-		"y", "ACCESS", "SECRET", "", source, "documents", "45", "14", "off", "y",
+		"y", "ACCESS", "SECRET", "", source, "documents", "45", "03:30", "14", "off", "y",
 	}, "\n") + "\n"
 	var output strings.Builder
 	if err := runSetupWithLayout(context.Background(), strings.NewReader(answers), &output, layout); err != nil {
@@ -48,7 +48,7 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Repository.AccessKeyID != "ACCESS" || c.Repository.SecretAccessKey != "SECRET" || !c.Repository.PathStyle || c.VerifyDays != 14 || c.Compression != "off" {
+	if c.Repository.AccessKeyID != "ACCESS" || c.Repository.SecretAccessKey != "SECRET" || !c.Repository.PathStyle || c.VerifyDays != 14 || c.BackupTime != "03:30" || c.Compression != "off" {
 		t.Fatalf("wizard values not saved: %+v", c)
 	}
 	if len(c.ProtectedPaths) != 2 || c.ProtectedPaths[1] != layout.kit {

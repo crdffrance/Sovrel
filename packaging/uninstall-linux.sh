@@ -29,10 +29,12 @@ if [ "$purge" -eq 1 ] && [ "$yes" -ne 1 ]; then
 fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl disable --now sovrel-daemon.service >/dev/null 2>&1 || true
   systemctl disable --now sovrel-backup.timer >/dev/null 2>&1 || true
   systemctl stop sovrel-backup.service >/dev/null 2>&1 || true
 fi
-rm -f /etc/systemd/system/sovrel-backup.service /etc/systemd/system/sovrel-backup.timer
+rm -f /etc/systemd/system/sovrel-daemon.service \
+  /etc/systemd/system/sovrel-backup.service /etc/systemd/system/sovrel-backup.timer
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
 fi

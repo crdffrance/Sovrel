@@ -18,6 +18,7 @@ recovery_public_key: /etc/sovrel/recovery-public.json
 protected_paths:
   - /etc/sovrel
 verify_days: 30
+backup_time: "02:15"
 retention_days: 30
 compression: auto
 backups:

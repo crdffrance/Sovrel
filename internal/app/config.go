@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	ds "github.com/bmatcuk/doublestar/v4"
@@ -28,6 +29,7 @@ type Config struct {
 	SecretMode      string         `yaml:"secret_mode"`
 	PublicKey       string         `yaml:"recovery_public_key"`
 	VerifyDays      int            `yaml:"verify_days"`
+	BackupTime      string         `yaml:"backup_time"`
 	RetentionDays   int            `yaml:"retention_days"`
 	LegacyRetention map[string]int `yaml:"legacy_retention"`
 	Compression     string         `yaml:"compression"`
@@ -95,6 +97,15 @@ func readConfig(path string) (Config, error) {
 	}
 	if c.VerifyDays == 0 {
 		c.VerifyDays = 30
+	}
+	if c.BackupTime == "" {
+		c.BackupTime = "02:15"
+	}
+	if len(c.BackupTime) != 5 {
+		return c, errors.New("backup_time must be HH:MM in the server's local time zone")
+	}
+	if _, err := time.Parse("15:04", c.BackupTime); err != nil {
+		return c, errors.New("backup_time must be HH:MM in the server's local time zone")
 	}
 	if c.RetentionDays == 0 {
 		c.RetentionDays = 30

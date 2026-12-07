@@ -17,6 +17,7 @@ recovery_public_key: /volume1/sovrel-admin/recovery-public.json
 protected_paths:
   - /volume1/sovrel-admin
 verify_days: 30
+backup_time: "02:15"
 retention_days: 30
 compression: auto
 backups:

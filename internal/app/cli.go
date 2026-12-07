@@ -25,7 +25,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.13"
+var Version = "0.1.14"
 
 const usage = ` - encrypted incremental backups
 
@@ -46,6 +46,8 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   source list                            list configured directories
   backup list | backup add DIR | backup remove DIR  manage backup paths
   backup [JOB | --all] [--dry-run] [--workers N]  back up, verify and rotate
+  daemon run | status | enable [--user sovrel|root] | disable
+                                          schedule backups in the background
   snapshots                              list committed snapshots
   restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore to a fresh directory
   restore list                          list available snapshots
@@ -154,6 +156,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "source":
 		journal.debugf("Managing sources in %q", *file)
 		return runSource(*file, args, out, log)
+	case "daemon":
+		if *identity != "" || *fingerprint != "" {
+			return errors.New("daemon commands use the local installed repository identity")
+		}
+		return runDaemonCommand(ctx, *file, args, out, log)
 	case "init":
 		if len(args) == 1 && args[0] == "--wizard" {
 			journal.info("Starting setup assistant...")
@@ -202,6 +209,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			value = c.SecretFile
 		case "secret_mode":
 			value = c.SecretMode
+		case "backup_time":
+			value = c.BackupTime
 		case "recovery_public_key":
 			value = c.PublicKey
 		case "repository_bucket":

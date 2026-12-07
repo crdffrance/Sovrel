@@ -21,11 +21,13 @@ sudo sovrel list files
 sudo sovrel backup files --all
 sudo sovrel restore list
 sudo sovrel restore files --name photos --path /srv/sovrel-restore --latest
+sudo sovrel daemon enable
+sudo sovrel daemon status
 ```
 
-`backup files --path DIR` backs up **only that directory** and saves it in the configuration for future runs. The name is generated consistently from its absolute path; `--name NAME` chooses a readable name instead. `--include` and `--exclude` accept comma-separated relative paths or patterns. `--configure` saves the source and filters without running a backup. `--dry-run` previews a selection without changing YAML or contacting S3. `backup files --all` runs every configured directory; `backup --all` also runs database jobs. The installed timer uses the configured jobs.
+`backup files --path DIR` backs up **only that directory** and saves it in the configuration for future runs. The name is generated consistently from its absolute path; `--name NAME` chooses a readable name instead. `--include` and `--exclude` accept comma-separated relative paths or patterns. `--configure` saves the source and filters without running a backup. `--dry-run` previews a selection without changing YAML or contacting S3. `backup files --all` runs every configured directory; `backup --all` also runs database jobs. The daemon runs all configured jobs automatically.
 
-Use `list files` to see names and paths, and `delete files --path DIR` or `delete files --name NAME` to stop scheduling a directory. Deletion changes future backups, not existing snapshots. `backup add DIR`, `backup remove DIR`, and `source` commands remain available. If the scheduled `sovrel` account cannot read a new directory, Sovrel warns you; grant access or run the job under an account that can read it before enabling the timer.
+Use `list files` to see names and paths, and `delete files --path DIR` or `delete files --name NAME` to stop scheduling a directory. Deletion changes future backups, not existing snapshots. `backup add DIR`, `backup remove DIR`, and `source` commands remain available. If the `sovrel` account cannot read a directory such as `/root`, grant access or enable the daemon with `sudo sovrel daemon enable --user root`. Root mode grants the backup process access to the entire host.
 
 For a configuration created before v0.1.12, run `sudo sovrel config simplify` to turn grouped `roots` into separate `path` entries. The first `backup files --path DIR` or `backup files --all` also performs this migration automatically. The change preserves repository objects and old snapshots; the original snapshot IDs still work. Old job names appear only under `legacy_retention` so their history continues to follow the previous retention policy. YAML comments, ownership, and permissions are preserved.
 
@@ -46,13 +48,13 @@ sudo sovrel uninstall          # Keep configuration and recovery material
 
 `sudo sovrel uninstall --purge-local --yes` also removes the local configuration, secret, and vault. The remote repository and recovery kit remain untouched. The quick install uses GitHub HTTPS for its initial script; the script verifies the signed release checksums before installing the archive. For verification of the script signature before it runs, use the signed command below.
 
-`sovrel update` follows stable releases. It verifies the pinned release signature and the archive digest, tests the downloaded executable, then replaces the installed binary atomically. Configuration, credentials, recovery material, and schedules stay in place. One previous executable is kept for `sovrel update --rollback`. Updates need working HTTPS trust certificates (`ca-certificates` on Debian).
+`sovrel update` follows stable releases. It verifies the pinned release signature and the archive digest, tests the downloaded executable, then replaces the installed binary atomically. Configuration, credentials, recovery material, and schedules stay in place. One previous executable is kept for `sovrel update --rollback`. The Debian daemon finishes any current backup, then systemd restarts it with the replaced binary. Updates need working HTTPS trust certificates (`ca-certificates` on Debian).
 
 ## Existing installations
 
 To continue using an existing repository, run `sovrel --config /path/to/current/config.yaml snapshots` as the usual backup account. Keep the existing configuration, keys, S3 prefix, host name, and mount markers. The version 1 repository format remains readable, so an initialized repository can be used directly. Set `SOVREL_CONFIG` in the task environment if the configuration path is supplied through an environment variable.
 
-For an existing DSM task, update the executable path. Under systemd, adapt the supplied service unit to the historical account, paths, and S3 credentials. Disable the previous backup timer before enabling `sovrel-backup.timer` so only one schedule remains active.
+For an existing DSM task, update the executable path. Under systemd, adapt the supplied service unit to the historical account, paths, and S3 credentials. `sovrel daemon enable` disables the previous `sovrel-backup.timer` after starting the daemon so only one schedule remains active.
 
 ## Install the binary
 
@@ -83,9 +85,9 @@ For a manual package install, edit `config.example.yaml` with your bucket, host,
 sudo ./install.sh --config ./config.yaml --init
 ```
 
-The installer installs the binary in `/usr/local/bin`, configures the `sovrel` account and systemd units, and leaves the timer disabled unless setup explicitly enables it. After a successful backup and restore test, run `sudo systemctl enable --now sovrel-backup.timer` or rerun the installer with `--enable-timer`. To remove the application, run `sudo sovrel uninstall`. It disables the timer and keeps local keys and state. `sudo sovrel uninstall --purge-local --yes` also removes the standard local configuration, secret, vault, and cache; it never deletes the S3 repository or a separate recovery kit.
+The installer installs the binary in `/usr/local/bin`, configures the `sovrel` account, and leaves automatic backups disabled unless setup explicitly enables them. After a successful backup and restore test, run `sudo sovrel daemon enable` or rerun the installer with `--enable-daemon`. To remove the application, run `sudo sovrel uninstall`. It stops the daemon and timer and keeps local keys and state. `sudo sovrel uninstall --purge-local --yes` also removes the standard local configuration, secret, vault, and cache; it never deletes the S3 repository or a separate recovery kit.
 
-**Synology DSM:** Run the installer as the account that will execute the scheduled task. It creates `/volume1/sovrel-admin/bin/sovrel`, a secret and public key, and `/volume1/sovrel-admin/backup-task.sh`. Without `--public-key`, it creates a recovery kit under `/volume1/sovrel-admin/recovery-kit`, which the example configuration excludes from backup; **copy that kit and the fingerprint off the NAS**. After testing a backup and restore, configure DSM Task Scheduler to run the generated task script as the same account.
+**Synology DSM:** Run the installer as the account that will execute the task. It creates `/volume1/sovrel-admin/bin/sovrel`, a secret and public key, and `/volume1/sovrel-admin/daemon-task.sh`. Without `--public-key`, it creates a recovery kit under `/volume1/sovrel-admin/recovery-kit`, which the example configuration excludes from backup; **copy that kit and the fingerprint off the NAS**. After testing a backup and restore, configure one DSM boot-up task to run the generated daemon script as the same account. The older `backup-task.sh` remains available for a daily scheduled task; do not activate both.
 
 ```sh
 ./install.sh --config ./config.yaml --init
@@ -173,6 +175,7 @@ Complete examples are available for [DSM](examples/dsm.yaml) and [Debian](exampl
 - For UNAS, `cautious: true` rereads content when remote mount metadata could hide a change. Deduplication still reuses known chunks. Place the regular file named by `marker` **inside the mounted share itself**. If it disappears, the backup cannot accept an empty mount point as a valid source.
 - `protected_paths` lists absolute paths to exclude from every job, such as an administration directory or an additional secret file. The engine already protects Sovrel's configuration, secrets, and caches.
 - `retention_days: 30` keeps recent snapshots and each backup's most recent successful snapshot. For older grouped jobs, `retention_days: 0` continues to mean unlimited history. `verify_days: 30` spreads repository rereads over a 30-day cycle when the task runs daily. `compression: auto` keeps the smaller representation of each chunk. `off` disables compression for new writes.
+- `backup_time: "02:15"` sets the daily daemon run in the server's local time zone. The daemon runs once when first started, then daily at that time. A missed day is caught up on restart; a failed run retries after 15 minutes. It reloads configuration changes within a minute.
 
 ### Initialize and test a restore
 
@@ -219,28 +222,23 @@ Compare restored content, modes, timestamps, and links. An administrator can als
 
 ## Schedule and monitor
 
-**Synology DSM.** In Control Panel, open Task Scheduler and create a scheduled task of type *User-defined script*. Select the prepared account and a daily time. In the task settings, enable email delivery of execution details only when the script terminates abnormally. Set the recipient and configure email notifications in DSM. Paste this script:
+**Synology DSM.** In Control Panel, open Task Scheduler and create a *Triggered Task* of type *User-defined script*, triggered at boot-up. Select the prepared account and use this command:
 
 ```sh
-set -eu
-umask 077
-exec /volume1/sovrel-admin/bin/sovrel --config /volume1/sovrel-admin/config.yaml backup --all
+/volume1/sovrel-admin/daemon-task.sh
 ```
 
-Run the task manually once and inspect the result. To test the alert, use a separate test task with a copy of the configuration and a nonexistent source. The script passes its failure exit code to DSM. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
+Run the task manually once and check `/volume1/sovrel-admin/bin/sovrel daemon status`. Disable an older daily `backup-task.sh` task to avoid duplicate schedules. The daemon writes progress to the task log; enable DSM email alerts for failed tasks. After a binary update, restart the boot-up task to load the new executable. If a long-running boot-up task is not suitable for your DSM setup, keep the supplied daily `backup-task.sh` task instead. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
 
-**Debian.** The supplied units use the `sovrel` account, `/etc/sovrel/config.yaml`, and the `/var/lib/sovrel` state directory. The timer runs daily at 02:15 local time and catches up after a missed run on restart. After the first restore test:
+**Debian.** The daemon uses the `sovrel` account, `/etc/sovrel/config.yaml`, and the `/var/lib/sovrel` state directory. It starts one backup when enabled, then runs daily at `backup_time`. Each run includes verification and retention. After the first restore test:
 
 ```sh
-sudo install -m 0644 packaging/systemd/sovrel-backup.service packaging/systemd/sovrel-backup.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl start sovrel-backup.service
-sudo systemctl enable --now sovrel-backup.timer
-systemctl list-timers sovrel-backup.timer
-journalctl -u sovrel-backup.service -n 50
+sudo sovrel daemon enable
+sudo sovrel daemon status
+sudo journalctl -u sovrel-daemon.service -n 50
 ```
 
-Each backup job processes its sources, rereads new objects, verifies the repository, and applies retention on success. Errors produce a nonzero exit code. `sovrel status` shows the most recent full check and latest snapshot per source. `sovrel verify --full` rereads data from S3 and consumes download bandwidth. `sovrel prune --dry-run` previews retention; `sovrel prune --apply` performs it. After an integrity alert, fix the cause and run a full verification before resuming pruning.
+`sudo sovrel daemon disable` stops automatic runs without removing backups or configuration. The older `sovrel-backup.timer` remains available for sites that prefer systemd timers. Each backup job processes its sources, rereads new objects, verifies the repository, and applies retention on success. `sovrel status` shows the most recent full check and latest snapshot per source. `sovrel verify --full` rereads data from S3 and consumes download bandwidth. `sovrel prune --dry-run` previews retention; `sovrel prune --apply` performs it. After an integrity alert, fix the cause and run a full verification before resuming pruning.
 
 A shared repository lock serializes operations across machines. After an abrupt stop, the lock error identifies its owner's host and token. Once you have identified and stopped that process, `sovrel unlock --token TOKEN` releases its lock. Schedule jobs that share a repository at different times to avoid collisions.
 

@@ -7,12 +7,14 @@ usage() {
   cat <<'EOF'
 Usage: sudo ./install.sh [--config FILE] [--public-key FILE]
                          [--recovery-kit DIR] [--secret FILE]
-                         [--aws-credentials FILE] [--init] [--enable-timer]
+                         [--aws-credentials FILE] [--init] [--enable-daemon]
+                         [--enable-timer]
                          [--no-setup]
 
 Existing configuration and secrets are kept. Without a supplied public key,
 a root-only recovery kit is created at /root/sovrel-recovery-kit. Copy it
-off this server. --init initializes the repository; --enable-timer schedules it.
+off this server. --init initializes the repository; --enable-daemon starts
+automatic backups. --enable-timer keeps the older systemd timer available.
 EOF
 }
 regular() { [ -f "$1" ] && [ ! -L "$1" ] || fail "Expected a regular file: $1"; }
@@ -33,6 +35,7 @@ credentials_source=
 recovery_kit=/root/sovrel-recovery-kit
 do_init=0
 enable_timer=0
+enable_daemon=0
 auto_setup=1
 explicit_config=0
 while [ "$#" -gt 0 ]; do
@@ -49,6 +52,7 @@ while [ "$#" -gt 0 ]; do
       shift 2 ;;
     --init) do_init=1; shift ;;
     --enable-timer) enable_timer=1; shift ;;
+    --enable-daemon) enable_daemon=1; shift ;;
     --no-setup) auto_setup=0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "Unknown option: $1" ;;
@@ -61,6 +65,8 @@ regular "$config_source"
 regular "$package_dir/uninstall.sh"
 regular "$package_dir/systemd/sovrel-backup.service"
 regular "$package_dir/systemd/sovrel-backup.timer"
+regular "$package_dir/systemd/sovrel-daemon.service"
+[ "$enable_timer" -eq 0 ] || [ "$enable_daemon" -eq 0 ] || fail "Choose --enable-daemon or --enable-timer, not both."
 [ -z "$public_source" ] || regular "$public_source"
 [ -z "$secret_source" ] || regular "$secret_source"
 [ -z "$credentials_source" ] || regular "$credentials_source"
@@ -105,12 +111,14 @@ if [ "$do_init" -eq 1 ]; then
     fail "Set repository access_key_id and secret_access_key in config.yaml, or provide legacy AWS credentials."
   fi
 fi
-if [ "$enable_timer" -eq 1 ] && [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
-  fail "Use --init before enabling the timer on a new installation."
+if [ "$enable_timer" -eq 1 ] || [ "$enable_daemon" -eq 1 ]; then
+  if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
+    fail "Use --init before enabling automatic backups on a new installation."
+  fi
 fi
-if [ "$enable_timer" -eq 1 ]; then
+if [ "$enable_timer" -eq 1 ] || [ "$enable_daemon" -eq 1 ]; then
   command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] ||
-    fail "An active systemd instance is required for --enable-timer."
+    fail "An active systemd instance is required to enable automatic backups."
 fi
 check_match "$public_source" "$public_dest"
 check_match "$secret_source" "$secret_dest"
@@ -200,7 +208,11 @@ if [ "$do_init" -eq 1 ]; then
   fi
 fi
 if [ "$enable_timer" -eq 1 ]; then
+  systemctl disable --now sovrel-daemon.service >/dev/null 2>&1 || true
   systemctl enable --now sovrel-backup.timer
+fi
+if [ "$enable_daemon" -eq 1 ]; then
+  "$binary_dest" --config "$config_dest" daemon enable
 fi
 printf 'Installed Sovrel at %s.\n' "$binary_dest"
 if [ "$do_init" -eq 0 ] && [ "$auto_setup" -eq 1 ] && [ "$explicit_config" -eq 0 ] &&

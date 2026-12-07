@@ -67,7 +67,7 @@ vault_dest=$admin/vault.json
 binary_dest=$admin/bin/sovrel
 for target in "$admin" "$admin/bin" "$admin/cache" "$config_dest" "$public_dest" \
   "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" \
-  "$admin/uninstall.sh" "$admin/backup-task.sh"; do
+  "$admin/uninstall.sh" "$admin/backup-task.sh" "$admin/daemon-task.sh"; do
   no_link "$target"
 done
 effective_config=$config_source
@@ -181,6 +181,19 @@ else
   regular "$admin/backup-task.sh"
   printf 'Keeping existing scheduled task script: %s\n' "$admin/backup-task.sh"
 fi
+if [ ! -e "$admin/daemon-task.sh" ]; then
+  (set -C; cat > "$admin/daemon-task.sh" <<'EOF'
+#!/bin/sh
+set -eu
+umask 077
+exec /volume1/sovrel-admin/bin/sovrel --config /volume1/sovrel-admin/config.yaml daemon run
+EOF
+  )
+  chmod 0700 "$admin/daemon-task.sh"
+else
+  regular "$admin/daemon-task.sh"
+  printf 'Keeping existing daemon task script: %s\n' "$admin/daemon-task.sh"
+fi
 
 if [ "$do_init" -eq 1 ]; then
   if [ -f "$credentials_dest" ]; then
@@ -205,5 +218,6 @@ if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
     printf '  %s --config %s init\n' "$binary_dest" "$config_dest"
   fi
 fi
-printf 'In DSM Task Scheduler, run %s/backup-task.sh as this account.\n' "$admin"
+printf 'In DSM Task Scheduler, run %s/daemon-task.sh at boot as this account.\n' "$admin"
+printf 'For a daily scheduled task instead, use %s/backup-task.sh. Enable only one.\n' "$admin"
 printf 'Remove the DSM scheduled task before running %s/uninstall.sh.\n' "$admin"

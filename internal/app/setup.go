@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -432,6 +433,16 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	if err != nil || days < 1 || days > 36500 {
 		return errors.New("retention must be between 1 and 36500 days")
 	}
+	backupTime, err := prompt.ask("Daily backup time (HH:MM, server local time)", "02:15")
+	if err != nil {
+		return err
+	}
+	if len(backupTime) != 5 {
+		return errors.New("daily backup time must be HH:MM")
+	}
+	if _, err := time.Parse("15:04", backupTime); err != nil {
+		return errors.New("daily backup time must be HH:MM")
+	}
 	verifyText, err := prompt.ask("Verification interval in days", "30")
 	if err != nil {
 		return err
@@ -452,7 +463,7 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 		"host": host, "repository": repository, "cache_dir": layout.cache,
 		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": "file",
 		"recovery_public_key": layout.public, "protected_paths": []string{layout.admin, layout.kit},
-		"verify_days": verifyDays, "compression": compression, "retention_days": days,
+		"verify_days": verifyDays, "backup_time": backupTime, "compression": compression, "retention_days": days,
 		"backups": []map[string]any{fileBackup},
 	}
 	encoded, err := yaml.Marshal(config)
@@ -509,22 +520,21 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	fmt.Fprintf(out, "Copy %s and its fingerprint off this machine.\n", layout.kit)
 	if layout.user != "" {
 		if _, err := os.Stat("/run/systemd/system"); err == nil {
-			enable, err := prompt.yes("Enable the daily backup timer now?")
+			enable, err := prompt.yes("Enable the daily backup daemon now?")
 			if errors.Is(err, errInputExhausted) {
 				enable = false
 			} else if err != nil {
 				return err
 			}
 			if enable {
-				command := exec.CommandContext(ctx, "systemctl", "enable", "--now", "sovrel-backup.timer")
-				if output, err := command.CombinedOutput(); err != nil {
-					return fmt.Errorf("enable timer: %s: %w", strings.TrimSpace(string(output)), err)
+				if err := enableDaemon(ctx, layout.config, "sovrel", out); err != nil {
+					return err
 				}
 			}
 		}
-		fmt.Fprintln(out, "Run the first backup: sudo -u sovrel /usr/local/bin/sovrel backup --all")
+		fmt.Fprintln(out, "Run a manual backup: sudo -u sovrel /usr/local/bin/sovrel backup --all")
 	} else {
-		fmt.Fprintf(out, "Schedule %s in DSM Task Scheduler as this account.\n", layout.task)
+		fmt.Fprintln(out, "In DSM Task Scheduler, run /volume1/sovrel-admin/daemon-task.sh at boot as this account.")
 	}
 	return nil
 }

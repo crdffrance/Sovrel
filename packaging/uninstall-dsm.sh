@@ -30,7 +30,8 @@ admin=/volume1/sovrel-admin
 [ ! -L "$admin" ] || fail "Refusing a symbolic link at $admin"
 [ ! -L "$admin/bin" ] || fail "Refusing a symbolic link at $admin/bin"
 rm -f "$admin/bin/sovrel" "$admin/bin/sovrel.previous" \
-  "$admin/bin/sovrel.update.lock" "$admin/backup-task.sh" "$admin/uninstall.sh"
+  "$admin/bin/sovrel.update.lock" "$admin/backup-task.sh" \
+  "$admin/daemon-task.sh" "$admin/uninstall.sh"
 rmdir "$admin/bin" 2>/dev/null || true
 if [ "$purge" -eq 1 ]; then
   rm -f "$admin/config.yaml" "$admin/aws-credentials" "$admin/secret" \
