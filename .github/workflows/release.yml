@@ -65,7 +65,7 @@ jobs:
     needs: validate
     permissions:
       contents: read
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/build.yml
     with:
       version: ${{ needs.validate.outputs.tag }}
       source_ref: ${{ needs.validate.outputs.commit }}

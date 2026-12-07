@@ -5,123 +5,19 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      version:
-        description: Release tag used to name packages.
-        required: true
-        type: string
-      source_ref:
-        description: Immutable commit to build.
-        required: true
-        type: string
 
 permissions:
   contents: read
 
-env:
-  GOTOOLCHAIN: local
-
 jobs:
-  test:
-    name: Format, vet and test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.source_ref || github.sha }}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.4'
-          cache: false
-      - name: Check formatting and module files
-        shell: bash
-        run: |
-          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
-          if [[ -n $unformatted ]]; then
-            printf 'Run gofmt on these files:\n%s\n' "$unformatted" >&2
-            exit 1
-          fi
-          go mod tidy -diff
-          go mod verify
-      - name: Vet and test
-        run: |
-          go vet -mod=readonly ./...
-          go test -mod=readonly -count=1 ./...
-          go test -mod=readonly -race -count=1 -timeout=10m ./...
-
   build:
-    name: Linux and DSM / ${{ matrix.arch }}
-    needs: test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-    steps:
-      - name: Harden Runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.source_ref || github.sha }}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.4'
-          cache: false
-      - name: Build static Linux and DSM archives
-        shell: bash
-        env:
-          VERSION_TAG: ${{ inputs.version || format('main-{0}', github.sha) }}
-          ARCH: ${{ matrix.arch }}
-        run: bash packaging/build-release.sh "$VERSION_TAG" "$ARCH" "$RUNNER_TEMP/release-assets"
-      - name: Check archive contents and executable format
-        shell: bash
-        env:
-          VERSION_TAG: ${{ inputs.version || format('main-{0}', github.sha) }}
-          ARCH: ${{ matrix.arch }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/smoke"
-          for platform in linux dsm; do
-            package="sovrel-$VERSION_TAG-$platform-$ARCH"
-            tar -xzf "$RUNNER_TEMP/release-assets/$package.tar.gz" -C "$RUNNER_TEMP/smoke"
-            test -x "$RUNNER_TEMP/smoke/$package/sovrel"
-            test -f "$RUNNER_TEMP/smoke/$package/config.example.yaml"
-            test -f "$RUNNER_TEMP/smoke/$package/README.md"
-            test -f "$RUNNER_TEMP/smoke/$package/LICENSE"
-          done
-          linux_binary="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-$ARCH/sovrel"
-          dsm_binary="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-dsm-$ARCH/sovrel"
-          cmp "$linux_binary" "$dsm_binary"
-          readelf -h "$linux_binary" | grep -q 'Class:.*ELF64'
-          case "$ARCH" in
-            amd64)
-              readelf -h "$linux_binary" | grep -q 'Machine:.*Advanced Micro Devices X86-64'
-              test "$("$linux_binary" version)" = "sovrel $VERSION_TAG"
-              ;;
-            arm64)
-              readelf -h "$linux_binary" | grep -q 'Machine:.*AArch64'
-              ;;
-          esac
-          if readelf -l "$linux_binary" | grep -q INTERP; then
-            echo 'The release binary is dynamically linked.' >&2
-            exit 1
-          fi
-      - name: Store tested archives in Actions
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: build-${{ matrix.arch }}
-          path: ${{ runner.temp }}/release-assets/*.tar.gz
-          if-no-files-found: error
+    name: Test and build Linux and DSM
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      version: main-${{ github.sha }}
+      source_ref: ${{ github.sha }}
 
   publish-main:
     name: Publish main prerelease
