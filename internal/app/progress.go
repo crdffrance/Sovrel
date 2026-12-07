@@ -1,0 +1,111 @@
+package app
+
+import (
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/mattn/go-isatty"
+	"sovrel.local/sovrel/internal/model"
+)
+
+type backupProgress struct {
+	out        io.Writer
+	job        string
+	start      time.Time
+	last       time.Time
+	files      int64
+	bytes      int64
+	terminal   bool
+	lineActive bool
+}
+
+func newBackupProgress(out io.Writer, job string, files, bytes int64) *backupProgress {
+	p := &backupProgress{out: out, job: job, start: time.Now(), files: files, bytes: bytes}
+	if f, ok := out.(*os.File); ok {
+		p.terminal = isatty.IsTerminal(f.Fd())
+	}
+	return p
+}
+
+func readableBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB"}
+	v := float64(n)
+	for _, unit := range units {
+		v /= 1024
+		if v < 1024 || unit == "TiB" {
+			return fmt.Sprintf("%.1f %s", v, unit)
+		}
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+func shortPath(path string, width int) string {
+	name := []rune(filepath.Base(path))
+	if len(name) <= width {
+		return string(name)
+	}
+	return "…" + string(name[len(name)-width+1:])
+}
+
+func (p *backupProgress) update(st model.Stats) {
+	interval := 30 * time.Second
+	if p.terminal {
+		interval = 250 * time.Millisecond
+	}
+	if !p.last.IsZero() && time.Since(p.last) < interval {
+		return
+	}
+	p.last = time.Now()
+	progress := readableBytes(st.ProcessedBytes)
+	percent := -1
+	if p.bytes > 0 {
+		percent = int(math.Min(99, float64(st.ProcessedBytes)*100/float64(p.bytes)))
+		progress += " / " + readableBytes(p.bytes)
+	}
+	files := fmt.Sprintf("%d files", st.Files)
+	if p.files > 0 {
+		files = fmt.Sprintf("%d/%d files", st.Files, p.files)
+	}
+	seconds := math.Max(1, time.Since(p.start).Seconds())
+	rate := readableBytes(int64(float64(st.UploadedBytes)/seconds)) + "/s"
+	if p.terminal {
+		bar := "[<=>]"
+		percentage := " -- "
+		if percent >= 0 {
+			filled := percent * 18 / 100
+			bar = "[" + strings.Repeat("=", filled) + ">" + strings.Repeat(" ", 17-filled) + "]"
+			percentage = fmt.Sprintf("%3d%%", percent)
+		}
+		label := ""
+		if st.CurrentPath != "" {
+			label = "  " + shortPath(st.CurrentPath, 20)
+		}
+		fmt.Fprintf(p.out, "\r\033[2K%s %s  %s  %s  sent %s (%s)%s", bar, percentage, progress, files, readableBytes(st.UploadedBytes), rate, label)
+		p.lineActive = true
+		return
+	}
+	if percent >= 0 {
+		fmt.Fprintf(p.out, "Backup %s: %d%%  %s  %s  uploaded %s (%s)\n", p.job, percent, progress, files, readableBytes(st.UploadedBytes), rate)
+	} else {
+		fmt.Fprintf(p.out, "Backup %s: %s read  %s  uploaded %s (%s)\n", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
+	}
+}
+
+func (p *backupProgress) finish(success bool, st model.Stats) {
+	if p.lineActive {
+		if success {
+			fmt.Fprintf(p.out, "\r\033[2K[%s] 100%%  %s  %d files  sent %s\n", strings.Repeat("=", 18), readableBytes(st.ProcessedBytes), st.Files, readableBytes(st.UploadedBytes))
+		} else {
+			fmt.Fprint(p.out, "\r\033[2K")
+		}
+		p.lineActive = false
+	}
+}

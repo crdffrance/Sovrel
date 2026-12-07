@@ -1,0 +1,405 @@
+package app
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"unicode"
+
+	ds "github.com/bmatcuk/doublestar/v4"
+	"gopkg.in/yaml.v3"
+)
+
+func runSource(configPath string, args []string, out, log io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("use source add PATH, source exclude PATH, or source list")
+	}
+	switch args[0] {
+	case "list":
+		if len(args) != 1 {
+			return errors.New("source list does not accept arguments")
+		}
+		c, err := readConfig(configPath)
+		if err != nil {
+			return err
+		}
+		for _, job := range c.Jobs {
+			for _, root := range job.Roots {
+				fmt.Fprintf(out, "%s\t%s\t%s\n", job.Name, root.Name, root.Path)
+			}
+		}
+		return nil
+	case "add":
+		return addSource(configPath, args[1:], out, log)
+	case "exclude":
+		return excludeSource(configPath, args[1:], out, log)
+	default:
+		return fmt.Errorf("unknown source command %q", args[0])
+	}
+}
+
+func sourceContains(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func excludeSource(configPath string, args []string, out, log io.Writer) error {
+	pattern := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		pattern, args = args[0], args[1:]
+	}
+	f := flag.NewFlagSet("source exclude", flag.ContinueOnError)
+	f.SetOutput(log)
+	jobName := f.String("job", "", "backup job containing the source")
+	rootName := f.String("name", "", "source name")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if pattern == "" && f.NArg() == 1 {
+		pattern = f.Arg(0)
+	} else if f.NArg() != 0 || pattern == "" {
+		return errors.New("source exclude requires one path or relative pattern")
+	}
+	c, err := readConfig(configPath)
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		job, root, path string
+		excluded        []string
+	}
+	var matches []candidate
+	for _, job := range c.Jobs {
+		if job.Database != nil || (*jobName != "" && job.Name != *jobName) {
+			continue
+		}
+		for _, root := range job.Roots {
+			if *rootName != "" && root.Name != *rootName {
+				continue
+			}
+			if filepath.IsAbs(pattern) && !sourceContains(root.Path, pattern) {
+				continue
+			}
+			matches = append(matches, candidate{job.Name, root.Name, root.Path, root.Exclude})
+		}
+	}
+	if len(matches) == 0 {
+		return errors.New("no configured source contains that path")
+	}
+	if len(matches) != 1 {
+		return errors.New("several sources match; specify --job NAME and --name SOURCE")
+	}
+	selected := matches[0]
+	if filepath.IsAbs(pattern) {
+		rel, err := filepath.Rel(selected.path, pattern)
+		if err != nil {
+			return err
+		}
+		pattern = filepath.ToSlash(rel)
+	}
+	pattern = strings.TrimSuffix(pattern, "/")
+	if !fs.ValidPath(pattern) || pattern == "." || !ds.ValidatePattern(pattern) {
+		return fmt.Errorf("invalid relative exclusion pattern %q", pattern)
+	}
+	for _, existing := range selected.excluded {
+		if existing == pattern {
+			fmt.Fprintf(out, "Already excluded %s from %s/%s.\n", pattern, selected.job, selected.root)
+			return nil
+		}
+	}
+	if err := editConfigYAML(configPath, func(config *yaml.Node) error {
+		jobs := yamlField(config, "backups")
+		if jobs == nil || jobs.Kind != yaml.SequenceNode {
+			return errors.New("backups must be a YAML list")
+		}
+		for _, job := range jobs.Content {
+			if name := yamlField(job, "name"); name == nil || name.Value != selected.job {
+				continue
+			}
+			roots := yamlField(job, "roots")
+			if roots == nil || roots.Kind != yaml.SequenceNode {
+				return errors.New("selected job has no YAML roots list")
+			}
+			for _, root := range roots.Content {
+				if name := yamlField(root, "name"); name == nil || name.Value != selected.root {
+					continue
+				}
+				excludes := yamlField(root, "exclude")
+				if excludes == nil {
+					excludes = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+					root.Content = append(root.Content, yamlScalar("exclude"), excludes)
+				}
+				if excludes.Kind != yaml.SequenceNode {
+					return errors.New("source exclusions must be a YAML list")
+				}
+				excludes.Content = append(excludes.Content, yamlScalar(pattern))
+				return nil
+			}
+		}
+		return errors.New("source changed while editing; retry")
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Excluded %s from %s/%s.\n", pattern, selected.job, selected.root)
+	return nil
+}
+
+func execAccessCheck(user, access, path string) error {
+	return exec.Command("runuser", "-u", user, "--", "/usr/bin/test", access, path).Run()
+}
+
+func defaultSourceName(path string) string {
+	name := filepath.Base(path)
+	if path == string(filepath.Separator) {
+		return "root"
+	}
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-", r) {
+			return r
+		}
+		return '-'
+	}, name)
+	name = strings.Trim(name, ".-")
+	if !nameOK(name) {
+		return "files"
+	}
+	return name
+}
+
+func addSource(configPath string, args []string, out, log io.Writer) error {
+	path := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		path, args = args[0], args[1:]
+	}
+	f := flag.NewFlagSet("source add", flag.ContinueOnError)
+	f.SetOutput(log)
+	jobName := f.String("job", "", "backup job to extend or create")
+	rootName := f.String("name", "", "name for this source inside the job")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if path == "" && f.NArg() == 1 {
+		path = f.Arg(0)
+	} else if f.NArg() != 0 {
+		return errors.New("source add requires exactly one directory")
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return errors.New("source path must be absolute and clean")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("source path must be a directory")
+	}
+	c, err := readConfig(configPath)
+	if err != nil {
+		return err
+	}
+	if c.Repository.LocalPath != "" && (path == c.Repository.LocalPath || strings.HasPrefix(path, c.Repository.LocalPath+string(filepath.Separator))) {
+		return errors.New("source cannot be inside the local repository")
+	}
+	if path == c.CacheDir || strings.HasPrefix(path, c.CacheDir+string(filepath.Separator)) {
+		return errors.New("source cannot be inside the cache")
+	}
+	if *jobName == "" {
+		for _, job := range c.Jobs {
+			if job.Database == nil {
+				if *jobName != "" {
+					return errors.New("multiple file jobs exist; choose one with --job NAME")
+				}
+				*jobName = job.Name
+			}
+		}
+		if *jobName == "" {
+			*jobName = defaultSourceName(path)
+		}
+	}
+	if !nameOK(*jobName) {
+		return errors.New("invalid job name")
+	}
+	if *rootName == "" {
+		*rootName = defaultSourceName(path)
+	}
+	if !nameOK(*rootName) {
+		return errors.New("invalid source name")
+	}
+	for _, job := range c.Jobs {
+		if job.Name != *jobName {
+			continue
+		}
+		if job.Database != nil {
+			return fmt.Errorf("%s is a database job; choose a file job", *jobName)
+		}
+		for _, root := range job.Roots {
+			if root.Path == path {
+				return fmt.Errorf("%s is already in job %s", path, *jobName)
+			}
+			if root.Name == *rootName {
+				return fmt.Errorf("source name %q already exists in job %s; use --name", *rootName, *jobName)
+			}
+		}
+	}
+	if err := appendSourceYAML(configPath, *jobName, *rootName, path); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Added %s to backup %s as %s.\n", path, *jobName, *rootName)
+	if layout, err := installedSetupLayout(); err == nil && layout.user != "" {
+		for _, access := range []string{"-r", "-x"} {
+			if err := execAccessCheck(layout.user, access, path); err != nil {
+				fmt.Fprintf(log, "Warning: scheduled backups run as %s, which cannot access %s. Run the backup as an account with access or grant the required permissions.\n", layout.user, path)
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func yamlScalar(value string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+}
+
+func yamlMapping(values ...string) *yaml.Node {
+	node := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for i := 0; i < len(values); i += 2 {
+		node.Content = append(node.Content, yamlScalar(values[i]), yamlScalar(values[i+1]))
+	}
+	return node
+}
+
+func yamlField(node *yaml.Node, name string) *yaml.Node {
+	if node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == name {
+			return node.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func appendSourceYAML(path, jobName, rootName, source string) error {
+	return editConfigYAML(path, func(root *yaml.Node) error {
+		jobs := yamlField(root, "backups")
+		if jobs == nil {
+			jobs = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			root.Content = append(root.Content, yamlScalar("backups"), jobs)
+		}
+		if jobs.Kind != yaml.SequenceNode {
+			return errors.New("backups must be a YAML list")
+		}
+		newRoot := yamlMapping("name", rootName, "path", source)
+		var selected *yaml.Node
+		for _, job := range jobs.Content {
+			if field := yamlField(job, "name"); field != nil && field.Value == jobName {
+				selected = job
+				break
+			}
+		}
+		if selected == nil {
+			selected = yamlMapping("name", jobName)
+			selected.Content = append(selected.Content, yamlScalar("retention_days"), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "30"})
+			selected.Content = append(selected.Content, yamlScalar("roots"), &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{newRoot}})
+			jobs.Content = append(jobs.Content, selected)
+		} else {
+			roots := yamlField(selected, "roots")
+			if roots == nil || roots.Kind != yaml.SequenceNode {
+				return errors.New("selected job has no YAML roots list")
+			}
+			roots.Content = append(roots.Content, newRoot)
+		}
+		return nil
+	})
+}
+
+func editConfigYAML(path string, mutate func(*yaml.Node) error) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("configuration must be a regular file")
+	}
+	input, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(input, &doc); err != nil {
+		return err
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return errors.New("configuration must contain one YAML mapping")
+	}
+	if err := mutate(doc.Content[0]); err != nil {
+		return err
+	}
+	var output bytes.Buffer
+	encoder := yaml.NewEncoder(&output)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(&doc); err != nil {
+		return err
+	}
+	if err := encoder.Close(); err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("cannot preserve configuration ownership")
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), ".sovrel-config-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	if _, err = temp.Write(output.Bytes()); err != nil {
+		temp.Close()
+		return err
+	}
+	if err = temp.Chmod(info.Mode().Perm()); err != nil {
+		temp.Close()
+		return err
+	}
+	if os.Geteuid() != int(stat.Uid) || os.Getegid() != int(stat.Gid) {
+		if err = temp.Chown(int(stat.Uid), int(stat.Gid)); err != nil {
+			temp.Close()
+			return err
+		}
+	}
+	if err = temp.Sync(); err != nil {
+		temp.Close()
+		return err
+	}
+	if err = temp.Close(); err != nil {
+		return err
+	}
+	if _, err = readConfig(temp.Name()); err != nil {
+		return fmt.Errorf("updated configuration is invalid: %w", err)
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, current) || !info.ModTime().Equal(current.ModTime()) || info.Size() != current.Size() {
+		return errors.New("configuration changed while editing; retry")
+	}
+	if err = os.Rename(temp.Name(), path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}

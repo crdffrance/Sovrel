@@ -265,11 +265,16 @@ func saveFingerprint(layout setupLayout, output string) error {
 	return closeErr
 }
 
-func runSetup(ctx context.Context, input io.Reader, out io.Writer) error {
+func runSetup(ctx context.Context, input io.Reader, out io.Writer, configPath string) error {
 	layout, err := installedSetupLayout()
 	if err != nil {
 		return err
 	}
+	layout.config = configPath
+	return runSetupWithLayout(ctx, input, out, layout)
+}
+
+func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, layout setupLayout) error {
 	for _, path := range []string{layout.public, layout.secret} {
 		if err := checkRegular(path); err != nil {
 			return fmt.Errorf("installation is incomplete: %w", err)
@@ -289,15 +294,23 @@ func runSetup(ctx context.Context, input io.Reader, out io.Writer) error {
 			prompt.hideSecrets = true
 		}
 	}
-	if current, err := readConfig(layout.config); err == nil && (current.Repository.LocalPath != "" || (current.Repository.Bucket != "" && current.Repository.Bucket != "change-me")) {
-		proceed, err := prompt.yes("Replace the existing repository configuration?")
-		if err != nil {
-			return err
+	if info, err := os.Lstat(layout.config); err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("configuration must be a regular file")
 		}
-		if !proceed {
-			fmt.Fprintln(out, "Setup cancelled.")
-			return nil
+		current, readErr := readConfig(layout.config)
+		if readErr != nil || current.Repository.LocalPath != "" || (current.Repository.Bucket != "" && current.Repository.Bucket != "change-me") {
+			proceed, err := prompt.yes("Replace the existing repository configuration?")
+			if err != nil {
+				return err
+			}
+			if !proceed {
+				fmt.Fprintln(out, "Setup cancelled.")
+				return nil
+			}
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	fmt.Fprintln(out, "Sovrel setup. The recovery key and local secret are already installed.")
 	kind, err := prompt.ask("Repository type (s3/local)", "s3")
@@ -341,9 +354,24 @@ func runSetup(ctx context.Context, input io.Reader, out io.Writer) error {
 				return errors.New("S3 endpoint must use HTTPS")
 			}
 			repository["endpoint"] = endpoint
-			repository["path_style"] = true
 		}
-		accessKey, err := prompt.ask("S3 access key ID", "")
+		pathStyleDefault := "n"
+		if endpoint != "" {
+			pathStyleDefault = "y"
+		}
+		pathStyle, err := prompt.ask("Use path-style S3 addressing (y/n)", pathStyleDefault)
+		if err != nil {
+			return err
+		}
+		switch strings.ToLower(pathStyle) {
+		case "y", "yes":
+			repository["path_style"] = true
+		case "n", "no":
+			repository["path_style"] = false
+		default:
+			return errors.New("path-style addressing must be y or n")
+		}
+		accessKey, err := prompt.secret("S3 access key ID (hidden)")
 		if err != nil || accessKey == "" {
 			return errors.New("provide an S3 access key ID")
 		}
@@ -403,11 +431,23 @@ func runSetup(ctx context.Context, input io.Reader, out io.Writer) error {
 	if err != nil || days < 1 || days > 36500 {
 		return errors.New("retention must be between 1 and 36500 days")
 	}
+	verifyText, err := prompt.ask("Verification interval in days", "30")
+	if err != nil {
+		return err
+	}
+	verifyDays, err := strconv.Atoi(verifyText)
+	if err != nil || verifyDays < 1 || verifyDays > 3650 {
+		return errors.New("verification interval must be between 1 and 3650 days")
+	}
+	compression, err := prompt.ask("Compression (auto/off)", "auto")
+	if err != nil || (compression != "auto" && compression != "off") {
+		return errors.New("compression must be auto or off")
+	}
 	config := map[string]any{
 		"host": host, "repository": repository, "cache_dir": layout.cache,
 		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": "file",
-		"recovery_public_key": layout.public, "protected_paths": []string{layout.admin},
-		"verify_days": 30, "compression": "auto",
+		"recovery_public_key": layout.public, "protected_paths": []string{layout.admin, layout.kit},
+		"verify_days": verifyDays, "compression": compression,
 		"backups": []map[string]any{{"name": job, "retention_days": days,
 			"roots": []map[string]any{{"name": job, "path": source}}}},
 	}

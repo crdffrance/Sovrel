@@ -81,6 +81,127 @@ backups: []
 	}
 }
 
+func TestSourceAddPreservesProtectedConfigAndComments(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first")
+	second := filepath.Join(dir, "second")
+	for _, path := range []string{first, second} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(dir, "config.yaml")
+	config := fmt.Sprintf("# keep this note\nhost: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups:\n  - name: documents\n    retention_days: 45\n    roots:\n      - name: first\n        path: %q\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"), first)
+	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Run(context.Background(), []string{"--config", file, "source", "add", second}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(updated), "# keep this note") {
+		t.Fatal("existing YAML comment was lost")
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("configuration permissions changed: %v", err)
+	}
+	c, err := readConfig(file)
+	if err != nil || len(c.Jobs) != 1 || c.Jobs[0].RetentionDays != 45 || len(c.Jobs[0].Roots) != 2 || c.Jobs[0].Roots[1].Path != second {
+		t.Fatalf("source was not added to existing job: %+v, %v", c.Jobs, err)
+	}
+	if err := Run(context.Background(), []string{"--config", file, "source", "add", second}, io.Discard, io.Discard); err == nil {
+		t.Fatal("duplicate source was accepted")
+	}
+	afterDuplicate, _ := os.ReadFile(file)
+	if !bytes.Equal(updated, afterDuplicate) {
+		t.Fatal("duplicate add changed configuration")
+	}
+	out.Reset()
+	if err := Run(context.Background(), []string{"--config", file, "source", "list"}, &out, io.Discard); err != nil || !strings.Contains(out.String(), "documents\tsecond\t"+second) {
+		t.Fatalf("source list: %q, %v", out.String(), err)
+	}
+}
+
+func TestSourceAddCanCreateAJob(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "photos")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "config.yaml")
+	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups: []\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"))
+	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), []string{"--config", file, "source", "add", "--job", "media", source}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	c, err := readConfig(file)
+	if err != nil || len(c.Jobs) != 1 || c.Jobs[0].Name != "media" || c.Jobs[0].RetentionDays != 30 || len(c.Jobs[0].Roots) != 1 {
+		t.Fatalf("new source job: %+v, %v", c.Jobs, err)
+	}
+}
+
+func TestSourceAddPreservesInlineCredentials(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "data")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "config.yaml")
+	config := fmt.Sprintf("host: test\nrepository: {bucket: test, access_key_id: ACCESS, secret_access_key: SECRET}\ncache_dir: %q\nbackups: []\n", filepath.Join(dir, "cache"))
+	if err := os.WriteFile(file, []byte(config), 0640); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := Run(context.Background(), []string{"--config", file, "source", "add", source}, &output, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output.String(), "ACCESS") || strings.Contains(output.String(), "SECRET") {
+		t.Fatal("source command printed credentials")
+	}
+	c, err := readConfig(file)
+	if err != nil || c.Repository.AccessKeyID != "ACCESS" || c.Repository.SecretAccessKey != "SECRET" {
+		t.Fatalf("inline credentials changed: %v", err)
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0640 {
+		t.Fatalf("configuration permissions changed: %v", err)
+	}
+}
+
+func TestSourceExcludeAcceptsAbsolutePathAndIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	source := filepath.Join(dir, "source")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("# important\nhost: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups:\n  - name: documents\n    roots:\n      - name: source\n        path: %q\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"), source)
+	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--config", file, "source", "exclude", filepath.Join(source, "volatile"), "--job", "documents", "--name", "source"}
+	if err := Run(context.Background(), args, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	c, err := readConfig(file)
+	if err != nil || len(c.Jobs[0].Roots[0].Exclude) != 1 || c.Jobs[0].Roots[0].Exclude[0] != "volatile" {
+		t.Fatalf("exclusion was not saved: %+v, %v", c.Jobs, err)
+	}
+	before, _ := os.ReadFile(file)
+	if err := Run(context.Background(), args, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(file)
+	if !bytes.Equal(before, after) || !bytes.Contains(after, []byte("# important")) {
+		t.Fatal("idempotent exclusion changed configuration or lost comments")
+	}
+}
+
 func TestInlineS3CredentialsRequireProtectedConfig(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "config.yaml")
 	config := []byte("host: test\nrepository: {bucket: test, access_key_id: access, secret_access_key: secret}\ncache_dir: /tmp/sovrel-cache\nbackups: []\n")

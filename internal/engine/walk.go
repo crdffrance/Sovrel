@@ -296,3 +296,28 @@ func Preview(ctx context.Context, opt model.Options, job model.Job, out io.Write
 	}
 	return nil
 }
+
+// Estimate counts selected files and logical bytes using metadata only. The
+// result is an estimate because sources can change between this walk and backup.
+func Estimate(ctx context.Context, opt model.Options, job model.Job) (files, bytes int64, err error) {
+	if job.Database != nil {
+		return 0, 0, nil
+	}
+	p, err := protect(append(append([]string{}, opt.ExcludePaths...), opt.CacheDir))
+	if err != nil {
+		return 0, 0, err
+	}
+	w := walker{protected: p, emit: func(i sourceItem) error {
+		if i.Entry.Kind == "file" {
+			files++
+			bytes += i.Entry.Size
+		}
+		return nil
+	}}
+	for _, r := range job.Roots {
+		if err := w.walk(ctx, r); err != nil {
+			return 0, 0, err
+		}
+	}
+	return files, bytes, nil
+}

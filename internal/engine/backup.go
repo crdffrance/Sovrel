@@ -73,6 +73,7 @@ func (b *writer) chunk(data []byte) (string, error) {
 	}
 	id := b.v.ID("chunk", data)
 	b.stats.ReadBytes += int64(len(data))
+	b.stats.ProcessedBytes += int64(len(data))
 	_, found := b.pending[id]
 	if !found {
 		var e error
@@ -140,6 +141,8 @@ func stamp(info os.FileInfo) fileStamp {
 
 func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	entry := i.Entry
+	b.stats.CurrentPath = entry.Path
+	b.report(true)
 	stat := stamp(i.Info)
 	unix := i.Info.Sys().(*syscall.Stat_t)
 	linkID := [2]uint64{stat.Device, stat.Inode}
@@ -148,6 +151,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			entry.Kind = "hardlink"
 			entry.Target = prior.Path
 			b.stats.ReusedBytes += entry.Size
+			b.stats.ProcessedBytes += entry.Size
 			return entry, nil
 		}
 		b.links[linkID] = linkRecord{entry.Path, stat}
@@ -160,6 +164,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 		}
 		if found {
 			b.stats.ReusedBytes += entry.Size
+			b.stats.ProcessedBytes += entry.Size
 			entry.Chunks = ids
 			return entry, nil
 		}
@@ -219,6 +224,8 @@ func (b *writer) dump(job model.Job) error {
 		return errors.New("database dump runner unavailable")
 	}
 	var entry model.Entry
+	b.stats.CurrentPath = job.Name + ".sql"
+	b.report(true)
 	e := b.opt.Dump(b.ctx, job, func(r io.Reader) error {
 		chunks, n, e := b.read(r, -1)
 		if e != nil {

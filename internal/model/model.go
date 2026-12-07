@@ -35,14 +35,16 @@ type Options struct {
 	Dump         func(context.Context, Job, func(io.Reader) error) error
 }
 type Stats struct {
-	Files         int64 `json:"files"`
-	ReadBytes     int64 `json:"read_bytes"`
-	ReusedBytes   int64 `json:"reused_bytes"`
-	NewBytes      int64 `json:"new_bytes"`
-	SavedBytes    int64 `json:"compression_saved_bytes"`
-	UploadedBytes int64 `json:"uploaded_content_bytes"`
-	MetadataBytes int64 `json:"uploaded_metadata_bytes"`
-	VerifiedBytes int64 `json:"downloaded_verification_bytes"`
+	Files          int64  `json:"files"`
+	ProcessedBytes int64  `json:"-"` // bytes visited, including files reused without reading
+	CurrentPath    string `json:"-"`
+	ReadBytes      int64  `json:"read_bytes"`
+	ReusedBytes    int64  `json:"reused_bytes"`
+	NewBytes       int64  `json:"new_bytes"`
+	SavedBytes     int64  `json:"compression_saved_bytes"`
+	UploadedBytes  int64  `json:"uploaded_content_bytes"`
+	MetadataBytes  int64  `json:"uploaded_metadata_bytes"`
+	VerifiedBytes  int64  `json:"downloaded_verification_bytes"`
 }
 type Snapshot struct {
 	Version int       `json:"version"`

@@ -10,7 +10,22 @@ curl -fsSL https://github.com/crdffrance/Sovrel/releases/latest/download/install
 
 On an interactive terminal, installation opens the setup assistant. It asks for the repository, S3 keys, source directory, and retention, writes them into one protected `config.yaml`, then initializes the repository. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
 
+After installation, `sudo sovrel init` also opens the assistant when the configuration is missing or still has the placeholder bucket. Run `sudo sovrel init --wizard` to start it explicitly before the repository has been initialized. With a complete configuration, `init` initializes the repository without asking questions, which keeps installation scripts working.
+
+Add more directories without editing YAML:
+
+```sh
+sudo sovrel source add /srv/photos --job documents
+sudo sovrel source exclude /srv/photos/cache --job documents --name photos
+sudo sovrel source list
+sudo sovrel backup documents --dry-run
+```
+
+`source add` uses the only configured file job when `--job` is omitted, or creates a new job with 30-day retention when there is no file job. Use `--name NAME` to choose a distinct name within a job. `source exclude` accepts an absolute path within a source or a relative glob such as `**/*.tmp`; identify the source with `--job` and `--name` if more than one matches. These commands retain existing YAML comments, file ownership, and permissions. If the scheduled `sovrel` account cannot read a new directory, `source add` warns you; grant access or run that job under an account that can read it before enabling the timer.
+
 Run the first backup with `sudo -u sovrel /usr/local/bin/sovrel backup --all`. Installed binaries use their installed configuration by default, so daily commands do not need a `--config` option.
+
+Interactive backups display an estimated progress bar based on a metadata scan, including progress within large files. When output is redirected to a log, Sovrel prints periodic status lines instead. Snapshot details remain machine-readable JSON on stdout. The estimate can change if the source changes during the backup; database dumps show byte and file counts without a percentage.
 
 ```sh
 sudo sovrel update             # Check for and install a signed newer release

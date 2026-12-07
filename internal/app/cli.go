@@ -23,7 +23,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.4"
+var Version = "0.1.5"
 
 const usage = ` - encrypted incremental backups
 
@@ -31,7 +31,10 @@ sovrel [--config FILE] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
   keygen --private FILE --public FILE     generate an offline recovery identity
   config-get FIELD                      print a configured setup value
   setup                                 interactively configure and initialize
-  init                                   initialize the configured repository
+  init [--wizard]                        initialize; guide first-time setup
+  source add PATH [--job NAME] [--name NAME]  add a directory to a backup
+  source exclude PATH [--job NAME] [--name NAME]  exclude a path or pattern
+  source list                            list configured directories
   backup JOB [--dry-run] | backup --all   back up, verify and rotate
   snapshots                              list committed snapshots
   restore SNAPSHOT --to DIR [--path PATH] restore into a fresh destination
@@ -63,9 +66,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				installed = "/volume1/sovrel-admin/config.yaml"
 			}
 			if installed != "" {
-				if _, e := os.Stat(installed); e == nil {
-					defaultConfig = installed
-				}
+				defaultConfig = installed
 			}
 		}
 	}
@@ -97,7 +98,22 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if len(args) != 0 {
 			return errors.New("setup does not accept arguments")
 		}
-		return runSetup(ctx, os.Stdin, out)
+		return runSetup(ctx, os.Stdin, out, *file)
+	case "source":
+		return runSource(*file, args, out, log)
+	case "init":
+		if len(args) == 1 && args[0] == "--wizard" {
+			return runSetup(ctx, os.Stdin, out, *file)
+		}
+		if len(args) == 0 {
+			if layout, e := installedSetupLayout(); e == nil && *file == layout.config {
+				if _, e = os.Lstat(layout.vault); errors.Is(e, os.ErrNotExist) {
+					if configured, e := readConfig(*file); errors.Is(e, os.ErrNotExist) || (e == nil && configured.Repository.LocalPath == "" && (configured.Repository.Bucket == "" || configured.Repository.Bucket == "change-me")) {
+						return runSetup(ctx, os.Stdin, out, *file)
+					}
+				}
+			}
+		}
 	case "update":
 		return runUpdate(ctx, args, os.Stdin, out)
 	case "uninstall":
@@ -313,22 +329,31 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		fmt.Fprintf(log, "Starting %s\n", j.Name)
-		last := time.Now()
-		opt.Progress = func(st model.Stats) {
-			if time.Since(last) >= 5*time.Second {
-				fmt.Fprintf(log, "%s files=%d read=%d reused=%d sent=%d verified=%d\n", j.Name, st.Files, st.ReadBytes, st.ReusedBytes, st.UploadedBytes, st.VerifiedBytes)
-				last = time.Now()
+		var count, total int64
+		if j.Database != nil {
+			fmt.Fprintf(log, "Preparing database backup %s...\n", j.Name)
+		} else {
+			fmt.Fprintf(log, "Scanning sources for %s...\n", j.Name)
+			var estimateErr error
+			count, total, estimateErr = engine.Estimate(ctx, opt, j)
+			if estimateErr != nil {
+				fmt.Fprintf(log, "Size estimate unavailable: %v\n", estimateErr)
+			} else {
+				fmt.Fprintf(log, "Selected %d files, about %s.\n", count, readableBytes(total))
 			}
 		}
+		fmt.Fprintf(log, "Backing up %s...\n", j.Name)
+		progress := newBackupProgress(log, j.Name, count, total)
+		opt.Progress = progress.update
 		snap, stats, e := engine.Backup(ctx, s, v, opt, j)
+		progress.finish(e == nil, stats)
 		if e != nil {
 			msg := fmt.Errorf("%s: %w", j.Name, e)
-			fmt.Fprintln(log, msg)
 			failures = append(failures, msg)
 			continue
 		}
 		retention[j.Name] = j.RetentionDays
+		fmt.Fprintf(log, "Snapshot saved: %s (%d files, %s read, %s reused, %s uploaded, %s verified).\n", snap.ID, stats.Files, readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.UploadedBytes), readableBytes(stats.VerifiedBytes))
 		if e = json.NewEncoder(out).Encode(struct {
 			Job, Snapshot string
 			Stats         model.Stats
@@ -336,11 +361,17 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return e
 		}
 	}
+	fmt.Fprintln(log, "Verifying repository...")
 	if e := maint.Verify(ctx, s, v, cache, c.VerifyDays, false); e != nil {
 		failures = append(failures, e)
 	}
 	if len(failures) > 0 {
 		return errors.Join(failures...)
 	}
-	return maint.Prune(ctx, s, v, c.Host, retention, true, out)
+	fmt.Fprintln(log, "Applying retention policy...")
+	if err := maint.Prune(ctx, s, v, c.Host, retention, true, out); err != nil {
+		return err
+	}
+	fmt.Fprintln(log, "Backup completed successfully.")
+	return nil
 }
