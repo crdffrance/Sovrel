@@ -26,7 +26,9 @@ func TestS3Recovery(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	var nonce [16]byte
-	rand.Read(nonce[:])
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
 	remote := store.Config{Bucket: bucket, Region: os.Getenv("AWS_REGION"), Endpoint: os.Getenv("SOVREL_TEST_S3_ENDPOINT"), Prefix: "sovrel-integration/" + hex.EncodeToString(nonce[:]), PathStyle: true}
 	s, err := store.New(ctx, remote)
 	if err != nil {
@@ -72,7 +74,9 @@ func TestS3Recovery(t *testing.T) {
 	}
 	secret := filepath.Join(tmp, "secret")
 	key := make([]byte, 32)
-	rand.Read(key)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
 	if err = os.WriteFile(secret, key, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -88,34 +92,58 @@ func TestS3Recovery(t *testing.T) {
 	}
 	repo := map[string]any{"bucket": remote.Bucket, "region": remote.Region, "prefix": remote.Prefix, "endpoint": remote.Endpoint, "path_style": true}
 	file := filepath.Join(tmp, "backup.yaml")
-	writeConfig(file, map[string]any{"host": "source", "cache_dir": filepath.Join(tmp, "cache"), "repository": repo, "local_vault": filepath.Join(tmp, "binding"), "secret_file": secret, "recovery_public_key": public, "backups": []any{map[string]any{"name": "docs", "roots": []any{map[string]any{"name": "docs", "path": source}}}}})
+	writeConfig(file, map[string]any{"host": "source", "cache_dir": filepath.Join(tmp, "cache"), "repository": repo, "local_vault": filepath.Join(tmp, "binding"), "secret_file": secret, "recovery_public_key": public, "backups": []any{map[string]any{"name": "docs", "path": source, "alias": "docs"}}})
 	initOut := mustRun("--config", file, "init")
 	fp := strings.TrimPrefix(strings.SplitN(initOut, "\n", 2)[0], "repository fingerprint: ")
-	mustRun("--config", file, "backup", "--all")
-	second := mustRun("--config", file, "backup", "--all")
-	var report struct {
+	decodeBackup := func(output string) struct {
 		Snapshot string
 		Stats    model.Stats
+	} {
+		t.Helper()
+		var report struct {
+			Snapshot string
+			Stats    model.Stats
+		}
+		if err := json.Unmarshal([]byte(strings.SplitN(output, "\n", 2)[0]), &report); err != nil {
+			t.Fatal(err)
+		}
+		return report
 	}
-	if err = json.Unmarshal([]byte(strings.SplitN(second, "\n", 2)[0]), &report); err != nil {
-		t.Fatal(err)
-	}
+	first := decodeBackup(mustRun("--config", file, "backup", "files", "--path", source))
+	second := mustRun("--config", file, "backup", "files", "--name", "docs")
+	report := decodeBackup(second)
 	if report.Stats.UploadedBytes != 0 || report.Stats.ReadBytes != 0 {
 		t.Fatal("warm run retransmitted or reread source content")
+	}
+	updated := bytes.Repeat([]byte("changed S3 backup canary\n"), 2048)
+	if err := os.WriteFile(filepath.Join(source, "note"), updated, 0640); err != nil {
+		t.Fatal(err)
+	}
+	third := decodeBackup(mustRun("--config", file, "backup", "files", "--path", source))
+	if third.Snapshot == first.Snapshot || third.Stats.UploadedBytes == 0 {
+		t.Fatal("changed content did not create an uploaded generation")
 	}
 	blank := filepath.Join(tmp, "recovery.yaml")
 	writeConfig(blank, map[string]any{"host": "rescue", "cache_dir": filepath.Join(tmp, "blank-cache"), "repository": repo})
 	rescue := []string{"--config", blank, "--identity", private, "--fingerprint", fp}
 	mustRun(append(rescue, "verify", "--full")...)
-	dest := filepath.Join(tmp, "restored")
-	mustRun(append(rescue, "restore", report.Snapshot, "--to", dest)...)
-	got, err := os.ReadFile(filepath.Join(dest, "docs", "note"))
-	if err != nil || !bytes.Equal(content, got) {
-		t.Fatal("restore did not match original", err)
+	for _, generation := range []struct {
+		id      string
+		content []byte
+	}{
+		{first.Snapshot, content},
+		{third.Snapshot, updated},
+	} {
+		dest := filepath.Join(tmp, "restored-"+generation.id)
+		mustRun(append(rescue, "restore", "files", "--snapshot", generation.id, "--path", dest)...)
+		got, err := os.ReadFile(filepath.Join(dest, "docs", "note"))
+		if err != nil || !bytes.Equal(generation.content, got) {
+			t.Fatal("restore did not match snapshot", generation.id, err)
+		}
 	}
 	packs, err := s.List(ctx, "packs/")
-	if err != nil || len(packs) != 1 {
-		t.Fatal("expected one test pack", err)
+	if err != nil || len(packs) < 2 {
+		t.Fatal("expected packs from both generations", err)
 	}
 	original, err := s.Get(ctx, packs[0])
 	if err != nil {
