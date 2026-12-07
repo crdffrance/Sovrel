@@ -10,7 +10,16 @@ For an existing DSM task, update the executable path. Under systemd, adapt the s
 
 ## Install the binary
 
-Release targets are Linux x86-64 (`amd64`) and 64-bit ARM (`arm64`). Choose the binary that matches `uname -m` on the target machine: `x86_64` or `aarch64`, respectively. To build from source, use the Go version in [go.mod](go.mod) and run `make release`. The binaries and their SHA-256 checksums are written to `dist/`. From that directory, run `sha256sum -c SHA256SUMS` to check a transfer when both binaries are present.
+Download an archive and `SHA256SUMS` from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases). Each push to `main` publishes a development prerelease named `main-COMMIT`; tags `vX.Y.Z`, `vX.Y.Z-alpha.N`, and `vX.Y.Z-beta.N` publish numbered releases. The archives contain static Linux executables:
+
+| Archive | Contents |
+| --- | --- |
+| `sovrel-TAG-linux-amd64.tar.gz` / `sovrel-TAG-linux-arm64.tar.gz` | Binary, Debian configuration example, systemd units, README, and license |
+| `sovrel-TAG-dsm-amd64.tar.gz` / `sovrel-TAG-dsm-arm64.tar.gz` | Binary, DSM configuration example, README, and license for manual installation; these are not `.spk` packages |
+
+Choose the archive that matches `uname -m` on the target machine: `x86_64` means `amd64`, and `aarch64` means `arm64`. Compare the downloaded archive with `SHA256SUMS` and verify its GitHub provenance with `gh attestation verify ARCHIVE --repo crdffrance/Sovrel`. Extract the archive and use its `sovrel` executable and `config.example.yaml` in the installation steps below.
+
+To build from source, use the Go version in [go.mod](go.mod) and run `make release`. The local raw binaries and their SHA-256 checksums are written to `dist/`. From that directory, run `sha256sum -c SHA256SUMS` when both binaries are present. The commands below use the local build paths; replace them with paths inside an extracted release archive when installing a downloaded build.
 
 **Debian.** Install the binary and create a backup account. The account needs read and directory traversal access to the selected source trees.
 

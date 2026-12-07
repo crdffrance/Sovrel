@@ -22,7 +22,10 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
-const usage = `sovrel 0.1.0 - encrypted incremental backups
+// Version is set to the release tag when building published archives.
+var Version = "0.1.0"
+
+const usage = ` - encrypted incremental backups
 
 sovrel [--config FILE] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
   keygen --private FILE --public FILE     generate an offline recovery identity
@@ -41,7 +44,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	global := flag.NewFlagSet("sovrel", flag.ContinueOnError)
 	global.SetOutput(log)
 	if len(args) == 1 && args[0] == "--version" {
-		fmt.Fprintln(out, "sovrel 0.1.0")
+		fmt.Fprintf(out, "sovrel %s\n", Version)
 		return nil
 	}
 	defaultConfig := os.Getenv("SOVREL_CONFIG")
@@ -51,7 +54,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	file := global.String("config", defaultConfig, "configuration YAML")
 	identity := global.String("identity", "", "offline private recovery key")
 	fingerprint := global.String("fingerprint", "", "repository fingerprint from the offline kit")
-	global.Usage = func() { fmt.Fprint(out, usage) }
+	global.Usage = func() { fmt.Fprintf(out, "sovrel %s%s", Version, usage) }
 	if err = global.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -60,17 +63,17 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	a := global.Args()
 	if len(a) == 0 {
-		fmt.Fprint(out, usage)
+		global.Usage()
 		return nil
 	}
 	cmd := a[0]
 	args = a[1:]
 	switch cmd {
 	case "help":
-		fmt.Fprint(out, usage)
+		global.Usage()
 		return nil
 	case "version", "--version":
-		fmt.Fprintln(out, "sovrel 0.1.0")
+		fmt.Fprintf(out, "sovrel %s\n", Version)
 		return nil
 	case "keygen":
 		f := flag.NewFlagSet(cmd, flag.ContinueOnError)

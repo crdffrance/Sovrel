@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Verify the release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      commit: ${{ steps.tag.outputs.commit }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.ref }}
+      - id: tag
+        name: Require a version tag on main
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! $TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta)\.[1-9][0-9]*)?$ ]]; then
+            echo 'Use vX.Y.Z, vX.Y.Z-alpha.N or vX.Y.Z-beta.N.' >&2
+            exit 1
+          fi
+          tag_commit=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")
+          if [[ -z $tag_commit || $(git rev-parse HEAD) != "$tag_commit" ]]; then
+            echo 'The selected tag does not match the checked-out commit.' >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor "$tag_commit" origin/main
+          prerelease=false
+          if [[ $TAG == *-alpha.* || $TAG == *-beta.* ]]; then
+            prerelease=true
+          fi
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+          printf 'commit=%s\n' "$tag_commit" >> "$GITHUB_OUTPUT"
+          printf 'prerelease=%s\n' "$prerelease" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and verify release archives
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ needs.validate.outputs.tag }}
+      source_ref: ${{ needs.validate.outputs.commit }}
+
+  publish:
+    name: Publish release
+    needs: [validate, build]
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag: ${{ needs.validate.outputs.tag }}
+      source_ref: ${{ needs.validate.outputs.commit }}
+      prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
+      create_tag: false
