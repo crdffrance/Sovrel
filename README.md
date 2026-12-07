@@ -5,10 +5,10 @@
 ## Quick start on Debian
 
 ```sh
-curl -fsSL https://github.com/crdffrance/Sovrel/releases/latest/download/install-debian.sh | sudo sh
+curl -fsSLo install-sovrel.sh https://raw.githubusercontent.com/crdffrance/Sovrel/main/install-sovrel.sh && sudo bash install-sovrel.sh
 ```
 
-On an interactive terminal, installation opens the setup assistant. It asks for the repository, S3 keys, source directory, and retention, writes them into one protected `config.yaml`, then initializes the repository. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
+The [single Bash installer](install-sovrel.sh) downloads and verifies the signed release installer, installs Sovrel, then runs `sovrel setup` on the server. Use an interactive terminal. The assistant asks for the repository, S3 keys, source directory, and retention, writes them into one protected `config.yaml`, then initializes the repository. Existing initialized installations keep their configuration. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
 
 After installation, `sudo sovrel init` also opens the assistant when the configuration is missing or still has the placeholder bucket. Run `sudo sovrel init --wizard` to start it explicitly before the repository has been initialized. With a complete configuration, `init` initializes the repository without asking questions, which keeps installation scripts working.
 
@@ -46,7 +46,7 @@ sudo sovrel update --rollback  # Restore the previous executable
 sudo sovrel uninstall          # Keep configuration and recovery material
 ```
 
-`sudo sovrel uninstall --purge-local --yes` also removes the local configuration, secret, and vault. The remote repository and recovery kit remain untouched. The quick install uses GitHub HTTPS for its initial script; the script verifies the signed release checksums before installing the archive. For verification of the script signature before it runs, use the signed command below.
+`sudo sovrel uninstall --purge-local --yes` also removes the local configuration, secret, and vault. The remote repository and recovery kit remain untouched. The quick install uses GitHub HTTPS for its initial script, verifies the downloaded release installer's signature, then verifies signed release checksums before installing the archive.
 
 `sovrel update` follows stable releases. It verifies the pinned release signature and the archive digest, tests the downloaded executable, then replaces the installed binary atomically. Configuration, credentials, recovery material, and schedules stay in place. One previous executable is kept for `sovrel update --rollback`. The Debian daemon finishes any current backup, then systemd restarts it with the replaced binary. Updates need working HTTPS trust certificates (`ca-certificates` on Debian).
 
@@ -71,11 +71,7 @@ Choose the archive that matches `uname -m` on the target machine: `x86_64` means
 
 ### Automatic installation and removal
 
-**Signed Debian inline install:** The command below installs the tools needed to verify SSH signatures, downloads the latest stable installer, checks it against the pinned [release signing key](packaging/release-signing.pub), and then runs it. The verified installer downloads the matching Linux archive and checks its SHA-256 digest against the separately signed `SHA256SUMS` file. The Sovrel script runs only after signature verification. On an interactive terminal it opens the setup assistant. If you already have a configured `config.yaml`, append `--config /absolute/path/config.yaml --init` after the second `sh` to initialize it in the same step.
-
-```sh
-sudo sh -c 'set -eu; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl openssh-client; d=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; u=https://github.com/crdffrance/Sovrel/releases/latest/download; curl -fsSL "$u/install-debian.sh" -o "$d/install.sh"; curl -fsSL "$u/install-debian.sh.sig" -o "$d/install.sh.sig"; printf "%s\n" "sovrel-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAOjsaV0ZCt0YJ2SPoXvaIjDKwIdUE7xQDOWlNV4qmvo" > "$d/allowed"; ssh-keygen -Y verify -f "$d/allowed" -I sovrel-release -n file -s "$d/install.sh.sig" < "$d/install.sh" >/dev/null; sh "$d/install.sh" "$@"' sh
-```
+**Signed Debian install:** The [Bash installer](install-sovrel.sh) in the quick start downloads the latest stable installer and checks its SSH signature against the pinned [release signing key](packaging/release-signing.pub) before running it. The verified installer downloads the matching Linux archive and checks its digest against the separately signed `SHA256SUMS` file. The first Bash script is obtained over GitHub HTTPS; its verification protects the downloaded second stage. If you already have a configured installation, the script keeps its existing settings and skips first-time setup.
 
 For a manual package install, edit `config.example.yaml` with your bucket, host, prefix, S3 keys, and sources, then save it as `config.yaml` next to `install.sh` with mode `0600`. The installers validate the configuration and require the standard local paths shown in the examples. They keep existing configuration, secret, and vault files on a repeat run. Supply `--public-key FILE` when continuing an existing repository, so its recovery identity is preserved. Running `install.sh` without a supplied configuration opens the assistant on an interactive terminal.
 

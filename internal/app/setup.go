@@ -221,10 +221,21 @@ func initCommand(ctx context.Context, layout setupLayout) *exec.Cmd {
 
 func saveFingerprint(layout setupLayout, output string) error {
 	const marker = "repository fingerprint: "
-	if !strings.HasPrefix(output, marker) {
+	var fingerprint string
+	found := false
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.HasPrefix(line, marker) {
+			continue
+		}
+		if found {
+			return errors.New("repository initialization reported more than one fingerprint")
+		}
+		found = true
+		fingerprint = strings.TrimSpace(strings.TrimPrefix(line, marker))
+	}
+	if !found {
 		return errors.New("repository initialized but did not report its fingerprint")
 	}
-	fingerprint := strings.TrimSpace(strings.SplitN(strings.TrimPrefix(output, marker), "\n", 2)[0])
 	if len(fingerprint) != 64 {
 		return errors.New("repository initialized but reported an invalid fingerprint")
 	}

@@ -84,7 +84,10 @@ func protect(paths []string) (protectedPaths, error) {
 		p.names = append(p.names, abs)
 		other, e := filepath.EvalSymlinks(abs)
 		if e != nil {
-			if errors.Is(e, fs.ErrNotExist) {
+			// The backup account may not be able to traverse an excluded
+			// directory (for example, an offline kit under /root). Its path
+			// still needs to be excluded from any source it can walk.
+			if errors.Is(e, fs.ErrNotExist) || errors.Is(e, fs.ErrPermission) {
 				continue
 			}
 			return p, e
@@ -94,6 +97,9 @@ func protect(paths []string) (protectedPaths, error) {
 		}
 		info, e := os.Stat(abs)
 		if e != nil {
+			if errors.Is(e, fs.ErrNotExist) || errors.Is(e, fs.ErrPermission) {
+				continue
+			}
 			return p, e
 		}
 		p.files = append(p.files, info)

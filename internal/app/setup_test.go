@@ -18,7 +18,7 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 		}
 	}
 	bin := filepath.Join(dir, "fake-sovrel")
-	stub := "#!/bin/sh\nprintf 'repository fingerprint: %s\\n' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n"
+	stub := "#!/bin/sh\nprintf 'INFO[0000] Initializing repository...\\n' >&2\nprintf 'repository fingerprint: %s\\n' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n"
 	if err := os.WriteFile(bin, []byte(stub), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +33,14 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	if err := os.WriteFile(layout.public, []byte("public"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(layout.kit, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"private.json": "private", "public.json": "public"} {
+		if err := os.WriteFile(filepath.Join(layout.kit, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	answers := strings.Join([]string{
 		"s3", "test-host", "bucket", "eu-central-1", "https://s3.example.test", "sovrel/test-host",
 		"y", "ACCESS", "SECRET", "", source, "documents", "45", "03:30", "14", "off", "y",
@@ -40,6 +48,9 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	var output strings.Builder
 	if err := runSetupWithLayout(context.Background(), strings.NewReader(answers), &output, layout); err != nil {
 		t.Fatal(err)
+	}
+	if fingerprint, err := os.ReadFile(filepath.Join(layout.kit, "fingerprint.txt")); err != nil || strings.TrimSpace(string(fingerprint)) != strings.Repeat("a", 64) {
+		t.Fatalf("setup did not save the recovery fingerprint: %v", err)
 	}
 	if strings.Contains(output.String(), "SECRET") || strings.Contains(output.String(), "ACCESS") {
 		t.Fatal("wizard echoed credentials")

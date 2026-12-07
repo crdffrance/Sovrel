@@ -39,7 +39,10 @@ jobs:
       - name: Check formatting and module files
         shell: bash
         run: |
+          bash -n install-sovrel.sh
           sh -n packaging/bootstrap-debian.sh
+          public_key=$(awk '{print $1 " " $2}' packaging/release-signing.pub)
+          grep -Fq "$public_key" install-sovrel.sh
           unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
           if [[ -n $unformatted ]]; then
             printf 'Run gofmt on these files:\n%s\n' "$unformatted" >&2
