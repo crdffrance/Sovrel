@@ -396,9 +396,10 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 		repository["local_path"] = path
 	}
 	source, err := prompt.ask("Directory to back up", "")
-	if err != nil || !filepath.IsAbs(source) || filepath.Clean(source) != source {
-		return errors.New("source must be an absolute clean path")
+	if err != nil || !filepath.IsAbs(source) {
+		return errors.New("source must be an absolute path")
 	}
+	source = filepath.Clean(source)
 	info, err := os.Stat(source)
 	if err != nil || !info.IsDir() {
 		return errors.New("source directory does not exist")
@@ -419,8 +420,8 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 			}
 		}
 	}
-	job, err := prompt.ask("Backup name", "files")
-	if err != nil || !nameOK(job) {
+	job, err := prompt.ask("Backup name (optional; blank generates one)", "")
+	if err != nil || (job != "" && !nameOK(job)) {
 		return errors.New("invalid backup name")
 	}
 	daysText, err := prompt.ask("Retention in days", "30")
@@ -443,13 +444,16 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	if err != nil || (compression != "auto" && compression != "off") {
 		return errors.New("compression must be auto or off")
 	}
+	fileBackup := map[string]any{"path": source}
+	if job != "" {
+		fileBackup["name"] = job
+	}
 	config := map[string]any{
 		"host": host, "repository": repository, "cache_dir": layout.cache,
 		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": "file",
 		"recovery_public_key": layout.public, "protected_paths": []string{layout.admin, layout.kit},
-		"verify_days": verifyDays, "compression": compression,
-		"backups": []map[string]any{{"name": job, "retention_days": days,
-			"roots": []map[string]any{{"name": job, "path": source}}}},
+		"verify_days": verifyDays, "compression": compression, "retention_days": days,
+		"backups": []map[string]any{fileBackup},
 	}
 	encoded, err := yaml.Marshal(config)
 	if err != nil {

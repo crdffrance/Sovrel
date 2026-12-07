@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,17 +19,25 @@ import (
 )
 
 type Config struct {
-	ProtectedPaths []string     `yaml:"protected_paths"`
-	Host           string       `yaml:"host"`
-	Repository     store.Config `yaml:"repository"`
-	CacheDir       string       `yaml:"cache_dir"`
-	LocalVault     string       `yaml:"local_vault"`
-	SecretFile     string       `yaml:"secret_file"`
-	SecretMode     string       `yaml:"secret_mode"`
-	PublicKey      string       `yaml:"recovery_public_key"`
-	VerifyDays     int          `yaml:"verify_days"`
-	Compression    string       `yaml:"compression"`
-	Jobs           []model.Job  `yaml:"backups"`
+	ProtectedPaths  []string       `yaml:"protected_paths"`
+	Host            string         `yaml:"host"`
+	Repository      store.Config   `yaml:"repository"`
+	CacheDir        string         `yaml:"cache_dir"`
+	LocalVault      string         `yaml:"local_vault"`
+	SecretFile      string         `yaml:"secret_file"`
+	SecretMode      string         `yaml:"secret_mode"`
+	PublicKey       string         `yaml:"recovery_public_key"`
+	VerifyDays      int            `yaml:"verify_days"`
+	RetentionDays   int            `yaml:"retention_days"`
+	LegacyRetention map[string]int `yaml:"legacy_retention"`
+	Compression     string         `yaml:"compression"`
+	Jobs            []model.Job    `yaml:"backups"`
+}
+
+func generatedBackupName(source string) string {
+	clean := filepath.Clean(source)
+	sum := sha256.Sum256([]byte(clean))
+	return "fs-" + defaultSourceName(clean) + "-" + hex.EncodeToString(sum[:4])
 }
 
 func nameOK(s string) bool {
@@ -86,6 +96,17 @@ func readConfig(path string) (Config, error) {
 	if c.VerifyDays == 0 {
 		c.VerifyDays = 30
 	}
+	if c.RetentionDays == 0 {
+		c.RetentionDays = 30
+	}
+	if c.RetentionDays < 1 || c.RetentionDays > 36500 {
+		return c, errors.New("retention_days must be between 1 and 36500")
+	}
+	for name, days := range c.LegacyRetention {
+		if !nameOK(name) || days < 1 || days > 36500 {
+			return c, fmt.Errorf("invalid legacy retention for %q", name)
+		}
+	}
 	if c.VerifyDays < 1 || c.VerifyDays > 3650 {
 		return c, errors.New("verify_days must be between 1 and 3650")
 	}
@@ -117,6 +138,34 @@ func readConfig(path string) (Config, error) {
 	seen := make(map[string]bool)
 	for i := range c.Jobs {
 		j := &c.Jobs[i]
+		if j.Path != "" {
+			if len(j.Roots) != 0 || j.Database != nil {
+				return c, errors.New("a file backup path cannot also have roots or a database")
+			}
+			if !filepath.IsAbs(j.Path) {
+				return c, fmt.Errorf("backup path must be absolute: %q", j.Path)
+			}
+			j.Path = filepath.Clean(j.Path)
+			if j.Name == "" {
+				j.Name = generatedBackupName(j.Path)
+			}
+			if j.Alias == "" {
+				j.Alias = defaultSourceName(j.Path)
+			}
+			if !nameOK(j.Alias) {
+				return c, fmt.Errorf("%s: invalid alias %q", j.Path, j.Alias)
+			}
+			if j.KeepForever {
+				if j.RetentionDays != 0 {
+					return c, fmt.Errorf("%s: keep_forever conflicts with retention_days", j.Path)
+				}
+			} else if j.RetentionDays == 0 {
+				j.RetentionDays = c.RetentionDays
+			}
+			j.Roots = []model.Root{{Name: j.Alias, Path: j.Path, Include: j.Include, Exclude: j.Exclude, Marker: j.Marker, Cautious: j.Cautious}}
+		} else if j.Alias != "" || len(j.Include) != 0 || len(j.Exclude) != 0 || j.Marker != "" || j.Cautious || j.KeepForever {
+			return c, fmt.Errorf("%s: file options require path", j.Name)
+		}
 		if !nameOK(j.Name) || seen[j.Name] {
 			return c, fmt.Errorf("invalid or duplicate backup name %q", j.Name)
 		}

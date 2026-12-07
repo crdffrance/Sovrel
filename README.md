@@ -1,6 +1,6 @@
 # Sovrel
 
-`sovrel` backs up directories and MariaDB/MySQL databases to an S3 bucket from Debian or Synology DSM. Each named backup job defines its sources, exclusions, and retention. Data is deduplicated, compressed, and encrypted on the source machine. The repository format is specific to this project. Licensed under Apache-2.0.
+`sovrel` backs up directories and MariaDB/MySQL databases to an S3 bucket from Debian or Synology DSM. Each directory is an independent file backup with its own snapshots and filters. Data is deduplicated, compressed, and encrypted on the source machine. The repository format is specific to this project. Licensed under Apache-2.0.
 
 ## Quick start on Debian
 
@@ -16,15 +16,18 @@ Back up a directory without editing YAML:
 
 ```sh
 sudo sovrel backup files --path /etc/
-sudo sovrel backup files --path /srv/photos
-sudo sovrel backup list
+sudo sovrel backup files --path /srv/photos --name photos --exclude '**/*.tmp'
+sudo sovrel list files
+sudo sovrel backup files --all
 sudo sovrel restore list
-sudo sovrel restore --path /etc/hosts --to /srv/sovrel-restore
+sudo sovrel restore files --name photos --path /srv/sovrel-restore --latest
 ```
 
-`backup files --path DIR` adds the directory to the only file job (or creates a `files` job), then backs up that entire job. If the directory is already configured, it runs the existing job without changing YAML. Repeat `--path` to add several directories to one job. When several file jobs exist, choose one with `backup files --path DIR --job NAME`. `backup files --path DIR --dry-run` previews only the named directory and does not change YAML or contact S3. `backup` alone runs all configured jobs. The installed timer also uses the configured jobs.
+`backup files --path DIR` backs up **only that directory** and saves it in the configuration for future runs. The name is generated consistently from its absolute path; `--name NAME` chooses a readable name instead. `--include` and `--exclude` accept comma-separated relative paths or patterns. `--configure` saves the source and filters without running a backup. `--dry-run` previews a selection without changing YAML or contacting S3. `backup files --all` runs every configured directory; `backup --all` also runs database jobs. The installed timer uses the configured jobs.
 
-Use `backup add DIR`, `backup remove DIR`, and `backup list` to manage scheduled sources without running a backup. `backup remove` only changes future backups; existing snapshots remain available, subject to the job's retention. Removing a job's final source removes the job configuration and retains its history. `source add`, `source remove`, and `source list` remain available. `source exclude` accepts an absolute path within a source or a relative glob such as `**/*.tmp`; identify the source with `--job` and `--name` if more than one matches. YAML comments, file ownership, and permissions are preserved. If the scheduled `sovrel` account cannot read a new directory, Sovrel warns you; grant access or run the job under an account that can read it before enabling the timer.
+Use `list files` to see names and paths, and `delete files --path DIR` or `delete files --name NAME` to stop scheduling a directory. Deletion changes future backups, not existing snapshots. `backup add DIR`, `backup remove DIR`, and `source` commands remain available. If the scheduled `sovrel` account cannot read a new directory, Sovrel warns you; grant access or run the job under an account that can read it before enabling the timer.
+
+For a configuration created before v0.1.12, run `sudo sovrel config simplify` to turn grouped `roots` into separate `path` entries. The first `backup files --path DIR` or `backup files --all` also performs this migration automatically. The change preserves repository objects and old snapshots; the original snapshot IDs still work. Old job names appear only under `legacy_retention` so their history continues to follow the previous retention policy. YAML comments, ownership, and permissions are preserved.
 
 Run the first backup with `sudo -u sovrel /usr/local/bin/sovrel backup --all`. Installed binaries use their installed configuration by default, so daily commands do not need a `--config` option.
 
@@ -165,11 +168,11 @@ The S3 account needs permission to list the prefix and read, create, and delete 
 
 Complete examples are available for [DSM](examples/dsm.yaml) and [Debian](examples/debian.yaml).
 
-- `roots[].name` is the stable name stored in the snapshot. `path` is its absolute path on this machine. A job may contain multiple roots. Keep `host` stable because retention groups snapshots by host and job name.
-- An empty `include` selects the entire root. Patterns are relative to the root. A selected directory includes its descendants. `exclude` takes priority and can skip a directory before reading it. For example, `"**/@eaDir"` and `"**/#recycle"` exclude those directories at any depth.
+- Each `backups` file entry needs only `path: /absolute/directory`. An optional `name` overrides the generated name; `alias` controls the directory name inside restored snapshots. `retention_days` at the top level defaults to 30 days and can be overridden on a file entry. `keep_forever: true` disables pruning for one path. Keep `host` stable because retention groups snapshots by host and backup name.
+- An empty `include` selects the entire path. Patterns are relative to that path. A selected directory includes its descendants. `exclude` takes priority and can skip a directory before reading it. For example, `"**/@eaDir"` and `"**/#recycle"` exclude those directories at any depth.
 - For UNAS, `cautious: true` rereads content when remote mount metadata could hide a change. Deduplication still reuses known chunks. Place the regular file named by `marker` **inside the mounted share itself**. If it disappears, the backup cannot accept an empty mount point as a valid source.
 - `protected_paths` lists absolute paths to exclude from every job, such as an administration directory or an additional secret file. The engine already protects Sovrel's configuration, secrets, and caches.
-- `retention_days: 30` keeps recent snapshots and the job's most recent successful snapshot. `0` keeps all history. `verify_days: 30` spreads repository rereads over a 30-day cycle when the task runs daily. `compression: auto` keeps the smaller representation of each chunk. `off` disables compression for new writes.
+- `retention_days: 30` keeps recent snapshots and each backup's most recent successful snapshot. For older grouped jobs, `retention_days: 0` continues to mean unlimited history. `verify_days: 30` spreads repository rereads over a 30-day cycle when the task runs daily. `compression: auto` keeps the smaller representation of each chunk. `off` disables compression for new writes.
 
 ### Initialize and test a restore
 
@@ -178,14 +181,14 @@ On DSM, as the task account:
 ```sh
 export PATH="/volume1/sovrel-admin/bin:$PATH"
 export SOVREL_CONFIG=/volume1/sovrel-admin/config.yaml
-sovrel backup nas --dry-run
+sovrel backup files --path /volume1/photo --dry-run
 sovrel init
-sovrel backup nas
+sovrel backup files --all
 sovrel snapshots
 sovrel verify --full
 ```
 
-On Debian, use `/etc/sovrel/config.yaml` and the chosen job name. Run `init` as the backup account so it owns the vault and cache:
+On Debian, use `/etc/sovrel/config.yaml`. Run `init` as the backup account so it owns the vault and cache:
 
 ```sh
 sudo -u sovrel /usr/local/bin/sovrel --config /etc/sovrel/config.yaml init
@@ -193,12 +196,13 @@ sudo -u sovrel /usr/local/bin/sovrel --config /etc/sovrel/config.yaml init
 
 **Keep the fingerprint printed by `init` with the private key off-machine.** The source selection preview works without S3 access. After the first backup, rerun the job without changing its sources. `uploaded_content_bytes` should drop to zero. `uploaded_metadata_bytes` includes writes for the new snapshot. `read_bytes` and `downloaded_verification_bytes` report local reads and backup verification downloads, respectively.
 
-To recover a file or directory, select its normal absolute path and a new destination directory. Sovrel chooses the latest snapshot on this host that contains the path and restores it beneath the source alias in the destination (for example, `/etc/hosts` becomes `/srv/sovrel-restore/etc/hosts`). `restore latest --to DIR` restores the latest complete backup; use `--job NAME` when several jobs exist. Existing files are never overwritten. The full snapshot ID and archive-relative path syntax remain available for precise or offline recovery.
+To recover a directory, find its backup name with `list files` and choose a new destination. `restore files --name NAME --path DEST --latest` restores the latest snapshot for that directory. For one file, `restore --path /etc/hosts --to DEST` chooses the latest snapshot containing its original absolute path; it restores beneath the source alias (for example, `DEST/etc/hosts`). Existing files are never overwritten. Full snapshot IDs and archive-relative paths remain available for precise or offline recovery.
 
 ```sh
 sovrel restore list
+sovrel list files
+sovrel restore files --name NAME --path /srv/sovrel-restore --latest
 sovrel restore --path /etc/hosts --to /srv/sovrel-restore
-sovrel restore latest --job documents --to /srv/sovrel-restore
 sovrel restore FULL_ID --to /volume1/restore-test --path photos/Album
 ```
 

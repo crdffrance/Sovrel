@@ -18,15 +18,12 @@ recovery_public_key: /etc/sovrel/recovery-public.json
 protected_paths:
   - /etc/sovrel
 verify_days: 30
+retention_days: 30
 compression: auto
 backups:
-  - name: documents
-    retention_days: 30
-    roots:
-      - name: documents
-        path: /srv/documents
-        exclude:
-          - "**/*.tmp"
+  - path: /srv/documents
+    exclude:
+      - "**/*.tmp"
   # Enable this job after configuring the SQL client and its permissions.
   # - name: application-db
   #   retention_days: 30

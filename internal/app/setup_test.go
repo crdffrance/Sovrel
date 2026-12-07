@@ -57,6 +57,10 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	if info, err := os.Stat(layout.config); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("config permissions: %v", err)
 	}
+	encoded, err := os.ReadFile(layout.config)
+	if err != nil || !strings.Contains(string(encoded), "path: "+source) || strings.Contains(string(encoded), "roots:") {
+		t.Fatalf("wizard did not write the concise file syntax: %v", err)
+	}
 }
 
 func TestWizardKeepsUnreadableExistingConfigWithoutConsent(t *testing.T) {

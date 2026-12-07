@@ -25,7 +25,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.11"
+var Version = "0.1.12"
 
 const usage = ` - encrypted incremental backups
 
@@ -34,11 +34,16 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   config-get FIELD                      print a configured setup value
   setup                                 interactively configure and initialize
   init [--wizard]                        initialize; guide first-time setup
+  config simplify                       convert grouped file jobs to one path per backup
+  backup files --path DIR [-n NAME] [--exclude PATTERNS] [--configure]
+  backup files --all                    back up every configured directory
+  list files                            show backup names and their paths
+  delete files --path DIR | --name NAME remove a configured directory
+  restore files --name NAME --path DEST [--latest | --snapshot ID]
   source add PATH [--job NAME] [--name NAME]  add a directory to a backup
   source remove PATH [--job NAME]         stop backing up a directory
   source exclude PATH [--job NAME] [--name NAME]  exclude a path or pattern
   source list                            list configured directories
-  backup files --path DIR [--dry-run]     save a directory and back up its job
   backup list | backup add DIR | backup remove DIR  manage backup paths
   backup [JOB | --all] [--dry-run] [--workers N]  back up, verify and rotate
   snapshots                              list committed snapshots
@@ -103,14 +108,35 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	cmd := a[0]
 	args = a[1:]
+	restoreFilesMode := false
+	if cmd == "config" && len(args) == 1 && args[0] == "simplify" {
+		return simplifyConfig(*file, out)
+	}
+	if cmd == "list" && len(args) == 1 && isFilesCommand(args[0]) {
+		return runListFiles(*file, out)
+	}
+	if cmd == "delete" && len(args) > 0 && isFilesCommand(args[0]) {
+		return runDeleteFiles(*file, args[1:], out, log)
+	}
 	if cmd == "backup" && len(args) > 0 {
 		switch args[0] {
-		case "list", "add", "remove", "exclude":
+		case "list":
+			if len(args) != 1 {
+				return errors.New("backup list does not accept arguments")
+			}
+			return runListFiles(*file, out)
+		case "add", "remove", "exclude":
 			return runSource(*file, args, out, log)
 		}
 	}
 	if cmd == "restore" && len(args) > 0 && args[0] == "list" {
 		cmd, args = "snapshots", args[1:]
+	} else if cmd == "restore" && len(args) > 0 && isFilesCommand(args[0]) {
+		restoreFilesMode = true
+		args, err = rewriteRestoreFilesArgs(args[1:], log)
+		if err != nil {
+			return err
+		}
 	}
 	switch cmd {
 	case "help":
@@ -191,12 +217,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return nil
 	}
 	var backupPaths []string
+	filesOnly := false
 	if cmd == "backup" {
 		backupPaths, args, err = extractBackupPaths(args)
 		if err != nil {
 			return err
 		}
-		if len(backupPaths) > 0 && len(args) > 0 && args[0] == "files" {
+		if len(args) > 0 && isFilesCommand(args[0]) {
+			filesOnly = true
 			args = args[1:]
 		}
 	}
@@ -209,9 +237,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
-	var all, dry, full, apply, latest bool
+	var all, dry, full, apply, latest, configure bool
 	workers := parallel.DefaultWorkers
-	var dest, selection, token, backupJob, restoreJob string
+	var dest, selection, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
 	if parallelCommand {
 		if value := os.Getenv("SOVREL_WORKERS"); value != "" {
@@ -221,12 +249,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 		}
 		flags.IntVar(&workers, "workers", workers, "concurrent repository operations (1-16; default 4)")
+		flags.IntVar(&workers, "concurrent", workers, "concurrent repository operations (1-16)")
 	}
 	switch cmd {
 	case "backup":
 		flags.BoolVar(&all, "all", false, "all configured jobs")
 		flags.BoolVar(&dry, "dry-run", false, "preview source selection without S3")
+		flags.BoolVar(&configure, "configure", false, "save the source without running a backup")
 		flags.StringVar(&backupJob, "job", "", "file backup to extend with --path")
+		flags.StringVar(&backupJob, "name", "", "backup name (optional with --path)")
+		flags.StringVar(&backupJob, "n", "", "backup name")
+		flags.StringVar(&backupInclude, "include", "", "comma-separated paths or patterns to include")
+		flags.StringVar(&backupExclude, "exclude", "", "comma-separated paths or patterns to exclude")
 	case "restore":
 		flags.StringVar(&dest, "to", "", "destination")
 		flags.StringVar(&selection, "path", "", "path or directory in the snapshot")
@@ -254,6 +288,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if cmd == "backup" && len(backupPaths) > 0 && pos == "files" {
 		pos = ""
 	}
+	if cmd == "backup" && filesOnly && filepath.IsAbs(pos) {
+		backupPaths, pos = append(backupPaths, pos), ""
+	}
 	if cmd == "backup" && backupJob != "" {
 		if pos != "" && pos != backupJob {
 			return errors.New("choose one backup job")
@@ -262,6 +299,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if cmd == "backup" && len(backupPaths) > 0 && all {
 		return errors.New("--path and --all cannot be combined")
+	}
+	if cmd == "backup" && configure && (dry || len(backupPaths) == 0) {
+		return errors.New("--configure requires --path and cannot be combined with --dry-run")
+	}
+	if cmd == "backup" && len(backupPaths) == 0 && (backupInclude != "" || backupExclude != "") {
+		return errors.New("--include and --exclude require --path DIR")
+	}
+	if cmd == "backup" && filesOnly && len(backupPaths) == 0 && pos == "" && !all {
+		return errors.New("backup files needs --path DIR, --name NAME, or --all")
 	}
 	if cmd == "restore" && dest == "" {
 		return errors.New("restore requires --to DIR; use restore list to see snapshots")
@@ -287,20 +333,52 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	if cmd == "restore" && restoreFilesMode && selection != "" {
+		if restoreJob == "" {
+			return errors.New("restore files --include requires --name NAME")
+		}
+		job := fileJob(c, restoreJob)
+		if job.Name == "" {
+			return fmt.Errorf("no configured file backup named %s", restoreJob)
+		}
+		if len(job.Roots) != 1 {
+			return errors.New("restore files --include needs a single-path backup; run config simplify or use restore SNAPSHOT --path ARCHIVE_PATH")
+		}
+		relative := strings.TrimPrefix(strings.TrimSpace(selection), "./")
+		selection = job.Roots[0].Name
+		if relative != "" && relative != "." {
+			selection += "/" + relative
+		}
+	}
+	if cmd == "backup" && filesOnly && all && !dry {
+		for _, job := range c.Jobs {
+			if job.Database == nil && job.Path == "" {
+				if err := simplifyConfig(*file, out); err != nil {
+					return err
+				}
+				c, err = readConfig(*file)
+				if err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	var selectedJobs []string
 	if cmd == "backup" && len(backupPaths) > 0 {
 		if *identity != "" {
 			return errors.New("offline recovery cannot back up paths")
 		}
-		pos, c, err = prepareBackupPaths(ctx, *file, c, backupPaths, pos, dry, workers, out, log)
+		selectedJobs, c, err = prepareBackupPaths(ctx, *file, c, backupPaths, pos, dry, workers, backupInclude, backupExclude, out, log)
 		if err != nil {
 			return err
 		}
-		if dry {
+		if dry || configure {
 			return nil
 		}
-		journal.info("Backing up job %s with %d configured source%s.", pos, len(fileJob(c, pos).Roots), pluralSuffix(int64(len(fileJob(c, pos).Roots))))
+		journal.info("Backing up %d selected source%s.", len(selectedJobs), pluralSuffix(int64(len(selectedJobs))))
 	}
-	if cmd == "backup" && len(backupPaths) == 0 && pos == "" {
+	if cmd == "backup" && len(backupPaths) == 0 && pos == "" && !filesOnly {
 		all = true
 	}
 	if cmd == "backup" && all && pos != "" {
@@ -320,8 +398,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	var jobs []model.Job
 	if cmd == "backup" {
+		selected := make(map[string]bool)
+		for _, name := range selectedJobs {
+			selected[name] = true
+		}
 		for _, j := range c.Jobs {
-			if all || j.Name == pos {
+			if (all && (!filesOnly || j.Database == nil)) || j.Name == pos || selected[j.Name] {
+				if filesOnly && j.Database != nil {
+					continue
+				}
 				jobs = append(jobs, j)
 			}
 		}
@@ -444,7 +529,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		return nil
 	}
-	retention := make(map[string]int)
+	retention := make(map[string]int, len(c.LegacyRetention)+len(c.Jobs))
+	for name, days := range c.LegacyRetention {
+		retention[name] = days
+	}
 	if cmd == "prune" {
 		for _, j := range c.Jobs {
 			retention[j.Name] = j.RetentionDays

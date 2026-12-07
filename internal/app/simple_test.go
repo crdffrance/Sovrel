@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -58,17 +59,23 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 	if err := run("backup", "files", "--path", first); err != nil {
 		t.Fatalf("repeat backup: %v\n%s", err, log.String())
 	}
-	if err := run("backup", "files", "--path", second); err != nil {
+	if err := run("backup", "files", "--path", second, "--exclude", "*.tmp"); err != nil {
 		t.Fatalf("second source backup: %v\n%s", err, log.String())
 	}
 	c, err := readConfig(configFile)
-	if err != nil || len(c.Jobs) != 1 || c.Jobs[0].Name != "files" || len(c.Jobs[0].Roots) != 2 {
+	if err != nil || len(c.Jobs) != 2 || c.Jobs[0].Name != generatedBackupName(first) || c.Jobs[1].Name != generatedBackupName(second) || len(c.Jobs[1].Exclude) != 1 || c.Jobs[1].Exclude[0] != "*.tmp" {
 		t.Fatalf("configured sources: %+v, %v", c.Jobs, err)
 	}
-	if err := run("backup", "list"); err != nil || !strings.Contains(out.String(), "files\tetc\t"+first) || !strings.Contains(out.String(), "files\thome\t"+second) {
+	if err := run("backup", "files", "--all"); err != nil {
+		t.Fatalf("all file backups: %v\n%s", err, log.String())
+	}
+	if err := run("list", "files"); err != nil || !strings.Contains(out.String(), "BACKUP NAME\tPATH") || !strings.Contains(out.String(), generatedBackupName(first)+"\t"+first) {
+		t.Fatalf("list files: %v, %q", err, out.String())
+	}
+	if err := run("backup", "list"); err != nil || !strings.Contains(out.String(), generatedBackupName(first)+"\t"+first) || !strings.Contains(out.String(), generatedBackupName(second)+"\t"+second) {
 		t.Fatalf("backup list: %v, %q", err, out.String())
 	}
-	if err := run("restore", "list"); err != nil || !strings.Contains(out.String(), "\ttest\tfiles\n") {
+	if err := run("restore", "list"); err != nil || !strings.Contains(out.String(), "\ttest\t"+generatedBackupName(first)+"\n") {
 		t.Fatalf("restore list: %v, %q", err, out.String())
 	}
 	to := filepath.Join(dir, "restore")
@@ -79,14 +86,28 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 	if err != nil || string(restored) != first {
 		t.Fatalf("restored file: %q, %v", restored, err)
 	}
-	if err := run("backup", "remove", second); err != nil {
+	toSnaper := filepath.Join(dir, "restore-snaper")
+	if err := run("restore", "files", "--name", generatedBackupName(first), "--path", toSnaper, "--latest"); err != nil {
+		t.Fatalf("restore files syntax: %v\n%s", err, log.String())
+	}
+	if restored, err := os.ReadFile(filepath.Join(toSnaper, "etc", "note.txt")); err != nil || string(restored) != first {
+		t.Fatalf("restored file through files syntax: %q, %v", restored, err)
+	}
+	toSelected := filepath.Join(dir, "restore-selected")
+	if err := run("restore", "files", "--name", generatedBackupName(first), "--path", toSelected, "--include", "note.txt", "--latest"); err != nil {
+		t.Fatalf("restore selected file: %v\n%s", err, log.String())
+	}
+	if restored, err := os.ReadFile(filepath.Join(toSelected, "etc", "note.txt")); err != nil || string(restored) != first {
+		t.Fatalf("selected file content: %q, %v", restored, err)
+	}
+	if err := run("delete", "files", "--path", second); err != nil {
 		t.Fatal(err)
 	}
 	c, err = readConfig(configFile)
-	if err != nil || len(c.Jobs) != 1 || len(c.Jobs[0].Roots) != 1 {
+	if err != nil || len(c.Jobs) != 1 || c.Jobs[0].Path != first {
 		t.Fatalf("removed source: %+v, %v", c.Jobs, err)
 	}
-	if err := run("backup", "remove", first); err != nil {
+	if err := run("delete", "files", "--name", generatedBackupName(first)); err != nil {
 		t.Fatal(err)
 	}
 	c, err = readConfig(configFile)
@@ -120,6 +141,41 @@ func TestSimpleBackupDryRunDoesNotEditConfig(t *testing.T) {
 	}
 }
 
+func TestConfigureFileBackupWithoutRepositoryAccess(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "photos")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configFile := filepath.Join(dir, "config.yaml")
+	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups: []\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"))
+	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--config", configFile, "backup", "files", "-p", source, "-n", "photos", "--exclude", "*.tmp,cache", "--configure"}
+	if err := Run(context.Background(), args, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	c, err := readConfig(configFile)
+	if err != nil || len(c.Jobs) != 1 || c.Jobs[0].Name != "photos" || c.Jobs[0].Path != source || len(c.Jobs[0].Exclude) != 2 {
+		t.Fatalf("configured backup: %+v, %v", c.Jobs, err)
+	}
+	before, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), args, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(configFile)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("repeat configure changed YAML: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cache")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("configure contacted repository or made cache: %v", err)
+	}
+}
+
 func TestExistingFileJobAndAbsoluteRestorePath(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "etc")
@@ -135,12 +191,135 @@ func TestExistingFileJobAndAbsoluteRestorePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, updated, err := prepareBackupPaths(context.Background(), configFile, c, []string{source + "/"}, "", false, 4, io.Discard, io.Discard)
-	if err != nil || job != "documents" || len(updated.Jobs) != 1 || len(updated.Jobs[0].Roots) != 1 {
-		t.Fatalf("existing source should be reused: %q, %+v, %v", job, updated.Jobs, err)
+	jobs, updated, err := prepareBackupPaths(context.Background(), configFile, c, []string{source + "/"}, "system-backup", false, 4, "", "", io.Discard, io.Discard)
+	if err != nil || len(jobs) != 1 || jobs[0] != "system-backup" || len(updated.Jobs) != 1 || len(updated.Jobs[0].Roots) != 1 {
+		t.Fatalf("existing source should be migrated: %q, %+v, %v", jobs, updated.Jobs, err)
 	}
 	selection, matchedJob, err := resolveRestorePath(updated, filepath.Join(source, "hosts"), "")
-	if err != nil || selection != "system/hosts" || matchedJob != "documents" {
+	if err != nil || selection != "system/hosts" || matchedJob != "system-backup" {
 		t.Fatalf("absolute selection: %q, %q, %v", selection, matchedJob, err)
+	}
+}
+
+func TestConciseConfigAndLegacyMigration(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "root")
+	second := filepath.Join(dir, "etc")
+	for _, source := range []string{first, second} {
+		if err := os.Mkdir(source, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configFile := filepath.Join(dir, "config.yaml")
+	config := fmt.Sprintf("# keep this note\nhost: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups:\n  - name: documents\n    retention_days: 45\n    roots:\n      - name: root\n        path: %q\n        exclude: [volatile, '**/*.tmp']\n      - name: etc\n        path: %q\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"), first, second)
+	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Run(context.Background(), []string{"--config", configFile, "config", "simplify"}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	c, err := readConfig(configFile)
+	if err != nil || len(c.Jobs) != 2 || c.Jobs[0].Name != generatedBackupName(first) || c.Jobs[1].Name != generatedBackupName(second) || c.Jobs[0].RetentionDays != 45 || c.Jobs[1].RetentionDays != 45 || len(c.Jobs[0].Exclude) != 2 {
+		t.Fatalf("simplified config: %+v, %v", c.Jobs, err)
+	}
+	encoded, err := os.ReadFile(configFile)
+	if err != nil || !bytes.Contains(encoded, []byte("# keep this note")) || bytes.Contains(encoded, []byte("name: documents")) || bytes.Contains(encoded, []byte("roots:")) {
+		t.Fatalf("legacy grouping remains or comments lost: %v\n%s", err, encoded)
+	}
+	if err := Run(context.Background(), []string{"--config", configFile, "config", "simplify"}, &out, io.Discard); err != nil {
+		t.Fatalf("idempotent migration: %v", err)
+	}
+	if err := Run(context.Background(), []string{"--config", configFile, "source", "exclude", filepath.Join(second, "private")}, &out, io.Discard); err != nil {
+		t.Fatalf("exclude on concise entry: %v", err)
+	}
+	c, err = readConfig(configFile)
+	if err != nil || len(c.Jobs[1].Exclude) != 1 || c.Jobs[1].Exclude[0] != "private" {
+		t.Fatalf("exclude after migration: %+v, %v", c.Jobs, err)
+	}
+}
+
+func TestGeneratedNameAndOptionalName(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "photos")
+	second := filepath.Join(dir, "etc")
+	for _, source := range []string{first, second} {
+		if err := os.Mkdir(source, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configFile := filepath.Join(dir, "config.yaml")
+	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nretention_days: 60\nbackups:\n  - path: %q\n    exclude: ['**/*.tmp']\n  - path: %q\n    name: system\n    keep_forever: true\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"), first, second)
+	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := readConfig(configFile)
+	if err != nil || c.Jobs[0].Name != generatedBackupName(first) || c.Jobs[0].RetentionDays != 60 || c.Jobs[0].Roots[0].Name != "photos" || c.Jobs[1].Name != "system" || c.Jobs[1].RetentionDays != 0 {
+		t.Fatalf("concise config: %+v, %v", c.Jobs, err)
+	}
+}
+
+func TestLegacySnapshotsRemainRestorableAfterAutomaticMigration(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "root")
+	second := filepath.Join(dir, "etc")
+	for _, source := range []string{first, second} {
+		if err := os.Mkdir(source, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(dir, "secret")
+	if err := os.WriteFile(secret, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	public := filepath.Join(dir, "public")
+	if err := vault.Keygen(filepath.Join(dir, "private"), public); err != nil {
+		t.Fatal(err)
+	}
+	configFile := filepath.Join(dir, "config.yaml")
+	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\ncache_dir: %q\nbackups:\n  - name: documents\n    retention_days: 30\n    roots:\n      - name: root\n        path: %q\n      - name: etc\n        path: %q\n", filepath.Join(dir, "repo"), filepath.Join(dir, "vault"), secret, public, filepath.Join(dir, "cache"), first, second)
+	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, log bytes.Buffer
+	run := func(args ...string) error {
+		out.Reset()
+		log.Reset()
+		return Run(context.Background(), append([]string{"--config", configFile}, args...), &out, &log)
+	}
+	if err := run("init"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("backup", "documents"); err != nil {
+		t.Fatalf("legacy backup: %v\n%s", err, log.String())
+	}
+	if err := run("snapshots"); err != nil {
+		t.Fatal(err)
+	}
+	oldID := strings.SplitN(out.String(), "\t", 2)[0]
+	if len(oldID) != 64 {
+		t.Fatalf("missing legacy snapshot: %q", out.String())
+	}
+	if err := run("backup", "files", "--path", first); err != nil {
+		t.Fatalf("automatic migration backup: %v\n%s", err, log.String())
+	}
+	c, err := readConfig(configFile)
+	if err != nil || len(c.Jobs) != 2 || c.LegacyRetention["documents"] != 30 {
+		t.Fatalf("migration did not preserve old retention: %+v, %v", c, err)
+	}
+	to := filepath.Join(dir, "restore-legacy")
+	if err := run("restore", oldID, "--to", to, "--path", "root/note.txt"); err != nil {
+		t.Fatalf("legacy restore: %v\n%s", err, log.String())
+	}
+	restored, err := os.ReadFile(filepath.Join(to, "root", "note.txt"))
+	if err != nil || string(restored) != first {
+		t.Fatalf("legacy content changed: %q, %v", restored, err)
 	}
 }

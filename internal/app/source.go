@@ -97,6 +97,11 @@ func removeSource(configPath string, args []string, out, log io.Writer) error {
 			return errors.New("backups must be a YAML list")
 		}
 		for ji, job := range jobs.Content {
+			if field := yamlField(job, "path"); field != nil && filepath.Clean(field.Value) == path {
+				jobs.Content = append(jobs.Content[:ji], jobs.Content[ji+1:]...)
+				last = true
+				return nil
+			}
 			if name := yamlField(job, "name"); name == nil || name.Value != selected {
 				continue
 			}
@@ -202,6 +207,18 @@ func excludeSource(configPath string, args []string, out, log io.Writer) error {
 			return errors.New("backups must be a YAML list")
 		}
 		for _, job := range jobs.Content {
+			if field := yamlField(job, "path"); field != nil && filepath.Clean(field.Value) == filepath.Clean(selected.path) {
+				excludes := yamlField(job, "exclude")
+				if excludes == nil {
+					excludes = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+					job.Content = append(job.Content, yamlScalar("exclude"), excludes)
+				}
+				if excludes.Kind != yaml.SequenceNode {
+					return errors.New("source exclusions must be a YAML list")
+				}
+				excludes.Content = append(excludes.Content, yamlScalar(pattern))
+				return nil
+			}
 			if name := yamlField(job, "name"); name == nil || name.Value != selected.job {
 				continue
 			}
@@ -295,16 +312,30 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 	}
 	if *jobName == "" {
 		for _, job := range c.Jobs {
-			if job.Database == nil {
-				if *jobName != "" {
-					return errors.New("multiple file jobs exist; choose one with --job NAME")
+			for _, root := range job.Roots {
+				if filepath.Clean(root.Path) == path {
+					fmt.Fprintf(out, "%s is already configured as %s.\n", path, job.Name)
+					return nil
 				}
-				*jobName = job.Name
 			}
 		}
-		if *jobName == "" {
-			*jobName = defaultSourceName(path)
+		if *rootName != "" && !nameOK(*rootName) {
+			return errors.New("invalid backup name")
 		}
+		name := *rootName
+		if name == "" {
+			name = generatedBackupName(path)
+		}
+		for _, job := range c.Jobs {
+			if job.Name == name {
+				return fmt.Errorf("backup name %s is already used; choose another with --name", name)
+			}
+		}
+		if err := appendFileBackupYAML(configPath, path, *rootName); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Added %s as backup %s.\n", path, name)
+		return warnSourceAccess(path, log)
 	}
 	if !nameOK(*jobName) {
 		return errors.New("invalid job name")
@@ -329,6 +360,9 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 		}
 		if job.Database != nil {
 			return fmt.Errorf("%s is a database job; choose a file job", *jobName)
+		}
+		if job.Path != "" {
+			return fmt.Errorf("%s already backs up one path; omit --job to add an independent backup", *jobName)
 		}
 		for _, root := range job.Roots {
 			if filepath.Clean(root.Path) == path {
@@ -360,6 +394,10 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "Added %s to backup %s as %s.\n", path, *jobName, *rootName)
+	return warnSourceAccess(path, log)
+}
+
+func warnSourceAccess(path string, log io.Writer) error {
 	if layout, err := installedSetupLayout(); err == nil && layout.user != "" {
 		for _, access := range []string{"-r", "-x"} {
 			if err := execAccessCheck(layout.user, access, path); err != nil {
@@ -369,6 +407,25 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 		}
 	}
 	return nil
+}
+
+func appendFileBackupYAML(configPath, source, name string) error {
+	return editConfigYAML(configPath, func(root *yaml.Node) error {
+		jobs := yamlField(root, "backups")
+		if jobs == nil {
+			jobs = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			root.Content = append(root.Content, yamlScalar("backups"), jobs)
+		}
+		if jobs.Kind != yaml.SequenceNode {
+			return errors.New("backups must be a YAML list")
+		}
+		entry := yamlMapping("path", source)
+		if name != "" {
+			entry.Content = append(entry.Content, yamlScalar("name"), yamlScalar(name))
+		}
+		jobs.Content = append(jobs.Content, entry)
+		return nil
+	})
 }
 
 func yamlScalar(value string) *yaml.Node {

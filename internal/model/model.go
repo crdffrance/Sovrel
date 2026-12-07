@@ -25,6 +25,15 @@ type Job struct {
 	Roots         []Root    `yaml:"roots"`
 	Database      *Database `yaml:"database"`
 	RetentionDays int       `yaml:"retention_days"`
+	// Path and its options form the concise, one-directory file backup syntax.
+	// Roots remains available for configurations written before v0.1.12.
+	Path        string   `yaml:"path"`
+	Alias       string   `yaml:"alias"`
+	Include     []string `yaml:"include"`
+	Exclude     []string `yaml:"exclude"`
+	Marker      string   `yaml:"marker"`
+	Cautious    bool     `yaml:"cautious"`
+	KeepForever bool     `yaml:"keep_forever"`
 }
 type Options struct {
 	Host         string

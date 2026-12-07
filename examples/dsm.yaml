@@ -17,25 +17,21 @@ recovery_public_key: /volume1/sovrel-admin/recovery-public.json
 protected_paths:
   - /volume1/sovrel-admin
 verify_days: 30
+retention_days: 30
 compression: auto
 backups:
-  - name: nas
-    retention_days: 30
-    roots:
-      - name: photos
-        path: /volume1/photo
-        exclude:
-          - "**/@eaDir"
-          - "**/#recycle"
-      - name: unas
-        path: /volume1/unas2-backup
-        marker: .sovrel-source
-        cautious: true
-        include:
-          - Documents
-          - Archives
-        exclude:
-          - Archives/Temp
-          - "**/*.tmp"
-          - "**/@eaDir"
-          - "**/#recycle"
+  - path: /volume1/photo
+    exclude:
+      - "**/@eaDir"
+      - "**/#recycle"
+  - path: /volume1/unas2-backup
+    marker: .sovrel-source
+    cautious: true
+    include:
+      - Documents
+      - Archives
+    exclude:
+      - Archives/Temp
+      - "**/*.tmp"
+      - "**/@eaDir"
+      - "**/#recycle"

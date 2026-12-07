@@ -127,8 +127,8 @@ func TestSourceAddPreservesProtectedConfigAndComments(t *testing.T) {
 		t.Fatalf("configuration permissions changed: %v", err)
 	}
 	c, err := readConfig(file)
-	if err != nil || len(c.Jobs) != 1 || c.Jobs[0].RetentionDays != 45 || len(c.Jobs[0].Roots) != 2 || c.Jobs[0].Roots[1].Path != second {
-		t.Fatalf("source was not added to existing job: %+v, %v", c.Jobs, err)
+	if err != nil || len(c.Jobs) != 2 || c.Jobs[0].RetentionDays != 45 || c.Jobs[1].Name != generatedBackupName(second) || c.Jobs[1].Path != second {
+		t.Fatalf("source was not added as an independent backup: %+v, %v", c.Jobs, err)
 	}
 	if err := Run(context.Background(), []string{"--config", file, "source", "add", second}, io.Discard, io.Discard); err != nil {
 		t.Fatalf("idempotent add failed: %v", err)
@@ -138,7 +138,7 @@ func TestSourceAddPreservesProtectedConfigAndComments(t *testing.T) {
 		t.Fatal("duplicate add changed configuration")
 	}
 	out.Reset()
-	if err := Run(context.Background(), []string{"--config", file, "source", "list"}, &out, io.Discard); err != nil || !strings.Contains(out.String(), "documents\tsecond\t"+second) {
+	if err := Run(context.Background(), []string{"--config", file, "source", "list"}, &out, io.Discard); err != nil || !strings.Contains(out.String(), generatedBackupName(second)+"\tsecond\t"+second) {
 		t.Fatalf("source list: %q, %v", out.String(), err)
 	}
 }
