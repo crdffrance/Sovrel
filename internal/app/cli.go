@@ -23,7 +23,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.3"
+var Version = "0.1.4"
 
 const usage = ` - encrypted incremental backups
 
@@ -138,6 +138,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			value = c.Repository.Bucket
 		case "repository_local_path":
 			value = c.Repository.LocalPath
+		case "repository_has_credentials":
+			value = fmt.Sprint(c.Repository.AccessKeyID != "")
 		default:
 			return fmt.Errorf("unknown config field %q", args[0])
 		}

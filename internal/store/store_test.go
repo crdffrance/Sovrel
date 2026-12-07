@@ -137,6 +137,41 @@ func TestBoundaries(t *testing.T) {
 	}
 }
 
+func TestInlineS3CredentialsOverrideEnvironment(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "environment-access")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "environment-secret")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "missing-profile"))
+	legacy, err := New(t.Context(), Config{Bucket: "test", Region: "eu-west-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyKeys, err := legacy.(*s3Store).client.Options().Credentials.Retrieve(t.Context())
+	if err != nil || legacyKeys.AccessKeyID != "environment-access" {
+		t.Fatalf("existing AWS credential fallback: %v", err)
+	}
+	cfg := Config{Bucket: "test", Region: "eu-west-1", AccessKeyID: "inline-access", SecretAccessKey: "inline-secret", SessionToken: "inline-token"}
+	s, err := New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.(*s3Store).client.Options().Credentials.Retrieve(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AccessKeyID != cfg.AccessKeyID || got.SecretAccessKey != cfg.SecretAccessKey || got.SessionToken != cfg.SessionToken {
+		t.Fatal("S3 client did not use all three inline credential fields")
+	}
+	for _, invalid := range []Config{
+		{Bucket: "test", AccessKeyID: "only-access"},
+		{Bucket: "test", SecretAccessKey: "only-secret"},
+		{Bucket: "test", SessionToken: "only-token"},
+	} {
+		if _, err := New(t.Context(), invalid); err == nil {
+			t.Fatal("incomplete inline credentials were accepted")
+		}
+	}
+}
+
 // A scripted HTTP transport exercises real SDK serialization and pagination
 // without listening on a port or relying on a deployed S3 service.
 type transportFunc func(*http.Request) (*http.Response, error)

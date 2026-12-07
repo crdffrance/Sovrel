@@ -64,8 +64,9 @@ func installedSetupLayout() (setupLayout, error) {
 }
 
 type setupPrompt struct {
-	in  *bufio.Reader
-	out io.Writer
+	in          *bufio.Reader
+	out         io.Writer
+	hideSecrets bool
 }
 
 var errInputExhausted = errors.New("setup needs an interactive terminal or complete input")
@@ -108,6 +109,36 @@ func (p setupPrompt) yes(label string) (bool, error) {
 			fmt.Fprintln(p.out, "Enter y or n.")
 		}
 	}
+}
+
+func (p setupPrompt) secret(label string) (string, error) {
+	fmt.Fprintf(p.out, "%s: ", label)
+	if p.hideSecrets {
+		command := exec.Command("stty", "-echo")
+		command.Stdin = os.Stdin
+		if err := command.Run(); err != nil {
+			return "", fmt.Errorf("hide credential input: %w", err)
+		}
+		defer func() {
+			command := exec.Command("stty", "echo")
+			command.Stdin = os.Stdin
+			_ = command.Run()
+		}()
+	}
+	line, err := p.in.ReadString('\n')
+	if p.hideSecrets {
+		fmt.Fprintln(p.out)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	if errors.Is(err, io.EOF) && line == "" {
+		return "", errInputExhausted
+	}
+	if len(line) > 4096 || strings.ContainsAny(line, "\x00\r") {
+		return "", errors.New("credential is too long or contains control characters")
+	}
+	return strings.TrimSpace(line), nil
 }
 
 func setupIdentity(layout setupLayout) (uid, gid int, err error) {
@@ -253,6 +284,11 @@ func runSetup(ctx context.Context, input io.Reader, out io.Writer) error {
 		return err
 	}
 	prompt := setupPrompt{in: bufio.NewReader(input), out: out}
+	if file, ok := input.(*os.File); ok && file.Fd() == os.Stdin.Fd() {
+		if info, err := file.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			prompt.hideSecrets = true
+		}
+	}
 	if current, err := readConfig(layout.config); err == nil && (current.Repository.LocalPath != "" || (current.Repository.Bucket != "" && current.Repository.Bucket != "change-me")) {
 		proceed, err := prompt.yes("Replace the existing repository configuration?")
 		if err != nil {
@@ -280,7 +316,6 @@ func runSetup(ctx context.Context, input io.Reader, out io.Writer) error {
 		return errors.New("host name must contain only letters, numbers, dots, underscores or hyphens")
 	}
 	repository := map[string]any{}
-	credentialsSource := ""
 	if kind == "s3" {
 		bucket, err := prompt.ask("S3 bucket", "")
 		if err != nil || bucket == "" || bucket == "change-me" || strings.ContainsAny(bucket, " /\\") {
@@ -308,16 +343,22 @@ func runSetup(ctx context.Context, input io.Reader, out io.Writer) error {
 			repository["endpoint"] = endpoint
 			repository["path_style"] = true
 		}
-		defaultCredentials := ""
-		if checkRegular(layout.credentials) == nil {
-			defaultCredentials = layout.credentials
+		accessKey, err := prompt.ask("S3 access key ID", "")
+		if err != nil || accessKey == "" {
+			return errors.New("provide an S3 access key ID")
 		}
-		credentialsSource, err = prompt.ask("AWS credentials file", defaultCredentials)
-		if err != nil || credentialsSource == "" {
-			return errors.New("provide an AWS credentials file")
+		secretKey, err := prompt.secret("S3 secret access key (hidden)")
+		if err != nil || secretKey == "" {
+			return errors.New("provide an S3 secret access key")
 		}
-		if err := checkRegular(credentialsSource); err != nil {
-			return fmt.Errorf("AWS credentials: %w", err)
+		sessionToken, err := prompt.secret("S3 session token (optional, hidden)")
+		if err != nil {
+			return err
+		}
+		repository["access_key_id"] = accessKey
+		repository["secret_access_key"] = secretKey
+		if sessionToken != "" {
+			repository["session_token"] = sessionToken
 		}
 	} else {
 		path, err := prompt.ask("Local repository directory", layout.localRepo)
@@ -399,19 +440,6 @@ func runSetup(ctx context.Context, input io.Reader, out io.Writer) error {
 				}
 			}
 		} else if err != nil {
-			return err
-		}
-	}
-	if credentialsSource != "" && credentialsSource != layout.credentials {
-		info, err := os.Stat(credentialsSource)
-		if err != nil || info.Size() > 64<<10 {
-			return errors.New("AWS credentials file is unavailable or too large")
-		}
-		content, err := os.ReadFile(credentialsSource)
-		if err != nil {
-			return err
-		}
-		if err := writeSetupFile(layout.credentials, content, 0600, uid, gid); err != nil {
 			return err
 		}
 	}

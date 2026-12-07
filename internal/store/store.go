@@ -24,12 +24,15 @@ var (
 )
 
 type Config struct {
-	Endpoint  string `yaml:"endpoint"`
-	Region    string `yaml:"region"`
-	Bucket    string `yaml:"bucket"`
-	Prefix    string `yaml:"prefix"`
-	LocalPath string `yaml:"local_path"`
-	PathStyle bool   `yaml:"path_style"`
+	Endpoint        string `yaml:"endpoint"`
+	Region          string `yaml:"region"`
+	Bucket          string `yaml:"bucket"`
+	Prefix          string `yaml:"prefix"`
+	LocalPath       string `yaml:"local_path"`
+	PathStyle       bool   `yaml:"path_style"`
+	AccessKeyID     string `yaml:"access_key_id"`
+	SecretAccessKey string `yaml:"secret_access_key"`
+	SessionToken    string `yaml:"session_token"`
 }
 
 type Store interface {
@@ -46,11 +49,14 @@ type CASStore interface {
 }
 
 func New(ctx context.Context, c Config) (Store, error) {
+	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") || (c.SessionToken != "" && c.AccessKeyID == "") {
+		return nil, errors.New("repository access_key_id and secret_access_key must be set together; session_token requires both")
+	}
 	if c.Prefix != "" && !validKey(strings.TrimSuffix(c.Prefix, "/")) {
 		return nil, errors.New("invalid repository prefix")
 	}
 	if c.LocalPath != "" {
-		if c.Bucket != "" || c.Endpoint != "" {
+		if c.Bucket != "" || c.Endpoint != "" || c.AccessKeyID != "" {
 			return nil, errors.New("choose either local_path or an S3 bucket")
 		}
 		if !filepath.IsAbs(c.LocalPath) {

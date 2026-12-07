@@ -3,6 +3,10 @@ repository:
   bucket: change-me
   region: eu-west-1
   prefix: sovrel/debian-01
+  # Put S3 credentials in this file and keep it readable only by root and sovrel.
+  # access_key_id: YOUR_ACCESS_KEY_ID
+  # secret_access_key: YOUR_SECRET_ACCESS_KEY
+  # session_token: YOUR_OPTIONAL_SESSION_TOKEN
   # For an S3-compatible service, set its URL and region.
   # endpoint: https://s3.example.test
   # path_style: true

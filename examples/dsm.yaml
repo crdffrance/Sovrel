@@ -5,6 +5,10 @@ repository:
   bucket: change-me
   prefix: sovrel/nas-01
   path_style: true
+  # Put S3 credentials in this file and keep it readable only by the task account.
+  # access_key_id: YOUR_ACCESS_KEY_ID
+  # secret_access_key: YOUR_SECRET_ACCESS_KEY
+  # session_token: YOUR_OPTIONAL_SESSION_TOKEN
 cache_dir: /volume1/sovrel-admin/cache
 local_vault: /volume1/sovrel-admin/vault.json
 secret_file: /volume1/sovrel-admin/secret

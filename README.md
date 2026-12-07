@@ -8,7 +8,7 @@
 curl -fsSL https://github.com/crdffrance/Sovrel/releases/latest/download/install-debian.sh | sudo sh
 ```
 
-On an interactive terminal, installation opens the setup assistant. It asks for the repository, credentials, source directory, and retention, then initializes the repository. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
+On an interactive terminal, installation opens the setup assistant. It asks for the repository, S3 keys, source directory, and retention, writes them into one protected `config.yaml`, then initializes the repository. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
 
 Run the first backup with `sudo -u sovrel /usr/local/bin/sovrel backup --all`. Installed binaries use their installed configuration by default, so daily commands do not need a `--config` option.
 
@@ -44,18 +44,18 @@ Choose the archive that matches `uname -m` on the target machine: `x86_64` means
 
 ### Automatic installation and removal
 
-**Signed Debian inline install:** The command below installs the tools needed to verify SSH signatures, downloads the latest stable installer, checks it against the pinned [release signing key](packaging/release-signing.pub), and then runs it. The verified installer downloads the matching Linux archive and checks its SHA-256 digest against the separately signed `SHA256SUMS` file. The Sovrel script runs only after signature verification. On an interactive terminal it opens the setup assistant. If you already have a configured `config.yaml`, append `--config /absolute/path/config.yaml --aws-credentials /absolute/path/credentials --init` after the second `sh` to initialize it in the same step.
+**Signed Debian inline install:** The command below installs the tools needed to verify SSH signatures, downloads the latest stable installer, checks it against the pinned [release signing key](packaging/release-signing.pub), and then runs it. The verified installer downloads the matching Linux archive and checks its SHA-256 digest against the separately signed `SHA256SUMS` file. The Sovrel script runs only after signature verification. On an interactive terminal it opens the setup assistant. If you already have a configured `config.yaml`, append `--config /absolute/path/config.yaml --init` after the second `sh` to initialize it in the same step.
 
 ```sh
 sudo sh -c 'set -eu; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl openssh-client; d=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; u=https://github.com/crdffrance/Sovrel/releases/latest/download; curl -fsSL "$u/install-debian.sh" -o "$d/install.sh"; curl -fsSL "$u/install-debian.sh.sig" -o "$d/install.sh.sig"; printf "%s\n" "sovrel-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAOjsaV0ZCt0YJ2SPoXvaIjDKwIdUE7xQDOWlNV4qmvo" > "$d/allowed"; ssh-keygen -Y verify -f "$d/allowed" -I sovrel-release -n file -s "$d/install.sh.sig" < "$d/install.sh" >/dev/null; sh "$d/install.sh" "$@"' sh
 ```
 
-For a manual package install, edit `config.example.yaml` with your bucket, host, prefix, and sources, then save it as `config.yaml` next to `install.sh`. The installers validate the configuration and require the standard local paths shown in the examples. They keep existing configuration, credentials, secret, and vault files on a repeat run. Supply `--public-key FILE` when continuing an existing repository, so its recovery identity is preserved. Running `install.sh` without a supplied configuration opens the assistant on an interactive terminal.
+For a manual package install, edit `config.example.yaml` with your bucket, host, prefix, S3 keys, and sources, then save it as `config.yaml` next to `install.sh` with mode `0600`. The installers validate the configuration and require the standard local paths shown in the examples. They keep existing configuration, secret, and vault files on a repeat run. Supply `--public-key FILE` when continuing an existing repository, so its recovery identity is preserved. Running `install.sh` without a supplied configuration opens the assistant on an interactive terminal.
 
-**Debian/Linux:** Run the installer as root from the extracted Linux archive. Supply a private AWS credentials file if using S3. `--init` initializes the repository as the `sovrel` account. Without a supplied public key, the installer creates a recovery kit under `/root/sovrel-recovery-kit` and installs its public key. **Copy the private key and the fingerprint printed by `init` off the server before relying on backups.**
+**Debian/Linux:** Run the installer as root from the extracted Linux archive. Put S3 keys in `config.yaml`. `--init` initializes the repository as the `sovrel` account. Without a supplied public key, the installer creates a recovery kit under `/root/sovrel-recovery-kit` and installs its public key. **Copy the private key and the fingerprint printed by `init` off the server before relying on backups.**
 
 ```sh
-sudo ./install.sh --config ./config.yaml --aws-credentials /path/to/aws-credentials --init
+sudo ./install.sh --config ./config.yaml --init
 ```
 
 The installer installs the binary in `/usr/local/bin`, configures the `sovrel` account and systemd units, and leaves the timer disabled unless setup explicitly enables it. After a successful backup and restore test, run `sudo systemctl enable --now sovrel-backup.timer` or rerun the installer with `--enable-timer`. To remove the application, run `sudo sovrel uninstall`. It disables the timer and keeps local keys and state. `sudo sovrel uninstall --purge-local --yes` also removes the standard local configuration, secret, vault, and cache; it never deletes the S3 repository or a separate recovery kit.
@@ -63,7 +63,7 @@ The installer installs the binary in `/usr/local/bin`, configures the `sovrel` a
 **Synology DSM:** Run the installer as the account that will execute the scheduled task. It creates `/volume1/sovrel-admin/bin/sovrel`, a secret and public key, and `/volume1/sovrel-admin/backup-task.sh`. Without `--public-key`, it creates a recovery kit under `/volume1/sovrel-admin/recovery-kit`, which the example configuration excludes from backup; **copy that kit and the fingerprint off the NAS**. After testing a backup and restore, configure DSM Task Scheduler to run the generated task script as the same account.
 
 ```sh
-./install.sh --config ./config.yaml --aws-credentials /path/to/aws-credentials --init
+./install.sh --config ./config.yaml --init
 ```
 
 Remove the scheduled task in DSM first, then run `/volume1/sovrel-admin/bin/sovrel uninstall`. This keeps local state unless you explicitly add `--purge-local --yes`; the remote repository and separate recovery kit are preserved. Run `/volume1/sovrel-admin/bin/sovrel update` to check for a signed newer binary.
@@ -123,15 +123,23 @@ cp examples/dsm.yaml /volume1/sovrel-admin/config.yaml
 
 The bucket must already exist. Use an **empty, dedicated prefix** for the first `init`. The S3 service must support AWS Signature v4, object pagination, and conditional writes with `If-None-Match: *` and `If-Match`. For AWS, set the bucket's region. For a compatible provider, also set its HTTPS endpoint and adjust `path_style`. Loopback HTTP is allowed for isolated tests.
 
-The CLI uses standard AWS SDK credentials. For a scheduled task, create a profile file readable only by the backup account and set `AWS_SHARED_CREDENTIALS_FILE` **in the task environment**. Example file:
+Put the S3 access key and secret key in the same YAML configuration as the repository settings:
 
-```ini
-[default]
-aws_access_key_id = REPLACE_ME
-aws_secret_access_key = REPLACE_ME
+```yaml
+repository:
+  bucket: YOUR_BUCKET
+  region: eu-west-1
+  prefix: sovrel/YOUR_HOST
+  access_key_id: YOUR_ACCESS_KEY_ID
+  secret_access_key: YOUR_SECRET_ACCESS_KEY
+  # session_token: YOUR_OPTIONAL_SESSION_TOKEN
 ```
 
-The S3 account needs permission to list the prefix and read, create, and delete its objects. The repository lock uses a conditional update of `control/lock-v1`. Restoration also needs write access to that object so a concurrent prune cannot run. Load the configuration, secrets, AWS profiles, and source access rights as the account that runs the task.
+Keep this file out of Git and other backups. On Debian, the installer sets `/etc/sovrel/config.yaml` to mode `0640`, owned by `root:sovrel`; on DSM it sets `/volume1/sovrel-admin/config.yaml` to mode `0600`. The CLI rejects inline keys if the configuration is readable by others or writable by its group. Existing installations may continue using an AWS profile file or environment credentials when the two inline key fields are absent.
+
+To move an existing installation to one configuration file, add the two key fields to its installed `repository:` block and keep the same bucket, prefix, host, vault, and secret paths. Test `sovrel snapshots` with that configuration before removing the old AWS profile file. Inline keys take precedence over the old profile.
+
+The S3 account needs permission to list the prefix and read, create, and delete its objects. The repository lock uses a conditional update of `control/lock-v1`. Restoration also needs write access to that object so a concurrent prune cannot run. Load the configuration, secrets, and source access rights as the account that runs the task.
 
 Complete examples are available for [DSM](examples/dsm.yaml) and [Debian](examples/debian.yaml).
 
@@ -148,7 +156,6 @@ On DSM, as the task account:
 ```sh
 export PATH="/volume1/sovrel-admin/bin:$PATH"
 export SOVREL_CONFIG=/volume1/sovrel-admin/config.yaml
-export AWS_SHARED_CREDENTIALS_FILE=/volume1/sovrel-admin/aws-credentials
 sovrel backup nas --dry-run
 sovrel init
 sovrel backup nas
@@ -156,11 +163,10 @@ sovrel snapshots
 sovrel verify --full
 ```
 
-On Debian, use `/etc/sovrel/config.yaml`, `/etc/sovrel/aws-credentials`, and the chosen job name. Run `init` as the backup account so it owns the vault and cache:
+On Debian, use `/etc/sovrel/config.yaml` and the chosen job name. Run `init` as the backup account so it owns the vault and cache:
 
 ```sh
-sudo -u sovrel env AWS_SHARED_CREDENTIALS_FILE=/etc/sovrel/aws-credentials \
-  /usr/local/bin/sovrel --config /etc/sovrel/config.yaml init
+sudo -u sovrel /usr/local/bin/sovrel --config /etc/sovrel/config.yaml init
 ```
 
 **Keep the fingerprint printed by `init` with the private key off-machine.** The source selection preview works without S3 access. After the first backup, rerun the job without changing its sources. `uploaded_content_bytes` should drop to zero. `uploaded_metadata_bytes` includes writes for the new snapshot. `read_bytes` and `downloaded_verification_bytes` report local reads and backup verification downloads, respectively.
@@ -171,7 +177,7 @@ To recover a file or directory, copy its full snapshot ID from `sovrel snapshots
 sovrel restore FULL_ID --to /volume1/restore-test --path photos/Album
 ```
 
-To simulate losing the NAS, use another machine, a fresh cache, and a minimal configuration containing the same `repository` block, a different `host`, and an absolute `cache_dir`. Provide the private identity, the saved fingerprint, and valid S3 credentials:
+To simulate losing the NAS, use another machine, a fresh cache, and a minimal configuration containing the same `repository` block (including its keys), a different `host`, and an absolute `cache_dir`. Provide the private identity and the saved fingerprint:
 
 ```sh
 sovrel --config recovery.yaml --identity recovery-private.json --fingerprint FINGERPRINT snapshots
@@ -189,13 +195,12 @@ Compare restored content, modes, timestamps, and links. An administrator can als
 ```sh
 set -eu
 umask 077
-export AWS_SHARED_CREDENTIALS_FILE=/volume1/sovrel-admin/aws-credentials
 exec /volume1/sovrel-admin/bin/sovrel --config /volume1/sovrel-admin/config.yaml backup --all
 ```
 
 Run the task manually once and inspect the result. To test the alert, use a separate test task with a copy of the configuration and a nonexistent source. The script passes its failure exit code to DSM. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
 
-**Debian.** The supplied units use the `sovrel` account, the `/etc/sovrel/aws-credentials` profile, and the `/var/lib/sovrel` state directory. The timer runs daily at 02:15 local time and catches up after a missed run on restart. After the first restore test:
+**Debian.** The supplied units use the `sovrel` account, `/etc/sovrel/config.yaml`, and the `/var/lib/sovrel` state directory. The timer runs daily at 02:15 local time and catches up after a missed run on restart. After the first restore test:
 
 ```sh
 sudo install -m 0644 packaging/systemd/sovrel-backup.service packaging/systemd/sovrel-backup.timer /etc/systemd/system/

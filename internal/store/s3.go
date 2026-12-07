@@ -17,6 +17,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 )
@@ -51,6 +52,9 @@ func newS3(ctx context.Context, c Config) (Store, error) {
 	opt := []func(*awsconfig.LoadOptions) error{}
 	if c.Region != "" {
 		opt = append(opt, awsconfig.WithRegion(c.Region))
+	}
+	if c.AccessKeyID != "" {
+		opt = append(opt, awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(c.AccessKeyID, c.SecretAccessKey, c.SessionToken)))
 	}
 	// MEGA S4 and other providers do not implement every AWS optional checksum.
 	// Objects have authenticated encryption and are read back after writing.

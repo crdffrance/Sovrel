@@ -59,13 +59,14 @@ backups: []
 		t.Fatal(err)
 	}
 	for field, want := range map[string]string{
-		"cache_dir":             "/tmp/sovrel-cache\n",
-		"local_vault":           "/tmp/sovrel-vault\n",
-		"secret_file":           "/tmp/sovrel-secret\n",
-		"secret_mode":           "file\n",
-		"recovery_public_key":   "/tmp/sovrel-public\n",
-		"repository_bucket":     "\n",
-		"repository_local_path": "/tmp/sovrel-repository\n",
+		"cache_dir":                  "/tmp/sovrel-cache\n",
+		"local_vault":                "/tmp/sovrel-vault\n",
+		"secret_file":                "/tmp/sovrel-secret\n",
+		"secret_mode":                "file\n",
+		"recovery_public_key":        "/tmp/sovrel-public\n",
+		"repository_bucket":          "\n",
+		"repository_local_path":      "/tmp/sovrel-repository\n",
+		"repository_has_credentials": "false\n",
 	} {
 		var out bytes.Buffer
 		if err := Run(context.Background(), []string{"--config", file, "config-get", field}, &out, io.Discard); err != nil {
@@ -77,6 +78,37 @@ backups: []
 	}
 	if err := Run(context.Background(), []string{"--config", file, "config-get", "unknown"}, io.Discard, io.Discard); err == nil {
 		t.Fatal("unknown field accepted")
+	}
+}
+
+func TestInlineS3CredentialsRequireProtectedConfig(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	config := []byte("host: test\nrepository: {bucket: test, access_key_id: access, secret_access_key: secret}\ncache_dir: /tmp/sovrel-cache\nbackups: []\n")
+	if err := os.WriteFile(file, config, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(file); err == nil {
+		t.Fatal("world-readable S3 credentials were accepted")
+	}
+	if err := os.Chmod(file, 0640); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := readConfig(file)
+	if err != nil || parsed.Repository.AccessKeyID != "access" || parsed.Repository.SecretAccessKey != "secret" {
+		t.Fatalf("protected inline credentials: %v", err)
+	}
+	var out bytes.Buffer
+	if err := Run(context.Background(), []string{"--config", file, "config-get", "repository_has_credentials"}, &out, io.Discard); err != nil || out.String() != "true\n" {
+		t.Fatalf("credential presence query: %q, %v", out.String(), err)
+	}
+	if strings.Contains(out.String(), "access") || strings.Contains(out.String(), "secret") {
+		t.Fatal("credential query leaked a key")
+	}
+	if err := os.WriteFile(file, []byte("host: test\nrepository: {bucket: test, access_key_id: access}\ncache_dir: /tmp/sovrel-cache\nbackups: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(file); err == nil {
+		t.Fatal("incomplete inline credentials were accepted")
 	}
 }
 

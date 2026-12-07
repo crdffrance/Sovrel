@@ -100,8 +100,9 @@ if [ "$do_init" -eq 1 ]; then
   local_path=$(config_get repository_local_path)
   [ "$bucket" != change-me ] || fail "Edit the S3 bucket in config.yaml before --init."
   [ -n "$bucket" ] || [ -n "$local_path" ] || fail "Configure an S3 bucket or local repository before --init."
-  if [ -n "$bucket" ] && [ ! -f "$credentials_dest" ] && [ -z "$credentials_source" ]; then
-    fail "S3 initialization requires --aws-credentials FILE or an existing $credentials_dest."
+  if [ -n "$bucket" ] && [ "$(config_get repository_has_credentials)" != true ] &&
+    [ ! -f "$credentials_dest" ] && [ -z "$credentials_source" ]; then
+    fail "Set repository access_key_id and secret_access_key in config.yaml, or provide legacy AWS credentials."
   fi
 fi
 if [ "$enable_timer" -eq 1 ] && [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then

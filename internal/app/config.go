@@ -67,6 +67,22 @@ func readConfig(path string) (Config, error) {
 	if !nameOK(c.Host) {
 		return c, errors.New("invalid host identifier")
 	}
+	if (c.Repository.AccessKeyID == "") != (c.Repository.SecretAccessKey == "") ||
+		(c.Repository.SessionToken != "" && c.Repository.AccessKeyID == "") {
+		return c, errors.New("repository access_key_id and secret_access_key must be set together; session_token requires both")
+	}
+	if c.Repository.LocalPath != "" && c.Repository.AccessKeyID != "" {
+		return c, errors.New("local repository cannot use S3 credentials")
+	}
+	if c.Repository.AccessKeyID != "" {
+		info, err := f.Stat()
+		if err != nil {
+			return c, err
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0027 != 0 {
+			return c, errors.New("config with S3 keys must be a regular file, unreadable by others and not group-writable")
+		}
+	}
 	if c.VerifyDays == 0 {
 		c.VerifyDays = 30
 	}
