@@ -25,7 +25,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.15"
+var Version = "0.1.16"
 
 const usage = ` - encrypted incremental backups
 
@@ -520,7 +520,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 		}
 		journal.info("Restoring into %s...", dest)
-		return maint.Restore(ctx, s, v, pos, selection, dest, workers)
+		return maint.RestoreWithCache(ctx, s, v, pos, selection, dest, cache, workers)
 	}
 	if cmd == "status" {
 		return maint.Status(ctx, s, v, cache, out, workers)

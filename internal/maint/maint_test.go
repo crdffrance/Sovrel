@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -189,6 +190,133 @@ func TestRestoreReusesAndEvictsVerifiedPacks(t *testing.T) {
 		if err != nil || string(data) != bodies[i] {
 			t.Fatalf("restore %s: got %q, err %v", entry.Path, data, err)
 		}
+	}
+}
+
+func cachedRestoreFixture(t *testing.T) (repository, string, string, string) {
+	t.Helper()
+	r := setup(t)
+	source := filepath.Join(r.dir, "source")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "wanted.txt"), []byte("selected content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "other.txt"), []byte("other content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(source, "wanted.txt"), filepath.Join(source, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(r.dir, "backup-cache")
+	snap, _, err := engine.Backup(t.Context(), r.s, r.v, model.Options{Host: "nas", CacheDir: cacheDir}, model.Job{Name: "docs", Roots: []model.Root{{Name: "root", Path: source}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	packs, err := r.s.List(t.Context(), "packs/")
+	if err != nil || len(packs) != 1 {
+		t.Fatalf("expected one backup pack: %v, %v", packs, err)
+	}
+	return r, cacheDir, snap.ID, strings.TrimPrefix(packs[0], "packs/")
+}
+
+func TestSelectedRestoreUsesOnlyCachedPackIndex(t *testing.T) {
+	r, cacheDir, id, selectedPack := cachedRestoreFixture(t)
+	unrelatedPack := r.chunks(t, "unrelated content")
+	remote := &metadataReads{Store: r.s, gets: make(map[string]int), lists: make(map[string]int)}
+	dest := filepath.Join(r.dir, "selected")
+	if err := RestoreWithCache(t.Context(), remote, r.v, id, "root/link.txt", dest, cacheDir, 4); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dest, "root", "link.txt"))
+	if err != nil || string(data) != "selected content" {
+		t.Fatalf("selected hardlink restored as %q: %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "root", "other.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unselected file was restored: %v", err)
+	}
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if remote.gets["indexes/"+selectedPack] != 1 || remote.gets["indexes/"+unrelatedPack] != 0 || remote.lists["indexes/"] != 0 {
+		t.Fatalf("selected restore scanned unrelated indexes: gets=%v lists=%v", remote.gets, remote.lists)
+	}
+}
+
+func TestSelectedRestoreFallsBackWithoutCache(t *testing.T) {
+	r, cacheDir, id, _ := cachedRestoreFixture(t)
+	remote := &metadataReads{Store: r.s, gets: make(map[string]int), lists: make(map[string]int)}
+	dest := filepath.Join(r.dir, "fallback")
+	if err := RestoreWithCache(t.Context(), remote, r.v, id, "root/wanted.txt", dest, filepath.Join(cacheDir, "missing"), 4); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dest, "root", "wanted.txt"))
+	if err != nil || string(data) != "selected content" {
+		t.Fatalf("fallback restored as %q: %v", data, err)
+	}
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if remote.lists["indexes/"] == 0 {
+		t.Fatal("missing cache did not fall back to a complete remote scan")
+	}
+}
+
+func TestSelectedRestoreFallsBackFromStaleCacheHint(t *testing.T) {
+	r, cacheDir, id, _ := cachedRestoreFixture(t)
+	unrelatedPack := r.chunks(t, "unrelated content")
+	file := filepath.Join(cacheDir, "repo-"+r.v.ID("cache-dir", []byte(r.v.Fingerprint())), "index.db")
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := r.v.ID("chunk", []byte("selected content"))
+	if _, err := db.Exec("UPDATE chunks SET pack=? WHERE id=?", unrelatedPack, chunk); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	remote := &metadataReads{Store: r.s, gets: make(map[string]int), lists: make(map[string]int)}
+	dest := filepath.Join(r.dir, "stale")
+	if err := RestoreWithCache(t.Context(), remote, r.v, id, "root/wanted.txt", dest, cacheDir, 4); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dest, "root", "wanted.txt"))
+	if err != nil || string(data) != "selected content" {
+		t.Fatalf("stale hint restored as %q: %v", data, err)
+	}
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if remote.lists["indexes/"] == 0 {
+		t.Fatal("stale cache hint did not trigger a complete remote scan")
+	}
+}
+
+func TestSelectedRestoreRejectsCorruptPackWithCache(t *testing.T) {
+	r, cacheDir, id, pack := cachedRestoreFixture(t)
+	key := "packs/" + pack
+	data, err := r.s.Get(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 1
+	if err := r.s.Delete(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.PutNew(t.Context(), key, data); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(r.dir, "corrupt")
+	if err := RestoreWithCache(t.Context(), r.s, r.v, id, "root/wanted.txt", dest, cacheDir, 4); err == nil {
+		t.Fatal("corrupted remote pack was restored through a cache hint")
+	}
+	if _, err := os.Stat(filepath.Join(dest, "root", "wanted.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("corrupted file was published: %v", err)
+	}
+	bad, err := latched(t.Context(), r.s)
+	if err != nil || !bad {
+		t.Fatalf("integrity failure was not recorded: %t, %v", bad, err)
 	}
 }
 

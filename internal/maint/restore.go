@@ -213,6 +213,47 @@ func (r *blockReader) file(ctx context.Context, parent *os.File, name string, e 
 // Restore keeps archive root aliases under dest, even for one selected file.
 // Existing target entries are never overwritten.
 func Restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest string, workerLimit ...int) error {
+	return restore(ctx, s, v, id, selection, dest, "", workerLimit...)
+}
+
+// RestoreWithCache uses local backup metadata as a hint for selected paths.
+// Remote indexes and packs still authenticate every restored byte.
+func RestoreWithCache(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, workerLimit ...int) error {
+	return restore(ctx, s, v, id, selection, dest, cacheDir, workerLimit...)
+}
+
+func snapshotForSelection(snap model.Snapshot, selection string) (model.Snapshot, error) {
+	needed := make(map[string]bool)
+	found := false
+	for _, entry := range snap.Entries {
+		if entry.Path == selection {
+			found = true
+		}
+		if entry.Path == selection || strings.HasPrefix(entry.Path, selection+"/") {
+			needed[entry.Path] = true
+			if entry.Kind == "hardlink" {
+				needed[entry.Target] = true
+			}
+		}
+	}
+	if !found {
+		return snap, fmt.Errorf("path %q does not exist in snapshot", selection)
+	}
+	filtered := snap
+	filtered.Entries = append([]model.Entry(nil), snap.Entries...)
+	for i := range filtered.Entries {
+		entry := &filtered.Entries[i]
+		if entry.Kind == "file" && !needed[entry.Path] {
+			// Validate the full namespace while checking chunk sizes only for
+			// files that can be materialized by this selection.
+			entry.Size = 0
+			entry.Chunks = nil
+		}
+	}
+	return filtered, nil
+}
+
+func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, workerLimit ...int) error {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
@@ -230,13 +271,28 @@ func Restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	if err != nil {
 		return err
 	}
-	c, err := readCatalog(ctx, s, v, workers)
-	if err != nil {
-		return failIntegrity(ctx, s, v, err)
+	var c *catalog
+	var entries map[string]*model.Entry
+	if selection != "" && cacheDir != "" {
+		selected, err := snapshotForSelection(snap, selection)
+		if err != nil {
+			return err
+		}
+		if candidate, hintErr := readSelectedCatalog(ctx, s, v, cacheDir, selected, workers); hintErr == nil {
+			if checked, checkErr := candidate.validateEntries(selected); checkErr == nil {
+				c, entries = candidate, checked
+			}
+		}
 	}
-	entries, err := c.validateEntries(snap)
-	if err != nil {
-		return failIntegrity(ctx, s, v, err)
+	if c == nil {
+		c, err = readCatalog(ctx, s, v, workers)
+		if err != nil {
+			return failIntegrity(ctx, s, v, err)
+		}
+		entries, err = c.validateEntries(snap)
+		if err != nil {
+			return failIntegrity(ctx, s, v, err)
+		}
 	}
 	if selection != "" && entries[selection] == nil {
 		return fmt.Errorf("path %q does not exist in snapshot", selection)

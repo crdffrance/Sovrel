@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,49 @@ type cache struct {
 	db                       *sql.DB
 	tx                       *sql.Tx
 	known, lookup, save, add *sql.Stmt
+}
+
+// CachedChunkPacks returns untrusted pack hints from the backup cache. A
+// restore must authenticate the corresponding remote indexes and packs before
+// using them. Missing or damaged local cache data should trigger a remote scan.
+func CachedChunkPacks(ctx context.Context, cacheDir string, v *vault.Vault, chunks []string) (map[string]string, error) {
+	result := make(map[string]string, len(chunks))
+	if len(chunks) == 0 {
+		return result, nil
+	}
+	file := filepath.Join(cacheDir, "repo-"+v.ID("cache-dir", []byte(v.Fingerprint())), "index.db")
+	info, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("cache index is not a regular file")
+	}
+	dsn := (&url.URL{Scheme: "file", Path: file, RawQuery: "mode=ro"}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	stmt, err := db.PrepareContext(ctx, "SELECT pack FROM chunks WHERE id=? LIMIT 1")
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	for _, chunk := range chunks {
+		if _, ok := result[chunk]; ok {
+			continue
+		}
+		var pack string
+		if err := stmt.QueryRowContext(ctx, chunk).Scan(&pack); err != nil {
+			return nil, err
+		}
+		if !validID(pack) {
+			return nil, fmt.Errorf("invalid cached pack ID")
+		}
+		result[chunk] = pack
+	}
+	return result, nil
 }
 
 func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, stats *model.Stats) (*cache, error) {

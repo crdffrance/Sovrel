@@ -201,6 +201,8 @@ sudo -u sovrel /usr/local/bin/sovrel --config /etc/sovrel/config.yaml init
 
 To recover a directory, find its backup name with `list files` and choose a new destination. `restore files --name NAME --path DEST --latest` restores the latest snapshot for that directory. For one file, `restore --path /etc/hosts --to DEST` chooses the latest snapshot containing its original absolute path; it restores beneath the source alias (for example, `DEST/etc/hosts`). Existing files are never overwritten. Full snapshot IDs and archive-relative paths remain available for precise or offline recovery.
 
+A selected restore uses the local backup cache to locate candidate packs, then authenticates their remote indexes and content before publishing a file. If the cache is absent or stale, it scans remote indexes instead. A fresh offline recovery machine does not need the cache.
+
 ```sh
 sovrel restore list
 sovrel list files

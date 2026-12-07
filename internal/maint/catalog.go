@@ -96,6 +96,44 @@ func readCatalog(ctx context.Context, s store.Store, v *vault.Vault, workers int
 	return c, nil
 }
 
+// readSelectedCatalog uses the local backup cache only to locate candidate
+// packs. The remote indexes are authenticated before any location is trusted.
+// Callers fall back to readCatalog if a hint is absent or stale.
+func readSelectedCatalog(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, snap model.Snapshot, workers int) (*catalog, error) {
+	var chunks []string
+	for _, entry := range snap.Entries {
+		if entry.Kind == "file" {
+			chunks = append(chunks, entry.Chunks...)
+		}
+	}
+	hints, err := engine.CachedChunkPacks(ctx, cacheDir, v, chunks)
+	if err != nil {
+		return nil, err
+	}
+	packs := make(map[string]bool)
+	for _, pack := range hints {
+		packs[pack] = true
+	}
+	ids := slices.Sorted(maps.Keys(packs))
+	c := &catalog{packs: ids, index: make(map[string]map[string]int64, len(ids)), chunks: make(map[string]location, len(hints))}
+	if err := parallel.Each(ctx, workers, len(ids), func(ctx context.Context, i int) (map[string]int64, error) {
+		return engine.ReadIndex(ctx, s, v, ids[i])
+	}, func(i int, index map[string]int64) error {
+		c.index[ids[i]] = index
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for chunk, pack := range hints {
+		size, ok := c.index[pack][chunk]
+		if !ok || size <= 0 {
+			return nil, fmt.Errorf("cached chunk location is stale")
+		}
+		c.chunks[chunk] = location{pack: pack, size: size}
+	}
+	return c, nil
+}
+
 func (c *catalog) readPack(ctx context.Context, s store.Store, v *vault.Vault, id string) (map[string][]byte, error) {
 	data, err := engine.ReadPack(ctx, s, v, id)
 	if err != nil {
