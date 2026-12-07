@@ -24,7 +24,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.7"
+var Version = "0.1.8"
 
 const usage = ` - encrypted incremental backups
 
@@ -46,6 +46,9 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   update [--check | --yes | --rollback]  install a signed newer release
   uninstall [--purge-local --yes]        remove the installed application
   version                                display the binary version
+
+Use --workers N (1-16) with backup, restore, verify, prune, status or snapshots.
+SOVREL_WORKERS sets the default for these commands; the built-in default is 2.
 `
 
 func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
@@ -185,17 +188,20 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	var all, dry, full, apply bool
 	workers := 2
 	var dest, selection, token string
-	switch cmd {
-	case "backup":
+	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
+	if parallelCommand {
 		if value := os.Getenv("SOVREL_WORKERS"); value != "" {
 			workers, err = strconv.Atoi(value)
 			if err != nil {
 				return fmt.Errorf("invalid SOVREL_WORKERS %q: %w", value, err)
 			}
 		}
+		flags.IntVar(&workers, "workers", workers, "concurrent repository operations (1-16; default 2)")
+	}
+	switch cmd {
+	case "backup":
 		flags.BoolVar(&all, "all", false, "all configured jobs")
 		flags.BoolVar(&dry, "dry-run", false, "preview source selection without S3")
-		flags.IntVar(&workers, "workers", workers, "concurrent pack uploads (1-16; default 2)")
 	case "restore":
 		flags.StringVar(&dest, "to", "", "destination")
 		flags.StringVar(&selection, "path", "", "path or directory in the snapshot")
@@ -227,7 +233,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if dry && apply {
 		return errors.New("--dry-run and --apply cannot be combined")
 	}
-	if cmd == "backup" && (workers < 1 || workers > 16) {
+	if parallelCommand && (workers < 1 || workers > 16) {
 		return errors.New("workers must be between 1 and 16")
 	}
 	if (*identity == "") != (*fingerprint == "") {
@@ -244,9 +250,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	journal.debugf("Command %s; loaded configuration %q", cmd, *file)
 	journal.debugf("Configuration ready: host=%q, jobs=%d", c.Host, len(c.Jobs))
 	opt := c.options(*file)
-	if cmd == "backup" {
+	if parallelCommand {
 		opt.Workers = workers
-		journal.debugf("Using %d pack upload workers", workers)
+		journal.debugf("Using %d repository workers", workers)
 	}
 	opt.Dump = sqlbackup.Dump
 	if journal.debug {
@@ -335,16 +341,16 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	opt.CacheDir = cache
 	if cmd == "verify" {
-		return maint.Verify(ctx, s, v, cache, c.VerifyDays, full)
+		return maint.Verify(ctx, s, v, cache, c.VerifyDays, full, workers)
 	}
 	if cmd == "restore" {
-		return maint.Restore(ctx, s, v, pos, selection, dest)
+		return maint.Restore(ctx, s, v, pos, selection, dest, workers)
 	}
 	if cmd == "status" {
-		return maint.Status(ctx, s, v, cache, out)
+		return maint.Status(ctx, s, v, cache, out, workers)
 	}
 	if cmd == "snapshots" {
-		snaps, e := engine.ListSnapshots(ctx, s, v)
+		snaps, e := engine.ListSnapshots(ctx, s, v, workers)
 		if e != nil {
 			return e
 		}
@@ -362,11 +368,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			retention[j.Name] = j.RetentionDays
 		}
 		if apply {
-			if err = maint.Verify(ctx, s, v, cache, c.VerifyDays, false); err != nil {
+			if err = maint.Verify(ctx, s, v, cache, c.VerifyDays, false, workers); err != nil {
 				return err
 			}
 		}
-		return maint.Prune(ctx, s, v, c.Host, retention, apply, out)
+		return maint.Prune(ctx, s, v, c.Host, retention, apply, out, workers)
 	}
 	var failures []error
 	for _, j := range jobs {
@@ -411,14 +417,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 	}
 	journal.info("Verifying repository...")
-	if e := maint.Verify(ctx, s, v, cache, c.VerifyDays, false); e != nil {
+	if e := maint.Verify(ctx, s, v, cache, c.VerifyDays, false, workers); e != nil {
 		failures = append(failures, e)
 	}
 	if len(failures) > 0 {
 		return errors.Join(failures...)
 	}
 	journal.info("Applying retention policy...")
-	if err := maint.Prune(ctx, s, v, c.Host, retention, true, out); err != nil {
+	if err := maint.Prune(ctx, s, v, c.Host, retention, true, out, workers); err != nil {
 		return err
 	}
 	journal.info("Backup completed successfully.")

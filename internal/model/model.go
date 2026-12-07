@@ -31,7 +31,7 @@ type Options struct {
 	CacheDir     string
 	ExcludePaths []string
 	Compression  string
-	Workers      int // concurrent pack uploads; zero uses one worker
+	Workers      int // concurrent repository operations; zero uses the default
 	Progress     func(Stats)
 	Debug        func(string)
 	Dump         func(context.Context, Job, func(io.Reader) error) error

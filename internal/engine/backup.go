@@ -14,6 +14,7 @@ import (
 	"github.com/restic/chunker"
 
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -69,7 +70,7 @@ func (b *writer) debugf(format string, args ...any) {
 }
 func (b *writer) startPacks(workers int) {
 	if workers == 0 {
-		workers = 1
+		workers = parallel.DefaultWorkers
 	}
 	b.packCtx, b.cancelPacks = context.WithCancel(b.ctx)
 	b.packTasks = make(chan map[string][]byte)

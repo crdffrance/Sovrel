@@ -274,6 +274,19 @@ func TestConcurrentPackFailureDoesNotPublish(t *testing.T) {
 		t.Fatal("failed backup could not be retried", err)
 	}
 }
+
+func TestEstimateAcrossMultipleRoots(t *testing.T) {
+	f := setup(t)
+	f.opt.Workers = 2
+	other := filepath.Join(t.TempDir(), "other")
+	write(t, filepath.Join(f.source, "first"), []byte("one"))
+	write(t, filepath.Join(other, "second"), []byte("two two"))
+	f.job.Roots = append(f.job.Roots, model.Root{Name: "other", Path: other})
+	files, size, err := Estimate(t.Context(), f.opt, f.job)
+	if err != nil || files != 2 || size != 10 {
+		t.Fatalf("parallel estimate: files=%d bytes=%d err=%v", files, size, err)
+	}
+}
 func TestDatabaseFailureAndMissingMount(t *testing.T) {
 	f := setup(t)
 	f.job.Roots = nil

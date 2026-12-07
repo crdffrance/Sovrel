@@ -151,9 +151,26 @@ jobs:
             if [[ $PRERELEASE == true ]]; then
               create_flags+=(--prerelease --latest=false)
             fi
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              "${create_flags[@]}" --title "Sovrel $TAG" \
-              --notes-file "$RUNNER_TEMP/release-notes.md"
+            # A newly created tag can take a few seconds to become visible to
+            # the Releases API. Retry only the draft creation, never uploads.
+            created=false
+            for attempt in {1..12}; do
+              if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+                "${create_flags[@]}" --title "Sovrel $TAG" \
+                --notes-file "$RUNNER_TEMP/release-notes.md"; then
+                created=true
+                break
+              fi
+              if [[ $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true) == true ]]; then
+                created=true
+                break
+              fi
+              sleep 5
+            done
+            if [[ $created != true ]]; then
+              echo 'The draft release did not become available.' >&2
+              exit 1
+            fi
           fi
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           release_id=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)

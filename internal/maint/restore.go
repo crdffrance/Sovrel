@@ -10,10 +10,12 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -69,34 +71,79 @@ type cachedPack struct {
 }
 
 type blockReader struct {
-	ctx context.Context
-	s   store.Store
-	v   *vault.Vault
-	c   *catalog
+	s store.Store
+	v *vault.Vault
+	c *catalog
 	// Most recently used first. Each v1 pack holds at most 10 MiB of chunk payload.
-	packs [4]cachedPack
+	packs   [4]cachedPack
+	mu      sync.Mutex
+	loading map[string]*packCall
+	slots   chan struct{}
+	workers int
 }
 
-func (r *blockReader) readPack(id string) (map[string][]byte, error) {
+type packCall struct {
+	done   chan struct{}
+	chunks map[string][]byte
+	err    error
+}
+
+func (r *blockReader) readPack(ctx context.Context, id string) (map[string][]byte, error) {
+	r.mu.Lock()
 	for i, pack := range r.packs {
 		if pack.id == id {
 			copy(r.packs[1:i+1], r.packs[:i])
 			r.packs[0] = pack
+			r.mu.Unlock()
 			return pack.chunks, nil
 		}
 	}
-	last := len(r.packs) - 1
-	r.packs[last] = cachedPack{}
-	chunks, err := r.c.readPack(r.ctx, r.s, r.v, id)
-	if err != nil {
-		return nil, err
+	if call := r.loading[id]; call != nil {
+		r.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.chunks, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	copy(r.packs[1:], r.packs[:last])
-	r.packs[0] = cachedPack{id, chunks}
-	return chunks, nil
+	if r.loading == nil {
+		r.loading = make(map[string]*packCall)
+	}
+	call := &packCall{done: make(chan struct{})}
+	r.loading[id] = call
+	r.mu.Unlock()
+	if r.slots != nil {
+		select {
+		case r.slots <- struct{}{}:
+		case <-ctx.Done():
+			r.mu.Lock()
+			delete(r.loading, id)
+			call.err = ctx.Err()
+			close(call.done)
+			r.mu.Unlock()
+			return nil, ctx.Err()
+		}
+	}
+	chunks, err := r.c.readPack(ctx, r.s, r.v, id)
+	if r.slots != nil {
+		<-r.slots
+	}
+	r.mu.Lock()
+	delete(r.loading, id)
+	call.chunks, call.err = chunks, err
+	if err == nil {
+		last := len(r.packs) - 1
+		r.packs[last] = cachedPack{}
+		copy(r.packs[1:], r.packs[:last])
+		r.packs[0] = cachedPack{id, chunks}
+	}
+	close(call.done)
+	r.mu.Unlock()
+	return chunks, err
 }
 
-func (r *blockReader) file(parent *os.File, name string, e model.Entry) error {
+func (r *blockReader) file(ctx context.Context, parent *os.File, name string, e model.Entry) error {
 	var suffix [16]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return err
@@ -110,22 +157,45 @@ func (r *blockReader) file(parent *os.File, name string, e model.Entry) error {
 	out := os.NewFile(uintptr(fd), tmp)
 	defer unix.Unlinkat(dirfd, tmp, 0)
 	defer out.Close()
-	for _, id := range e.Chunks {
-		if err := r.ctx.Err(); err != nil {
-			return err
+	type packRun struct {
+		pack       string
+		start, end int
+	}
+	var runs []packRun
+	for i, id := range e.Chunks {
+		pack := r.c.chunks[id].pack
+		if len(runs) == 0 || runs[len(runs)-1].pack != pack {
+			runs = append(runs, packRun{pack: pack, start: i, end: i + 1})
+		} else {
+			runs[len(runs)-1].end = i + 1
 		}
-		loc := r.c.chunks[id]
-		chunks, err := r.readPack(loc.pack)
+	}
+	err = parallel.Each(ctx, min(r.workers, 2), len(runs), func(ctx context.Context, i int) (map[string][]byte, error) {
+		chunks, err := r.readPack(ctx, runs[i].pack)
 		if err != nil {
-			return failIntegrity(r.ctx, r.s, r.v, err)
+			return nil, failIntegrity(ctx, r.s, r.v, err)
 		}
-		data := chunks[id]
-		if int64(len(data)) != loc.size {
-			return failIntegrity(r.ctx, r.s, r.v, fmt.Errorf("missing chunk %s", id))
+		return chunks, nil
+	}, func(i int, chunks map[string][]byte) error {
+		for _, id := range e.Chunks[runs[i].start:runs[i].end] {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			loc := r.c.chunks[id]
+			data := chunks[id]
+			if int64(len(data)) != loc.size {
+				return failIntegrity(ctx, r.s, r.v, fmt.Errorf("missing chunk %s", id))
+			}
+			if _, err := out.Write(data); err != nil {
+				return err
+			}
 		}
-		if _, err := out.Write(data); err != nil {
-			return err
-		}
+		return nil
+	})
+	if err != nil {
+		// Pack failures are integrity failures; write failures and cancellations
+		// have already been classified by the ordered writer above.
+		return err
 	}
 	if err := fileMetadata(parent, tmp, out, e); err != nil {
 		return err
@@ -142,7 +212,11 @@ func (r *blockReader) file(parent *os.File, name string, e model.Entry) error {
 
 // Restore keeps archive root aliases under dest, even for one selected file.
 // Existing target entries are never overwritten.
-func Restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest string) error {
+func Restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest string, workerLimit ...int) error {
+	workers := parallel.DefaultWorkers
+	if len(workerLimit) > 0 {
+		workers = workerLimit[0]
+	}
 	if dest == "" {
 		return errors.New("restore destination is required")
 	}
@@ -156,7 +230,7 @@ func Restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	if err != nil {
 		return err
 	}
-	c, err := readCatalog(ctx, s, v)
+	c, err := readCatalog(ctx, s, v, workers)
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
@@ -207,7 +281,14 @@ func Restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 			return err
 		}
 	}
-	r := blockReader{ctx: ctx, s: s, v: v, c: c}
+	r := blockReader{s: s, v: v, c: c, slots: make(chan struct{}, workers), workers: workers}
+	type fileTask struct {
+		name  string
+		entry model.Entry
+	}
+	type linkTask struct{ name, source string }
+	var files []fileTask
+	var links []linkTask
 	materialized := make(map[string]string)
 	var dirs []string
 	for _, name := range names {
@@ -239,22 +320,41 @@ func Restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 				canonical = e.Target
 			}
 			if previous, ok := materialized[canonical]; ok {
-				var from *os.File
-				from, err = anchor(root, path.Dir(previous), false)
-				if err == nil {
-					err = unix.Linkat(int(from.Fd()), path.Base(previous), dirfd, base, 0)
-					from.Close()
-				}
+				links = append(links, linkTask{name: name, source: previous})
 			} else {
-				err = r.file(parent, base, *entries[canonical])
-				if err == nil {
-					materialized[canonical] = name
-				}
+				files = append(files, fileTask{name: name, entry: *entries[canonical]})
+				materialized[canonical] = name
 			}
 		}
 		parent.Close()
 		if err != nil {
 			return fmt.Errorf("restore %s: %w", name, err)
+		}
+	}
+	if err := parallel.Each(ctx, workers, len(files), func(ctx context.Context, i int) (string, error) {
+		task := files[i]
+		parent, err := anchor(root, path.Dir(task.name), false)
+		if err != nil {
+			return task.name, err
+		}
+		defer parent.Close()
+		return task.name, r.file(ctx, parent, path.Base(task.name), task.entry)
+	}, func(_ int, _ string) error { return nil }); err != nil {
+		return fmt.Errorf("restore file: %w", err)
+	}
+	for _, link := range links {
+		from, err := anchor(root, path.Dir(link.source), false)
+		if err != nil {
+			return fmt.Errorf("restore %s: %w", link.name, err)
+		}
+		parent, err := anchor(root, path.Dir(link.name), false)
+		if err == nil {
+			err = unix.Linkat(int(from.Fd()), path.Base(link.source), int(parent.Fd()), path.Base(link.name), 0)
+			parent.Close()
+		}
+		from.Close()
+		if err != nil {
+			return fmt.Errorf("restore %s: %w", link.name, err)
 		}
 	}
 	// Apply directory modes and timestamps only after all children exist.

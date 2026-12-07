@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,7 +124,7 @@ func TestRestoreReusesAndEvictsVerifiedPacks(t *testing.T) {
 	id := r.snapshot(t, "nas", "docs", 0, entries)
 	s := countingPackStore{r.s, make(map[string]int)}
 	dest := t.TempDir()
-	if err := Restore(t.Context(), s, r.v, id, "", dest); err != nil {
+	if err := Restore(t.Context(), s, r.v, id, "", dest, 1); err != nil {
 		t.Fatal(err)
 	}
 	if !maps.Equal(s.reads, wantReads) {
@@ -132,6 +134,153 @@ func TestRestoreReusesAndEvictsVerifiedPacks(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(dest, entry.Path))
 		if err != nil || string(data) != bodies[i] {
 			t.Fatalf("restore %s: got %q, err %v", entry.Path, data, err)
+		}
+	}
+}
+
+type concurrentPackReads struct {
+	store.Store
+	active atomic.Int32
+	max    atomic.Int32
+	second chan struct{}
+	once   sync.Once
+}
+
+func (s *concurrentPackReads) Get(ctx context.Context, key string) ([]byte, error) {
+	if !strings.HasPrefix(key, "packs/") {
+		return s.Store.Get(ctx, key)
+	}
+	n := s.active.Add(1)
+	defer s.active.Add(-1)
+	for {
+		old := s.max.Load()
+		if n <= old || s.max.CompareAndSwap(old, n) {
+			break
+		}
+	}
+	if n == 1 {
+		select {
+		case <-s.second:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	} else if n == 2 {
+		s.once.Do(func() { close(s.second) })
+	}
+	return s.Store.Get(ctx, key)
+}
+
+func TestRestoreReadsIndependentPacksConcurrently(t *testing.T) {
+	r := setup(t)
+	r.chunks(t, "first")
+	r.chunks(t, "second")
+	id := r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("a", "first"), r.file("b", "second")})
+	s := &concurrentPackReads{Store: r.s, second: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	dest := t.TempDir()
+	if err := Restore(ctx, s, r.v, id, "", dest, 2); err != nil {
+		t.Fatal(err)
+	}
+	if s.max.Load() != 2 {
+		t.Fatalf("pack reads did not overlap: %d", s.max.Load())
+	}
+	for name, want := range map[string]string{"a": "first", "b": "second"} {
+		got, err := os.ReadFile(filepath.Join(dest, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("restored %s as %q: %v", name, got, err)
+		}
+	}
+}
+
+func TestRestorePrefetchesPacksOfOneFile(t *testing.T) {
+	r := setup(t)
+	r.chunks(t, "first")
+	r.chunks(t, "second")
+	entry := r.file("combined", "first")
+	entry.Size = int64(len("firstsecond"))
+	entry.Chunks = append(entry.Chunks, r.v.ID("chunk", []byte("second")))
+	id := r.snapshot(t, "nas", "docs", 0, []model.Entry{entry})
+	s := &concurrentPackReads{Store: r.s, second: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	dest := t.TempDir()
+	if err := Restore(ctx, s, r.v, id, "", dest, 2); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "combined"))
+	if err != nil || string(got) != "firstsecond" || s.max.Load() != 2 {
+		t.Fatalf("single file prefetch: data=%q, max=%d, err=%v", got, s.max.Load(), err)
+	}
+}
+
+func TestRestoreCorruptionDoesNotPublishFile(t *testing.T) {
+	r := setup(t)
+	pack := r.chunks(t, "content")
+	id := r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("document", "content")})
+	key := "packs/" + pack
+	data, err := r.s.Get(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 1
+	if err := r.s.Delete(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.PutNew(t.Context(), key, data); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	if err := Restore(t.Context(), r.s, r.v, id, "", dest, 2); err == nil {
+		t.Fatal("corrupted pack restored")
+	}
+	if _, err := os.Stat(filepath.Join(dest, "document")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("corrupted file was published: %v", err)
+	}
+	bad, err := latched(t.Context(), r.s)
+	if err != nil || !bad {
+		t.Fatalf("integrity failure was not recorded: %t, %v", bad, err)
+	}
+}
+
+func TestFullVerificationReadsPacksConcurrently(t *testing.T) {
+	r := setup(t)
+	r.chunks(t, "first")
+	r.chunks(t, "second")
+	s := &concurrentPackReads{Store: r.s, second: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := Verify(ctx, s, r.v, filepath.Join(r.dir, "verify-parallel"), 30, true, 2); err != nil {
+		t.Fatal(err)
+	}
+	if s.max.Load() != 2 {
+		t.Fatalf("verification reads did not overlap: %d", s.max.Load())
+	}
+}
+
+func TestPruneReplacesIndependentPacksConcurrently(t *testing.T) {
+	r := setup(t)
+	r.chunks(t, "obsolete one", "keep one")
+	r.chunks(t, "obsolete two", "keep two")
+	r.snapshot(t, "nas", "docs", 30, []model.Entry{r.file("old-one", "obsolete one"), r.file("old-two", "obsolete two")})
+	keep := r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("one", "keep one"), r.file("two", "keep two")})
+	s := &concurrentPackReads{Store: r.s, second: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := Prune(ctx, s, r.v, "nas", map[string]int{"docs": 7}, true, io.Discard, 2); err != nil {
+		t.Fatal(err)
+	}
+	if s.max.Load() != 2 {
+		t.Fatalf("replacement pack reads did not overlap: %d", s.max.Load())
+	}
+	dest := t.TempDir()
+	if err := Restore(ctx, r.s, r.v, keep, "", dest, 2); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"one": "keep one", "two": "keep two"} {
+		got, err := os.ReadFile(filepath.Join(dest, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("retained %s: %q, %v", name, got, err)
 		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 )
 
 type rules struct{ includes, excludes []string }
@@ -307,27 +308,51 @@ func Estimate(ctx context.Context, opt model.Options, job model.Job) (files, byt
 	if err != nil {
 		return 0, 0, err
 	}
-	skipped := int64(0)
-	w := walker{protected: p, emit: func(i sourceItem) error {
-		if i.Entry.Kind == "file" {
-			files++
-			bytes += i.Entry.Size
-			if opt.Debug != nil && files%50000 == 0 {
+	type estimateResult struct {
+		files, bytes, skipped int64
+		notes                 []string
+	}
+	var skipped int64
+	reported := 0
+	nextReport := int64(50000)
+	err = parallel.Each(ctx, opt.Workers, len(job.Roots), func(ctx context.Context, i int) (estimateResult, error) {
+		var result estimateResult
+		w := walker{protected: p, emit: func(item sourceItem) error {
+			if item.Entry.Kind == "file" {
+				result.files++
+				result.bytes += item.Entry.Size
+			}
+			return nil
+		}, note: func(name, reason string) error {
+			result.skipped++
+			if len(result.notes) < 10 {
+				result.notes = append(result.notes, fmt.Sprintf("Skipped %q: %s", name, reason))
+			}
+			return nil
+		}}
+		err := w.walk(ctx, job.Roots[i])
+		return result, err
+	}, func(_ int, result estimateResult) error {
+		files += result.files
+		bytes += result.bytes
+		if opt.Debug != nil {
+			for _, note := range result.notes {
+				if reported >= 10 {
+					break
+				}
+				opt.Debug(note)
+				reported++
+			}
+			if files >= nextReport {
 				opt.Debug(fmt.Sprintf("Indexed %d files (%d logical bytes)", files, bytes))
+				nextReport = (files/50000 + 1) * 50000
 			}
 		}
+		skipped += result.skipped
 		return nil
-	}, note: func(name, reason string) error {
-		skipped++
-		if opt.Debug != nil && skipped <= 10 {
-			opt.Debug(fmt.Sprintf("Skipped %q: %s", name, reason))
-		}
-		return nil
-	}}
-	for _, r := range job.Roots {
-		if err := w.walk(ctx, r); err != nil {
-			return 0, 0, err
-		}
+	})
+	if err != nil {
+		return 0, 0, err
 	}
 	if opt.Debug != nil && skipped > 10 {
 		opt.Debug(fmt.Sprintf("Skipped %d source entries in total (first 10 shown)", skipped))

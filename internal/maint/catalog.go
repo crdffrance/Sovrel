@@ -16,6 +16,7 @@ import (
 
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -51,17 +52,25 @@ func objectIDs(ctx context.Context, s store.Store, prefix string) ([]string, err
 	return ids, nil
 }
 
-func readCatalog(ctx context.Context, s store.Store, v *vault.Vault) (*catalog, error) {
-	packs, err := objectIDs(ctx, s, "packs/")
-	if err != nil {
-		return nil, err
-	}
-	indices, err := objectIDs(ctx, s, "indexes/")
+func readCatalog(ctx context.Context, s store.Store, v *vault.Vault, workers int) (*catalog, error) {
+	var packs, indices []string
+	prefixes := []string{"packs/", "indexes/"}
+	err := parallel.Each(ctx, workers, len(prefixes), func(ctx context.Context, i int) ([]string, error) {
+		return objectIDs(ctx, s, prefixes[i])
+	}, func(i int, ids []string) error {
+		if i == 0 {
+			packs = ids
+		} else {
+			indices = ids
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
 	c := &catalog{packs: packs, index: make(map[string]map[string]int64), chunks: make(map[string]location)}
-	for _, id := range indices {
+	err = parallel.Each(ctx, workers, len(indices), func(ctx context.Context, i int) (map[string]int64, error) {
+		id := indices[i]
 		if _, ok := slices.BinarySearch(packs, id); !ok {
 			return nil, fmt.Errorf("index %s refers to an absent pack", id)
 		}
@@ -69,13 +78,20 @@ func readCatalog(ctx context.Context, s store.Store, v *vault.Vault) (*catalog, 
 		if err != nil {
 			return nil, fmt.Errorf("index %s: %w", id, err)
 		}
+		return m, nil
+	}, func(i int, m map[string]int64) error {
+		id := indices[i]
 		c.index[id] = m
 		for chunk, size := range m {
 			if old, ok := c.chunks[chunk]; ok && old.size != size {
-				return nil, fmt.Errorf("conflicting sizes for chunk %s", chunk)
+				return fmt.Errorf("conflicting sizes for chunk %s", chunk)
 			}
 			c.chunks[chunk] = location{id, size}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return c, nil
 }
@@ -150,26 +166,29 @@ func (c *catalog) validateEntries(snapshot model.Snapshot) (map[string]*model.En
 	return byPath, nil
 }
 
-func scanSnapshots(ctx context.Context, s store.Store, v *vault.Vault, c *catalog, visit func(model.Snapshot) error) error {
+func scanSnapshots(ctx context.Context, s store.Store, v *vault.Vault, c *catalog, workers int, visit func(model.Snapshot) error) error {
 	ids, err := objectIDs(ctx, s, "commits/")
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
+	// A manifest may be as large as 512 MiB, so cap concurrent manifests
+	// separately from the pack and index worker limit.
+	return parallel.Each(ctx, min(workers, 2), len(ids), func(ctx context.Context, i int) (model.Snapshot, error) {
+		id := ids[i]
 		snap, err := engine.ReadSnapshot(ctx, s, v, id)
 		if err != nil {
-			return fmt.Errorf("snapshot %s: %w", id, err)
+			return snap, fmt.Errorf("snapshot %s: %w", id, err)
 		}
 		if _, err = c.validateEntries(snap); err != nil {
-			return fmt.Errorf("snapshot %s: %w", id, err)
+			return snap, fmt.Errorf("snapshot %s: %w", id, err)
 		}
+		return snap, nil
+	}, func(_ int, snap model.Snapshot) error {
 		if visit != nil {
-			if err := visit(snap); err != nil {
-				return err
-			}
+			return visit(snap)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 const healthKey = "health/integrity-failure"

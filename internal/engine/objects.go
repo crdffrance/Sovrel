@@ -19,6 +19,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -362,19 +363,25 @@ func ReadManifest(ctx context.Context, s store.Store, v *vault.Vault, id string)
 }
 
 // ListSnapshots returns ordered manifest headers without retaining the entry lists.
-func ListSnapshots(ctx context.Context, s store.Store, v *vault.Vault) ([]model.Snapshot, error) {
+func ListSnapshots(ctx context.Context, s store.Store, v *vault.Vault, workerLimit ...int) ([]model.Snapshot, error) {
+	workers := parallel.DefaultWorkers
+	if len(workerLimit) > 0 {
+		workers = workerLimit[0]
+	}
 	keys, e := s.List(ctx, "commits/")
 	if e != nil {
 		return nil, e
 	}
 	out := make([]model.Snapshot, 0, len(keys))
-	for _, key := range keys {
-		snap, e := ReadSnapshot(ctx, s, v, strings.TrimPrefix(key, "commits/"))
-		if e != nil {
-			return nil, e
-		}
+	e = parallel.Each(ctx, min(workers, 2), len(keys), func(ctx context.Context, i int) (model.Snapshot, error) {
+		return ReadSnapshot(ctx, s, v, strings.TrimPrefix(keys[i], "commits/"))
+	}, func(_ int, snap model.Snapshot) error {
 		snap.Entries = nil
 		out = append(out, snap)
+		return nil
+	})
+	if e != nil {
+		return nil, e
 	}
 	slices.SortFunc(out, func(a, b model.Snapshot) int {
 		if c := a.Created.Compare(b.Created); c != 0 {

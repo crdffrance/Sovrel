@@ -12,6 +12,7 @@ import (
 
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -86,7 +87,11 @@ func saveCycle(dir string, v *vault.Vault, state cycle) error {
 
 // Verify authenticates the complete metadata graph and a deterministic share
 // of remaining packs. A full pass alone clears a repository-wide corruption latch.
-func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool) error {
+func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, workerLimit ...int) error {
+	workers := parallel.DefaultWorkers
+	if len(workerLimit) > 0 {
+		workers = workerLimit[0]
+	}
 	if days < 1 || days > 36500 {
 		return errors.New("verification cycle must be between 1 and 36500 days")
 	}
@@ -97,15 +102,15 @@ func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	if bad && !full {
 		return errors.New("integrity failure recorded; repair the repository and run verify --full")
 	}
-	c, err := readCatalog(ctx, s, v)
+	c, err := readCatalog(ctx, s, v, workers)
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
 	committed := make(map[string]bool)
-	if err := scanSnapshots(ctx, s, v, c, func(snap model.Snapshot) error { committed[snap.ID] = true; return nil }); err != nil {
+	if err := scanSnapshots(ctx, s, v, c, workers, func(snap model.Snapshot) error { committed[snap.ID] = true; return nil }); err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
-	_, retiring, err := detached(ctx, s, v, c, committed, nil)
+	_, retiring, err := detached(ctx, s, v, c, committed, workers, nil)
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
@@ -113,7 +118,7 @@ func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	if err != nil && !full {
 		return err
 	}
-	witnesses, err := checkHistory(ctx, s, v, state.Committed, committed, retiring, full)
+	witnesses, err := checkHistory(ctx, s, v, state.Committed, committed, retiring, full, workers)
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
@@ -139,17 +144,25 @@ func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 		remainingDays = 1
 	}
 	quota := (len(pending) + remainingDays - 1) / remainingDays
-	for i, id := range pending[:quota] {
-		if _, err := c.readPack(ctx, s, v, id); err != nil {
-			saveErr := saveCycle(cacheDir, v, state)
-			return errors.Join(failIntegrity(ctx, s, v, err), saveErr)
-		}
+	var ledgerErr error
+	err = parallel.Each(ctx, workers, quota, func(ctx context.Context, i int) (string, error) {
+		id := pending[i]
+		_, err := c.readPack(ctx, s, v, id)
+		return id, err
+	}, func(i int, id string) error {
 		state.Checked[id] = true
 		if (i+1)%64 == 0 {
-			if err := saveCycle(cacheDir, v, state); err != nil {
-				return err
-			}
+			ledgerErr = saveCycle(cacheDir, v, state)
+			return ledgerErr
 		}
+		return nil
+	})
+	if err != nil {
+		if ledgerErr != nil {
+			return ledgerErr
+		}
+		saveErr := saveCycle(cacheDir, v, state)
+		return errors.Join(failIntegrity(ctx, s, v, err), saveErr)
 	}
 	state.LastRun = today
 	if quota == len(pending) {
@@ -171,7 +184,11 @@ func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	return nil
 }
 
-func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io.Writer) error {
+func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io.Writer, workerLimit ...int) error {
+	workers := parallel.DefaultWorkers
+	if len(workerLimit) > 0 {
+		workers = workerLimit[0]
+	}
 	state, err := loadCycle(dir, v)
 	if err != nil {
 		return err
@@ -197,16 +214,18 @@ func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		snap, err := engine.ReadSnapshot(ctx, s, v, id)
-		if err != nil {
-			return err
-		}
+	err = parallel.Each(ctx, min(workers, 2), len(ids), func(ctx context.Context, i int) (model.Snapshot, error) {
+		return engine.ReadSnapshot(ctx, s, v, ids[i])
+	}, func(_ int, snap model.Snapshot) error {
 		key := snap.Host + "/" + snap.Job
 		snap.Entries = nil
 		if snap.Created.After(latest[key].Created) {
 			latest[key] = snap
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	for _, k := range sortedKeys(latest) {
 		snap := latest[k]

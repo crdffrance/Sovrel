@@ -44,6 +44,23 @@ func TestPreviewWorksWithoutRepositoryOrCredentials(t *testing.T) {
 	}
 }
 
+func TestWorkerLimitAppliesToRepositoryCommands(t *testing.T) {
+	commands := [][]string{
+		{"backup", "--all"},
+		{"restore", "snapshot", "--to", "/tmp/sovrel-restore"},
+		{"verify"},
+		{"prune"},
+		{"status"},
+		{"snapshots"},
+	}
+	for _, command := range commands {
+		args := append(append([]string{}, command...), "--workers", "0")
+		if err := Run(t.Context(), args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "workers must be between 1 and 16") {
+			t.Fatalf("%v: got %v", args, err)
+		}
+	}
+}
+
 func TestConfigGetReadsValidatedSetupValues(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "config.yaml")

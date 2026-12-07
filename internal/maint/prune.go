@@ -9,13 +9,20 @@ import (
 
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
 
+type replacementReadError struct{ error }
+
 // Prune expires snapshots only for configured jobs on this host. Content is
 // traced across every host and job in the repository under the same lock.
-func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, retention map[string]int, apply bool, w io.Writer) error {
+func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, retention map[string]int, apply bool, w io.Writer, workerLimit ...int) error {
+	workers := parallel.DefaultWorkers
+	if len(workerLimit) > 0 {
+		workers = workerLimit[0]
+	}
 	if host == "" {
 		return errors.New("retention requires a host identity")
 	}
@@ -26,7 +33,7 @@ func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, rete
 	if bad {
 		return errors.New("purge suspended after integrity failure; repair and run verify --full")
 	}
-	c, err := readCatalog(ctx, s, v)
+	c, err := readCatalog(ctx, s, v, workers)
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
@@ -39,7 +46,7 @@ func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, rete
 	// Retain only chunk references in memory, never all full manifests.
 	type candidate struct{ id, job string }
 	var candidates []candidate
-	err = scanSnapshots(ctx, s, v, c, func(snap model.Snapshot) error {
+	err = scanSnapshots(ctx, s, v, c, workers, func(snap model.Snapshot) error {
 		commits[snap.ID] = true
 		days := retention[snap.Job]
 		if days < 0 || days > 36500 {
@@ -77,24 +84,30 @@ func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, rete
 			}
 		}
 	}
+	var retained []candidate
 	for _, candidate := range candidates {
 		if latest[candidate.job].ID != candidate.id {
 			expires = append(expires, candidate.id)
 			continue
 		}
-		snap, err := engine.ReadSnapshot(ctx, s, v, candidate.id)
-		if err != nil {
-			return failIntegrity(ctx, s, v, err)
-		}
+		retained = append(retained, candidate)
+	}
+	err = parallel.Each(ctx, min(workers, 2), len(retained), func(ctx context.Context, i int) (model.Snapshot, error) {
+		return engine.ReadSnapshot(ctx, s, v, retained[i].id)
+	}, func(_ int, snap model.Snapshot) error {
 		for _, entry := range snap.Entries {
 			for _, id := range entry.Chunks {
 				live[id] = true
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return failIntegrity(ctx, s, v, err)
 	}
 	// Detached manifests with no durable expiration intent may belong to a lost
 	// commit. Protect their blocks even when no cached history is available.
-	pending, retiring, err := detached(ctx, s, v, c, commits, func(snap model.Snapshot) {
+	pending, retiring, err := detached(ctx, s, v, c, commits, workers, func(snap model.Snapshot) {
 		for _, entry := range snap.Entries {
 			for _, id := range entry.Chunks {
 				live[id] = true
@@ -138,47 +151,75 @@ func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, rete
 			return err
 		}
 	}
+	type replacement struct {
+		id     string
+		needed []string
+	}
+	var replacements []replacement
+	reserved := make(map[string]bool)
 	for _, id := range sortedKeys(retire) {
 		var needed []string
 		for chunk := range c.index[id] {
 			if !live[chunk] {
 				continue
 			}
-			if !healthy[chunk] {
+			if !healthy[chunk] && !reserved[chunk] {
 				needed = append(needed, chunk)
+				reserved[chunk] = true
 				continue
 			}
 			// When dropping a redundant live copy, confirm that the alternative
 			// pack is readable now; index metadata alone cannot detect bit rot.
-			if other := alternate[chunk]; apply && other != "" && !checked[other] {
-				if _, err := c.readPack(ctx, s, v, other); err != nil {
-					return failIntegrity(ctx, s, v, err)
-				}
+			if other := alternate[chunk]; apply && other != "" {
 				checked[other] = true
 			}
 		}
 		if _, err := fmt.Fprintf(w, "retire pack %s, preserve %d unique live chunks\n", id, len(needed)); err != nil {
 			return err
 		}
-		if len(needed) > 0 && apply {
-			data, err := c.readPack(ctx, s, v, id)
+		if len(needed) > 0 {
+			replacements = append(replacements, replacement{id: id, needed: needed})
+		}
+	}
+	if apply {
+		alternatives := sortedKeys(checked)
+		if err := parallel.Each(ctx, workers, len(alternatives), func(ctx context.Context, i int) (string, error) {
+			id := alternatives[i]
+			_, err := c.readPack(ctx, s, v, id)
+			return id, err
+		}, func(_ int, _ string) error { return nil }); err != nil {
+			return failIntegrity(ctx, s, v, err)
+		}
+		err := parallel.Each(ctx, workers, len(replacements), func(ctx context.Context, i int) (string, error) {
+			plan := replacements[i]
+			data, err := c.readPack(ctx, s, v, plan.id)
 			if err != nil {
-				return failIntegrity(ctx, s, v, err)
+				return "", replacementReadError{err}
 			}
-			keep := make(map[string][]byte, len(needed))
-			for _, chunk := range needed {
+			keep := make(map[string][]byte, len(plan.needed))
+			for _, chunk := range plan.needed {
 				keep[chunk] = data[chunk]
 			}
-			newID, err := engine.WritePack(ctx, s, v, keep)
+			id, err := engine.WritePack(ctx, s, v, keep)
 			if err != nil {
-				return fmt.Errorf("verify replacement for %s: %w", id, err)
+				return "", fmt.Errorf("verify replacement for %s: %w", plan.id, err)
 			}
+			return id, nil
+		}, func(_ int, id string) error {
 			// The same immutable pack may already exist as a previous orphan.
-			delete(retire, newID)
+			delete(retire, id)
+			return nil
+		})
+		if err != nil {
+			var readErr replacementReadError
+			if errors.As(err, &readErr) {
+				return failIntegrity(ctx, s, v, err)
+			}
+			return err
 		}
-		for _, chunk := range needed {
-			healthy[chunk] = true
-		}
+	}
+	for chunk := range reserved {
+		healthy[chunk] = true
 	}
 	for chunk := range live {
 		if !healthy[chunk] {
@@ -222,15 +263,14 @@ func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, rete
 			return err
 		}
 	}
-	for _, id := range sortedKeys(retire) {
+	ids := sortedKeys(retire)
+	return parallel.Each(ctx, workers, len(ids), func(ctx context.Context, i int) (string, error) {
+		id := ids[i]
 		if _, indexed := c.index[id]; indexed {
 			if err := s.Delete(ctx, "indexes/"+id); err != nil {
-				return err
+				return id, err
 			}
 		}
-		if err := s.Delete(ctx, "packs/"+id); err != nil {
-			return err
-		}
-	}
-	return nil
+		return id, s.Delete(ctx, "packs/"+id)
+	}, func(_ int, _ string) error { return nil })
 }

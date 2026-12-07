@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	_ "modernc.org/sqlite"
 
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -73,7 +75,7 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 			return nil, e
 		}
 	}
-	if e = c.sync(ctx, s, v, stats, opt.Debug); e != nil {
+	if e = c.sync(ctx, s, v, stats, opt.Workers, opt.Debug); e != nil {
 		c.close()
 		return nil, e
 	}
@@ -104,12 +106,19 @@ func (c *cache) register(ctx context.Context, id string, index map[string]int64)
 	return e
 }
 
-func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, debug func(string)) error {
-	packs, e := s.List(ctx, "packs/")
-	if e != nil {
-		return e
-	}
-	indexes, e := s.List(ctx, "indexes/")
+func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, workers int, debug func(string)) error {
+	var packs, indexes []string
+	prefixes := []string{"packs/", "indexes/"}
+	e := parallel.Each(ctx, workers, len(prefixes), func(ctx context.Context, i int) ([]string, error) {
+		return s.List(ctx, prefixes[i])
+	}, func(i int, keys []string) error {
+		if i == 0 {
+			packs = keys
+		} else {
+			indexes = keys
+		}
+		return nil
+	})
 	if e != nil {
 		return e
 	}
@@ -161,47 +170,57 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 			}
 		}
 	}
-	for id, hasIndex := range remote {
-		if hasIndex && cached[id] {
-			continue
-		}
-		var index map[string]int64
-		if hasIndex {
-			index, e = ReadIndex(ctx, s, v, id)
-		} else {
-			// A previous process may have uploaded a pack and stopped before the
-			// index PUT. Recover the index by reading and validating that actual pack.
-			if debug != nil {
-				debug("Recovering an index for an interrupted pack")
-			}
-			var chunks map[string][]byte
-			chunks, e = ReadPack(ctx, s, v, id)
-			if e == nil {
-				index = map[string]int64{}
-				for k, b := range chunks {
-					index[k] = int64(len(b))
-				}
-				var data, enc []byte
-				data, e = json.Marshal(index)
-				if e == nil {
-					enc, _, e = frame(data, true)
-				}
-				if e == nil {
-					var up, down int
-					up, down, e = putChecked(ctx, s, v, "indexes/"+id, enc)
-					stats.MetadataBytes += int64(up)
-					stats.VerifiedBytes += int64(down)
-				}
-			}
-		}
-		if e != nil {
-			return e
-		}
-		if e = c.register(ctx, id, index); e != nil {
-			return e
+	type indexResult struct {
+		index     map[string]int64
+		metadata  int64
+		verified  int64
+		recovered bool
+	}
+	ids := make([]string, 0, len(remote))
+	for id := range remote {
+		if !remote[id] || !cached[id] {
+			ids = append(ids, id)
 		}
 	}
-	return nil
+	slices.Sort(ids)
+	return parallel.Each(ctx, workers, len(ids), func(ctx context.Context, i int) (indexResult, error) {
+		id := ids[i]
+		var result indexResult
+		if remote[id] {
+			var err error
+			result.index, err = ReadIndex(ctx, s, v, id)
+			return result, err
+		}
+		result.recovered = true
+		// A previous process may have uploaded a pack and stopped before the
+		// index PUT. Recover the index by reading and validating that actual pack.
+		chunks, err := ReadPack(ctx, s, v, id)
+		if err != nil {
+			return result, err
+		}
+		result.index = make(map[string]int64, len(chunks))
+		for k, b := range chunks {
+			result.index[k] = int64(len(b))
+		}
+		data, err := json.Marshal(result.index)
+		if err != nil {
+			return result, err
+		}
+		enc, _, err := frame(data, true)
+		if err != nil {
+			return result, err
+		}
+		up, down, err := putChecked(ctx, s, v, "indexes/"+id, enc)
+		result.metadata, result.verified = int64(up), int64(down)
+		return result, err
+	}, func(i int, result indexResult) error {
+		stats.MetadataBytes += result.metadata
+		stats.VerifiedBytes += result.verified
+		if result.recovered && debug != nil {
+			debug("Recovered an index for an interrupted pack")
+		}
+		return c.register(ctx, ids[i], result.index)
+	})
 }
 
 type fileStamp struct {
