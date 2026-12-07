@@ -12,7 +12,8 @@ import (
 func TestEachRunsConcurrentlyAndVisitsInOrder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	second := make(chan struct{})
+	ready := make(chan struct{})
+	var started atomic.Int32
 	var active, maximum atomic.Int32
 	var seen []int
 	err := Each(ctx, 2, 5, func(ctx context.Context, i int) (int, error) {
@@ -24,14 +25,15 @@ func TestEachRunsConcurrentlyAndVisitsInOrder(t *testing.T) {
 				break
 			}
 		}
-		if i == 0 {
+		if i < 2 {
+			if started.Add(1) == 2 {
+				close(ready)
+			}
 			select {
-			case <-second:
+			case <-ready:
 			case <-ctx.Done():
 				return 0, ctx.Err()
 			}
-		} else if i == 1 {
-			close(second)
 		}
 		return i, nil
 	}, func(_ int, value int) error { seen = append(seen, value); return nil })
