@@ -23,6 +23,7 @@ type Config struct {
 	ProtectedPaths  []string       `yaml:"protected_paths"`
 	Host            string         `yaml:"host"`
 	Repository      store.Config   `yaml:"repository"`
+	Replica         *store.Config  `yaml:"replica"`
 	CacheDir        string         `yaml:"cache_dir"`
 	LocalVault      string         `yaml:"local_vault"`
 	SecretFile      string         `yaml:"secret_file"`
@@ -86,7 +87,27 @@ func readConfig(path string) (Config, error) {
 	if c.Repository.LocalPath != "" && c.Repository.AccessKeyID != "" {
 		return c, errors.New("local repository cannot use S3 credentials")
 	}
-	if c.Repository.AccessKeyID != "" {
+	if c.Replica != nil {
+		if (c.Replica.AccessKeyID == "") != (c.Replica.SecretAccessKey == "") ||
+			(c.Replica.SessionToken != "" && c.Replica.AccessKeyID == "") {
+			return c, errors.New("replica access_key_id and secret_access_key must be set together; session_token requires both")
+		}
+		if c.Replica.LocalPath == "" && c.Replica.Bucket == "" {
+			return c, errors.New("replica requires a bucket or local_path")
+		}
+		if c.Repository.LocalPath != "" && c.Replica.LocalPath != "" {
+			primary := filepath.Clean(filepath.Join(c.Repository.LocalPath, c.Repository.Prefix))
+			secondary := filepath.Clean(filepath.Join(c.Replica.LocalPath, c.Replica.Prefix))
+			if primary == secondary || strings.HasPrefix(primary, secondary+string(filepath.Separator)) || strings.HasPrefix(secondary, primary+string(filepath.Separator)) {
+				return c, errors.New("replica must use a separate repository path")
+			}
+		}
+		if c.Repository.LocalPath == "" && c.Replica.LocalPath == "" &&
+			c.Repository.Bucket == c.Replica.Bucket && c.Repository.Endpoint == c.Replica.Endpoint {
+			return c, errors.New("replica must use a different bucket or S3 endpoint")
+		}
+	}
+	if c.Repository.AccessKeyID != "" || (c.Replica != nil && c.Replica.AccessKeyID != "") {
 		info, err := f.Stat()
 		if err != nil {
 			return c, err
@@ -136,7 +157,11 @@ func readConfig(path string) (Config, error) {
 	if !filepath.IsAbs(c.CacheDir) {
 		return c, errors.New("cache_dir must be an absolute local path")
 	}
-	for _, p := range []string{c.SecretFile, c.LocalVault, c.PublicKey, c.Repository.LocalPath} {
+	paths := []string{c.SecretFile, c.LocalVault, c.PublicKey, c.Repository.LocalPath}
+	if c.Replica != nil {
+		paths = append(paths, c.Replica.LocalPath)
+	}
+	for _, p := range paths {
 		if p != "" && !filepath.IsAbs(p) {
 			return c, fmt.Errorf("expected absolute path: %q", p)
 		}
@@ -221,6 +246,9 @@ func readConfig(path string) (Config, error) {
 
 func (c Config) options(configPath string) model.Options {
 	exclude := []string{configPath, c.CacheDir, c.LocalVault, c.SecretFile, c.PublicKey, c.Repository.LocalPath}
+	if c.Replica != nil {
+		exclude = append(exclude, c.Replica.LocalPath)
+	}
 	if p := os.Getenv("AWS_SHARED_CREDENTIALS_FILE"); p != "" {
 		exclude = append(exclude, p)
 	} else if h, err := os.UserHomeDir(); err == nil {

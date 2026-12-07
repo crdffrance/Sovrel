@@ -25,7 +25,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.16"
+var Version = "0.1.17"
 
 const usage = ` - encrypted incremental backups
 
@@ -45,7 +45,8 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   source exclude PATH [--job NAME] [--name NAME]  exclude a path or pattern
   source list                            list configured directories
   backup list | backup add DIR | backup remove DIR  manage backup paths
-  backup [JOB | --all] [--dry-run] [--workers N]  back up, verify and rotate
+  backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
+                                          back up without repository maintenance
   daemon run | status | enable [--user sovrel|root] | disable
                                           schedule backups in the background
   snapshots                              list committed snapshots
@@ -53,6 +54,7 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   restore list                          list available snapshots
   verify [--full]                        scheduled check or full remote read
   prune [--dry-run | --apply]            preview or apply retention
+  replica sync [--workers N]             verify and copy history to a second store
   status                                 report verification state, latest snapshots
   unlock --token OWNER                   release a confirmed abandoned operation
   update [--check | --yes | --rollback]  install a signed newer release
@@ -156,6 +158,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "source":
 		journal.debugf("Managing sources in %q", *file)
 		return runSource(*file, args, out, log)
+	case "replica":
+		if *identity != "" || *fingerprint != "" {
+			return errors.New("replica sync uses the local repository identity")
+		}
+		return runReplicaSync(ctx, *file, args, out, journal)
 	case "daemon":
 		if *identity != "" || *fingerprint != "" {
 			return errors.New("daemon commands use the local installed repository identity")
@@ -246,7 +253,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
-	var all, dry, full, apply, latest, configure bool
+	var all, dry, full, apply, latest, configure, estimate bool
 	workers := parallel.DefaultWorkers
 	var dest, selection, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
@@ -264,6 +271,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "backup":
 		flags.BoolVar(&all, "all", false, "all configured jobs")
 		flags.BoolVar(&dry, "dry-run", false, "preview source selection without S3")
+		flags.BoolVar(&estimate, "estimate", false, "scan files first for a fresh progress estimate")
 		flags.BoolVar(&configure, "configure", false, "save the source without running a backup")
 		flags.StringVar(&backupJob, "job", "", "file backup to extend with --path")
 		flags.StringVar(&backupJob, "name", "", "backup name (optional with --path)")
@@ -446,6 +454,16 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if closer, ok := s.(io.Closer); ok {
 		defer closer.Close()
 	}
+	var replica *store.Replica
+	if c.Replica != nil && (cmd == "init" || cmd == "backup" || (cmd == "prune" && apply)) {
+		var closeReplica func()
+		replica, closeReplica, err = openReplica(ctx, s, c.Replica)
+		if err != nil {
+			return err
+		}
+		defer closeReplica()
+		s = replica
+	}
 	var v *vault.Vault
 	if cmd == "init" {
 		if c.PublicKey == "" || c.SecretFile == "" || c.LocalVault == "" {
@@ -471,6 +489,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if err = vault.Validate(ctx, s, v); err != nil {
 		return err
+	}
+	if replica != nil {
+		if err = replica.Ready(ctx); err != nil {
+			return err
+		}
 	}
 	journal.debugf("Repository identity verified.")
 	if cmd == "unlock" {
@@ -564,17 +587,22 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if j.Database != nil {
 			journal.info("Preparing database backup %s...", j.Name)
 		} else {
-			journal.info("Indexing sources for %s...", j.Name)
-			var estimateErr error
-			count, total, estimateErr = engine.Estimate(ctx, opt, j)
-			if estimateErr != nil {
-				journal.warn("Size estimate unavailable: %v", estimateErr)
+			if estimate {
+				journal.info("Indexing sources for %s...", j.Name)
+				var estimateErr error
+				count, total, estimateErr = engine.Estimate(ctx, opt, j)
+				if estimateErr != nil {
+					journal.warn("Size estimate unavailable: %v", estimateErr)
+				} else {
+					journal.info("Index complete: %d file%s, about %s.", count, pluralSuffix(count), readableBytes(total))
+				}
 			} else {
-				journal.info("Index complete: %d file%s, about %s.", count, pluralSuffix(count), readableBytes(total))
+				count, total = loadProgressEstimate(cache, j.Name)
 			}
 		}
 		journal.info("Preparing cache and backing up %s...", j.Name)
 		progress := newBackupProgress(log, j.Name, count, total)
+		progress.approx = !estimate && j.Database == nil && (count > 0 || total > 0)
 		progress.redact = journal.redact
 		progress.logLine = journal.info
 		journal.progress = progress
@@ -588,7 +616,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			failures = append(failures, msg)
 			continue
 		}
-		retention[j.Name] = j.RetentionDays
+		if e := saveProgressEstimate(cache, j.Name, stats.Files, stats.ProcessedBytes); e != nil {
+			journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
+		}
 		journal.info("Snapshot saved: %s (%d file%s, %s read, %s reused, %s uploaded, %s verified).", snap.ID, stats.Files, pluralSuffix(stats.Files), readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.UploadedBytes), readableBytes(stats.VerifiedBytes))
 		if e = json.NewEncoder(out).Encode(struct {
 			Job, Snapshot string
@@ -597,18 +627,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return e
 		}
 	}
-	journal.info("Verifying repository...")
-	verified := store.NewMetadataCache(s, 64<<20)
-	if e := maint.Verify(ctx, verified, v, cache, c.VerifyDays, false, workers); e != nil {
-		failures = append(failures, e)
-	}
 	if len(failures) > 0 {
 		return errors.Join(failures...)
 	}
-	journal.info("Applying retention policy...")
-	if err := maint.Prune(ctx, verified, v, c.Host, retention, true, out, workers); err != nil {
-		return err
-	}
-	journal.info("Backup completed successfully.")
+	journal.info("Backup completed successfully. Run verify and prune separately.")
 	return nil
 }

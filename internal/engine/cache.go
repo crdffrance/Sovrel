@@ -229,6 +229,18 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 	slices.Sort(ids)
 	return parallel.Each(ctx, workers, len(ids), func(ctx context.Context, i int) (indexResult, error) {
 		id := ids[i]
+		if replica, ok := s.(interface {
+			Ensure(context.Context, string) error
+		}); ok {
+			if err := replica.Ensure(ctx, "packs/"+id); err != nil {
+				return indexResult{}, err
+			}
+			if remote[id] {
+				if err := replica.Ensure(ctx, "indexes/"+id); err != nil {
+					return indexResult{}, err
+				}
+			}
+		}
 		var result indexResult
 		if remote[id] {
 			var err error

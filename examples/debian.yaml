@@ -10,6 +10,14 @@ repository:
   # For an S3-compatible service, set its URL and region.
   # endpoint: https://s3.example.test
   # path_style: true
+# Optional second bucket. Give these credentials GetObject and PutObject only;
+# run `sovrel replica sync` once before the next backup. The replica never prunes.
+# replica:
+#   bucket: independent-backup-bucket
+#   region: eu-west-1
+#   prefix: sovrel/debian-01
+#   access_key_id: REPLICA_ACCESS_KEY_ID
+#   secret_access_key: REPLICA_SECRET_ACCESS_KEY
 cache_dir: /var/lib/sovrel/cache
 local_vault: /var/lib/sovrel/vault.json
 secret_file: /etc/sovrel/secret

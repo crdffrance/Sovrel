@@ -1,6 +1,8 @@
 package app
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -21,9 +23,59 @@ type backupProgress struct {
 	files      int64
 	bytes      int64
 	terminal   bool
+	approx     bool
 	lineActive bool
 	redact     func(string) string
 	logLine    func(string, ...any)
+}
+
+type progressEstimate struct {
+	Files int64 `json:"files"`
+	Bytes int64 `json:"bytes"`
+}
+
+func progressEstimatePath(cacheDir, job string) string {
+	return filepath.Join(cacheDir, "progress-"+job+".json")
+}
+
+func loadProgressEstimate(cacheDir, job string) (int64, int64) {
+	file, err := os.Open(progressEstimatePath(cacheDir, job))
+	if err != nil {
+		return 0, 0
+	}
+	defer file.Close()
+	var estimate progressEstimate
+	data, err := io.ReadAll(io.LimitReader(file, 1024))
+	if err != nil || json.Unmarshal(data, &estimate) != nil || estimate.Files < 0 || estimate.Bytes < 0 {
+		return 0, 0
+	}
+	return estimate.Files, estimate.Bytes
+}
+
+func saveProgressEstimate(cacheDir, job string, files, bytes int64) error {
+	if files < 0 || bytes < 0 {
+		return errors.New("negative progress estimate")
+	}
+	data, err := json.Marshal(progressEstimate{files, bytes})
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(cacheDir, ".progress-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), progressEstimatePath(cacheDir, job))
 }
 
 func newBackupProgress(out io.Writer, job string, files, bytes int64) *backupProgress {
@@ -77,11 +129,19 @@ func (p *backupProgress) update(st model.Stats) {
 	percent := -1
 	if p.bytes > 0 {
 		percent = int(math.Min(99, float64(st.ProcessedBytes)*100/float64(p.bytes)))
-		progress += " / " + readableBytes(p.bytes)
+		if p.approx {
+			progress += " / ~" + readableBytes(p.bytes)
+		} else {
+			progress += " / " + readableBytes(p.bytes)
+		}
 	}
 	files := fmt.Sprintf("%d file%s", st.Files, pluralSuffix(st.Files))
 	if p.files > 0 {
-		files = fmt.Sprintf("%d/%d file%s", st.Files, p.files, pluralSuffix(p.files))
+		if p.approx {
+			files = fmt.Sprintf("%d/~%d file%s", st.Files, p.files, pluralSuffix(p.files))
+		} else {
+			files = fmt.Sprintf("%d/%d file%s", st.Files, p.files, pluralSuffix(p.files))
+		}
 	}
 	seconds := math.Max(1, time.Since(p.start).Seconds())
 	rate := readableBytes(int64(float64(st.UploadedBytes)/seconds)) + "/s"

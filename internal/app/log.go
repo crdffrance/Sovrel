@@ -28,6 +28,9 @@ func newRunLog(out io.Writer) *runLog {
 
 func (l *runLog) protect(c Config) {
 	l.secrets = []string{c.Repository.AccessKeyID, c.Repository.SecretAccessKey, c.Repository.SessionToken}
+	if c.Replica != nil {
+		l.secrets = append(l.secrets, c.Replica.AccessKeyID, c.Replica.SecretAccessKey, c.Replica.SessionToken)
+	}
 }
 
 func (l *runLog) redact(message string) string {

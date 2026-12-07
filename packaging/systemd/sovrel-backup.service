@@ -1,5 +1,5 @@
 [Unit]
-Description=Sovrel backup, verification, and retention
+Description=Sovrel backup
 Wants=network-online.target
 After=network-online.target
 
