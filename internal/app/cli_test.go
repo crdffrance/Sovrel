@@ -130,8 +130,8 @@ func TestSourceAddPreservesProtectedConfigAndComments(t *testing.T) {
 	if err != nil || len(c.Jobs) != 1 || c.Jobs[0].RetentionDays != 45 || len(c.Jobs[0].Roots) != 2 || c.Jobs[0].Roots[1].Path != second {
 		t.Fatalf("source was not added to existing job: %+v, %v", c.Jobs, err)
 	}
-	if err := Run(context.Background(), []string{"--config", file, "source", "add", second}, io.Discard, io.Discard); err == nil {
-		t.Fatal("duplicate source was accepted")
+	if err := Run(context.Background(), []string{"--config", file, "source", "add", second}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("idempotent add failed: %v", err)
 	}
 	afterDuplicate, _ := os.ReadFile(file)
 	if !bytes.Equal(updated, afterDuplicate) {

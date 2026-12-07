@@ -25,7 +25,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.10"
+var Version = "0.1.11"
 
 const usage = ` - encrypted incremental backups
 
@@ -35,11 +35,15 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   setup                                 interactively configure and initialize
   init [--wizard]                        initialize; guide first-time setup
   source add PATH [--job NAME] [--name NAME]  add a directory to a backup
+  source remove PATH [--job NAME]         stop backing up a directory
   source exclude PATH [--job NAME] [--name NAME]  exclude a path or pattern
   source list                            list configured directories
-  backup JOB [--dry-run] [--workers N] | backup --all   back up, verify and rotate
+  backup files --path DIR [--dry-run]     save a directory and back up its job
+  backup list | backup add DIR | backup remove DIR  manage backup paths
+  backup [JOB | --all] [--dry-run] [--workers N]  back up, verify and rotate
   snapshots                              list committed snapshots
-  restore SNAPSHOT --to DIR [--path PATH] restore into a fresh destination
+  restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore to a fresh directory
+  restore list                          list available snapshots
   verify [--full]                        scheduled check or full remote read
   prune [--dry-run | --apply]            preview or apply retention
   status                                 report verification state, latest snapshots
@@ -99,6 +103,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	cmd := a[0]
 	args = a[1:]
+	if cmd == "backup" && len(args) > 0 {
+		switch args[0] {
+		case "list", "add", "remove", "exclude":
+			return runSource(*file, args, out, log)
+		}
+	}
+	if cmd == "restore" && len(args) > 0 && args[0] == "list" {
+		cmd, args = "snapshots", args[1:]
+	}
 	switch cmd {
 	case "help":
 		global.Usage()
@@ -177,6 +190,16 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		fmt.Fprintln(out, value)
 		return nil
 	}
+	var backupPaths []string
+	if cmd == "backup" {
+		backupPaths, args, err = extractBackupPaths(args)
+		if err != nil {
+			return err
+		}
+		if len(backupPaths) > 0 && len(args) > 0 && args[0] == "files" {
+			args = args[1:]
+		}
+	}
 	// Accept both 'backup NAME --dry-run' and 'backup --dry-run NAME'.
 	pos := ""
 	if (cmd == "backup" || cmd == "restore") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -186,9 +209,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
-	var all, dry, full, apply bool
+	var all, dry, full, apply, latest bool
 	workers := parallel.DefaultWorkers
-	var dest, selection, token string
+	var dest, selection, token, backupJob, restoreJob string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
 	if parallelCommand {
 		if value := os.Getenv("SOVREL_WORKERS"); value != "" {
@@ -203,9 +226,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "backup":
 		flags.BoolVar(&all, "all", false, "all configured jobs")
 		flags.BoolVar(&dry, "dry-run", false, "preview source selection without S3")
+		flags.StringVar(&backupJob, "job", "", "file backup to extend with --path")
 	case "restore":
 		flags.StringVar(&dest, "to", "", "destination")
 		flags.StringVar(&selection, "path", "", "path or directory in the snapshot")
+		flags.StringVar(&restoreJob, "job", "", "backup name for latest snapshot selection")
+		flags.BoolVar(&latest, "latest", false, "restore the latest matching snapshot")
 	case "verify":
 		flags.BoolVar(&full, "full", false, "read all repository objects")
 	case "prune":
@@ -225,11 +251,25 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	} else if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
-	if cmd == "backup" && (all == (pos != "")) {
-		return errors.New("choose one backup job or --all")
+	if cmd == "backup" && len(backupPaths) > 0 && pos == "files" {
+		pos = ""
 	}
-	if cmd == "restore" && (pos == "" || dest == "") {
-		return errors.New("restore requires a snapshot ID and --to DIR")
+	if cmd == "backup" && backupJob != "" {
+		if pos != "" && pos != backupJob {
+			return errors.New("choose one backup job")
+		}
+		pos = backupJob
+	}
+	if cmd == "backup" && len(backupPaths) > 0 && all {
+		return errors.New("--path and --all cannot be combined")
+	}
+	if cmd == "restore" && dest == "" {
+		return errors.New("restore requires --to DIR; use restore list to see snapshots")
+	}
+	if cmd == "restore" && (pos == "latest" || pos == "") {
+		latest, pos = true, ""
+	} else if cmd == "restore" && latest {
+		return errors.New("choose a snapshot ID or --latest")
 	}
 	if dry && apply {
 		return errors.New("--dry-run and --apply cannot be combined")
@@ -246,6 +286,25 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	c, err := readConfig(*file)
 	if err != nil {
 		return err
+	}
+	if cmd == "backup" && len(backupPaths) > 0 {
+		if *identity != "" {
+			return errors.New("offline recovery cannot back up paths")
+		}
+		pos, c, err = prepareBackupPaths(ctx, *file, c, backupPaths, pos, dry, workers, out, log)
+		if err != nil {
+			return err
+		}
+		if dry {
+			return nil
+		}
+		journal.info("Backing up job %s with %d configured source%s.", pos, len(fileJob(c, pos).Roots), pluralSuffix(int64(len(fileJob(c, pos).Roots))))
+	}
+	if cmd == "backup" && len(backupPaths) == 0 && pos == "" {
+		all = true
+	}
+	if cmd == "backup" && all && pos != "" {
+		return errors.New("choose one backup job or --all")
 	}
 	journal.protect(c)
 	journal.debugf("Command %s; loaded configuration %q", cmd, *file)
@@ -345,6 +404,28 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return maint.Verify(ctx, s, v, cache, c.VerifyDays, full, workers)
 	}
 	if cmd == "restore" {
+		selection, restoreJob, err = resolveRestorePath(c, selection, restoreJob)
+		if err != nil {
+			return err
+		}
+		if latest {
+			var chosen model.Snapshot
+			chosen, err = findLatestSnapshot(ctx, s, v, c.Host, *identity != "", restoreJob, selection, workers)
+			if err != nil {
+				return err
+			}
+			pos = chosen.ID
+			journal.info("Restoring %s backup from %s (snapshot %s).", chosen.Job, chosen.Created.Local().Format("2006-01-02 15:04:05 MST"), pos)
+		} else if restoreJob != "" {
+			chosen, e := engine.ReadSnapshot(ctx, s, v, pos)
+			if e != nil {
+				return e
+			}
+			if chosen.Job != restoreJob {
+				return fmt.Errorf("snapshot %s belongs to backup %s, not %s", pos, chosen.Job, restoreJob)
+			}
+		}
+		journal.info("Restoring into %s...", dest)
 		return maint.Restore(ctx, s, v, pos, selection, dest, workers)
 	}
 	if cmd == "status" {

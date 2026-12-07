@@ -12,16 +12,19 @@ On an interactive terminal, installation opens the setup assistant. It asks for 
 
 After installation, `sudo sovrel init` also opens the assistant when the configuration is missing or still has the placeholder bucket. Run `sudo sovrel init --wizard` to start it explicitly before the repository has been initialized. With a complete configuration, `init` initializes the repository without asking questions, which keeps installation scripts working.
 
-Add more directories without editing YAML:
+Back up a directory without editing YAML:
 
 ```sh
-sudo sovrel source add /srv/photos --job documents
-sudo sovrel source exclude /srv/photos/cache --job documents --name photos
-sudo sovrel source list
-sudo sovrel backup documents --dry-run
+sudo sovrel backup files --path /etc/
+sudo sovrel backup files --path /srv/photos
+sudo sovrel backup list
+sudo sovrel restore list
+sudo sovrel restore --path /etc/hosts --to /srv/sovrel-restore
 ```
 
-`source add` uses the only configured file job when `--job` is omitted, or creates a new job with 30-day retention when there is no file job. Use `--name NAME` to choose a distinct name within a job. `source exclude` accepts an absolute path within a source or a relative glob such as `**/*.tmp`; identify the source with `--job` and `--name` if more than one matches. These commands retain existing YAML comments, file ownership, and permissions. If the scheduled `sovrel` account cannot read a new directory, `source add` warns you; grant access or run that job under an account that can read it before enabling the timer.
+`backup files --path DIR` adds the directory to the only file job (or creates a `files` job), then backs up that entire job. If the directory is already configured, it runs the existing job without changing YAML. Repeat `--path` to add several directories to one job. When several file jobs exist, choose one with `backup files --path DIR --job NAME`. `backup files --path DIR --dry-run` previews only the named directory and does not change YAML or contact S3. `backup` alone runs all configured jobs. The installed timer also uses the configured jobs.
+
+Use `backup add DIR`, `backup remove DIR`, and `backup list` to manage scheduled sources without running a backup. `backup remove` only changes future backups; existing snapshots remain available, subject to the job's retention. Removing a job's final source removes the job configuration and retains its history. `source add`, `source remove`, and `source list` remain available. `source exclude` accepts an absolute path within a source or a relative glob such as `**/*.tmp`; identify the source with `--job` and `--name` if more than one matches. YAML comments, file ownership, and permissions are preserved. If the scheduled `sovrel` account cannot read a new directory, Sovrel warns you; grant access or run the job under an account that can read it before enabling the timer.
 
 Run the first backup with `sudo -u sovrel /usr/local/bin/sovrel backup --all`. Installed binaries use their installed configuration by default, so daily commands do not need a `--config` option.
 
@@ -190,9 +193,12 @@ sudo -u sovrel /usr/local/bin/sovrel --config /etc/sovrel/config.yaml init
 
 **Keep the fingerprint printed by `init` with the private key off-machine.** The source selection preview works without S3 access. After the first backup, rerun the job without changing its sources. `uploaded_content_bytes` should drop to zero. `uploaded_metadata_bytes` includes writes for the new snapshot. `read_bytes` and `downloaded_verification_bytes` report local reads and backup verification downloads, respectively.
 
-To recover a file or directory, copy its full snapshot ID from `sovrel snapshots` and choose a new destination directory. Archive paths start with the root alias.
+To recover a file or directory, select its normal absolute path and a new destination directory. Sovrel chooses the latest snapshot on this host that contains the path and restores it beneath the source alias in the destination (for example, `/etc/hosts` becomes `/srv/sovrel-restore/etc/hosts`). `restore latest --to DIR` restores the latest complete backup; use `--job NAME` when several jobs exist. Existing files are never overwritten. The full snapshot ID and archive-relative path syntax remain available for precise or offline recovery.
 
 ```sh
+sovrel restore list
+sovrel restore --path /etc/hosts --to /srv/sovrel-restore
+sovrel restore latest --job documents --to /srv/sovrel-restore
 sovrel restore FULL_ID --to /volume1/restore-test --path photos/Album
 ```
 

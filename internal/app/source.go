@@ -20,7 +20,7 @@ import (
 
 func runSource(configPath string, args []string, out, log io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("use source add PATH, source exclude PATH, or source list")
+		return errors.New("use source add PATH, source remove PATH, source exclude PATH, or source list")
 	}
 	switch args[0] {
 	case "list":
@@ -39,11 +39,92 @@ func runSource(configPath string, args []string, out, log io.Writer) error {
 		return nil
 	case "add":
 		return addSource(configPath, args[1:], out, log)
+	case "remove":
+		return removeSource(configPath, args[1:], out, log)
 	case "exclude":
 		return excludeSource(configPath, args[1:], out, log)
 	default:
 		return fmt.Errorf("unknown source command %q", args[0])
 	}
+}
+
+func removeSource(configPath string, args []string, out, log io.Writer) error {
+	path := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		path, args = args[0], args[1:]
+	}
+	f := flag.NewFlagSet("source remove", flag.ContinueOnError)
+	f.SetOutput(log)
+	jobName := f.String("job", "", "backup job containing the source")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if path == "" && f.NArg() == 1 {
+		path = f.Arg(0)
+	} else if f.NArg() != 0 || path == "" {
+		return errors.New("source remove requires one configured directory")
+	}
+	if !filepath.IsAbs(path) {
+		return errors.New("source path must be absolute")
+	}
+	path = filepath.Clean(path)
+	c, err := readConfig(configPath)
+	if err != nil {
+		return err
+	}
+	var matches []string
+	for _, job := range c.Jobs {
+		if *jobName != "" && job.Name != *jobName {
+			continue
+		}
+		for _, root := range job.Roots {
+			if filepath.Clean(root.Path) == path {
+				matches = append(matches, job.Name)
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return fmt.Errorf("%s is not a configured source; use backup list", path)
+	}
+	if len(matches) > 1 {
+		return fmt.Errorf("%s is in several jobs; specify --job NAME", path)
+	}
+	selected := matches[0]
+	last := false
+	if err := editConfigYAML(configPath, func(config *yaml.Node) error {
+		jobs := yamlField(config, "backups")
+		if jobs == nil || jobs.Kind != yaml.SequenceNode {
+			return errors.New("backups must be a YAML list")
+		}
+		for ji, job := range jobs.Content {
+			if name := yamlField(job, "name"); name == nil || name.Value != selected {
+				continue
+			}
+			roots := yamlField(job, "roots")
+			if roots == nil || roots.Kind != yaml.SequenceNode {
+				return errors.New("selected job has no YAML roots list")
+			}
+			for ri, root := range roots.Content {
+				if field := yamlField(root, "path"); field != nil && filepath.Clean(field.Value) == path {
+					roots.Content = append(roots.Content[:ri], roots.Content[ri+1:]...)
+					if len(roots.Content) == 0 {
+						jobs.Content = append(jobs.Content[:ji], jobs.Content[ji+1:]...)
+						last = true
+					}
+					return nil
+				}
+			}
+		}
+		return errors.New("source changed while editing; retry")
+	}); err != nil {
+		return err
+	}
+	if last {
+		fmt.Fprintf(out, "Removed %s and backup %s. Its existing snapshots remain available.\n", path, selected)
+	} else {
+		fmt.Fprintf(out, "Removed %s from backup %s. Existing snapshots remain available until retention expires.\n", path, selected)
+	}
+	return nil
 }
 
 func sourceContains(root, path string) bool {
@@ -191,9 +272,10 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 	} else if f.NArg() != 0 {
 		return errors.New("source add requires exactly one directory")
 	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return errors.New("source path must be absolute and clean")
+	if !filepath.IsAbs(path) {
+		return errors.New("source path must be absolute")
 	}
+	path = filepath.Clean(path)
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -227,11 +309,19 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 	if !nameOK(*jobName) {
 		return errors.New("invalid job name")
 	}
+	autoName := *rootName == ""
 	if *rootName == "" {
 		*rootName = defaultSourceName(path)
 	}
 	if !nameOK(*rootName) {
 		return errors.New("invalid source name")
+	}
+	for _, job := range c.Jobs {
+		for _, root := range job.Roots {
+			if filepath.Clean(root.Path) == path && job.Name != *jobName {
+				return fmt.Errorf("%s is already in backup %s; use that job", path, job.Name)
+			}
+		}
 	}
 	for _, job := range c.Jobs {
 		if job.Name != *jobName {
@@ -241,11 +331,28 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 			return fmt.Errorf("%s is a database job; choose a file job", *jobName)
 		}
 		for _, root := range job.Roots {
-			if root.Path == path {
-				return fmt.Errorf("%s is already in job %s", path, *jobName)
+			if filepath.Clean(root.Path) == path {
+				fmt.Fprintf(out, "%s is already in backup %s as %s.\n", path, *jobName, root.Name)
+				return nil
 			}
-			if root.Name == *rootName {
+			if root.Name == *rootName && !autoName {
 				return fmt.Errorf("source name %q already exists in job %s; use --name", *rootName, *jobName)
+			}
+		}
+		if autoName {
+			base := *rootName
+			for suffix := 2; ; suffix++ {
+				used := false
+				for _, root := range job.Roots {
+					if root.Name == *rootName {
+						used = true
+						break
+					}
+				}
+				if !used {
+					break
+				}
+				*rootName = fmt.Sprintf("%s-%d", base, suffix)
 			}
 		}
 	}
