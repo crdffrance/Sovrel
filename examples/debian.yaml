@@ -30,4 +30,5 @@ backups:
   #   database:
   #     engine: mariadb
   #     name: application
-  #     defaults_file: /etc/sovrel/db.cnf
+  #     # Local socket authentication uses the sovrel system account by default.
+  #     # For a remote server or password login, set defaults_file: /etc/sovrel/db.cnf

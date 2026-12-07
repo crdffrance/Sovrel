@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"strings"
 
 	"sovrel.local/sovrel/internal/model"
@@ -17,21 +18,37 @@ func Dump(ctx context.Context, job model.Job, consume func(io.Reader) error) err
 	if db == nil {
 		return fmt.Errorf("job %q has no database", job.Name)
 	}
-	info, err := os.Stat(db.DefaultsFile)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return fmt.Errorf("database defaults_file must be a private regular file (0600 or 0400)")
-	}
 	client, tool := "mysql", "mysqldump"
 	if db.Engine == "mariadb" {
 		client, tool = "mariadb", "mariadb-dump"
 	}
-	defaults := "--defaults-file=" + db.DefaultsFile
+	// Avoid implicit client option files when using the local socket. MySQL
+	// also reads login paths with --no-defaults, so disable them explicitly.
+	// Explicit defaults_file preserves password and remote connections.
+	connection := []string{"--no-defaults", "--protocol=socket", "--host=localhost"}
+	if db.Engine == "mysql" {
+		connection = []string{"--no-defaults", "--no-login-paths", "--protocol=socket", "--host=localhost"}
+	}
+	if db.DefaultsFile != "" {
+		info, err := os.Stat(db.DefaultsFile)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return fmt.Errorf("database defaults_file must be a private regular file (0600 or 0400)")
+		}
+		connection = []string{"--defaults-file=" + db.DefaultsFile}
+	} else {
+		current, err := user.Current()
+		if err != nil {
+			return fmt.Errorf("identify local socket user: %w", err)
+		}
+		connection = append(connection, "--user="+current.Username)
+	}
 	// The transaction-based dump is safe only for transactional tables.
 	query := "SELECT DISTINCT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' AND UPPER(ENGINE)<>'INNODB'"
-	check := exec.CommandContext(ctx, client, defaults, "--batch", "--skip-column-names", "--database="+db.Name, "--execute="+query)
+	checkArgs := append(append([]string{}, connection...), "--batch", "--skip-column-names", "--database="+db.Name, "--execute="+query)
+	check := exec.CommandContext(ctx, client, checkArgs...)
 	check.Stderr = os.Stderr
 	out, err := check.Output()
 	if err != nil {
@@ -40,7 +57,7 @@ func Dump(ctx context.Context, job model.Job, consume func(io.Reader) error) err
 	if engines := strings.TrimSpace(string(out)); engines != "" {
 		return fmt.Errorf("non-InnoDB tables (%s): supply a quiesced external dump as a file source", engines)
 	}
-	args := []string{defaults, "--single-transaction", "--quick", "--routines", "--events", "--triggers", "--skip-dump-date", "--hex-blob"}
+	args := append(append([]string{}, connection...), "--single-transaction", "--quick", "--routines", "--events", "--triggers", "--skip-dump-date", "--hex-blob")
 	if db.Engine == "mysql" {
 		args = append(args, "--set-gtid-purged=OFF", "--no-tablespaces")
 	}

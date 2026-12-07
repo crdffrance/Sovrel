@@ -1,18 +1,29 @@
 #!/bin/sh
 # Run only inside a dedicated, network-isolated SQL test container.
-# Usage: tests/sql-integration.sh mariadb|mysql /path/to/sovrel
+# Usage: tests/sql-integration.sh mariadb|mysql /path/to/sovrel [defaults|socket]
 set -eu
 engine=${1:?}
 sovrel=${2:?}
+mode=${3:-defaults}
 case "$engine" in
   mysql|mariadb) ;;
+  *) exit 2 ;;
+esac
+case "$mode" in
+  defaults|socket) ;;
   *) exit 2 ;;
 esac
 umask 077
 work=$(mktemp -d)
 cd "$work"
 printf '%s\n' '[client]' 'user=root' 'protocol=socket' > sql.cnf
-db() { "$engine" --defaults-file="$work/sql.cnf" --batch --skip-column-names "$@"; }
+db() {
+  if [ "$mode" = socket ]; then
+    "$engine" --no-defaults --protocol=socket --batch --skip-column-names "$@"
+  else
+    "$engine" --defaults-file="$work/sql.cnf" --batch --skip-column-names "$@"
+  fi
+}
 # Random database names prevent reuse of any pre-existing database.
 suffix=$(basename "$work" | tr -cd '[:alnum:]')
 src="sovrel_src_$suffix"
@@ -28,6 +39,10 @@ CREATE EVENT future_task ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 YEAR DO S
 SQL
 head -c 32 /dev/urandom > secret
 "$sovrel" keygen --private identity --public recipient
+db_spec="database: {engine: $engine, name: $src}"
+if [ "$mode" = defaults ]; then
+  db_spec="database: {engine: $engine, name: $src, defaults_file: $work/sql.cnf}"
+fi
 cat > config.yaml <<CONFIG
 host: sql-qa
 repository: {local_path: $work/store}
@@ -37,7 +52,7 @@ secret_file: $work/secret
 recovery_public_key: $work/recipient
 backups:
   - name: database
-    database: {engine: $engine, name: $src, defaults_file: $work/sql.cnf}
+    $db_spec
     retention_days: 7
 CONFIG
 "$sovrel" init
@@ -51,4 +66,4 @@ test "$(db "$restored" -e 'CALL count_rows()')" = 2
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM visible')" = 2
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()')" = 1
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE()')" = 1
-printf '%s\n' "$engine dump and fresh import verified"
+printf '%s\n' "$engine $mode dump and fresh import verified"

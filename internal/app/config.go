@@ -197,8 +197,11 @@ func readConfig(path string) (Config, error) {
 			if db.Engine != "mysql" && db.Engine != "mariadb" {
 				return c, fmt.Errorf("%s: unknown database engine", j.Name)
 			}
-			if db.Name == "" || strings.HasPrefix(db.Name, "-") || strings.ContainsAny(db.Name, "\x00\r\n") || !filepath.IsAbs(db.DefaultsFile) {
-				return c, fmt.Errorf("%s: expected database name and absolute defaults_file", j.Name)
+			if db.Name == "" || strings.HasPrefix(db.Name, "-") || strings.ContainsAny(db.Name, "\x00\r\n") {
+				return c, fmt.Errorf("%s: expected database name", j.Name)
+			}
+			if db.DefaultsFile != "" && !filepath.IsAbs(db.DefaultsFile) {
+				return c, fmt.Errorf("%s: defaults_file must be an absolute path", j.Name)
 			}
 		}
 	}
