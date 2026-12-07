@@ -25,6 +25,8 @@ sudo sovrel backup documents --dry-run
 
 Run the first backup with `sudo -u sovrel /usr/local/bin/sovrel backup --all`. Installed binaries use their installed configuration by default, so daily commands do not need a `--config` option.
 
+Backups upload and verify up to two packs concurrently by default. Use `sovrel backup --all --workers 4` or set `SOVREL_WORKERS=4` for 1–16 concurrent pack uploads. File discovery and snapshot assembly remain ordered; the worker limit also bounds memory use. Start with two workers on a busy server and raise it only if the repository and network benefit.
+
 Interactive backups display an estimated progress bar based on a metadata scan, including progress within large files. When output is redirected to a log, Sovrel prints periodic status lines instead. Snapshot details remain machine-readable JSON on stdout. The estimate can change if the source changes during the backup; database dumps show byte and file counts without a percentage.
 
 Operational messages use `INFO[elapsed seconds]`, `WARN[elapsed seconds]`, and `ERRO[elapsed seconds]`. Enable detailed `DEBU[elapsed seconds]` messages with `sovrel backup --all --debug`, `sovrel --debug backup --all`, or `SOVREL_DEBUG=1` in a scheduled task. `SOVREL_LOG_LEVEL=debug` is also supported. Debug messages show source paths, cache synchronization, large files, pack verification, and snapshot publication. Credentials from the configuration are redacted. Logs and progress go to stderr; snapshot JSON stays on stdout.

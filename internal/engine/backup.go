@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -36,6 +37,19 @@ type writer struct {
 	links        map[[2]uint64]linkRecord
 	lastReport   time.Time
 	packs        int64
+	packCtx      context.Context
+	cancelPacks  context.CancelFunc
+	packTasks    chan map[string][]byte
+	packResults  chan packResult
+	packWorkers  sync.WaitGroup
+	inflight     int
+	queued       map[string]struct{}
+}
+type packResult struct {
+	id    string
+	index map[string]int64
+	stats model.Stats
+	err   error
 }
 type linkRecord struct {
 	Path string
@@ -53,35 +67,113 @@ func (b *writer) debugf(format string, args ...any) {
 		b.opt.Debug(fmt.Sprintf(format, args...))
 	}
 }
-func (b *writer) flush() error {
-	if len(b.pending) == 0 {
-		return nil
+func (b *writer) startPacks(workers int) {
+	if workers == 0 {
+		workers = 1
 	}
-	chunks := len(b.pending)
-	id, e := writePack(b.ctx, b.s, b.v, b.pending, b.opt.Compression != "off", &b.stats)
-	if e != nil {
-		return e
+	b.packCtx, b.cancelPacks = context.WithCancel(b.ctx)
+	b.packTasks = make(chan map[string][]byte)
+	b.packResults = make(chan packResult, workers)
+	b.queued = make(map[string]struct{})
+	for range workers {
+		b.packWorkers.Add(1)
+		go func() {
+			defer b.packWorkers.Done()
+			for chunks := range b.packTasks {
+				var st model.Stats
+				id, err := writePack(b.packCtx, b.s, b.v, chunks, b.opt.Compression != "off", &st)
+				index := make(map[string]int64, len(chunks))
+				for key, data := range chunks {
+					index[key] = int64(len(data))
+				}
+				b.packResults <- packResult{id: id, index: index, stats: st, err: err}
+			}
+		}()
 	}
-	index := make(map[string]int64, len(b.pending))
-	for k, p := range b.pending {
-		index[k] = int64(len(p))
+}
+func (b *writer) stopPacks() {
+	if b.cancelPacks != nil {
+		b.cancelPacks()
+		close(b.packTasks)
+		b.packWorkers.Wait()
 	}
-	if e = b.cache.register(b.ctx, id, index); e != nil {
-		return e
+}
+func (b *writer) collectPack() error {
+	var result packResult
+	select {
+	case result = <-b.packResults:
+	case <-b.ctx.Done():
+		return b.ctx.Err()
 	}
-	b.pending = map[string][]byte{}
-	b.pendingBytes = 0
+	return b.registerPack(result)
+}
+func (b *writer) collectReady() error {
+	for b.inflight > 0 {
+		select {
+		case result := <-b.packResults:
+			// Use the same registration path for completed packs, even when
+			// they finish before the source scanner needs to wait for one.
+			if err := b.registerPack(result); err != nil {
+				return err
+			}
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+func (b *writer) registerPack(result packResult) error {
+	b.inflight--
+	b.stats.SavedBytes += result.stats.SavedBytes
+	b.stats.UploadedBytes += result.stats.UploadedBytes
+	b.stats.MetadataBytes += result.stats.MetadataBytes
+	b.stats.VerifiedBytes += result.stats.VerifiedBytes
+	if result.err != nil {
+		return result.err
+	}
+	if err := b.cache.register(b.ctx, result.id, result.index); err != nil {
+		return err
+	}
+	for key := range result.index {
+		delete(b.queued, key)
+	}
 	b.packs++
 	if b.packs == 1 || b.packs%16 == 0 {
 		packSuffix, chunkSuffix := "s", "s"
 		if b.packs == 1 {
 			packSuffix = ""
 		}
-		if chunks == 1 {
+		if len(result.index) == 1 {
 			chunkSuffix = ""
 		}
-		b.debugf("Verified %d pack%s; latest pack has %d chunk%s; uploaded %d bytes, verified %d bytes", b.packs, packSuffix, chunks, chunkSuffix, b.stats.UploadedBytes, b.stats.VerifiedBytes)
+		b.debugf("Verified %d pack%s; latest pack has %d chunk%s; uploaded %d bytes, verified %d bytes", b.packs, packSuffix, len(result.index), chunkSuffix, b.stats.UploadedBytes, b.stats.VerifiedBytes)
 	}
+	b.report(false)
+	return nil
+}
+func (b *writer) flush() error {
+	if len(b.pending) == 0 {
+		return nil
+	}
+	if err := b.collectReady(); err != nil {
+		return err
+	}
+	if b.inflight >= cap(b.packResults) {
+		if err := b.collectPack(); err != nil {
+			return err
+		}
+	}
+	for key := range b.pending {
+		b.queued[key] = struct{}{}
+	}
+	select {
+	case b.packTasks <- b.pending:
+		b.inflight++
+	case <-b.ctx.Done():
+		return b.ctx.Err()
+	}
+	b.pending = map[string][]byte{}
+	b.pendingBytes = 0
 	b.report(false)
 	return nil
 }
@@ -89,10 +181,16 @@ func (b *writer) chunk(data []byte) (string, error) {
 	if e := b.ctx.Err(); e != nil {
 		return "", e
 	}
+	if e := b.collectReady(); e != nil {
+		return "", e
+	}
 	id := b.v.ID("chunk", data)
 	b.stats.ReadBytes += int64(len(data))
 	b.stats.ProcessedBytes += int64(len(data))
 	_, found := b.pending[id]
+	if !found {
+		_, found = b.queued[id]
+	}
 	if !found {
 		var e error
 		found, e = b.cache.has(b.ctx, id)
@@ -283,6 +381,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	if opt.CacheDir == "" || opt.Host == "" || job.Name == "" {
 		return model.Snapshot{}, b.stats, errors.New("missing cache, host or backup name")
 	}
+	if opt.Workers < 0 || opt.Workers > 16 {
+		return model.Snapshot{}, b.stats, errors.New("workers must be between 1 and 16")
+	}
 	b.debugf("Opening local deduplication cache...")
 	c, e := openCache(ctx, s, v, opt, &b.stats)
 	if e != nil {
@@ -291,6 +392,8 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	defer c.close()
 	b.cache = c
 	b.debugf("Local deduplication cache ready.")
+	b.startPacks(opt.Workers)
+	defer b.stopPacks()
 	if job.Database != nil {
 		e = b.dump(job)
 	} else {
@@ -315,6 +418,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	if e == nil {
 		e = b.flush()
+	}
+	for e == nil && b.inflight > 0 {
+		e = b.collectPack()
 	}
 	if e == nil {
 		b.debugf("Committing local cache index...")

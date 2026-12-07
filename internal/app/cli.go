@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,7 +24,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.6"
+var Version = "0.1.7"
 
 const usage = ` - encrypted incremental backups
 
@@ -35,7 +36,7 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   source add PATH [--job NAME] [--name NAME]  add a directory to a backup
   source exclude PATH [--job NAME] [--name NAME]  exclude a path or pattern
   source list                            list configured directories
-  backup JOB [--dry-run] | backup --all   back up, verify and rotate
+  backup JOB [--dry-run] [--workers N] | backup --all   back up, verify and rotate
   snapshots                              list committed snapshots
   restore SNAPSHOT --to DIR [--path PATH] restore into a fresh destination
   verify [--full]                        scheduled check or full remote read
@@ -182,11 +183,19 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var all, dry, full, apply bool
+	workers := 2
 	var dest, selection, token string
 	switch cmd {
 	case "backup":
+		if value := os.Getenv("SOVREL_WORKERS"); value != "" {
+			workers, err = strconv.Atoi(value)
+			if err != nil {
+				return fmt.Errorf("invalid SOVREL_WORKERS %q: %w", value, err)
+			}
+		}
 		flags.BoolVar(&all, "all", false, "all configured jobs")
 		flags.BoolVar(&dry, "dry-run", false, "preview source selection without S3")
+		flags.IntVar(&workers, "workers", workers, "concurrent pack uploads (1-16; default 2)")
 	case "restore":
 		flags.StringVar(&dest, "to", "", "destination")
 		flags.StringVar(&selection, "path", "", "path or directory in the snapshot")
@@ -218,6 +227,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if dry && apply {
 		return errors.New("--dry-run and --apply cannot be combined")
 	}
+	if cmd == "backup" && (workers < 1 || workers > 16) {
+		return errors.New("workers must be between 1 and 16")
+	}
 	if (*identity == "") != (*fingerprint == "") {
 		return errors.New("offline recovery needs both --identity and --fingerprint")
 	}
@@ -232,6 +244,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	journal.debugf("Command %s; loaded configuration %q", cmd, *file)
 	journal.debugf("Configuration ready: host=%q, jobs=%d", c.Host, len(c.Jobs))
 	opt := c.options(*file)
+	if cmd == "backup" {
+		opt.Workers = workers
+		journal.debugf("Using %d pack upload workers", workers)
+	}
 	opt.Dump = sqlbackup.Dump
 	if journal.debug {
 		opt.Debug = func(message string) { journal.debugf("%s", message) }

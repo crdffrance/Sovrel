@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	mathrand "math/rand"
 	"os"
@@ -12,7 +13,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/store"
@@ -143,6 +146,85 @@ func TestDedupFilterRebuildAndLinks(t *testing.T) {
 
 type corruptRead struct{ store.Store }
 
+type concurrentPacks struct {
+	store.Store
+	active atomic.Int32
+	max    atomic.Int32
+	second chan struct{}
+}
+
+func (s *concurrentPacks) PutNew(ctx context.Context, key string, data []byte) error {
+	if !strings.HasPrefix(key, "packs/") {
+		return s.Store.PutNew(ctx, key, data)
+	}
+	n := s.active.Add(1)
+	defer s.active.Add(-1)
+	for {
+		old := s.max.Load()
+		if n <= old || s.max.CompareAndSwap(old, n) {
+			break
+		}
+	}
+	if n == 1 {
+		select {
+		case <-s.second:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	} else if n == 2 {
+		close(s.second)
+	}
+	return s.Store.PutNew(ctx, key, data)
+}
+
+func TestConcurrentPacksPreserveDedupAndSnapshot(t *testing.T) {
+	f := setup(t)
+	f.opt.Workers = 2
+	f.opt.Compression = "off"
+	var first []byte
+	rng := mathrand.New(mathrand.NewSource(42))
+	for i := range 12 {
+		data := make([]byte, 1<<20)
+		if _, err := rng.Read(data); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = data
+		}
+		write(t, filepath.Join(f.source, fmt.Sprintf("%02d", i)), data)
+	}
+	write(t, filepath.Join(f.source, "zz-duplicate"), first)
+	tracked := &concurrentPacks{Store: f.store, second: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	snap, stats, err := Backup(ctx, tracked, f.vault, f.opt, f.job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tracked.max.Load() != 2 {
+		t.Fatalf("expected two concurrent pack uploads, got %d", tracked.max.Load())
+	}
+	if stats.NewBytes != 12<<20 || stats.ReusedBytes < 1<<20 {
+		t.Fatalf("duplicate was uploaded again: %+v", stats)
+	}
+	got, err := ReadSnapshot(ctx, f.store, f.vault, snap.ID)
+	if err != nil || !reflect.DeepEqual(got, snap) {
+		t.Fatal("snapshot roundtrip failed", err)
+	}
+	var original, duplicate []string
+	for _, entry := range snap.Entries {
+		switch entry.Path {
+		case "root/00":
+			original = entry.Chunks
+		case "root/zz-duplicate":
+			duplicate = entry.Chunks
+		}
+	}
+	if len(original) == 0 || !slices.Equal(original, duplicate) {
+		t.Fatal("duplicate file has different chunk IDs")
+	}
+}
+
 func (c corruptRead) Get(ctx context.Context, key string) ([]byte, error) {
 	data, e := c.Store.Get(ctx, key)
 	if strings.HasPrefix(key, "packs/") && e == nil {
@@ -167,6 +249,29 @@ func TestRejectBrokenReadbackAndReplayOrphan(t *testing.T) {
 	_, resumed := f.backup(t)
 	if resumed.UploadedBytes != 0 {
 		t.Fatal("orphan content uploaded again", resumed)
+	}
+}
+
+func TestConcurrentPackFailureDoesNotPublish(t *testing.T) {
+	f := setup(t)
+	f.opt.Workers = 2
+	f.opt.Compression = "off"
+	data := make([]byte, 20<<20)
+	if _, err := mathrand.New(mathrand.NewSource(9)).Read(data); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(f.source, "large"), data)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if _, _, err := Backup(ctx, corruptRead{f.store}, f.vault, f.opt, f.job); err == nil {
+		t.Fatal("corrupted concurrent pack readback was accepted")
+	}
+	keys, err := f.store.List(ctx, "commits/")
+	if err != nil || len(keys) != 0 {
+		t.Fatal("failed backup published a snapshot", keys, err)
+	}
+	if _, _, err := Backup(ctx, f.store, f.vault, f.opt, f.job); err != nil {
+		t.Fatal("failed backup could not be retried", err)
 	}
 }
 func TestDatabaseFailureAndMissingMount(t *testing.T) {
