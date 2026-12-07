@@ -1,0 +1,37 @@
+host: nas-01
+repository:
+  endpoint: https://s3.example.test
+  region: eu-west-1
+  bucket: change-me
+  prefix: sovrel/nas-01
+  path_style: true
+cache_dir: /volume1/sovrel-admin/cache
+local_vault: /volume1/sovrel-admin/vault.json
+secret_file: /volume1/sovrel-admin/secret
+secret_mode: file
+recovery_public_key: /volume1/sovrel-admin/recovery-public.json
+protected_paths:
+  - /volume1/sovrel-admin
+verify_days: 30
+compression: auto
+backups:
+  - name: nas
+    retention_days: 30
+    roots:
+      - name: photos
+        path: /volume1/photo
+        exclude:
+          - "**/@eaDir"
+          - "**/#recycle"
+      - name: unas
+        path: /volume1/unas2-backup
+        marker: .sovrel-source
+        cautious: true
+        include:
+          - Documents
+          - Archives
+        exclude:
+          - Archives/Temp
+          - "**/*.tmp"
+          - "**/@eaDir"
+          - "**/#recycle"

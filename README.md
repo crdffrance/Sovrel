@@ -1,0 +1,188 @@
+# Sovrel
+
+`sovrel` backs up directories and MariaDB/MySQL databases to an S3 bucket from Debian or Synology DSM. Each named backup job defines its sources, exclusions, and retention. Data is deduplicated, compressed, and encrypted on the source machine. The repository format is specific to this project. Licensed under Apache-2.0.
+
+## Existing installations
+
+To continue using an existing repository, run `sovrel --config /path/to/current/config.yaml snapshots` as the usual backup account. Keep the existing configuration, keys, S3 prefix, host name, and mount markers. The version 1 repository format remains readable, so an initialized repository can be used directly. Set `SOVREL_CONFIG` in the task environment if the configuration path is supplied through an environment variable.
+
+For an existing DSM task, update the executable path. Under systemd, adapt the supplied service unit to the historical account, paths, and S3 credentials. Disable the previous backup timer before enabling `sovrel-backup.timer` so only one schedule remains active.
+
+## Install the binary
+
+Release targets are Linux x86-64 (`amd64`) and 64-bit ARM (`arm64`). Choose the binary that matches `uname -m` on the target machine: `x86_64` or `aarch64`, respectively. To build from source, use the Go version in [go.mod](go.mod) and run `make release`. The binaries and their SHA-256 checksums are written to `dist/`. From that directory, run `sha256sum -c SHA256SUMS` to check a transfer when both binaries are present.
+
+**Debian.** Install the binary and create a backup account. The account needs read and directory traversal access to the selected source trees.
+
+```sh
+sudo install -m 0755 dist/linux-amd64/sovrel /usr/local/bin/sovrel
+getent passwd sovrel >/dev/null || sudo useradd --system --user-group --home-dir /var/lib/sovrel --shell /usr/sbin/nologin sovrel
+sudo install -d -m 0750 -o root -g sovrel /etc/sovrel
+sudo install -d -m 0700 -o sovrel -g sovrel /var/lib/sovrel
+sudo install -m 0640 -o root -g sovrel examples/debian.yaml /etc/sovrel/config.yaml
+```
+
+**DSM.** Use a private administration directory on a persistent volume. This example uses `/volume1/sovrel-admin`. Grant access only to the account that runs the DSM task, then copy the binary and adapted configuration as that account. The commands below assume an x86-64 NAS and release files in the current directory.
+
+```sh
+umask 077
+mkdir -p /volume1/sovrel-admin/bin
+cp dist/linux-amd64/sovrel /volume1/sovrel-admin/bin/sovrel
+chmod 0755 /volume1/sovrel-admin/bin/sovrel
+cp examples/dsm.yaml /volume1/sovrel-admin/config.yaml
+/volume1/sovrel-admin/bin/sovrel version
+```
+
+### Recovery key and local secret
+
+1. **On a trusted machine outside the NAS**, generate the recovery identity in a private directory. Keep the private key and, after initialization, the repository fingerprint on media available if the server is lost. Copy only the public key to the `recovery_public_key` path configured on the source machine.
+
+   ```sh
+   umask 077
+   sovrel keygen --private recovery-private.json --public recovery-public.json
+   ```
+
+2. **Choose the local secret.** With `secret_mode: file`, provide exactly 32 cryptographically random binary bytes. To create a new file on DSM as the task account, use the command below. It creates the file exclusively and fails if the file already exists. Keep the existing secret during a reinstall. On Debian, use `/etc/sovrel/secret`, create it with the required privileges, and assign it to the `sovrel` account.
+
+   ```sh
+   (umask 077; set -C; head -c 32 /dev/urandom > /volume1/sovrel-admin/secret)
+   ```
+
+   For a new secret on Debian:
+
+   ```sh
+   sudo sh -c 'umask 077; set -C; head -c 32 /dev/urandom > /etc/sovrel/secret' &&
+     sudo chown sovrel:sovrel /etc/sovrel/secret
+   ```
+
+   With `secret_mode: phrase`, put a long passphrase in a private file using an editor. A trailing newline is tolerated. Argon2id unlocks the repository's random secret from the local vault. In either mode, the secret file must be a regular file with mode `0600` or `0400`, readable by the backup account. The scheduled task reads this file. Keep the secret and local vault outside the archived source trees.
+
+### Configure S3 and sources
+
+The bucket must already exist. Use an **empty, dedicated prefix** for the first `init`. The S3 service must support AWS Signature v4, object pagination, and conditional writes with `If-None-Match: *` and `If-Match`. For AWS, set the bucket's region. For a compatible provider, also set its HTTPS endpoint and adjust `path_style`. Loopback HTTP is allowed for isolated tests.
+
+The CLI uses standard AWS SDK credentials. For a scheduled task, create a profile file readable only by the backup account and set `AWS_SHARED_CREDENTIALS_FILE` **in the task environment**. Example file:
+
+```ini
+[default]
+aws_access_key_id = REPLACE_ME
+aws_secret_access_key = REPLACE_ME
+```
+
+The S3 account needs permission to list the prefix and read, create, and delete its objects. The repository lock uses a conditional update of `control/lock-v1`. Restoration also needs write access to that object so a concurrent prune cannot run. Load the configuration, secrets, AWS profiles, and source access rights as the account that runs the task.
+
+Complete examples are available for [DSM](examples/dsm.yaml) and [Debian](examples/debian.yaml).
+
+- `roots[].name` is the stable name stored in the snapshot. `path` is its absolute path on this machine. A job may contain multiple roots. Keep `host` stable because retention groups snapshots by host and job name.
+- An empty `include` selects the entire root. Patterns are relative to the root. A selected directory includes its descendants. `exclude` takes priority and can skip a directory before reading it. For example, `"**/@eaDir"` and `"**/#recycle"` exclude those directories at any depth.
+- For UNAS, `cautious: true` rereads content when remote mount metadata could hide a change. Deduplication still reuses known chunks. Place the regular file named by `marker` **inside the mounted share itself**. If it disappears, the backup cannot accept an empty mount point as a valid source.
+- `protected_paths` lists absolute paths to exclude from every job, such as an administration directory or an additional secret file. The engine already protects Sovrel's configuration, secrets, and caches.
+- `retention_days: 30` keeps recent snapshots and the job's most recent successful snapshot. `0` keeps all history. `verify_days: 30` spreads repository rereads over a 30-day cycle when the task runs daily. `compression: auto` keeps the smaller representation of each chunk. `off` disables compression for new writes.
+
+### Initialize and test a restore
+
+On DSM, as the task account:
+
+```sh
+export PATH="/volume1/sovrel-admin/bin:$PATH"
+export SOVREL_CONFIG=/volume1/sovrel-admin/config.yaml
+export AWS_SHARED_CREDENTIALS_FILE=/volume1/sovrel-admin/aws-credentials
+sovrel backup nas --dry-run
+sovrel init
+sovrel backup nas
+sovrel snapshots
+sovrel verify --full
+```
+
+On Debian, use `/etc/sovrel/config.yaml`, `/etc/sovrel/aws-credentials`, and the chosen job name. Run `init` as the backup account so it owns the vault and cache:
+
+```sh
+sudo -u sovrel env AWS_SHARED_CREDENTIALS_FILE=/etc/sovrel/aws-credentials \
+  /usr/local/bin/sovrel --config /etc/sovrel/config.yaml init
+```
+
+**Keep the fingerprint printed by `init` with the private key off-machine.** The source selection preview works without S3 access. After the first backup, rerun the job without changing its sources. `uploaded_content_bytes` should drop to zero. `uploaded_metadata_bytes` includes writes for the new snapshot. `read_bytes` and `downloaded_verification_bytes` report local reads and backup verification downloads, respectively.
+
+To recover a file or directory, copy its full snapshot ID from `sovrel snapshots` and choose a new destination directory. Archive paths start with the root alias.
+
+```sh
+sovrel restore FULL_ID --to /volume1/restore-test --path photos/Album
+```
+
+To simulate losing the NAS, use another machine, a fresh cache, and a minimal configuration containing the same `repository` block, a different `host`, and an absolute `cache_dir`. Provide the private identity, the saved fingerprint, and valid S3 credentials:
+
+```sh
+sovrel --config recovery.yaml --identity recovery-private.json --fingerprint FINGERPRINT snapshots
+sovrel --config recovery.yaml --identity recovery-private.json --fingerprint FINGERPRINT restore FULL_ID --to /srv/sovrel-restore-test
+```
+
+During restoration, Sovrel caches the four most recently verified packs in memory. Files that share chunks can reuse a previously downloaded pack. Together, these four packs hold at most 40 MiB of decompressed version 1 payload. The index, manifest, and read buffers use additional memory.
+
+Compare restored content, modes, timestamps, and links. An administrator can also restore numeric UID/GID values. DSM-specific ACLs, extended attributes, and application consistency of open files are outside the version 1 format. For `rsnapshot/hourly.0`, schedule the backup after rotation completes. For application data, use a stable source snapshot or a consistent dump.
+
+## Schedule and monitor
+
+**Synology DSM.** In Control Panel, open Task Scheduler and create a scheduled task of type *User-defined script*. Select the prepared account and a daily time. In the task settings, enable email delivery of execution details only when the script terminates abnormally. Set the recipient and configure email notifications in DSM. Paste this script:
+
+```sh
+set -eu
+umask 077
+export AWS_SHARED_CREDENTIALS_FILE=/volume1/sovrel-admin/aws-credentials
+exec /volume1/sovrel-admin/bin/sovrel --config /volume1/sovrel-admin/config.yaml backup --all
+```
+
+Run the task manually once and inspect the result. To test the alert, use a separate test task with a copy of the configuration and a nonexistent source. The script passes its failure exit code to DSM. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
+
+**Debian.** The supplied units use the `sovrel` account, the `/etc/sovrel/aws-credentials` profile, and the `/var/lib/sovrel` state directory. The timer runs daily at 02:15 local time and catches up after a missed run on restart. After the first restore test:
+
+```sh
+sudo install -m 0644 packaging/systemd/sovrel-backup.service packaging/systemd/sovrel-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start sovrel-backup.service
+sudo systemctl enable --now sovrel-backup.timer
+systemctl list-timers sovrel-backup.timer
+journalctl -u sovrel-backup.service -n 50
+```
+
+Each backup job processes its sources, rereads new objects, verifies the repository, and applies retention on success. Errors produce a nonzero exit code. `sovrel status` shows the most recent full check and latest snapshot per source. `sovrel verify --full` rereads data from S3 and consumes download bandwidth. `sovrel prune --dry-run` previews retention; `sovrel prune --apply` performs it. After an integrity alert, fix the cause and run a full verification before resuming pruning.
+
+A shared repository lock serializes operations across machines. After an abrupt stop, the lock error identifies its owner's host and token. Once you have identified and stopped that process, `sovrel unlock --token TOKEN` releases its lock. Schedule jobs that share a repository at different times to avoid collisions.
+
+## MariaDB and MySQL databases
+
+The commented SQL section in the [Debian configuration](examples/debian.yaml) backs up the `application` database as a separate `application-db` job. Choose `engine: mariadb` or `engine: mysql` and install the matching client programs (`mariadb` and `mariadb-dump`, or `mysql` and `mysqldump`). The system account must be able to find them through its `PATH`. `defaults_file` must be a regular file with mode `0600` or `0400`, owned by the account that runs the dump.
+
+```ini
+[client]
+host=127.0.0.1
+user=sovrel_backup
+password=REPLACE_ME
+```
+
+The SQL account needs to read the relevant tables and definitions of views, routines, triggers, and events. The job requires InnoDB tables and runs in a consistent transaction outside DDL migrations. It includes SQL objects with `--routines --events --triggers`. For other storage engines, back up an external dump produced during a guaranteed consistency window. SQL output uses the same deduplication and encryption as files.
+
+To validate recovery, restore the snapshot to a new directory, then import the file named after the job **into an isolated instance and a previously created, empty test database**. Example for MariaDB:
+
+```sh
+sovrel restore SQL_SNAPSHOT_ID --to /srv/sql-restore-test
+mariadb --defaults-file=/private/path/test-instance.cnf --database=application_test < /srv/sql-restore-test/application-db.sql
+```
+
+For MySQL, use the `mysql` client version that matches the target. Compare tables, row counts, and routine and event definitions with known reference values.
+
+## Version 1 format and guarantees
+
+Content-defined chunks have repository-specific HMAC identifiers. After optional Zstandard compression, chunks are grouped into immutable objects under `packs/`. Authenticated indexes map chunks to objects. A manifest contains paths and Unix metadata. A marker under `commits/` publishes the snapshot after its data has been read back. The storage service can still observe object names and sizes, transfer times, and the volume of changes.
+
+Object encryption uses AES-256-GCM and HKDF-derived keys separate from identification keys. `repo/recovery-v1` holds an HPKE envelope using **pure ML-KEM-1024**, HKDF-SHA-256, and AES-256-GCM. Checking the original fingerprint prevents accepting a different repository envelope. The format is versioned and has an independent read fixture. Remote transport uses HTTPS with certificate validation. The post-quantum guarantees described here concern archive encryption on the source machine.
+
+A verifier keeps a locally authenticated record of observed snapshots. Retention writes an authenticated expiration receipt to the repository. These records can flag the unexplained loss of a known generation and block pruning. On a new machine, verification covers the available repository. To detect the removal of entire past generations as well, keep verification history on separate media.
+
+## Reproduce the tests
+
+`go test ./...` runs format, recovery, filtering, locking, and retention tests. The following tests can be run separately:
+
+- To measure an initial pass, an unchanged pass, and a 1% change across 100,000 files, run the [benchmark](tests/benchmark-files.py) with an empty temporary directory. It records duration, peak memory, and uploaded bytes in `results.json`.
+- To check deduplication after an insertion into a 1 GiB file and recovery of both versions, run `SOVREL_LARGE_TEST=1 go test -timeout 10m -run TestOneGiBRecovery -v ./internal/engine`.
+- To test a real S3 service, use a test bucket and normal AWS credentials. Set `SOVREL_TEST_S3_BUCKET` and, for a compatible provider, `SOVREL_TEST_S3_ENDPOINT` and `AWS_REGION`. Run `go test -count=1 -run TestS3Recovery -v ./internal/app`. The test creates a random prefix, restores with the recovery kit, deliberately corrupts an object in that prefix, confirms that pruning is blocked, repairs the object, and cleans up the prefix.
+- The [SQL integration test](tests/sql-integration.sh) performs a dump and import into a fresh database. Run it in a disposable MariaDB or MySQL container with its server, client, and the Linux `sovrel` binary available.

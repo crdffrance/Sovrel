@@ -1,0 +1,224 @@
+package maint
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"sovrel.local/sovrel/internal/engine"
+	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
+)
+
+type cycle struct {
+	Days         int             `json:"days"`
+	Committed    map[string]bool `json:"committed"`
+	Start        time.Time       `json:"start"`
+	LastComplete time.Time       `json:"last_complete"`
+	LastRun      string          `json:"last_run"`
+	Checked      map[string]bool `json:"checked"`
+}
+
+const ledgerDomain = "local/verification-cycle/v1"
+
+func ledgerFile(dir string, v *vault.Vault) string {
+	return filepath.Join(dir, "verification-"+v.ID("local/cache", nil)+".bin")
+}
+
+func loadCycle(dir string, v *vault.Vault) (cycle, error) {
+	state := cycle{Checked: make(map[string]bool)}
+	b, err := os.ReadFile(ledgerFile(dir, v))
+	if errors.Is(err, os.ErrNotExist) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	b, err = v.Open(ledgerDomain, b)
+	if err != nil {
+		return state, fmt.Errorf("invalid verification ledger: %w", err)
+	}
+	if err := json.Unmarshal(b, &state); err != nil {
+		return state, err
+	}
+	if state.Checked == nil {
+		state.Checked = make(map[string]bool)
+	}
+	return state, nil
+}
+
+func saveCycle(dir string, v *vault.Vault, state cycle) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	b, err = v.Seal(ledgerDomain, b)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".verify-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(name, ledgerFile(dir, v))
+}
+
+// Verify authenticates the complete metadata graph and a deterministic share
+// of remaining packs. A full pass alone clears a repository-wide corruption latch.
+func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool) error {
+	if days < 1 || days > 36500 {
+		return errors.New("verification cycle must be between 1 and 36500 days")
+	}
+	bad, err := latched(ctx, s)
+	if err != nil {
+		return err
+	}
+	if bad && !full {
+		return errors.New("integrity failure recorded; repair the repository and run verify --full")
+	}
+	c, err := readCatalog(ctx, s, v)
+	if err != nil {
+		return failIntegrity(ctx, s, v, err)
+	}
+	committed := make(map[string]bool)
+	if err := scanSnapshots(ctx, s, v, c, func(snap model.Snapshot) error { committed[snap.ID] = true; return nil }); err != nil {
+		return failIntegrity(ctx, s, v, err)
+	}
+	_, retiring, err := detached(ctx, s, v, c, committed, nil)
+	if err != nil {
+		return failIntegrity(ctx, s, v, err)
+	}
+	state, err := loadCycle(cacheDir, v)
+	if err != nil && !full {
+		return err
+	}
+	witnesses, err := checkHistory(ctx, s, v, state.Committed, committed, retiring, full)
+	if err != nil {
+		return failIntegrity(ctx, s, v, err)
+	}
+	state.Committed = committed
+	state.Days = days
+	now := time.Now().UTC()
+	today := now.Format(time.DateOnly)
+	if state.Start.IsZero() || full {
+		state.Start = now
+		state.Checked = make(map[string]bool)
+	}
+	if state.LastRun == today && !full {
+		return saveCycle(cacheDir, v, state)
+	}
+	pending := make([]string, 0, len(c.packs))
+	for _, id := range c.packs {
+		if !state.Checked[id] || full {
+			pending = append(pending, id)
+		}
+	}
+	remainingDays := days - int(now.Truncate(24*time.Hour).Sub(state.Start.UTC().Truncate(24*time.Hour))/(24*time.Hour))
+	if remainingDays < 1 || full {
+		remainingDays = 1
+	}
+	quota := (len(pending) + remainingDays - 1) / remainingDays
+	for i, id := range pending[:quota] {
+		if _, err := c.readPack(ctx, s, v, id); err != nil {
+			saveErr := saveCycle(cacheDir, v, state)
+			return errors.Join(failIntegrity(ctx, s, v, err), saveErr)
+		}
+		state.Checked[id] = true
+		if (i+1)%64 == 0 {
+			if err := saveCycle(cacheDir, v, state); err != nil {
+				return err
+			}
+		}
+	}
+	state.LastRun = today
+	if quota == len(pending) {
+		state.LastComplete = now
+		state.Start = time.Time{}
+		state.Checked = make(map[string]bool)
+	}
+	if err := saveCycle(cacheDir, v, state); err != nil {
+		return err
+	}
+	if full && bad {
+		for _, id := range witnesses {
+			if err := s.Delete(ctx, missingPrefix+id); err != nil {
+				return err
+			}
+		}
+		return s.Delete(ctx, healthKey)
+	}
+	return nil
+}
+
+func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io.Writer) error {
+	state, err := loadCycle(dir, v)
+	if err != nil {
+		return err
+	}
+	bad, err := latched(ctx, s)
+	if err != nil {
+		return err
+	}
+	last := "never"
+	if !state.LastComplete.IsZero() {
+		last = state.LastComplete.Format(time.RFC3339)
+	}
+	start := state.LastComplete
+	if start.IsZero() {
+		start = state.Start
+	}
+	overdue := state.Days > 0 && !start.IsZero() && time.Now().UTC().After(start.AddDate(0, 0, state.Days))
+	if _, err := fmt.Fprintf(w, "last_complete_verification=%s integrity_failure=%t cycle_overdue=%t cycle_verified_packs=%d\n", last, bad, overdue, len(state.Checked)); err != nil {
+		return err
+	}
+	latest := make(map[string]model.Snapshot)
+	ids, err := objectIDs(ctx, s, "commits/")
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		snap, err := engine.ReadSnapshot(ctx, s, v, id)
+		if err != nil {
+			return err
+		}
+		key := snap.Host + "/" + snap.Job
+		snap.Entries = nil
+		if snap.Created.After(latest[key].Created) {
+			latest[key] = snap
+		}
+	}
+	for _, k := range sortedKeys(latest) {
+		snap := latest[k]
+		if _, err := fmt.Fprintf(w, "source=%s latest=%s snapshot=%s\n", k, snap.Created.Format(time.RFC3339), snap.ID); err != nil {
+			return err
+		}
+	}
+	if bad {
+		return errors.New("integrity failure recorded")
+	}
+	if overdue {
+		return errors.New("verification cycle overdue")
+	}
+	return nil
+}

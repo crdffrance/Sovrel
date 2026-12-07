@@ -1,0 +1,386 @@
+// Package engine writes and reads the immutable version-one repository objects.
+// A caller serializes mutations with the repository maintenance lock.
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/klauspost/compress/zstd"
+
+	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
+)
+
+const (
+	maxChunk    = 2 << 20
+	targetPack  = 8 << 20
+	maxPackRaw  = targetPack + maxChunk
+	maxItems    = 8192
+	maxManifest = 512 << 20
+)
+
+var codecs sync.Once
+var encoder *zstd.Encoder
+var decoder *zstd.Decoder
+var codecErr error
+
+func initCodecs() error {
+	codecs.Do(func() {
+		encoder, codecErr = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1))
+		if codecErr == nil {
+			decoder, codecErr = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxManifest), zstd.WithDecodeAllCapLimit(true))
+		}
+	})
+	return codecErr
+}
+
+// frame encodes the clear length and codec before wrapping the object in AEAD.
+func frame(data []byte, compress bool) ([]byte, int, error) {
+	if err := initCodecs(); err != nil {
+		return nil, 0, err
+	}
+	codec := byte(0)
+	body := data
+	if compress && len(data) > 32 {
+		b := encoder.EncodeAll(data, nil)
+		if len(b) < len(body) {
+			codec = 1
+			body = b
+		}
+	}
+	out := make([]byte, 5, len(body)+5)
+	out[0] = codec
+	binary.BigEndian.PutUint32(out[1:], uint32(len(data)))
+	return append(out, body...), len(data) - len(body), nil
+}
+
+func unframe(b []byte, limit int) ([]byte, error) {
+	if len(b) < 5 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	size := int64(binary.BigEndian.Uint32(b[1:5]))
+	if size > int64(limit) {
+		return nil, errors.New("frame exceeds size limit")
+	}
+	switch b[0] {
+	case 0:
+		if len(b)-5 != int(size) {
+			return nil, errors.New("invalid raw frame size")
+		}
+		return b[5:], nil
+	case 1:
+		if err := initCodecs(); err != nil {
+			return nil, err
+		}
+		plain, err := decoder.DecodeAll(b[5:], make([]byte, 0, int(size)))
+		if err != nil {
+			return nil, err
+		}
+		if len(plain) != int(size) {
+			return nil, errors.New("invalid decompressed size")
+		}
+		return plain, nil
+	default:
+		return nil, errors.New("unknown compression codec")
+	}
+}
+
+func validID(s string) bool {
+	if len(s) != 64 || strings.ToLower(s) != s {
+		return false
+	}
+	_, e := hex.DecodeString(s)
+	return e == nil
+}
+
+func getObject(ctx context.Context, s store.Store, v *vault.Vault, key string) ([]byte, int, error) {
+	b, e := s.Get(ctx, key)
+	if e != nil {
+		return nil, 0, e
+	}
+	out, e := v.Open(key, b)
+	if e != nil {
+		return nil, len(b), fmt.Errorf("open %s: %w", key, e)
+	}
+	return out, len(b), nil
+}
+
+// Round-trip every new object. An immutable object left by an interrupted
+// attempt is reusable only after authenticating its actual stored contents.
+func putChecked(ctx context.Context, s store.Store, v *vault.Vault, key string, plain []byte) (uploaded, checked int, err error) {
+	b, e := v.Seal(key, plain)
+	if e != nil {
+		return 0, 0, e
+	}
+	if e = s.PutNew(ctx, key, b); e == nil {
+		uploaded = len(b)
+	} else if !errors.Is(e, store.ErrExists) {
+		return 0, 0, e
+	}
+	got, n, e := getObject(ctx, s, v, key)
+	if e != nil {
+		return uploaded, n, e
+	}
+	if !bytes.Equal(plain, got) {
+		return uploaded, n, fmt.Errorf("stored contents differ for %s", key)
+	}
+	return uploaded, n, nil
+}
+
+func encodePack(v *vault.Vault, chunks map[string][]byte, compress bool) (pack []byte, index map[string]int64, saved int64, err error) {
+	if len(chunks) == 0 || len(chunks) > maxItems {
+		return nil, nil, 0, errors.New("invalid pack chunk count")
+	}
+	ids := slices.Sorted(maps.Keys(chunks))
+	var buf bytes.Buffer
+	buf.WriteString("RPK1")
+	index = make(map[string]int64, len(ids))
+	total := 0
+	for _, id := range ids {
+		b := chunks[id]
+		total += len(b)
+		if !validID(id) || len(b) == 0 || len(b) > maxChunk || total > maxPackRaw || v.ID("chunk", b) != id {
+			return nil, nil, 0, errors.New("invalid pack chunk")
+		}
+		enc, gain, e := frame(b, compress)
+		if e != nil {
+			return nil, nil, 0, e
+		}
+		raw, _ := hex.DecodeString(id)
+		buf.Write(raw)
+		buf.Write(binary.BigEndian.AppendUint32(nil, uint32(len(enc))))
+		buf.Write(enc)
+		saved += int64(gain)
+		index[id] = int64(len(b))
+	}
+	return buf.Bytes(), index, saved, nil
+}
+
+func parsePack(v *vault.Vault, data []byte, id string) (map[string][]byte, error) {
+	if len(data) < 4 || string(data[:4]) != "RPK1" || v.ID("pack", data) != id {
+		return nil, errors.New("pack identity mismatch")
+	}
+	out := make(map[string][]byte)
+	left := data[4:]
+	total := 0
+	for len(left) > 0 {
+		if len(out) >= maxItems || len(left) < 36 {
+			return nil, errors.New("invalid pack header")
+		}
+		cid := hex.EncodeToString(left[:32])
+		n := int64(binary.BigEndian.Uint32(left[32:36]))
+		left = left[36:]
+		if n > int64(len(left)) || n > maxChunk+5 {
+			return nil, errors.New("invalid encoded chunk length")
+		}
+		b, e := unframe(left[:n], min(maxChunk, maxPackRaw-total))
+		if e != nil {
+			return nil, e
+		}
+		if len(b) == 0 || v.ID("chunk", b) != cid {
+			return nil, errors.New("chunk authentication mismatch")
+		}
+		if _, dup := out[cid]; dup {
+			return nil, errors.New("duplicate pack chunk")
+		}
+		total += len(b)
+		out[cid] = b
+		left = left[n:]
+	}
+	if len(out) == 0 {
+		return nil, errors.New("empty pack")
+	}
+	return out, nil
+}
+
+func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte, compress bool, stats *model.Stats) (string, error) {
+	pack, index, saved, e := encodePack(v, chunks, compress)
+	if e != nil {
+		return "", e
+	}
+	id := v.ID("pack", pack)
+	up, down, e := putChecked(ctx, s, v, "packs/"+id, pack)
+	stats.UploadedBytes += int64(up)
+	stats.VerifiedBytes += int64(down)
+	if e != nil {
+		return "", e
+	}
+	// Parse the bytes that were compared equal to the remote readback. This
+	// checks decompression, chunk lengths, IDs and the pack identifier together.
+	if _, e = parsePack(v, pack, id); e != nil {
+		return "", e
+	}
+	b, e := json.Marshal(index)
+	if e != nil {
+		return "", e
+	}
+	enc, _, e := frame(b, true)
+	if e != nil {
+		return "", e
+	}
+	up, down, e = putChecked(ctx, s, v, "indexes/"+id, enc)
+	stats.MetadataBytes += int64(up)
+	stats.VerifiedBytes += int64(down)
+	if e != nil {
+		return "", e
+	}
+	stats.SavedBytes += saved
+	return id, nil
+}
+
+func WritePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte) (string, error) {
+	return writePack(ctx, s, v, chunks, true, &model.Stats{})
+}
+
+func ReadPack(ctx context.Context, s store.Store, v *vault.Vault, id string) (map[string][]byte, error) {
+	if !validID(id) {
+		return nil, errors.New("invalid pack id")
+	}
+	b, _, e := getObject(ctx, s, v, "packs/"+id)
+	if e != nil {
+		return nil, e
+	}
+	return parsePack(v, b, id)
+}
+
+func ReadIndex(ctx context.Context, s store.Store, v *vault.Vault, id string) (map[string]int64, error) {
+	if !validID(id) {
+		return nil, errors.New("invalid index id")
+	}
+	b, _, e := getObject(ctx, s, v, "indexes/"+id)
+	if e != nil {
+		return nil, e
+	}
+	b, e = unframe(b, 2<<20)
+	if e != nil {
+		return nil, e
+	}
+	var out map[string]int64
+	if e = json.Unmarshal(b, &out); e != nil {
+		return nil, e
+	}
+	if len(out) == 0 || len(out) > maxItems {
+		return nil, errors.New("invalid index entry count")
+	}
+	var total int64
+	for cid, n := range out {
+		if !validID(cid) || n <= 0 || n > maxChunk {
+			return nil, errors.New("invalid index entry")
+		}
+		total += n
+	}
+	if total > maxPackRaw {
+		return nil, errors.New("invalid index size")
+	}
+	return out, nil
+}
+
+func publish(ctx context.Context, s store.Store, v *vault.Vault, snap *model.Snapshot, stats *model.Stats, compress bool) error {
+	data, e := json.Marshal(snap)
+	if e != nil {
+		return e
+	}
+	if len(data) > maxManifest {
+		return fmt.Errorf("manifest exceeds %d bytes", maxManifest)
+	}
+	id := v.ID("snapshot", data)
+	enc, _, e := frame(data, compress)
+	if e != nil {
+		return e
+	}
+	up, down, e := putChecked(ctx, s, v, "snapshots/"+id, enc)
+	stats.MetadataBytes += int64(up)
+	stats.VerifiedBytes += int64(down)
+	if e != nil {
+		return e
+	}
+	// The final PUT is the visibility boundary. Every referenced new object
+	// and the manifest have already passed readback verification.
+	up, down, e = putChecked(ctx, s, v, "commits/"+id, []byte(id))
+	stats.MetadataBytes += int64(up)
+	stats.VerifiedBytes += int64(down)
+	if e != nil {
+		return e
+	}
+	snap.ID = id
+	return nil
+}
+
+func ReadSnapshot(ctx context.Context, s store.Store, v *vault.Vault, id string) (model.Snapshot, error) {
+	var snap model.Snapshot
+	if !validID(id) {
+		return snap, errors.New("invalid snapshot id")
+	}
+	marker, _, e := getObject(ctx, s, v, "commits/"+id)
+	if e != nil {
+		return snap, e
+	}
+	if string(marker) != id {
+		return snap, errors.New("invalid commit pointer")
+	}
+	return ReadManifest(ctx, s, v, id)
+}
+
+// ReadManifest verifies an immutable manifest independently of its commit
+// pointer. Use ReadSnapshot for normal restore and snapshot enumeration.
+func ReadManifest(ctx context.Context, s store.Store, v *vault.Vault, id string) (model.Snapshot, error) {
+	var snap model.Snapshot
+	if !validID(id) {
+		return snap, errors.New("invalid snapshot id")
+	}
+	b, _, e := getObject(ctx, s, v, "snapshots/"+id)
+	if e != nil {
+		return snap, e
+	}
+	data, e := unframe(b, maxManifest)
+	if e != nil {
+		return snap, e
+	}
+	if v.ID("snapshot", data) != id {
+		return snap, errors.New("manifest identity mismatch")
+	}
+	if e = json.Unmarshal(data, &snap); e != nil {
+		return snap, e
+	}
+	if snap.Version != 1 || snap.ID != "" || snap.Job == "" || snap.Host == "" || snap.Created.IsZero() {
+		return snap, errors.New("invalid manifest header")
+	}
+	snap.ID = id
+	return snap, nil
+}
+
+// ListSnapshots returns ordered manifest headers without retaining the entry lists.
+func ListSnapshots(ctx context.Context, s store.Store, v *vault.Vault) ([]model.Snapshot, error) {
+	keys, e := s.List(ctx, "commits/")
+	if e != nil {
+		return nil, e
+	}
+	out := make([]model.Snapshot, 0, len(keys))
+	for _, key := range keys {
+		snap, e := ReadSnapshot(ctx, s, v, strings.TrimPrefix(key, "commits/"))
+		if e != nil {
+			return nil, e
+		}
+		snap.Entries = nil
+		out = append(out, snap)
+	}
+	slices.SortFunc(out, func(a, b model.Snapshot) int {
+		if c := a.Created.Compare(b.Created); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}

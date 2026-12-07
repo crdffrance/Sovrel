@@ -1,0 +1,32 @@
+host: debian-01
+repository:
+  bucket: change-me
+  region: eu-west-1
+  prefix: sovrel/debian-01
+  # For an S3-compatible service, set its URL and region.
+  # endpoint: https://s3.example.test
+  # path_style: true
+cache_dir: /var/lib/sovrel/cache
+local_vault: /var/lib/sovrel/vault.json
+secret_file: /etc/sovrel/secret
+secret_mode: file
+recovery_public_key: /etc/sovrel/recovery-public.json
+protected_paths:
+  - /etc/sovrel
+verify_days: 30
+compression: auto
+backups:
+  - name: documents
+    retention_days: 30
+    roots:
+      - name: documents
+        path: /srv/documents
+        exclude:
+          - "**/*.tmp"
+  # Enable this job after configuring the SQL client and its permissions.
+  # - name: application-db
+  #   retention_days: 30
+  #   database:
+  #     engine: mariadb
+  #     name: application
+  #     defaults_file: /etc/sovrel/db.cnf

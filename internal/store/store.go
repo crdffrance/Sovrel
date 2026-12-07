@@ -1,0 +1,316 @@
+// Package store contains the immutable-object repository backends.
+package store
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+)
+
+var (
+	ErrExists   = fs.ErrExist
+	ErrNotFound = fs.ErrNotExist
+	ErrConflict = errors.New("object changed")
+)
+
+type Config struct {
+	Endpoint  string `yaml:"endpoint"`
+	Region    string `yaml:"region"`
+	Bucket    string `yaml:"bucket"`
+	Prefix    string `yaml:"prefix"`
+	LocalPath string `yaml:"local_path"`
+	PathStyle bool   `yaml:"path_style"`
+}
+
+type Store interface {
+	Get(context.Context, string) ([]byte, error)
+	PutNew(context.Context, string, []byte) error
+	List(context.Context, string) ([]string, error)
+	Delete(context.Context, string) error
+}
+
+// CASStore additionally supports atomic compare-and-swap on existing records.
+type CASStore interface {
+	Store
+	Replace(context.Context, string, []byte, []byte) error
+}
+
+func New(ctx context.Context, c Config) (Store, error) {
+	if c.Prefix != "" && !validKey(strings.TrimSuffix(c.Prefix, "/")) {
+		return nil, errors.New("invalid repository prefix")
+	}
+	if c.LocalPath != "" {
+		if c.Bucket != "" || c.Endpoint != "" {
+			return nil, errors.New("choose either local_path or an S3 bucket")
+		}
+		if !filepath.IsAbs(c.LocalPath) {
+			return nil, errors.New("local_path must be absolute")
+		}
+		if err := os.MkdirAll(c.LocalPath, 0700); err != nil {
+			return nil, err
+		}
+		root, err := os.OpenRoot(c.LocalPath)
+		if err != nil {
+			return nil, err
+		}
+		if c.Prefix != "" {
+			prefix := strings.TrimSuffix(c.Prefix, "/")
+			if err = root.MkdirAll(prefix, 0700); err != nil {
+				root.Close()
+				return nil, err
+			}
+			sub, err := root.OpenRoot(prefix)
+			root.Close()
+			if err != nil {
+				return nil, err
+			}
+			root = sub
+		}
+		dir, err := root.Stat(".")
+		if err != nil {
+			root.Close()
+			return nil, err
+		}
+		if dir.Mode().Perm()&0022 != 0 {
+			root.Close()
+			return nil, errors.New("local repository must not be writable by group or others")
+		}
+		return &localStore{root}, nil
+	}
+	return newS3(ctx, c)
+}
+
+func validKey(key string) bool {
+	if !fs.ValidPath(key) || key == "." || strings.ContainsAny(key, "\\\x00") {
+		return false
+	}
+	for part := range strings.SplitSeq(key, "/") {
+		if temporaryName(part) {
+			return false
+		}
+	}
+	return true
+}
+
+const tempPrefix = ".sovrel-tmp-"
+
+// Ignore temporary files left by interrupted version 1 local writes.
+const v1TempPrefix = "\x2e\x72\x75\x73\x74\x69\x63-tmp-"
+
+func temporaryName(name string) bool {
+	return strings.HasPrefix(name, tempPrefix) || strings.HasPrefix(name, v1TempPrefix)
+}
+
+func validate(key string) error {
+	if !validKey(key) {
+		return fmt.Errorf("invalid repository object key %q", key)
+	}
+	return nil
+}
+func validatePrefix(prefix string) error {
+	if prefix == "" {
+		return nil
+	}
+	return validate(strings.TrimSuffix(prefix, "/"))
+}
+
+// The largest v1 object is a 512 MiB snapshot manifest plus its envelopes.
+// Bound reads even when the service omits or misstates the content length.
+const maxObjectSize = 513 << 20
+
+func readObject(r io.Reader, size int64) ([]byte, error) {
+	if size > maxObjectSize {
+		return nil, errors.New("repository object exceeds size limit")
+	}
+	b, err := io.ReadAll(io.LimitReader(r, maxObjectSize+1))
+	if len(b) > maxObjectSize {
+		return nil, errors.New("repository object exceeds size limit")
+	}
+	return b, err
+}
+
+type localStore struct{ root *os.Root }
+
+func (l *localStore) Close() error { return l.root.Close() }
+func (l *localStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validate(key); err != nil {
+		return nil, err
+	}
+	f, err := l.root.Open(key)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("non-regular object %s", key)
+	}
+	return readObject(f, info.Size())
+}
+func (l *localStore) PutNew(ctx context.Context, key string, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validate(key); err != nil {
+		return err
+	}
+	dir := path.Dir(key)
+	if err := l.root.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	// Link publishes the completed temporary file atomically and never replaces
+	// an existing object, even when two backup processes race.
+	return l.publish(ctx, key, data, false)
+}
+
+func (l *localStore) publish(ctx context.Context, key string, data []byte, replace bool) error {
+	dir := path.Dir(key)
+	temp := path.Join(dir, tempPrefix+randomName())
+	f, err := l.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer l.root.Remove(temp)
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if replace {
+		err = l.root.Rename(temp, key)
+	} else {
+		err = l.root.Link(temp, key)
+	}
+	if err != nil {
+		return err
+	}
+	d, err := l.root.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+func (l *localStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := validatePrefix(prefix); err != nil {
+		return nil, err
+	}
+	var out []string
+	err := fs.WalkDir(l.root.FS(), ".", func(key string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if key == "." {
+			return nil
+		}
+		if d.IsDir() {
+			if !strings.HasPrefix(prefix, key+"/") && !strings.HasPrefix(key, prefix) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasPrefix(key, prefix) || temporaryName(d.Name()) {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("unexpected non-file object: %s", key)
+		}
+		if err = validate(key); err != nil {
+			return err
+		}
+		out = append(out, key)
+		return nil
+	})
+	sort.Strings(out)
+	return out, err
+}
+func (l *localStore) Delete(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validate(key); err != nil {
+		return err
+	}
+	d, err := l.lockDir(ctx, path.Dir(key))
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	err = l.root.Remove(key)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (l *localStore) lockDir(ctx context.Context, dir string) (*os.File, error) {
+	d, err := l.root.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return d, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			d.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			d.Close()
+			return nil, ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+func (l *localStore) Replace(ctx context.Context, key string, old, next []byte) error {
+	if err := validate(key); err != nil {
+		return err
+	}
+	d, err := l.lockDir(ctx, path.Dir(key))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	actual, err := l.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(actual, old) {
+		return ErrConflict
+	}
+	return l.publish(ctx, key, next, true)
+}

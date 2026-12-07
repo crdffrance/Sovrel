@@ -1,0 +1,207 @@
+package store
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+)
+
+func testStore(t *testing.T, s Store) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := s.Get(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unexpected missing: %v", err)
+	}
+	if err := s.PutNew(ctx, "packs/one", []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutNew(ctx, "packs/one", nil); !errors.Is(err, ErrExists) {
+		t.Fatalf("replaced existing object: %v", err)
+	}
+	for _, k := range []string{"meta/two", "packs/zz", "packs/a/b"} {
+		if err := s.PutNew(ctx, k, []byte{0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys, err := s.List(ctx, "packs/")
+	if err != nil || !reflect.DeepEqual(keys, []string{"packs/a/b", "packs/one", "packs/zz"}) {
+		t.Fatalf("unexpected list %q: %v", keys, err)
+	}
+	cas := s.(CASStore)
+	if err = cas.Replace(ctx, "packs/one", nil, []byte{3}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("bad expected value: %v", err)
+	}
+	if err = cas.Replace(ctx, "packs/one", []byte{1}, []byte{2}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Get(ctx, "packs/one")
+	if err != nil || !bytes.Equal(b, []byte{2}) {
+		t.Fatalf("unexpected object %x: %v", b, err)
+	}
+	if err = s.Delete(ctx, "packs/one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Get(ctx, "packs/one"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unexpected missing: %v", err)
+	}
+	if err = s.PutNew(ctx, "../escape", nil); err == nil {
+		t.Fatal("accepted traversal")
+	}
+	if _, err = s.List(ctx, "/"); err == nil {
+		t.Fatal("accepted absolute prefix")
+	}
+}
+func TestLocal(t *testing.T) {
+	s, err := New(t.Context(), Config{LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.(*localStore).Close()
+	testStore(t, s)
+}
+
+func TestLocalIgnoresInterruptedWrites(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "packs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{tempPrefix, v1TempPrefix} {
+		if err := os.WriteFile(filepath.Join(dir, "packs", prefix+"orphan"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := New(t.Context(), Config{LocalPath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.(*localStore).Close()
+	keys, err := s.List(t.Context(), "packs/")
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("temporary files were listed: %q, %v", keys, err)
+	}
+}
+func TestLocalRace(t *testing.T) {
+	ctx := t.Context()
+	s, err := New(ctx, Config{LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.(*localStore).Close()
+	ch := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func() { ch <- s.PutNew(ctx, "lock", []byte("free")) }()
+	}
+	countWinners(t, ch, ErrExists)
+	for i := 0; i < 8; i++ {
+		go func() { ch <- s.(CASStore).Replace(ctx, "lock", []byte("free"), []byte("busy")) }()
+	}
+	countWinners(t, ch, ErrConflict)
+}
+func countWinners(t *testing.T, ch chan error, conflict error) {
+	t.Helper()
+	wins := 0
+	for i := 0; i < 8; i++ {
+		err := <-ch
+		if err == nil {
+			wins++
+		} else if !errors.Is(err, conflict) {
+			t.Fatal(err)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("expected one winner, got %d", wins)
+	}
+}
+func TestBoundaries(t *testing.T) {
+	dir, elsewhere := t.TempDir(), t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(dir, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(t.Context(), Config{LocalPath: dir, Prefix: "outside/nested"}); err == nil {
+		t.Fatal("escaped local root")
+	}
+	if _, err := New(t.Context(), Config{Bucket: "test", Endpoint: "http://example.org"}); err == nil {
+		t.Fatal("insecure remote endpoint")
+	}
+}
+
+// A scripted HTTP transport exercises real SDK serialization and pagination
+// without listening on a port or relying on a deployed S3 service.
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
+func TestS3Protocol(t *testing.T) {
+	var mu sync.Mutex
+	objects := map[string][]byte{}
+	sawPagination := false
+	transport := transportFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+			t.Fatal("request not signed")
+		}
+		if !strings.HasPrefix(r.URL.Path, "/bucket") {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/bucket/")
+		reply := func(status int, body string) *http.Response {
+			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/xml"}, "Etag": []string{fmt.Sprintf("%q", string(objects[path]))}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}
+		}
+		if r.URL.Query().Get("list-type") == "2" {
+			if r.URL.Query().Get("prefix") != "repo/packs/" {
+				t.Fatal("incorrect list prefix")
+			}
+			if r.URL.Query().Get("continuation-token") == "page2" {
+				sawPagination = true
+				return reply(200, "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>repo/packs/a/b</Key></Contents></ListBucketResult>"), nil
+			}
+			return reply(200, "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>page2</NextContinuationToken><Contents><Key>repo/packs/zz</Key></Contents><Contents><Key>repo/packs/one</Key></Contents></ListBucketResult>"), nil
+		}
+		if !strings.HasPrefix(path, "repo/") {
+			t.Fatal("escaped bucket prefix")
+		}
+		data, exists := objects[path]
+		switch r.Method {
+		case "GET":
+			if !exists {
+				return reply(404, "<Error><Code>NoSuchKey</Code></Error>"), nil
+			}
+			return reply(200, string(data)), nil
+		case "PUT":
+			if r.Header.Get("If-None-Match") != "*" && r.Header.Get("If-Match") == "" {
+				t.Fatal("unconditional write")
+			}
+			if exists && r.Header.Get("If-None-Match") == "*" {
+				return reply(412, "<Error><Code>PreconditionFailed</Code></Error>"), nil
+			}
+			if m := r.Header.Get("If-Match"); m != "" && m != fmt.Sprintf("%q", string(data)) {
+				return reply(412, "<Error><Code>PreconditionFailed</Code></Error>"), nil
+			}
+			var err error
+			objects[path], err = io.ReadAll(r.Body)
+			return reply(200, ""), err
+		case "DELETE":
+			delete(objects, path)
+			return reply(204, ""), nil
+		}
+		return nil, errors.New("unexpected request")
+	})
+	cfg := aws.Config{Region: "test-1", Credentials: credentials.NewStaticCredentialsProvider("access", "secret", ""), HTTPClient: transport, RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired, ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired}
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true; o.BaseEndpoint = aws.String("https://s3.test") })
+	testStore(t, &s3Store{client, "bucket", "repo/"})
+	if !sawPagination {
+		t.Fatal("did not consume final S3 page")
+	}
+}

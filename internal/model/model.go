@@ -1,0 +1,65 @@
+// Package model defines the version-one manifest and job configuration.
+package model
+
+import (
+	"context"
+	"io"
+	"time"
+)
+
+type Root struct {
+	Name     string   `yaml:"name"`
+	Path     string   `yaml:"path"`
+	Include  []string `yaml:"include"`
+	Exclude  []string `yaml:"exclude"`
+	Marker   string   `yaml:"marker"`
+	Cautious bool     `yaml:"cautious"`
+}
+type Database struct {
+	Engine       string `yaml:"engine"`
+	Name         string `yaml:"name"`
+	DefaultsFile string `yaml:"defaults_file"`
+}
+type Job struct {
+	Name          string    `yaml:"name"`
+	Roots         []Root    `yaml:"roots"`
+	Database      *Database `yaml:"database"`
+	RetentionDays int       `yaml:"retention_days"`
+}
+type Options struct {
+	Host         string
+	CacheDir     string
+	ExcludePaths []string
+	Compression  string
+	Progress     func(Stats)
+	Dump         func(context.Context, Job, func(io.Reader) error) error
+}
+type Stats struct {
+	Files         int64 `json:"files"`
+	ReadBytes     int64 `json:"read_bytes"`
+	ReusedBytes   int64 `json:"reused_bytes"`
+	NewBytes      int64 `json:"new_bytes"`
+	SavedBytes    int64 `json:"compression_saved_bytes"`
+	UploadedBytes int64 `json:"uploaded_content_bytes"`
+	MetadataBytes int64 `json:"uploaded_metadata_bytes"`
+	VerifiedBytes int64 `json:"downloaded_verification_bytes"`
+}
+type Snapshot struct {
+	Version int       `json:"version"`
+	ID      string    `json:"id,omitempty"`
+	Host    string    `json:"host"`
+	Job     string    `json:"job"`
+	Created time.Time `json:"created"`
+	Entries []Entry   `json:"entries"`
+}
+type Entry struct {
+	Path   string    `json:"path"`
+	Kind   string    `json:"kind"` // dir, file, symlink, hardlink
+	Mode   uint32    `json:"mode"` // os.FileMode
+	UID    int       `json:"uid"`
+	GID    int       `json:"gid"`
+	Mtime  time.Time `json:"mtime"`
+	Size   int64     `json:"size,omitempty"`
+	Target string    `json:"target,omitempty"` // link target, or canonical archive path for a hard link
+	Chunks []string  `json:"chunks,omitempty"`
+}

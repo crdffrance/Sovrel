@@ -1,0 +1,285 @@
+// Package app wires the CLI to the repository, backup and maintenance engines.
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"sovrel.local/sovrel/internal/engine"
+	"sovrel.local/sovrel/internal/maint"
+	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/sqlbackup"
+	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
+)
+
+const usage = `sovrel 0.1.0 - encrypted incremental backups
+
+sovrel [--config FILE] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
+  keygen --private FILE --public FILE     generate an offline recovery identity
+  init                                   initialize the configured repository
+  backup JOB [--dry-run] | backup --all   back up, verify and rotate
+  snapshots                              list committed snapshots
+  restore SNAPSHOT --to DIR [--path PATH] restore into a fresh destination
+  verify [--full]                        scheduled check or full remote read
+  prune [--dry-run | --apply]            preview or apply retention
+  status                                 report verification state, latest snapshots
+  unlock --token OWNER                   release a confirmed abandoned operation
+  version                                display the binary version
+`
+
+func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
+	global := flag.NewFlagSet("sovrel", flag.ContinueOnError)
+	global.SetOutput(log)
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Fprintln(out, "sovrel 0.1.0")
+		return nil
+	}
+	defaultConfig := os.Getenv("SOVREL_CONFIG")
+	if defaultConfig == "" {
+		defaultConfig = "config.yaml"
+	}
+	file := global.String("config", defaultConfig, "configuration YAML")
+	identity := global.String("identity", "", "offline private recovery key")
+	fingerprint := global.String("fingerprint", "", "repository fingerprint from the offline kit")
+	global.Usage = func() { fmt.Fprint(out, usage) }
+	if err = global.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	a := global.Args()
+	if len(a) == 0 {
+		fmt.Fprint(out, usage)
+		return nil
+	}
+	cmd := a[0]
+	args = a[1:]
+	switch cmd {
+	case "help":
+		fmt.Fprint(out, usage)
+		return nil
+	case "version", "--version":
+		fmt.Fprintln(out, "sovrel 0.1.0")
+		return nil
+	case "keygen":
+		f := flag.NewFlagSet(cmd, flag.ContinueOnError)
+		f.SetOutput(log)
+		priv := f.String("private", "", "new private identity path")
+		pub := f.String("public", "", "new public recipient path")
+		if err = f.Parse(args); err != nil {
+			return err
+		}
+		if *priv == "" || *pub == "" || f.NArg() != 0 {
+			return errors.New("keygen requires --private FILE --public FILE")
+		}
+		return vault.Keygen(*priv, *pub)
+	}
+	// Accept both 'backup NAME --dry-run' and 'backup --dry-run NAME'.
+	pos := ""
+	if (cmd == "backup" || cmd == "restore") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		pos = args[0]
+		args = args[1:]
+	}
+	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	flags.SetOutput(log)
+	var all, dry, full, apply bool
+	var dest, selection, token string
+	switch cmd {
+	case "backup":
+		flags.BoolVar(&all, "all", false, "all configured jobs")
+		flags.BoolVar(&dry, "dry-run", false, "preview source selection without S3")
+	case "restore":
+		flags.StringVar(&dest, "to", "", "destination")
+		flags.StringVar(&selection, "path", "", "path or directory in the snapshot")
+	case "verify":
+		flags.BoolVar(&full, "full", false, "read all repository objects")
+	case "prune":
+		flags.BoolVar(&apply, "apply", false, "apply retention")
+		flags.BoolVar(&dry, "dry-run", false, "preview retention")
+	case "unlock":
+		flags.StringVar(&token, "token", "", "abandoned owner token")
+	case "init", "status", "snapshots":
+	default:
+		return fmt.Errorf("unknown command %q; run sovrel help", cmd)
+	}
+	if err = flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() == 1 && pos == "" && (cmd == "backup" || cmd == "restore") {
+		pos = flags.Arg(0)
+	} else if flags.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
+	if cmd == "backup" && (all == (pos != "")) {
+		return errors.New("choose one backup job or --all")
+	}
+	if cmd == "restore" && (pos == "" || dest == "") {
+		return errors.New("restore requires a snapshot ID and --to DIR")
+	}
+	if dry && apply {
+		return errors.New("--dry-run and --apply cannot be combined")
+	}
+	if (*identity == "") != (*fingerprint == "") {
+		return errors.New("offline recovery needs both --identity and --fingerprint")
+	}
+	if *identity != "" && (cmd == "init" || cmd == "backup" || cmd == "prune" || cmd == "unlock") {
+		return errors.New("offline recovery supports snapshots, restore, verify and status")
+	}
+	c, err := readConfig(*file)
+	if err != nil {
+		return err
+	}
+	opt := c.options(*file)
+	opt.Dump = sqlbackup.Dump
+	var jobs []model.Job
+	if cmd == "backup" {
+		for _, j := range c.Jobs {
+			if all || j.Name == pos {
+				jobs = append(jobs, j)
+			}
+		}
+		if len(jobs) == 0 {
+			return fmt.Errorf("no configured job matches %q", pos)
+		}
+		if dry {
+			for _, j := range jobs {
+				if j.Database != nil {
+					fmt.Fprintf(out, "database %s: %s %s\n", j.Name, j.Database.Engine, j.Database.Name)
+					continue
+				}
+				if err = engine.Preview(ctx, opt, j, out); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	s, err := store.New(ctx, c.Repository)
+	if err != nil {
+		return err
+	}
+	if closer, ok := s.(io.Closer); ok {
+		defer closer.Close()
+	}
+	var v *vault.Vault
+	if cmd == "init" {
+		if c.PublicKey == "" || c.SecretFile == "" || c.LocalVault == "" {
+			return errors.New("init requires recovery_public_key, local_vault and secret_file")
+		}
+		v, err = vault.Init(ctx, s, c.LocalVault, c.SecretFile, c.PublicKey, c.SecretMode == "phrase")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "repository fingerprint: %s\nKeep this fingerprint with the offline private identity.\n", v.Fingerprint())
+		return nil
+	}
+	if *identity != "" {
+		v, err = vault.Recover(ctx, s, *identity, *fingerprint)
+	} else {
+		v, err = vault.Load(c.LocalVault, c.SecretFile)
+	}
+	if err != nil {
+		return err
+	}
+	if err = vault.Validate(ctx, s, v); err != nil {
+		return err
+	}
+	if cmd == "unlock" {
+		return unlock(ctx, s, v, token)
+	}
+	// A single CAS-protected lock also prevents prune racing a reader on another host.
+	release, err := acquire(ctx, s, v, c.Host, cmd)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if e := release(); e != nil {
+			err = errors.Join(err, fmt.Errorf("release repository lock: %w", e))
+		}
+	}()
+	cache := filepath.Join(c.CacheDir, v.Fingerprint())
+	if err = os.MkdirAll(cache, 0700); err != nil {
+		return err
+	}
+	opt.CacheDir = cache
+	if cmd == "verify" {
+		return maint.Verify(ctx, s, v, cache, c.VerifyDays, full)
+	}
+	if cmd == "restore" {
+		return maint.Restore(ctx, s, v, pos, selection, dest)
+	}
+	if cmd == "status" {
+		return maint.Status(ctx, s, v, cache, out)
+	}
+	if cmd == "snapshots" {
+		snaps, e := engine.ListSnapshots(ctx, s, v)
+		if e != nil {
+			return e
+		}
+		sort.Slice(snaps, func(i, j int) bool { return snaps[i].Created.After(snaps[j].Created) })
+
+		for _, snap := range snaps {
+
+			fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", snap.ID, snap.Created.UTC().Format(time.RFC3339), snap.Host, snap.Job)
+		}
+		return nil
+	}
+	retention := make(map[string]int)
+	if cmd == "prune" {
+		for _, j := range c.Jobs {
+			retention[j.Name] = j.RetentionDays
+		}
+		if apply {
+			if err = maint.Verify(ctx, s, v, cache, c.VerifyDays, false); err != nil {
+				return err
+			}
+		}
+		return maint.Prune(ctx, s, v, c.Host, retention, apply, out)
+	}
+	var failures []error
+	for _, j := range jobs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		fmt.Fprintf(log, "Starting %s\n", j.Name)
+		last := time.Now()
+		opt.Progress = func(st model.Stats) {
+			if time.Since(last) >= 5*time.Second {
+				fmt.Fprintf(log, "%s files=%d read=%d reused=%d sent=%d verified=%d\n", j.Name, st.Files, st.ReadBytes, st.ReusedBytes, st.UploadedBytes, st.VerifiedBytes)
+				last = time.Now()
+			}
+		}
+		snap, stats, e := engine.Backup(ctx, s, v, opt, j)
+		if e != nil {
+			msg := fmt.Errorf("%s: %w", j.Name, e)
+			fmt.Fprintln(log, msg)
+			failures = append(failures, msg)
+			continue
+		}
+		retention[j.Name] = j.RetentionDays
+		if e = json.NewEncoder(out).Encode(struct {
+			Job, Snapshot string
+			Stats         model.Stats
+		}{j.Name, snap.ID, stats}); e != nil {
+			return e
+		}
+	}
+	if e := maint.Verify(ctx, s, v, cache, c.VerifyDays, false); e != nil {
+		failures = append(failures, e)
+	}
+	if len(failures) > 0 {
+		return errors.Join(failures...)
+	}
+	return maint.Prune(ctx, s, v, c.Host, retention, true, out)
+}

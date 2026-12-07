@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Sovrel backup
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+Persistent=true
+Unit=sovrel-backup.service
+
+[Install]
+WantedBy=timers.target
