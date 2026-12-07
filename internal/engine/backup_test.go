@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,6 +152,51 @@ type concurrentPacks struct {
 	active atomic.Int32
 	max    atomic.Int32
 	second chan struct{}
+}
+
+type concurrentSnapshotReads struct {
+	store.Store
+	active atomic.Int32
+	max    atomic.Int32
+	second chan struct{}
+	once   sync.Once
+}
+
+func (s *concurrentSnapshotReads) Get(ctx context.Context, key string) ([]byte, error) {
+	if !strings.HasPrefix(key, "commits/") && !strings.HasPrefix(key, "snapshots/") {
+		return s.Store.Get(ctx, key)
+	}
+	n := s.active.Add(1)
+	defer s.active.Add(-1)
+	for {
+		old := s.max.Load()
+		if n <= old || s.max.CompareAndSwap(old, n) {
+			break
+		}
+	}
+	if n == 1 {
+		select {
+		case <-s.second:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	} else if n == 2 {
+		s.once.Do(func() { close(s.second) })
+	}
+	return s.Store.Get(ctx, key)
+}
+
+func TestSnapshotPointerAndManifestReadConcurrently(t *testing.T) {
+	f := setup(t)
+	write(t, filepath.Join(f.source, "document"), []byte("content"))
+	snap, _ := f.backup(t)
+	tracked := &concurrentSnapshotReads{Store: f.store, second: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	got, err := ReadSnapshot(ctx, tracked, f.vault, snap.ID)
+	if err != nil || got.ID != snap.ID || tracked.max.Load() != 2 {
+		t.Fatalf("snapshot reads: id=%s max=%d err=%v", got.ID, tracked.max.Load(), err)
+	}
 }
 
 func (s *concurrentPacks) PutNew(ctx context.Context, key string, data []byte) error {

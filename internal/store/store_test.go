@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -70,6 +71,77 @@ func TestLocal(t *testing.T) {
 	}
 	defer s.(*localStore).Close()
 	testStore(t, s)
+}
+
+type cacheCountStore struct {
+	Store
+	mu    sync.Mutex
+	gets  int
+	lists int
+}
+
+func (s *cacheCountStore) Get(ctx context.Context, key string) ([]byte, error) {
+	s.mu.Lock()
+	s.gets++
+	s.mu.Unlock()
+	return s.Store.Get(ctx, key)
+}
+
+func (s *cacheCountStore) List(ctx context.Context, prefix string) ([]string, error) {
+	s.mu.Lock()
+	s.lists++
+	s.mu.Unlock()
+	return s.Store.List(ctx, prefix)
+}
+
+func TestMetadataCacheInvalidatesOnMutation(t *testing.T) {
+	base, err := New(t.Context(), Config{LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.(*localStore).Close()
+	if err := base.PutNew(t.Context(), "commits/one", []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	tracked := &cacheCountStore{Store: base}
+	cached := NewMetadataCache(tracked, 1024)
+	first, err := cached.Get(t.Context(), "commits/one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first[0] = 'X'
+	second, err := cached.Get(t.Context(), "commits/one")
+	if err != nil || string(second) != "first" || tracked.gets != 1 {
+		t.Fatalf("cached GET: %q, reads=%d, err=%v", second, tracked.gets, err)
+	}
+	keys, err := cached.List(t.Context(), "commits/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys[0] = "changed"
+	keys, err = cached.List(t.Context(), "commits/")
+	if err != nil || len(keys) != 1 || keys[0] != "commits/one" || tracked.lists != 1 {
+		t.Fatalf("cached LIST: %v, reads=%d, err=%v", keys, tracked.lists, err)
+	}
+	if err := cached.PutNew(t.Context(), "commits/one", []byte("wrong")); !errors.Is(err, ErrExists) {
+		t.Fatalf("expected immutable object: %v", err)
+	}
+	if _, err := cached.Get(t.Context(), "commits/one"); err != nil || tracked.gets != 2 {
+		t.Fatalf("existing-object readback did not fetch remote bytes: %v, reads=%d", err, tracked.gets)
+	}
+	if err := cached.Delete(t.Context(), "commits/one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cached.PutNew(t.Context(), "commits/one", []byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := cached.Get(t.Context(), "commits/one")
+	if err != nil || string(data) != "second" {
+		t.Fatalf("stale object after mutation: %q, %v", data, err)
+	}
+	if _, err := cached.List(t.Context(), "commits/"); err != nil || tracked.lists != 2 {
+		t.Fatalf("stale listing after mutation: %v, reads=%d", err, tracked.lists)
+	}
 }
 
 func TestLocalIgnoresInterruptedWrites(t *testing.T) {

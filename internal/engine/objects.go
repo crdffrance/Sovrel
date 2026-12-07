@@ -324,14 +324,32 @@ func ReadSnapshot(ctx context.Context, s store.Store, v *vault.Vault, id string)
 	if !validID(id) {
 		return snap, errors.New("invalid snapshot id")
 	}
-	marker, _, e := getObject(ctx, s, v, "commits/"+id)
+	// The commit pointer and immutable manifest are independent remote reads.
+	// Validate both before exposing the snapshot to callers.
+	readCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type manifestResult struct {
+		snapshot model.Snapshot
+		err      error
+	}
+	manifest := make(chan manifestResult, 1)
+	go func() {
+		loaded, err := ReadManifest(readCtx, s, v, id)
+		manifest <- manifestResult{snapshot: loaded, err: err}
+	}()
+	marker, _, e := getObject(readCtx, s, v, "commits/"+id)
 	if e != nil {
+		cancel()
+		<-manifest
 		return snap, e
 	}
 	if string(marker) != id {
+		cancel()
+		<-manifest
 		return snap, errors.New("invalid commit pointer")
 	}
-	return ReadManifest(ctx, s, v, id)
+	loaded := <-manifest
+	return loaded.snapshot, loaded.err
 }
 
 // ReadManifest verifies an immutable manifest independently of its commit

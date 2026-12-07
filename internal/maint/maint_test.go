@@ -102,6 +102,60 @@ type countingPackStore struct {
 	reads map[string]int
 }
 
+type metadataReads struct {
+	store.Store
+	mu    sync.Mutex
+	gets  map[string]int
+	lists map[string]int
+}
+
+func (s *metadataReads) Get(ctx context.Context, key string) ([]byte, error) {
+	s.mu.Lock()
+	s.gets[key]++
+	s.mu.Unlock()
+	return s.Store.Get(ctx, key)
+}
+
+func (s *metadataReads) List(ctx context.Context, prefix string) ([]string, error) {
+	s.mu.Lock()
+	s.lists[prefix]++
+	s.mu.Unlock()
+	return s.Store.List(ctx, prefix)
+}
+
+func TestVerifiedMetadataReusedByRetention(t *testing.T) {
+	r := setup(t)
+	r.chunks(t, "document")
+	r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("document", "document")})
+	remote := &metadataReads{Store: r.s, gets: make(map[string]int), lists: make(map[string]int)}
+	cached := store.NewMetadataCache(remote, 64<<20)
+	cacheDir := filepath.Join(r.dir, "verify-cache")
+	if err := Verify(t.Context(), cached, r.v, cacheDir, 30, true, 4); err != nil {
+		t.Fatal(err)
+	}
+	remote.mu.Lock()
+	beforeGets := maps.Clone(remote.gets)
+	beforeLists := maps.Clone(remote.lists)
+	remote.mu.Unlock()
+	if err := Prune(t.Context(), cached, r.v, "nas", map[string]int{"docs": 30}, true, io.Discard, 4); err != nil {
+		t.Fatal(err)
+	}
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	for key, count := range beforeGets {
+		if strings.HasPrefix(key, "indexes/") || strings.HasPrefix(key, "commits/") || strings.HasPrefix(key, "snapshots/") {
+			if remote.gets[key] != count {
+				t.Fatalf("metadata %s fetched again: %d -> %d", key, count, remote.gets[key])
+			}
+		}
+	}
+	for prefix, count := range beforeLists {
+		if remote.lists[prefix] != count {
+			t.Fatalf("listing %s fetched again: %d -> %d", prefix, count, remote.lists[prefix])
+		}
+	}
+}
+
 func (s countingPackStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if id, ok := strings.CutPrefix(key, "packs/"); ok {
 		s.reads[id]++

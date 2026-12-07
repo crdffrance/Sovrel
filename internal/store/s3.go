@@ -80,6 +80,8 @@ func newS3(ctx context.Context, c Config) (Store, error) {
 		o.UsePathStyle = c.PathStyle
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.ResponseHeaderTimeout = 90 * time.Second
+		transport.MaxIdleConns = 32
+		transport.MaxIdleConnsPerHost = 16
 		o.HTTPClient = &http.Client{Transport: tcpGuard{transport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		if c.Endpoint != "" {
 			o.BaseEndpoint = aws.String(c.Endpoint)

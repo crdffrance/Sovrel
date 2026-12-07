@@ -18,13 +18,14 @@ import (
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/sqlbackup"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.9"
+var Version = "0.1.10"
 
 const usage = ` - encrypted incremental backups
 
@@ -48,7 +49,7 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   version                                display the binary version
 
 Use --workers N (1-16) with backup, restore, verify, prune, status or snapshots.
-SOVREL_WORKERS sets the default for these commands; the built-in default is 2.
+SOVREL_WORKERS sets the default for these commands; the built-in default is 4.
 `
 
 func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
@@ -186,7 +187,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var all, dry, full, apply bool
-	workers := 2
+	workers := parallel.DefaultWorkers
 	var dest, selection, token string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
 	if parallelCommand {
@@ -196,7 +197,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				return fmt.Errorf("invalid SOVREL_WORKERS %q: %w", value, err)
 			}
 		}
-		flags.IntVar(&workers, "workers", workers, "concurrent repository operations (1-16; default 2)")
+		flags.IntVar(&workers, "workers", workers, "concurrent repository operations (1-16; default 4)")
 	}
 	switch cmd {
 	case "backup":
@@ -368,11 +369,13 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			retention[j.Name] = j.RetentionDays
 		}
 		if apply {
-			if err = maint.Verify(ctx, s, v, cache, c.VerifyDays, false, workers); err != nil {
+			verified := store.NewMetadataCache(s, 64<<20)
+			if err = maint.Verify(ctx, verified, v, cache, c.VerifyDays, false, workers); err != nil {
 				return err
 			}
+			return maint.Prune(ctx, verified, v, c.Host, retention, true, out, workers)
 		}
-		return maint.Prune(ctx, s, v, c.Host, retention, apply, out, workers)
+		return maint.Prune(ctx, s, v, c.Host, retention, false, out, workers)
 	}
 	var failures []error
 	for _, j := range jobs {
@@ -417,14 +420,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 	}
 	journal.info("Verifying repository...")
-	if e := maint.Verify(ctx, s, v, cache, c.VerifyDays, false, workers); e != nil {
+	verified := store.NewMetadataCache(s, 64<<20)
+	if e := maint.Verify(ctx, verified, v, cache, c.VerifyDays, false, workers); e != nil {
 		failures = append(failures, e)
 	}
 	if len(failures) > 0 {
 		return errors.Join(failures...)
 	}
 	journal.info("Applying retention policy...")
-	if err := maint.Prune(ctx, s, v, c.Host, retention, true, out, workers); err != nil {
+	if err := maint.Prune(ctx, verified, v, c.Host, retention, true, out, workers); err != nil {
 		return err
 	}
 	journal.info("Backup completed successfully.")

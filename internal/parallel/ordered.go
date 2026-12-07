@@ -7,7 +7,7 @@ import (
 	"sync"
 )
 
-const DefaultWorkers = 2
+const DefaultWorkers = 4
 const MaxWorkers = 16
 
 type result[T any] struct {
