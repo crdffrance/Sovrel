@@ -16,6 +16,7 @@ esac
 umask 077
 work=$(mktemp -d)
 cd "$work"
+export SOVREL_CONFIG="$work/config.yaml"
 printf '%s\n' '[client]' 'user=root' 'protocol=socket' > sql.cnf
 db() {
   if [ "$mode" = socket ]; then

@@ -214,6 +214,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 				state.LastError = ""
 				journal.info("Scheduled backup completed successfully.")
 			} else {
+				state.LastAttempt = time.Now() // retry delay begins when the failed run ends
 				state.LastError = journal.redact(backupErr.Error())
 				journal.warn("Scheduled backup failed; retrying in %s.", daemonRetry)
 			}
