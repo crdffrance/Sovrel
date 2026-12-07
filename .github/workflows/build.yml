@@ -39,6 +39,7 @@ jobs:
       - name: Check formatting and module files
         shell: bash
         run: |
+          sh -n packaging/bootstrap-debian.sh
           unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
           if [[ -n $unformatted ]]; then
             printf 'Run gofmt on these files:\n%s\n' "$unformatted" >&2

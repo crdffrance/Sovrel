@@ -78,6 +78,7 @@ jobs:
       attestations: write
       id-token: write
     uses: ./.github/workflows/publish.yml
+    secrets: inherit
     with:
       tag: ${{ needs.validate.outputs.tag }}
       source_ref: ${{ needs.validate.outputs.commit }}

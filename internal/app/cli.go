@@ -23,7 +23,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.1"
+var Version = "0.1.2"
 
 const usage = ` - encrypted incremental backups
 

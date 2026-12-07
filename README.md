@@ -17,9 +17,17 @@ Download an archive and `SHA256SUMS` from [GitHub Releases](https://github.com/c
 | `sovrel-TAG-linux-amd64.tar.gz` / `sovrel-TAG-linux-arm64.tar.gz` | Binary, Debian configuration example, install/uninstall scripts, systemd units, README, and license |
 | `sovrel-TAG-dsm-amd64.tar.gz` / `sovrel-TAG-dsm-arm64.tar.gz` | Binary, DSM configuration example, install/uninstall scripts, README, and license; these are not `.spk` packages |
 
+Releases also include `install-debian.sh` and `SHA256SUMS`, each with a detached `.sig` SSH signature. The pinned release signing key has fingerprint `SHA256:XaL127LPF6xLoUpMZNYUqD2ZbFw63WqZAlCH1JdoEXs`.
+
 Choose the archive that matches `uname -m` on the target machine: `x86_64` means `amd64`, and `aarch64` means `arm64`. Compare the downloaded archive with `SHA256SUMS` and verify its GitHub provenance with `gh attestation verify ARCHIVE --repo crdffrance/Sovrel`. Extract the archive and use its `sovrel` executable and `config.example.yaml` in the installation steps below.
 
 ### Automatic installation and removal
+
+**Signed Debian inline install:** The command below installs the tools needed to verify SSH signatures, downloads the latest stable installer, checks it against the pinned [release signing key](packaging/release-signing.pub), and then runs it. The verified installer downloads the matching Linux archive and checks its SHA-256 digest against the separately signed `SHA256SUMS` file. The Sovrel script runs only after signature verification. This form installs an example configuration and recovery key without initializing a repository. If you already have a configured `config.yaml`, append `--config /absolute/path/config.yaml --aws-credentials /absolute/path/credentials --init` after the second `sh` to initialize it in the same step.
+
+```sh
+sudo sh -c 'set -eu; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl openssh-client; d=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; u=https://github.com/crdffrance/Sovrel/releases/latest/download; curl -fsSL "$u/install-debian.sh" -o "$d/install.sh"; curl -fsSL "$u/install-debian.sh.sig" -o "$d/install.sh.sig"; printf "%s\n" "sovrel-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAOjsaV0ZCt0YJ2SPoXvaIjDKwIdUE7xQDOWlNV4qmvo" > "$d/allowed"; ssh-keygen -Y verify -f "$d/allowed" -I sovrel-release -n file -s "$d/install.sh.sig" < "$d/install.sh" >/dev/null; sh "$d/install.sh" "$@"' sh
+```
 
 Edit `config.example.yaml` with your bucket, host, prefix, and sources, then save it as `config.yaml` next to `install.sh`. The installers validate the configuration and require the standard local paths shown in the examples. They keep existing configuration, credentials, secret, and vault files on a repeat run. Supply `--public-key FILE` when continuing an existing repository, so its recovery identity is preserved.
 
