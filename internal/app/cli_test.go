@@ -44,6 +44,42 @@ func TestPreviewWorksWithoutRepositoryOrCredentials(t *testing.T) {
 	}
 }
 
+func TestConfigGetReadsValidatedSetupValues(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	config := `host: test
+repository: {local_path: /tmp/sovrel-repository}
+cache_dir: /tmp/sovrel-cache
+local_vault: /tmp/sovrel-vault
+secret_file: /tmp/sovrel-secret
+recovery_public_key: /tmp/sovrel-public
+backups: []
+`
+	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for field, want := range map[string]string{
+		"cache_dir":             "/tmp/sovrel-cache\n",
+		"local_vault":           "/tmp/sovrel-vault\n",
+		"secret_file":           "/tmp/sovrel-secret\n",
+		"secret_mode":           "file\n",
+		"recovery_public_key":   "/tmp/sovrel-public\n",
+		"repository_bucket":     "\n",
+		"repository_local_path": "/tmp/sovrel-repository\n",
+	} {
+		var out bytes.Buffer
+		if err := Run(context.Background(), []string{"--config", file, "config-get", field}, &out, io.Discard); err != nil {
+			t.Fatalf("%s: %v", field, err)
+		}
+		if got := out.String(); got != want {
+			t.Fatalf("%s: got %q, want %q", field, got, want)
+		}
+	}
+	if err := Run(context.Background(), []string{"--config", file, "config-get", "unknown"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("unknown field accepted")
+	}
+}
+
 func TestExclusiveRepositoryAccess(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()

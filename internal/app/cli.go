@@ -23,12 +23,13 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.0"
+var Version = "0.1.1"
 
 const usage = ` - encrypted incremental backups
 
 sovrel [--config FILE] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
   keygen --private FILE --public FILE     generate an offline recovery identity
+  config-get FIELD                      print a configured setup value
   init                                   initialize the configured repository
   backup JOB [--dry-run] | backup --all   back up, verify and rotate
   snapshots                              list committed snapshots
@@ -87,6 +88,35 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return errors.New("keygen requires --private FILE --public FILE")
 		}
 		return vault.Keygen(*priv, *pub)
+	case "config-get":
+		if len(args) != 1 {
+			return errors.New("config-get requires one field")
+		}
+		c, e := readConfig(*file)
+		if e != nil {
+			return e
+		}
+		var value string
+		switch args[0] {
+		case "cache_dir":
+			value = c.CacheDir
+		case "local_vault":
+			value = c.LocalVault
+		case "secret_file":
+			value = c.SecretFile
+		case "secret_mode":
+			value = c.SecretMode
+		case "recovery_public_key":
+			value = c.PublicKey
+		case "repository_bucket":
+			value = c.Repository.Bucket
+		case "repository_local_path":
+			value = c.Repository.LocalPath
+		default:
+			return fmt.Errorf("unknown config field %q", args[0])
+		}
+		fmt.Fprintln(out, value)
+		return nil
 	}
 	// Accept both 'backup NAME --dry-run' and 'backup --dry-run NAME'.
 	pos := ""

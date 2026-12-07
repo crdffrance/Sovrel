@@ -14,10 +14,34 @@ Download an archive and `SHA256SUMS` from [GitHub Releases](https://github.com/c
 
 | Archive | Contents |
 | --- | --- |
-| `sovrel-TAG-linux-amd64.tar.gz` / `sovrel-TAG-linux-arm64.tar.gz` | Binary, Debian configuration example, systemd units, README, and license |
-| `sovrel-TAG-dsm-amd64.tar.gz` / `sovrel-TAG-dsm-arm64.tar.gz` | Binary, DSM configuration example, README, and license for manual installation; these are not `.spk` packages |
+| `sovrel-TAG-linux-amd64.tar.gz` / `sovrel-TAG-linux-arm64.tar.gz` | Binary, Debian configuration example, install/uninstall scripts, systemd units, README, and license |
+| `sovrel-TAG-dsm-amd64.tar.gz` / `sovrel-TAG-dsm-arm64.tar.gz` | Binary, DSM configuration example, install/uninstall scripts, README, and license; these are not `.spk` packages |
 
 Choose the archive that matches `uname -m` on the target machine: `x86_64` means `amd64`, and `aarch64` means `arm64`. Compare the downloaded archive with `SHA256SUMS` and verify its GitHub provenance with `gh attestation verify ARCHIVE --repo crdffrance/Sovrel`. Extract the archive and use its `sovrel` executable and `config.example.yaml` in the installation steps below.
+
+### Automatic installation and removal
+
+Edit `config.example.yaml` with your bucket, host, prefix, and sources, then save it as `config.yaml` next to `install.sh`. The installers validate the configuration and require the standard local paths shown in the examples. They keep existing configuration, credentials, secret, and vault files on a repeat run. Supply `--public-key FILE` when continuing an existing repository, so its recovery identity is preserved.
+
+**Debian/Linux:** Run the installer as root from the extracted Linux archive. Supply a private AWS credentials file if using S3. `--init` initializes the repository as the `sovrel` account. Without a supplied public key, the installer creates a recovery kit under `/root/sovrel-recovery-kit` and installs its public key. **Copy the private key and the fingerprint printed by `init` off the server before relying on backups.**
+
+```sh
+sudo ./install.sh --config ./config.yaml --aws-credentials /path/to/aws-credentials --init
+```
+
+The installer installs the binary in `/usr/local/bin`, configures the `sovrel` account and systemd units, and leaves the timer disabled. After a successful backup and restore test, run `sudo systemctl enable --now sovrel-backup.timer` or rerun the installer with `--enable-timer`. To remove the application, run `sudo sovrel-uninstall`. It disables the timer and keeps local keys and state. `sudo sovrel-uninstall --purge-local --yes` also removes the standard local configuration, secret, vault, and cache; it never deletes the S3 repository or a separate recovery kit.
+
+**Synology DSM:** Run the installer as the account that will execute the scheduled task. It creates `/volume1/sovrel-admin/bin/sovrel`, a secret and public key, and `/volume1/sovrel-admin/backup-task.sh`. Without `--public-key`, it creates a recovery kit under `/volume1/sovrel-admin/recovery-kit`, which the example configuration excludes from backup; **copy that kit and the fingerprint off the NAS**. After testing a backup and restore, configure DSM Task Scheduler to run the generated task script as the same account.
+
+```sh
+./install.sh --config ./config.yaml --aws-credentials /path/to/aws-credentials --init
+```
+
+Remove the scheduled task in DSM first, then run `/volume1/sovrel-admin/uninstall.sh`. This keeps local state unless you explicitly add `--purge-local --yes`; the remote repository and separate recovery kit are preserved.
+
+For `secret_mode: phrase`, supply `--secret FILE` with a private passphrase file. For `secret_mode: file`, the installer generates a 32-byte secret if none exists. The installer refuses a placeholder bucket when `--init` is requested. The examples below also show the individual steps for a manual installation.
+
+### Manual installation
 
 To build from source, use the Go version in [go.mod](go.mod) and run `make release`. The local raw binaries and their SHA-256 checksums are written to `dist/`. From that directory, run `sha256sum -c SHA256SUMS` when both binaries are present. The commands below use the local build paths; replace them with paths inside an extracted release archive when installing a downloaded build.
 

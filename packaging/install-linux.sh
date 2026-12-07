@@ -1,0 +1,205 @@
+#!/bin/sh
+set -eu
+umask 077
+
+fail() { printf 'sovrel install: %s\n' "$*" >&2; exit 1; }
+usage() {
+  cat <<'EOF'
+Usage: sudo ./install.sh [--config FILE] [--public-key FILE]
+                         [--recovery-kit DIR] [--secret FILE]
+                         [--aws-credentials FILE] [--init] [--enable-timer]
+
+Existing configuration and secrets are kept. Without a supplied public key,
+a root-only recovery kit is created at /root/sovrel-recovery-kit. Copy it
+off this server. --init initializes the repository; --enable-timer schedules it.
+EOF
+}
+regular() { [ -f "$1" ] && [ ! -L "$1" ] || fail "Expected a regular file: $1"; }
+no_link() { [ ! -L "$1" ] || fail "Refusing symbolic link: $1"; }
+check_match() {
+  if [ -n "$1" ] && [ -e "$2" ] && ! cmp -s "$1" "$2"; then
+    fail "Supplied file differs from installed file: $2"
+  fi
+}
+
+package_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+binary="$package_dir/sovrel"
+config_source="$package_dir/config.example.yaml"
+[ ! -f "$package_dir/config.yaml" ] || config_source="$package_dir/config.yaml"
+public_source=
+secret_source=
+credentials_source=
+recovery_kit=/root/sovrel-recovery-kit
+do_init=0
+enable_timer=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config|--public-key|--recovery-kit|--secret|--aws-credentials)
+      [ "$#" -ge 2 ] || fail "Missing value for $1"
+      case "$1" in
+        --config) config_source=$2 ;;
+        --public-key) public_source=$2 ;;
+        --recovery-kit) recovery_kit=$2 ;;
+        --secret) secret_source=$2 ;;
+        --aws-credentials) credentials_source=$2 ;;
+      esac
+      shift 2 ;;
+    --init) do_init=1; shift ;;
+    --enable-timer) enable_timer=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) fail "Unknown option: $1" ;;
+  esac
+done
+
+[ "$(id -u)" -eq 0 ] || fail "Run as root, for example: sudo ./install.sh"
+[ -x "$binary" ] || fail "Package is missing the executable sovrel binary."
+regular "$config_source"
+regular "$package_dir/uninstall.sh"
+regular "$package_dir/systemd/sovrel-backup.service"
+regular "$package_dir/systemd/sovrel-backup.timer"
+[ -z "$public_source" ] || regular "$public_source"
+[ -z "$secret_source" ] || regular "$secret_source"
+[ -z "$credentials_source" ] || regular "$credentials_source"
+
+config_dest=/etc/sovrel/config.yaml
+public_dest=/etc/sovrel/recovery-public.json
+secret_dest=/etc/sovrel/secret
+credentials_dest=/etc/sovrel/aws-credentials
+vault_dest=/var/lib/sovrel/vault.json
+binary_dest=/usr/local/bin/sovrel
+uninstall_dest=/usr/local/sbin/sovrel-uninstall
+for target in /etc/sovrel /var/lib/sovrel "$config_dest" "$public_dest" \
+  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$uninstall_dest"; do
+  no_link "$target"
+done
+effective_config=$config_source
+if [ -e "$config_dest" ]; then
+  regular "$config_dest"
+  effective_config=$config_dest
+fi
+config_get() { "$binary" --config "$effective_config" config-get "$1"; }
+[ "$(config_get cache_dir)" = /var/lib/sovrel/cache ] || fail "Config must use cache_dir: /var/lib/sovrel/cache"
+[ "$(config_get local_vault)" = "$vault_dest" ] || fail "Config must use local_vault: $vault_dest"
+[ "$(config_get secret_file)" = "$secret_dest" ] || fail "Config must use secret_file: $secret_dest"
+[ "$(config_get recovery_public_key)" = "$public_dest" ] || fail "Config must use recovery_public_key: $public_dest"
+secret_mode=$(config_get secret_mode)
+case "$secret_mode" in file|phrase) ;; *) fail "Unsupported secret_mode: $secret_mode" ;; esac
+if [ "$secret_mode" = phrase ] && [ ! -e "$secret_dest" ] && [ -z "$secret_source" ]; then
+  fail "Passphrase mode requires --secret FILE."
+fi
+if [ "$secret_mode" = file ] && [ -n "$secret_source" ]; then
+  [ "$(wc -c < "$secret_source")" -eq 32 ] || fail "The supplied secret must contain exactly 32 bytes."
+fi
+if [ "$do_init" -eq 1 ]; then
+  command -v runuser >/dev/null 2>&1 || fail "runuser is required for --init."
+  bucket=$(config_get repository_bucket)
+  local_path=$(config_get repository_local_path)
+  [ "$bucket" != change-me ] || fail "Edit the S3 bucket in config.yaml before --init."
+  [ -n "$bucket" ] || [ -n "$local_path" ] || fail "Configure an S3 bucket or local repository before --init."
+  if [ -n "$bucket" ] && [ ! -f "$credentials_dest" ] && [ -z "$credentials_source" ]; then
+    fail "S3 initialization requires --aws-credentials FILE or an existing $credentials_dest."
+  fi
+fi
+if [ "$enable_timer" -eq 1 ] && [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
+  fail "Use --init before enabling the timer on a new installation."
+fi
+if [ "$enable_timer" -eq 1 ]; then
+  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] ||
+    fail "An active systemd instance is required for --enable-timer."
+fi
+check_match "$public_source" "$public_dest"
+check_match "$secret_source" "$secret_dest"
+check_match "$credentials_source" "$credentials_dest"
+if [ -z "$public_source" ] && [ ! -e "$public_dest" ] && [ -e "$vault_dest" ]; then
+  fail "An existing vault needs its original public key; supply --public-key FILE."
+fi
+
+if ! getent passwd sovrel >/dev/null; then
+  useradd --system --user-group --home-dir /var/lib/sovrel --shell /usr/sbin/nologin sovrel
+fi
+getent group sovrel >/dev/null || fail "The sovrel group is missing."
+install -d -m 0750 -o root -g sovrel /etc/sovrel
+install -d -m 0700 -o sovrel -g sovrel /var/lib/sovrel
+mkdir -p /usr/local/bin /usr/local/sbin /etc/systemd/system
+if [ ! -e "$config_dest" ]; then
+  install -m 0640 -o root -g sovrel "$config_source" "$config_dest"
+else
+  printf 'Keeping existing configuration: %s\n' "$config_dest"
+fi
+
+if [ ! -e "$public_dest" ]; then
+  if [ -z "$public_source" ]; then
+    case "$recovery_kit" in /*) ;; *) fail "--recovery-kit must be an absolute path." ;; esac
+    no_link "$recovery_kit"
+    mkdir -p "$recovery_kit"
+    chmod 0700 "$recovery_kit"
+    no_link "$recovery_kit/private.json"
+    no_link "$recovery_kit/public.json"
+    if [ -e "$recovery_kit/private.json" ] || [ -e "$recovery_kit/public.json" ]; then
+      regular "$recovery_kit/private.json"
+      regular "$recovery_kit/public.json"
+    else
+      "$binary" keygen --private "$recovery_kit/private.json" --public "$recovery_kit/public.json"
+    fi
+    public_source="$recovery_kit/public.json"
+    printf 'Recovery private key: %s/private.json\n' "$recovery_kit"
+    printf 'Copy the recovery kit off this server and keep it private.\n'
+  fi
+  install -m 0640 -o root -g sovrel "$public_source" "$public_dest"
+fi
+
+if [ ! -e "$secret_dest" ]; then
+  if [ -n "$secret_source" ]; then
+    install -m 0600 -o sovrel -g sovrel "$secret_source" "$secret_dest"
+  else
+    (set -C; head -c 32 /dev/urandom > "$secret_dest")
+    chown sovrel:sovrel "$secret_dest"
+    chmod 0600 "$secret_dest"
+  fi
+else
+  regular "$secret_dest"
+  chown sovrel:sovrel "$secret_dest"
+  chmod 0600 "$secret_dest"
+fi
+if [ "$secret_mode" = file ]; then
+  [ "$(wc -c < "$secret_dest")" -eq 32 ] || fail "Installed secret must contain exactly 32 bytes."
+fi
+if [ -n "$credentials_source" ] && [ ! -e "$credentials_dest" ]; then
+  install -m 0600 -o sovrel -g sovrel "$credentials_source" "$credentials_dest"
+elif [ -e "$credentials_dest" ]; then
+  regular "$credentials_dest"
+  chown sovrel:sovrel "$credentials_dest"
+  chmod 0600 "$credentials_dest"
+fi
+
+install -m 0755 "$binary" "$binary_dest.new.$$"
+mv -f "$binary_dest.new.$$" "$binary_dest"
+install -m 0755 "$package_dir/uninstall.sh" "$uninstall_dest"
+install -m 0644 "$package_dir/systemd/sovrel-backup.service" /etc/systemd/system/sovrel-backup.service
+install -m 0644 "$package_dir/systemd/sovrel-backup.timer" /etc/systemd/system/sovrel-backup.timer
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+fi
+
+if [ "$do_init" -eq 1 ]; then
+  if [ -f "$credentials_dest" ]; then
+    runuser -u sovrel -- env AWS_SHARED_CREDENTIALS_FILE="$credentials_dest" \
+      "$binary_dest" --config "$config_dest" init
+  else
+    runuser -u sovrel -- "$binary_dest" --config "$config_dest" init
+  fi
+fi
+if [ "$enable_timer" -eq 1 ]; then
+  systemctl enable --now sovrel-backup.timer
+fi
+printf 'Installed Sovrel at %s.\n' "$binary_dest"
+if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
+  printf 'Initialize the repository as the backup account:\n'
+  if [ -f "$credentials_dest" ]; then
+    printf '  sudo -u sovrel env AWS_SHARED_CREDENTIALS_FILE=%s %s --config %s init\n' \
+      "$credentials_dest" "$binary_dest" "$config_dest"
+  else
+    printf '  sudo -u sovrel %s --config %s init\n' "$binary_dest" "$config_dest"
+  fi
+fi
+printf 'Uninstall with: sudo %s\n' "$uninstall_dest"

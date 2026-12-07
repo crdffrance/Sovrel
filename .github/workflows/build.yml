@@ -94,6 +94,10 @@ jobs:
             test -f "$RUNNER_TEMP/smoke/$package/config.example.yaml"
             test -f "$RUNNER_TEMP/smoke/$package/README.md"
             test -f "$RUNNER_TEMP/smoke/$package/LICENSE"
+            test -x "$RUNNER_TEMP/smoke/$package/install.sh"
+            test -x "$RUNNER_TEMP/smoke/$package/uninstall.sh"
+            sh -n "$RUNNER_TEMP/smoke/$package/install.sh"
+            sh -n "$RUNNER_TEMP/smoke/$package/uninstall.sh"
           done
           linux_binary="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-$ARCH/sovrel"
           dsm_binary="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-dsm-$ARCH/sovrel"

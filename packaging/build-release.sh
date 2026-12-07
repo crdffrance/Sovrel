@@ -33,10 +33,14 @@ for platform in linux dsm; do
   install -m 0644 README.md "$stage/README.md"
   install -m 0644 LICENSE "$stage/LICENSE"
   if [[ $platform == linux ]]; then
+    install -m 0755 packaging/install-linux.sh "$stage/install.sh"
+    install -m 0755 packaging/uninstall-linux.sh "$stage/uninstall.sh"
     install -m 0644 examples/debian.yaml "$stage/config.example.yaml"
     mkdir -p "$stage/systemd"
     install -m 0644 packaging/systemd/sovrel-backup.service packaging/systemd/sovrel-backup.timer "$stage/systemd/"
   else
+    install -m 0755 packaging/install-dsm.sh "$stage/install.sh"
+    install -m 0755 packaging/uninstall-dsm.sh "$stage/uninstall.sh"
     install -m 0644 examples/dsm.yaml "$stage/config.example.yaml"
   fi
   tar -czf "$output_dir/$package.tar.gz" -C "$work_dir" "$package"
