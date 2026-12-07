@@ -36,7 +36,8 @@ rm -f /etc/systemd/system/sovrel-backup.service /etc/systemd/system/sovrel-backu
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
 fi
-rm -f /usr/local/bin/sovrel /usr/local/sbin/sovrel-uninstall
+rm -f /usr/local/bin/sovrel /usr/local/bin/sovrel.previous \
+  /usr/local/bin/sovrel.update.lock /usr/local/sbin/sovrel-uninstall
 
 if [ "$purge" -eq 1 ]; then
   [ ! -L /etc/sovrel ] && [ ! -L /var/lib/sovrel ] ||

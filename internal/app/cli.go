@@ -23,13 +23,14 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.2"
+var Version = "0.1.3"
 
 const usage = ` - encrypted incremental backups
 
 sovrel [--config FILE] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
   keygen --private FILE --public FILE     generate an offline recovery identity
   config-get FIELD                      print a configured setup value
+  setup                                 interactively configure and initialize
   init                                   initialize the configured repository
   backup JOB [--dry-run] | backup --all   back up, verify and rotate
   snapshots                              list committed snapshots
@@ -38,6 +39,8 @@ sovrel [--config FILE] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
   prune [--dry-run | --apply]            preview or apply retention
   status                                 report verification state, latest snapshots
   unlock --token OWNER                   release a confirmed abandoned operation
+  update [--check | --yes | --rollback]  install a signed newer release
+  uninstall [--purge-local --yes]        remove the installed application
   version                                display the binary version
 `
 
@@ -51,6 +54,20 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	defaultConfig := os.Getenv("SOVREL_CONFIG")
 	if defaultConfig == "" {
 		defaultConfig = "config.yaml"
+		if executable, e := os.Executable(); e == nil {
+			installed := ""
+			switch executable {
+			case "/usr/local/bin/sovrel":
+				installed = "/etc/sovrel/config.yaml"
+			case "/volume1/sovrel-admin/bin/sovrel":
+				installed = "/volume1/sovrel-admin/config.yaml"
+			}
+			if installed != "" {
+				if _, e := os.Stat(installed); e == nil {
+					defaultConfig = installed
+				}
+			}
+		}
 	}
 	file := global.String("config", defaultConfig, "configuration YAML")
 	identity := global.String("identity", "", "offline private recovery key")
@@ -76,6 +93,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "version", "--version":
 		fmt.Fprintf(out, "sovrel %s\n", Version)
 		return nil
+	case "setup":
+		if len(args) != 0 {
+			return errors.New("setup does not accept arguments")
+		}
+		return runSetup(ctx, os.Stdin, out)
+	case "update":
+		return runUpdate(ctx, args, os.Stdin, out)
+	case "uninstall":
+		return runUninstall(ctx, args, out, log)
 	case "keygen":
 		f := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		f.SetOutput(log)

@@ -1,0 +1,193 @@
+package update
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	repositoryURL = "https://github.com/crdffrance/Sovrel"
+	latestURL     = "https://api.github.com/repos/crdffrance/Sovrel/releases/latest"
+	maxMetadata   = 1 << 20
+	maxArchive    = 512 << 20
+)
+
+var stableVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+type version [3]uint64
+
+func parseVersion(value string) (version, error) {
+	parts := stableVersion.FindStringSubmatch(value)
+	if parts == nil {
+		return version{}, fmt.Errorf("unsupported version %q", value)
+	}
+	var result version
+	for i := range result {
+		part, err := strconv.ParseUint(parts[i+1], 10, 64)
+		if err != nil {
+			return version{}, err
+		}
+		result[i] = part
+	}
+	return result, nil
+}
+
+func (v version) newerThan(other version) bool {
+	for i := range v {
+		if v[i] != other[i] {
+			return v[i] > other[i]
+		}
+	}
+	return false
+}
+
+type Client struct {
+	HTTP       *http.Client
+	LatestURL  string
+	ReleaseURL string
+}
+
+func NewClient() *Client {
+	return &Client{
+		HTTP: &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > 5 || req.URL.Scheme != "https" {
+				return errors.New("insecure update redirect")
+			}
+			return nil
+		}},
+		LatestURL: latestURL, ReleaseURL: repositoryURL + "/releases/download",
+	}
+}
+
+func (c *Client) fetch(ctx context.Context, address string, limit int64) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept", "application/vnd.github+json")
+	response, err := c.HTTP.Do(request)
+	if err != nil {
+		return nil, networkError(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || response.ContentLength > limit {
+		return nil, fmt.Errorf("update server returned HTTP %d or oversized content", response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("update metadata exceeds its size limit")
+	}
+	return data, nil
+}
+
+func networkError(err error) error {
+	var unknown x509.UnknownAuthorityError
+	if errors.As(err, &unknown) {
+		return fmt.Errorf("HTTPS trust certificates are missing; install ca-certificates: %w", err)
+	}
+	return err
+}
+
+type Candidate struct {
+	Tag        string
+	Arch       string
+	Archive    string
+	SHA256     string
+	releaseURL string
+	checksums  []byte
+	signature  []byte
+}
+
+func (candidate *Candidate) assetURL(name string) string {
+	return candidate.releaseURL + "/" + url.PathEscape(candidate.Tag) + "/" + url.PathEscape(name)
+}
+
+func checksumFor(checksums []byte, name string) (string, error) {
+	var value string
+	for _, line := range strings.Split(string(checksums), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[1] != name {
+			continue
+		}
+		if value != "" {
+			return "", errors.New("duplicate archive checksum")
+		}
+		if len(fields[0]) != sha256.Size*2 {
+			return "", errors.New("invalid archive checksum")
+		}
+		if _, err := hex.DecodeString(fields[0]); err != nil || strings.ToLower(fields[0]) != fields[0] {
+			return "", errors.New("invalid archive checksum")
+		}
+		value = fields[0]
+	}
+	if value == "" {
+		return "", errors.New("archive is absent from signed checksums")
+	}
+	return value, nil
+}
+
+// Check discovers a newer stable release and authenticates its asset digest.
+// It performs no filesystem changes.
+func (c *Client) Check(ctx context.Context, current, arch string) (*Candidate, error) {
+	if arch != "amd64" && arch != "arm64" {
+		return nil, errors.New("unsupported processor")
+	}
+	installed, err := parseVersion(current)
+	if err != nil {
+		return nil, err
+	}
+	data, err := c.fetch(ctx, c.LatestURL, maxMetadata)
+	if err != nil {
+		return nil, err
+	}
+	var release struct {
+		Tag        string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+	}
+	if err := json.Unmarshal(data, &release); err != nil {
+		return nil, err
+	}
+	latest, err := parseVersion(release.Tag)
+	if err != nil || !strings.HasPrefix(release.Tag, "v") || release.Draft || release.Prerelease {
+		return nil, errors.New("latest GitHub release is not a stable version")
+	}
+	if !latest.newerThan(installed) {
+		return nil, nil
+	}
+	candidate := &Candidate{
+		Tag: release.Tag, Arch: arch,
+		Archive:    "sovrel-" + release.Tag + "-linux-" + arch + ".tar.gz",
+		releaseURL: c.ReleaseURL,
+	}
+	checksums, err := c.fetch(ctx, candidate.assetURL("SHA256SUMS"), maxMetadata)
+	if err != nil {
+		return nil, err
+	}
+	signature, err := c.fetch(ctx, candidate.assetURL("SHA256SUMS.sig"), 8192)
+	if err != nil {
+		return nil, err
+	}
+	if err := VerifySignature(checksums, signature); err != nil {
+		return nil, err
+	}
+	candidate.checksums = checksums
+	candidate.signature = signature
+	candidate.SHA256, err = checksumFor(checksums, candidate.Archive)
+	return candidate, err
+}

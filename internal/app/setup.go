@@ -1,0 +1,458 @@
+package app
+
+import (
+	"bufio"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type setupLayout struct {
+	admin       string
+	config      string
+	credentials string
+	vault       string
+	secret      string
+	public      string
+	cache       string
+	kit         string
+	localRepo   string
+	user        string
+	bin         string
+	task        string
+}
+
+func installedSetupLayout() (setupLayout, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return setupLayout{}, err
+	}
+	switch executable {
+	case "/usr/local/bin/sovrel":
+		if os.Geteuid() != 0 {
+			return setupLayout{}, errors.New("run setup as root: sudo sovrel setup")
+		}
+		return setupLayout{
+			admin: "/etc/sovrel", config: "/etc/sovrel/config.yaml",
+			credentials: "/etc/sovrel/aws-credentials", vault: "/var/lib/sovrel/vault.json",
+			secret: "/etc/sovrel/secret", public: "/etc/sovrel/recovery-public.json",
+			cache: "/var/lib/sovrel/cache", kit: "/root/sovrel-recovery-kit",
+			localRepo: "/var/lib/sovrel/repository", user: "sovrel", bin: executable,
+		}, nil
+	case "/volume1/sovrel-admin/bin/sovrel":
+		admin := "/volume1/sovrel-admin"
+		return setupLayout{
+			admin: admin, config: admin + "/config.yaml", credentials: admin + "/aws-credentials",
+			vault: admin + "/vault.json", secret: admin + "/secret",
+			public: admin + "/recovery-public.json", cache: admin + "/cache",
+			kit: admin + "/recovery-kit", localRepo: "/volume1/sovrel-repository",
+			bin: executable, task: admin + "/backup-task.sh",
+		}, nil
+	default:
+		return setupLayout{}, errors.New("install Sovrel before running setup")
+	}
+}
+
+type setupPrompt struct {
+	in  *bufio.Reader
+	out io.Writer
+}
+
+var errInputExhausted = errors.New("setup needs an interactive terminal or complete input")
+
+func (p setupPrompt) ask(label, defaultValue string) (string, error) {
+	if defaultValue == "" {
+		fmt.Fprintf(p.out, "%s: ", label)
+	} else {
+		fmt.Fprintf(p.out, "%s [%s]: ", label, defaultValue)
+	}
+	line, err := p.in.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	if errors.Is(err, io.EOF) && line == "" {
+		return "", errInputExhausted
+	}
+	if len(line) > 4096 || strings.ContainsAny(line, "\x00\r") {
+		return "", errors.New("setup answer is too long or contains control characters")
+	}
+	value := strings.TrimSpace(line)
+	if value == "" {
+		return defaultValue, nil
+	}
+	return value, nil
+}
+
+func (p setupPrompt) yes(label string) (bool, error) {
+	for {
+		answer, err := p.ask(label+" [y/N]", "")
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(answer) {
+		case "", "n", "no":
+			return false, nil
+		case "y", "yes":
+			return true, nil
+		default:
+			fmt.Fprintln(p.out, "Enter y or n.")
+		}
+	}
+}
+
+func setupIdentity(layout setupLayout) (uid, gid int, err error) {
+	if layout.user == "" {
+		return os.Geteuid(), os.Getegid(), nil
+	}
+	account, err := user.Lookup(layout.user)
+	if err != nil {
+		return 0, 0, err
+	}
+	uid, err = strconv.Atoi(account.Uid)
+	if err != nil {
+		return 0, 0, err
+	}
+	gid, err = strconv.Atoi(account.Gid)
+	return uid, gid, err
+}
+
+func writeSetupFile(path string, content []byte, mode os.FileMode, uid, gid int) error {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to replace non-regular file %s", path)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".sovrel-setup-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if _, err = file.Write(content); err != nil {
+		file.Close()
+		return err
+	}
+	if err = file.Chmod(mode); err != nil {
+		file.Close()
+		return err
+	}
+	if uid != os.Geteuid() || gid != os.Getegid() {
+		if err = file.Chown(uid, gid); err != nil {
+			file.Close()
+			return err
+		}
+	}
+	if err = file.Sync(); err != nil {
+		file.Close()
+		return err
+	}
+	if err = file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func checkRegular(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a regular file: %s", path)
+	}
+	return nil
+}
+
+func initCommand(ctx context.Context, layout setupLayout) *exec.Cmd {
+	args := []string{"--config", layout.config, "init"}
+	var command *exec.Cmd
+	if layout.user != "" {
+		command = exec.CommandContext(ctx, "runuser", append([]string{"-u", layout.user, "--", layout.bin}, args...)...)
+	} else {
+		command = exec.CommandContext(ctx, layout.bin, args...)
+	}
+	command.Env = os.Environ()
+	if _, err := os.Stat(layout.credentials); err == nil {
+		command.Env = append(command.Env, "AWS_SHARED_CREDENTIALS_FILE="+layout.credentials)
+	}
+	return command
+}
+
+func saveFingerprint(layout setupLayout, output string) error {
+	const marker = "repository fingerprint: "
+	if !strings.HasPrefix(output, marker) {
+		return errors.New("repository initialized but did not report its fingerprint")
+	}
+	fingerprint := strings.TrimSpace(strings.SplitN(strings.TrimPrefix(output, marker), "\n", 2)[0])
+	if len(fingerprint) != 64 {
+		return errors.New("repository initialized but reported an invalid fingerprint")
+	}
+	if _, err := hex.DecodeString(fingerprint); err != nil {
+		return errors.New("repository initialized but reported an invalid fingerprint")
+	}
+	if err := checkRegular(filepath.Join(layout.kit, "private.json")); err != nil {
+		return nil // An externally supplied recovery identity has its own kit.
+	}
+	kitPublic, err := os.ReadFile(filepath.Join(layout.kit, "public.json"))
+	if err != nil {
+		return err
+	}
+	installedPublic, err := os.ReadFile(layout.public)
+	if err != nil {
+		return err
+	}
+	if string(kitPublic) != string(installedPublic) {
+		return errors.New("recovery kit does not match the installed public key")
+	}
+	path := filepath.Join(layout.kit, "fingerprint.txt")
+	if existing, err := os.ReadFile(path); err == nil {
+		if strings.TrimSpace(string(existing)) != fingerprint {
+			return errors.New("recovery kit contains a different fingerprint")
+		}
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := fmt.Fprintln(file, fingerprint)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
+}
+
+func runSetup(ctx context.Context, input io.Reader, out io.Writer) error {
+	layout, err := installedSetupLayout()
+	if err != nil {
+		return err
+	}
+	for _, path := range []string{layout.public, layout.secret} {
+		if err := checkRegular(path); err != nil {
+			return fmt.Errorf("installation is incomplete: %w", err)
+		}
+	}
+	if info, err := os.Stat(layout.secret); err != nil || info.Size() != 32 {
+		return errors.New("setup requires the installed 32-byte file-mode secret")
+	}
+	if _, err := os.Lstat(layout.vault); err == nil {
+		return errors.New("repository is already initialized; setup will not replace its identity")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	prompt := setupPrompt{in: bufio.NewReader(input), out: out}
+	if current, err := readConfig(layout.config); err == nil && (current.Repository.LocalPath != "" || (current.Repository.Bucket != "" && current.Repository.Bucket != "change-me")) {
+		proceed, err := prompt.yes("Replace the existing repository configuration?")
+		if err != nil {
+			return err
+		}
+		if !proceed {
+			fmt.Fprintln(out, "Setup cancelled.")
+			return nil
+		}
+	}
+	fmt.Fprintln(out, "Sovrel setup. The recovery key and local secret are already installed.")
+	kind, err := prompt.ask("Repository type (s3/local)", "s3")
+	if err != nil {
+		return err
+	}
+	if kind != "s3" && kind != "local" {
+		return errors.New("choose s3 or local")
+	}
+	hostname, _ := os.Hostname()
+	if !nameOK(hostname) {
+		hostname = "backup-host"
+	}
+	host, err := prompt.ask("Host name", hostname)
+	if err != nil || !nameOK(host) {
+		return errors.New("host name must contain only letters, numbers, dots, underscores or hyphens")
+	}
+	repository := map[string]any{}
+	credentialsSource := ""
+	if kind == "s3" {
+		bucket, err := prompt.ask("S3 bucket", "")
+		if err != nil || bucket == "" || bucket == "change-me" || strings.ContainsAny(bucket, " /\\") {
+			return errors.New("enter a real S3 bucket name")
+		}
+		region, err := prompt.ask("S3 region", "eu-west-1")
+		if err != nil || region == "" {
+			return errors.New("enter an S3 region")
+		}
+		endpoint, err := prompt.ask("S3 endpoint (leave empty for AWS)", "")
+		if err != nil {
+			return err
+		}
+		prefix, err := prompt.ask("Repository prefix", "sovrel/"+host)
+		if err != nil || prefix == "" || strings.HasPrefix(prefix, "/") || strings.Contains(prefix, "..") {
+			return errors.New("enter a relative repository prefix without '..'")
+		}
+		repository["bucket"] = bucket
+		repository["region"] = region
+		repository["prefix"] = prefix
+		if endpoint != "" {
+			if !strings.HasPrefix(endpoint, "https://") {
+				return errors.New("S3 endpoint must use HTTPS")
+			}
+			repository["endpoint"] = endpoint
+			repository["path_style"] = true
+		}
+		defaultCredentials := ""
+		if checkRegular(layout.credentials) == nil {
+			defaultCredentials = layout.credentials
+		}
+		credentialsSource, err = prompt.ask("AWS credentials file", defaultCredentials)
+		if err != nil || credentialsSource == "" {
+			return errors.New("provide an AWS credentials file")
+		}
+		if err := checkRegular(credentialsSource); err != nil {
+			return fmt.Errorf("AWS credentials: %w", err)
+		}
+	} else {
+		path, err := prompt.ask("Local repository directory", layout.localRepo)
+		if err != nil || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+			return errors.New("local repository must be an absolute clean path")
+		}
+		repository["local_path"] = path
+	}
+	source, err := prompt.ask("Directory to back up", "")
+	if err != nil || !filepath.IsAbs(source) || filepath.Clean(source) != source {
+		return errors.New("source must be an absolute clean path")
+	}
+	info, err := os.Stat(source)
+	if err != nil || !info.IsDir() {
+		return errors.New("source directory does not exist")
+	}
+	if source == layout.admin || strings.HasPrefix(source, layout.admin+string(filepath.Separator)) {
+		return errors.New("source directory cannot be inside Sovrel administration data")
+	}
+	if kind == "local" {
+		path := repository["local_path"].(string)
+		if source == path || strings.HasPrefix(source, path+string(filepath.Separator)) {
+			return errors.New("source directory cannot be inside the local repository")
+		}
+	}
+	if layout.user != "" {
+		for _, flag := range []string{"-r", "-x"} {
+			if err := exec.CommandContext(ctx, "runuser", "-u", layout.user, "--", "/usr/bin/test", flag, source).Run(); err != nil {
+				return fmt.Errorf("backup account cannot access %s: %w", source, err)
+			}
+		}
+	}
+	job, err := prompt.ask("Backup name", "files")
+	if err != nil || !nameOK(job) {
+		return errors.New("invalid backup name")
+	}
+	daysText, err := prompt.ask("Retention in days", "30")
+	if err != nil {
+		return err
+	}
+	days, err := strconv.Atoi(daysText)
+	if err != nil || days < 1 || days > 36500 {
+		return errors.New("retention must be between 1 and 36500 days")
+	}
+	config := map[string]any{
+		"host": host, "repository": repository, "cache_dir": layout.cache,
+		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": "file",
+		"recovery_public_key": layout.public, "protected_paths": []string{layout.admin},
+		"verify_days": 30, "compression": "auto",
+		"backups": []map[string]any{{"name": job, "retention_days": days,
+			"roots": []map[string]any{{"name": job, "path": source}}}},
+	}
+	encoded, err := yaml.Marshal(config)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "\nRepository: %s\nSource: %s\nRetention: %d days\n", kind, source, days)
+	proceed, err := prompt.yes("Save this configuration and initialize the repository?")
+	if err != nil {
+		return err
+	}
+	if !proceed {
+		fmt.Fprintln(out, "Setup cancelled.")
+		return nil
+	}
+	uid, gid, err := setupIdentity(layout)
+	if err != nil {
+		return err
+	}
+	if kind == "local" {
+		path := repository["local_path"].(string)
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			if err := os.MkdirAll(path, 0700); err != nil {
+				return err
+			}
+			if uid != os.Geteuid() || gid != os.Getegid() {
+				if err := os.Chown(path, uid, gid); err != nil {
+					return err
+				}
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	if credentialsSource != "" && credentialsSource != layout.credentials {
+		info, err := os.Stat(credentialsSource)
+		if err != nil || info.Size() > 64<<10 {
+			return errors.New("AWS credentials file is unavailable or too large")
+		}
+		content, err := os.ReadFile(credentialsSource)
+		if err != nil {
+			return err
+		}
+		if err := writeSetupFile(layout.credentials, content, 0600, uid, gid); err != nil {
+			return err
+		}
+	}
+	configUID, configGID, mode := uid, gid, os.FileMode(0600)
+	if layout.user != "" {
+		configUID, mode = 0, 0640
+	}
+	if err := writeSetupFile(layout.config, encoded, mode, configUID, configGID); err != nil {
+		return err
+	}
+	if _, err := readConfig(layout.config); err != nil {
+		return fmt.Errorf("generated configuration is invalid: %w", err)
+	}
+	command := initCommand(ctx, layout)
+	output, err := command.CombinedOutput()
+	fmt.Fprint(out, string(output))
+	if err != nil {
+		return fmt.Errorf("repository initialization failed: %w", err)
+	}
+	if err := saveFingerprint(layout, string(output)); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Copy %s and its fingerprint off this machine.\n", layout.kit)
+	if layout.user != "" {
+		if _, err := os.Stat("/run/systemd/system"); err == nil {
+			enable, err := prompt.yes("Enable the daily backup timer now?")
+			if errors.Is(err, errInputExhausted) {
+				enable = false
+			} else if err != nil {
+				return err
+			}
+			if enable {
+				command := exec.CommandContext(ctx, "systemctl", "enable", "--now", "sovrel-backup.timer")
+				if output, err := command.CombinedOutput(); err != nil {
+					return fmt.Errorf("enable timer: %s: %w", strings.TrimSpace(string(output)), err)
+				}
+			}
+		}
+		fmt.Fprintln(out, "Run the first backup: sudo -u sovrel /usr/local/bin/sovrel backup --all")
+	} else {
+		fmt.Fprintf(out, "Schedule %s in DSM Task Scheduler as this account.\n", layout.task)
+	}
+	return nil
+}

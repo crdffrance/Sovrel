@@ -17,6 +17,11 @@ if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
   exit 0
 fi
 [ "$(id -u)" -eq 0 ] || fail 'Run as root, for example with sudo.'
+if ! command -v ssh-keygen >/dev/null 2>&1; then
+  command -v apt-get >/dev/null 2>&1 || fail 'Install openssh-client before continuing.'
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates openssh-client
+fi
 for tool in curl ssh-keygen sha256sum tar awk grep sed uname mktemp; do
   command -v "$tool" >/dev/null 2>&1 || fail "Missing $tool. Install curl, openssh-client and ca-certificates."
 done
@@ -55,4 +60,10 @@ tar -xzf "$work_dir/$archive" -C "$work_dir"
 installer="$work_dir/sovrel-$tag-linux-$arch/install.sh"
 [ -f "$installer" ] && [ -x "$installer" ] || fail 'The signed archive has no executable installer.'
 printf 'Installing Sovrel %s for %s.\n' "$tag" "$arch"
-"$installer" "$@"
+if [ -t 0 ]; then
+  "$installer" "$@"
+elif [ -c /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
+  "$installer" "$@" < /dev/tty
+else
+  "$installer" "$@"
+fi

@@ -8,6 +8,7 @@ usage() {
 Usage: sudo ./install.sh [--config FILE] [--public-key FILE]
                          [--recovery-kit DIR] [--secret FILE]
                          [--aws-credentials FILE] [--init] [--enable-timer]
+                         [--no-setup]
 
 Existing configuration and secrets are kept. Without a supplied public key,
 a root-only recovery kit is created at /root/sovrel-recovery-kit. Copy it
@@ -32,12 +33,14 @@ credentials_source=
 recovery_kit=/root/sovrel-recovery-kit
 do_init=0
 enable_timer=0
+auto_setup=1
+explicit_config=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --config|--public-key|--recovery-kit|--secret|--aws-credentials)
       [ "$#" -ge 2 ] || fail "Missing value for $1"
       case "$1" in
-        --config) config_source=$2 ;;
+        --config) config_source=$2; explicit_config=1 ;;
         --public-key) public_source=$2 ;;
         --recovery-kit) recovery_kit=$2 ;;
         --secret) secret_source=$2 ;;
@@ -46,6 +49,7 @@ while [ "$#" -gt 0 ]; do
       shift 2 ;;
     --init) do_init=1; shift ;;
     --enable-timer) enable_timer=1; shift ;;
+    --no-setup) auto_setup=0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "Unknown option: $1" ;;
   esac
@@ -69,7 +73,7 @@ vault_dest=/var/lib/sovrel/vault.json
 binary_dest=/usr/local/bin/sovrel
 uninstall_dest=/usr/local/sbin/sovrel-uninstall
 for target in /etc/sovrel /var/lib/sovrel "$config_dest" "$public_dest" \
-  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$uninstall_dest"; do
+  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" "$uninstall_dest"; do
   no_link "$target"
 done
 effective_config=$config_source
@@ -173,6 +177,11 @@ elif [ -e "$credentials_dest" ]; then
 fi
 
 install -m 0755 "$binary" "$binary_dest.new.$$"
+if [ -e "$binary_dest" ]; then
+  regular "$binary_dest"
+  install -m 0755 "$binary_dest" "$binary_dest.previous.new.$$"
+  mv -f "$binary_dest.previous.new.$$" "$binary_dest.previous"
+fi
 mv -f "$binary_dest.new.$$" "$binary_dest"
 install -m 0755 "$package_dir/uninstall.sh" "$uninstall_dest"
 install -m 0644 "$package_dir/systemd/sovrel-backup.service" /etc/systemd/system/sovrel-backup.service
@@ -193,6 +202,12 @@ if [ "$enable_timer" -eq 1 ]; then
   systemctl enable --now sovrel-backup.timer
 fi
 printf 'Installed Sovrel at %s.\n' "$binary_dest"
+if [ "$do_init" -eq 0 ] && [ "$auto_setup" -eq 1 ] && [ "$explicit_config" -eq 0 ] &&
+  [ ! -f "$vault_dest" ] && [ -t 0 ]; then
+  if ! "$binary_dest" setup; then
+    printf 'Installation is complete. Run sudo sovrel setup to retry configuration.\n' >&2
+  fi
+fi
 if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
   printf 'Initialize the repository as the backup account:\n'
   if [ -f "$credentials_dest" ]; then
@@ -202,4 +217,4 @@ if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
     printf '  sudo -u sovrel %s --config %s init\n' "$binary_dest" "$config_dest"
   fi
 fi
-printf 'Uninstall with: sudo %s\n' "$uninstall_dest"
+printf 'Uninstall with: sudo sovrel uninstall\n'

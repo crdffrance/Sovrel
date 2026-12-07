@@ -2,6 +2,27 @@
 
 `sovrel` backs up directories and MariaDB/MySQL databases to an S3 bucket from Debian or Synology DSM. Each named backup job defines its sources, exclusions, and retention. Data is deduplicated, compressed, and encrypted on the source machine. The repository format is specific to this project. Licensed under Apache-2.0.
 
+## Quick start on Debian
+
+```sh
+curl -fsSL https://github.com/crdffrance/Sovrel/releases/latest/download/install-debian.sh | sudo sh
+```
+
+On an interactive terminal, installation opens the setup assistant. It asks for the repository, credentials, source directory, and retention, then initializes the repository. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
+
+Run the first backup with `sudo -u sovrel /usr/local/bin/sovrel backup --all`. Installed binaries use their installed configuration by default, so daily commands do not need a `--config` option.
+
+```sh
+sudo sovrel update             # Check for and install a signed newer release
+sudo sovrel update --check     # Check without installing
+sudo sovrel update --rollback  # Restore the previous executable
+sudo sovrel uninstall          # Keep configuration and recovery material
+```
+
+`sudo sovrel uninstall --purge-local --yes` also removes the local configuration, secret, and vault. The remote repository and recovery kit remain untouched. The quick install uses GitHub HTTPS for its initial script; the script verifies the signed release checksums before installing the archive. For verification of the script signature before it runs, use the signed command below.
+
+`sovrel update` follows stable releases. It verifies the pinned release signature and the archive digest, tests the downloaded executable, then replaces the installed binary atomically. Configuration, credentials, recovery material, and schedules stay in place. One previous executable is kept for `sovrel update --rollback`. Updates need working HTTPS trust certificates (`ca-certificates` on Debian).
+
 ## Existing installations
 
 To continue using an existing repository, run `sovrel --config /path/to/current/config.yaml snapshots` as the usual backup account. Keep the existing configuration, keys, S3 prefix, host name, and mount markers. The version 1 repository format remains readable, so an initialized repository can be used directly. Set `SOVREL_CONFIG` in the task environment if the configuration path is supplied through an environment variable.
@@ -23,13 +44,13 @@ Choose the archive that matches `uname -m` on the target machine: `x86_64` means
 
 ### Automatic installation and removal
 
-**Signed Debian inline install:** The command below installs the tools needed to verify SSH signatures, downloads the latest stable installer, checks it against the pinned [release signing key](packaging/release-signing.pub), and then runs it. The verified installer downloads the matching Linux archive and checks its SHA-256 digest against the separately signed `SHA256SUMS` file. The Sovrel script runs only after signature verification. This form installs an example configuration and recovery key without initializing a repository. If you already have a configured `config.yaml`, append `--config /absolute/path/config.yaml --aws-credentials /absolute/path/credentials --init` after the second `sh` to initialize it in the same step.
+**Signed Debian inline install:** The command below installs the tools needed to verify SSH signatures, downloads the latest stable installer, checks it against the pinned [release signing key](packaging/release-signing.pub), and then runs it. The verified installer downloads the matching Linux archive and checks its SHA-256 digest against the separately signed `SHA256SUMS` file. The Sovrel script runs only after signature verification. On an interactive terminal it opens the setup assistant. If you already have a configured `config.yaml`, append `--config /absolute/path/config.yaml --aws-credentials /absolute/path/credentials --init` after the second `sh` to initialize it in the same step.
 
 ```sh
 sudo sh -c 'set -eu; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl openssh-client; d=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; u=https://github.com/crdffrance/Sovrel/releases/latest/download; curl -fsSL "$u/install-debian.sh" -o "$d/install.sh"; curl -fsSL "$u/install-debian.sh.sig" -o "$d/install.sh.sig"; printf "%s\n" "sovrel-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAOjsaV0ZCt0YJ2SPoXvaIjDKwIdUE7xQDOWlNV4qmvo" > "$d/allowed"; ssh-keygen -Y verify -f "$d/allowed" -I sovrel-release -n file -s "$d/install.sh.sig" < "$d/install.sh" >/dev/null; sh "$d/install.sh" "$@"' sh
 ```
 
-Edit `config.example.yaml` with your bucket, host, prefix, and sources, then save it as `config.yaml` next to `install.sh`. The installers validate the configuration and require the standard local paths shown in the examples. They keep existing configuration, credentials, secret, and vault files on a repeat run. Supply `--public-key FILE` when continuing an existing repository, so its recovery identity is preserved.
+For a manual package install, edit `config.example.yaml` with your bucket, host, prefix, and sources, then save it as `config.yaml` next to `install.sh`. The installers validate the configuration and require the standard local paths shown in the examples. They keep existing configuration, credentials, secret, and vault files on a repeat run. Supply `--public-key FILE` when continuing an existing repository, so its recovery identity is preserved. Running `install.sh` without a supplied configuration opens the assistant on an interactive terminal.
 
 **Debian/Linux:** Run the installer as root from the extracted Linux archive. Supply a private AWS credentials file if using S3. `--init` initializes the repository as the `sovrel` account. Without a supplied public key, the installer creates a recovery kit under `/root/sovrel-recovery-kit` and installs its public key. **Copy the private key and the fingerprint printed by `init` off the server before relying on backups.**
 
@@ -37,7 +58,7 @@ Edit `config.example.yaml` with your bucket, host, prefix, and sources, then sav
 sudo ./install.sh --config ./config.yaml --aws-credentials /path/to/aws-credentials --init
 ```
 
-The installer installs the binary in `/usr/local/bin`, configures the `sovrel` account and systemd units, and leaves the timer disabled. After a successful backup and restore test, run `sudo systemctl enable --now sovrel-backup.timer` or rerun the installer with `--enable-timer`. To remove the application, run `sudo sovrel-uninstall`. It disables the timer and keeps local keys and state. `sudo sovrel-uninstall --purge-local --yes` also removes the standard local configuration, secret, vault, and cache; it never deletes the S3 repository or a separate recovery kit.
+The installer installs the binary in `/usr/local/bin`, configures the `sovrel` account and systemd units, and leaves the timer disabled unless setup explicitly enables it. After a successful backup and restore test, run `sudo systemctl enable --now sovrel-backup.timer` or rerun the installer with `--enable-timer`. To remove the application, run `sudo sovrel uninstall`. It disables the timer and keeps local keys and state. `sudo sovrel uninstall --purge-local --yes` also removes the standard local configuration, secret, vault, and cache; it never deletes the S3 repository or a separate recovery kit.
 
 **Synology DSM:** Run the installer as the account that will execute the scheduled task. It creates `/volume1/sovrel-admin/bin/sovrel`, a secret and public key, and `/volume1/sovrel-admin/backup-task.sh`. Without `--public-key`, it creates a recovery kit under `/volume1/sovrel-admin/recovery-kit`, which the example configuration excludes from backup; **copy that kit and the fingerprint off the NAS**. After testing a backup and restore, configure DSM Task Scheduler to run the generated task script as the same account.
 
@@ -45,7 +66,7 @@ The installer installs the binary in `/usr/local/bin`, configures the `sovrel` a
 ./install.sh --config ./config.yaml --aws-credentials /path/to/aws-credentials --init
 ```
 
-Remove the scheduled task in DSM first, then run `/volume1/sovrel-admin/uninstall.sh`. This keeps local state unless you explicitly add `--purge-local --yes`; the remote repository and separate recovery kit are preserved.
+Remove the scheduled task in DSM first, then run `/volume1/sovrel-admin/bin/sovrel uninstall`. This keeps local state unless you explicitly add `--purge-local --yes`; the remote repository and separate recovery kit are preserved. Run `/volume1/sovrel-admin/bin/sovrel update` to check for a signed newer binary.
 
 For `secret_mode: phrase`, supply `--secret FILE` with a private passphrase file. For `secret_mode: file`, the installer generates a 32-byte secret if none exists. The installer refuses a placeholder bucket when `--init` is requested. The examples below also show the individual steps for a manual installation.
 

@@ -143,7 +143,7 @@ jobs:
             fi
           else
             cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          Sovrel $TAG for Linux and Synology DSM on amd64 and arm64. The Debian online installer and release checksums have SSH signatures. The DSM archives are not .spk packages.
+          Sovrel $TAG for Linux and Synology DSM on amd64 and arm64. Run \`sovrel setup\` to configure backups, \`sovrel update\` for verified updates, and \`sovrel uninstall\` to remove the application. The Debian online installer and release checksums have SSH signatures. The DSM archives are not .spk packages.
 
           Verify SHA256SUMS and the GitHub provenance attestation with \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`. Keep your original data until you have tested a restore. [Installation guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/README.md)
           EOF

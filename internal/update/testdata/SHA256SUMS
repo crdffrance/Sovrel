@@ -1,0 +1,6 @@
+c1b886bedc1055571d767d3a313afe657512a72ded28ef216f28fc30e1a01fef  sovrel-v0.1.2-linux-amd64.tar.gz
+ed3abee3ec71eea1e538b04a4964387cdd50a71111564d02f3c83e1ad59bd662  sovrel-v0.1.2-linux-arm64.tar.gz
+08a9feff88d602adef9a3571eb64f4ffdf6ea6f90ee588d9b87dedc1ac2cdca0  sovrel-v0.1.2-dsm-amd64.tar.gz
+4ad031b9e68b10e78041ac278c5bd1b7036d41b51ced3b6ad2e8dfd1880de9c2  sovrel-v0.1.2-dsm-arm64.tar.gz
+fc6537bfeebe874abf6c9cb93c266c4feac810404b1093a7c2abe5f4c3ae2ce0  sovrel-v0.1.2.sbom.cdx.json
+43d3de24e0bf06b7477db05ac832338dc13c12c5a1d7b6e1428ecc415caa59e9  install-debian.sh

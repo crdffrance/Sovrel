@@ -7,7 +7,7 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [--config FILE] [--public-key FILE]
                     [--recovery-kit DIR] [--secret FILE]
-                    [--aws-credentials FILE] [--init]
+                    [--aws-credentials FILE] [--init] [--no-setup]
 
 Run as the account that will execute the DSM scheduled task. Existing files
 are kept. Without a supplied public key, a recovery kit is created at
@@ -30,12 +30,14 @@ secret_source=
 credentials_source=
 recovery_kit=/volume1/sovrel-admin/recovery-kit
 do_init=0
+auto_setup=1
+explicit_config=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --config|--public-key|--recovery-kit|--secret|--aws-credentials)
       [ "$#" -ge 2 ] || fail "Missing value for $1"
       case "$1" in
-        --config) config_source=$2 ;;
+        --config) config_source=$2; explicit_config=1 ;;
         --public-key) public_source=$2 ;;
         --recovery-kit) recovery_kit=$2 ;;
         --secret) secret_source=$2 ;;
@@ -43,6 +45,7 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2 ;;
     --init) do_init=1; shift ;;
+    --no-setup) auto_setup=0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "Unknown option: $1" ;;
   esac
@@ -63,7 +66,7 @@ credentials_dest=$admin/aws-credentials
 vault_dest=$admin/vault.json
 binary_dest=$admin/bin/sovrel
 for target in "$admin" "$admin/bin" "$admin/cache" "$config_dest" "$public_dest" \
-  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" \
+  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" \
   "$admin/uninstall.sh" "$admin/backup-task.sh"; do
   no_link "$target"
 done
@@ -155,6 +158,12 @@ fi
 
 cp "$binary" "$binary_dest.new.$$"
 chmod 0755 "$binary_dest.new.$$"
+if [ -e "$binary_dest" ]; then
+  regular "$binary_dest"
+  cp "$binary_dest" "$binary_dest.previous.new.$$"
+  chmod 0755 "$binary_dest.previous.new.$$"
+  mv -f "$binary_dest.previous.new.$$" "$binary_dest.previous"
+fi
 mv -f "$binary_dest.new.$$" "$binary_dest"
 cp "$package_dir/uninstall.sh" "$admin/uninstall.sh"
 chmod 0700 "$admin/uninstall.sh"
@@ -181,6 +190,12 @@ if [ "$do_init" -eq 1 ]; then
   fi
 fi
 printf 'Installed Sovrel at %s.\n' "$binary_dest"
+if [ "$do_init" -eq 0 ] && [ "$auto_setup" -eq 1 ] && [ "$explicit_config" -eq 0 ] &&
+  [ ! -f "$vault_dest" ] && [ -t 0 ]; then
+  if ! "$binary_dest" setup; then
+    printf 'Installation is complete. Run %s setup to retry configuration.\n' "$binary_dest" >&2
+  fi
+fi
 if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
   printf 'Initialize the repository as this account:\n'
   if [ -f "$credentials_dest" ]; then
