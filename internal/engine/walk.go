@@ -307,10 +307,20 @@ func Estimate(ctx context.Context, opt model.Options, job model.Job) (files, byt
 	if err != nil {
 		return 0, 0, err
 	}
+	skipped := int64(0)
 	w := walker{protected: p, emit: func(i sourceItem) error {
 		if i.Entry.Kind == "file" {
 			files++
 			bytes += i.Entry.Size
+			if opt.Debug != nil && files%50000 == 0 {
+				opt.Debug(fmt.Sprintf("Indexed %d files (%d logical bytes)", files, bytes))
+			}
+		}
+		return nil
+	}, note: func(name, reason string) error {
+		skipped++
+		if opt.Debug != nil && skipped <= 10 {
+			opt.Debug(fmt.Sprintf("Skipped %q: %s", name, reason))
 		}
 		return nil
 	}}
@@ -318,6 +328,9 @@ func Estimate(ctx context.Context, opt model.Options, job model.Job) (files, byt
 		if err := w.walk(ctx, r); err != nil {
 			return 0, 0, err
 		}
+	}
+	if opt.Debug != nil && skipped > 10 {
+		opt.Debug(fmt.Sprintf("Skipped %d source entries in total (first 10 shown)", skipped))
 	}
 	return files, bytes, nil
 }

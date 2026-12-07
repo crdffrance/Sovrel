@@ -73,7 +73,7 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 			return nil, e
 		}
 	}
-	if e = c.sync(ctx, s, v, stats); e != nil {
+	if e = c.sync(ctx, s, v, stats, opt.Debug); e != nil {
 		c.close()
 		return nil, e
 	}
@@ -104,7 +104,7 @@ func (c *cache) register(ctx context.Context, id string, index map[string]int64)
 	return e
 }
 
-func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats) error {
+func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, debug func(string)) error {
 	packs, e := s.List(ctx, "packs/")
 	if e != nil {
 		return e
@@ -112,6 +112,9 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 	indexes, e := s.List(ctx, "indexes/")
 	if e != nil {
 		return e
+	}
+	if debug != nil {
+		debug(fmt.Sprintf("Remote cache index: %d packs, %d indexes", len(packs), len(indexes)))
 	}
 	remote := map[string]bool{}
 	for _, p := range packs {
@@ -168,6 +171,9 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 		} else {
 			// A previous process may have uploaded a pack and stopped before the
 			// index PUT. Recover the index by reading and validating that actual pack.
+			if debug != nil {
+				debug("Recovering an index for an interrupted pack")
+			}
 			var chunks map[string][]byte
 			chunks, e = ReadPack(ctx, s, v, id)
 			if e == nil {

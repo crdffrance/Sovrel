@@ -27,6 +27,8 @@ Run the first backup with `sudo -u sovrel /usr/local/bin/sovrel backup --all`. I
 
 Interactive backups display an estimated progress bar based on a metadata scan, including progress within large files. When output is redirected to a log, Sovrel prints periodic status lines instead. Snapshot details remain machine-readable JSON on stdout. The estimate can change if the source changes during the backup; database dumps show byte and file counts without a percentage.
 
+Operational messages use `INFO[elapsed seconds]`, `WARN[elapsed seconds]`, and `ERRO[elapsed seconds]`. Enable detailed `DEBU[elapsed seconds]` messages with `sovrel backup --all --debug`, `sovrel --debug backup --all`, or `SOVREL_DEBUG=1` in a scheduled task. `SOVREL_LOG_LEVEL=debug` is also supported. Debug messages show source paths, cache synchronization, large files, pack verification, and snapshot publication. Credentials from the configuration are redacted. Logs and progress go to stderr; snapshot JSON stays on stdout.
+
 ```sh
 sudo sovrel update             # Check for and install a signed newer release
 sudo sovrel update --check     # Check without installing

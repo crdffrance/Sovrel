@@ -35,6 +35,7 @@ type writer struct {
 	pendingBytes int
 	links        map[[2]uint64]linkRecord
 	lastReport   time.Time
+	packs        int64
 }
 type linkRecord struct {
 	Path string
@@ -47,10 +48,16 @@ func (b *writer) report(force bool) {
 		b.lastReport = time.Now()
 	}
 }
+func (b *writer) debugf(format string, args ...any) {
+	if b.opt.Debug != nil {
+		b.opt.Debug(fmt.Sprintf(format, args...))
+	}
+}
 func (b *writer) flush() error {
 	if len(b.pending) == 0 {
 		return nil
 	}
+	chunks := len(b.pending)
 	id, e := writePack(b.ctx, b.s, b.v, b.pending, b.opt.Compression != "off", &b.stats)
 	if e != nil {
 		return e
@@ -64,6 +71,17 @@ func (b *writer) flush() error {
 	}
 	b.pending = map[string][]byte{}
 	b.pendingBytes = 0
+	b.packs++
+	if b.packs == 1 || b.packs%16 == 0 {
+		packSuffix, chunkSuffix := "s", "s"
+		if b.packs == 1 {
+			packSuffix = ""
+		}
+		if chunks == 1 {
+			chunkSuffix = ""
+		}
+		b.debugf("Verified %d pack%s; latest pack has %d chunk%s; uploaded %d bytes, verified %d bytes", b.packs, packSuffix, chunks, chunkSuffix, b.stats.UploadedBytes, b.stats.VerifiedBytes)
+	}
 	b.report(false)
 	return nil
 }
@@ -143,6 +161,10 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	entry := i.Entry
 	b.stats.CurrentPath = entry.Path
 	b.report(true)
+	large := entry.Size >= 256<<20
+	if large {
+		b.debugf("Processing large file %q (%d bytes)", entry.Path, entry.Size)
+	}
 	stat := stamp(i.Info)
 	unix := i.Info.Sys().(*syscall.Stat_t)
 	linkID := [2]uint64{stat.Device, stat.Inode}
@@ -152,6 +174,9 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			entry.Target = prior.Path
 			b.stats.ReusedBytes += entry.Size
 			b.stats.ProcessedBytes += entry.Size
+			if large {
+				b.debugf("Reused hard link %q", entry.Path)
+			}
 			return entry, nil
 		}
 		b.links[linkID] = linkRecord{entry.Path, stat}
@@ -166,6 +191,9 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			b.stats.ReusedBytes += entry.Size
 			b.stats.ProcessedBytes += entry.Size
 			entry.Chunks = ids
+			if large {
+				b.debugf("Reused unchanged large file %q from the local cache", entry.Path)
+			}
 			return entry, nil
 		}
 	}
@@ -202,6 +230,9 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	if !i.Cautious && stat.Inode != 0 {
 		e = b.cache.saveFile(b.ctx, b.v, id, stat, chunks)
 	}
+	if e == nil && large {
+		b.debugf("Completed large file %q (%d bytes)", entry.Path, n)
+	}
 	return entry, e
 }
 
@@ -226,6 +257,7 @@ func (b *writer) dump(job model.Job) error {
 	var entry model.Entry
 	b.stats.CurrentPath = job.Name + ".sql"
 	b.report(true)
+	b.debugf("Starting consistent database dump for %q", job.Name)
 	e := b.opt.Dump(b.ctx, job, func(r io.Reader) error {
 		chunks, n, e := b.read(r, -1)
 		if e != nil {
@@ -242,6 +274,7 @@ func (b *writer) dump(job model.Job) error {
 	}
 	b.stats.Files++
 	b.snap.Entries = append(b.snap.Entries, entry)
+	b.debugf("Database dump complete: %d bytes", entry.Size)
 	return nil
 }
 
@@ -250,12 +283,14 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	if opt.CacheDir == "" || opt.Host == "" || job.Name == "" {
 		return model.Snapshot{}, b.stats, errors.New("missing cache, host or backup name")
 	}
+	b.debugf("Opening local deduplication cache...")
 	c, e := openCache(ctx, s, v, opt, &b.stats)
 	if e != nil {
 		return model.Snapshot{}, b.stats, e
 	}
 	defer c.close()
 	b.cache = c
+	b.debugf("Local deduplication cache ready.")
 	if job.Database != nil {
 		e = b.dump(job)
 	} else {
@@ -264,9 +299,17 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		if e == nil {
 			w := walker{protected: p, emit: b.entry}
 			for _, r := range job.Roots {
+				beforeFiles := b.stats.Files
+				b.debugf("Scanning source %q at %q", r.Name, r.Path)
 				if e = w.walk(ctx, r); e != nil {
 					break
 				}
+				processed := b.stats.Files - beforeFiles
+				suffix := "s"
+				if processed == 1 {
+					suffix = ""
+				}
+				b.debugf("Source %q complete; %d file%s processed", r.Name, processed, suffix)
 			}
 		}
 	}
@@ -274,10 +317,15 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		e = b.flush()
 	}
 	if e == nil {
+		b.debugf("Committing local cache index...")
 		e = c.tx.Commit()
 	}
 	if e == nil {
+		b.debugf("Publishing encrypted snapshot manifest...")
 		e = publish(ctx, s, v, &b.snap, &b.stats, opt.Compression != "off")
+		if e == nil {
+			b.debugf("Snapshot manifest published as %s", b.snap.ID)
+		}
 	}
 	b.report(true)
 	if e != nil {

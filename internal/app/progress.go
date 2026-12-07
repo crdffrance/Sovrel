@@ -22,6 +22,8 @@ type backupProgress struct {
 	bytes      int64
 	terminal   bool
 	lineActive bool
+	redact     func(string) string
+	logLine    func(string, ...any)
 }
 
 func newBackupProgress(out io.Writer, job string, files, bytes int64) *backupProgress {
@@ -47,6 +49,13 @@ func readableBytes(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 
+func pluralSuffix(n int64) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
 func shortPath(path string, width int) string {
 	name := []rune(filepath.Base(path))
 	if len(name) <= width {
@@ -70,9 +79,9 @@ func (p *backupProgress) update(st model.Stats) {
 		percent = int(math.Min(99, float64(st.ProcessedBytes)*100/float64(p.bytes)))
 		progress += " / " + readableBytes(p.bytes)
 	}
-	files := fmt.Sprintf("%d files", st.Files)
+	files := fmt.Sprintf("%d file%s", st.Files, pluralSuffix(st.Files))
 	if p.files > 0 {
-		files = fmt.Sprintf("%d/%d files", st.Files, p.files)
+		files = fmt.Sprintf("%d/%d file%s", st.Files, p.files, pluralSuffix(p.files))
 	}
 	seconds := math.Max(1, time.Since(p.start).Seconds())
 	rate := readableBytes(int64(float64(st.UploadedBytes)/seconds)) + "/s"
@@ -86,26 +95,42 @@ func (p *backupProgress) update(st model.Stats) {
 		}
 		label := ""
 		if st.CurrentPath != "" {
-			label = "  " + shortPath(st.CurrentPath, 20)
+			path := st.CurrentPath
+			if p.redact != nil {
+				path = p.redact(path)
+			}
+			label = "  " + shortPath(path, 20)
 		}
 		fmt.Fprintf(p.out, "\r\033[2K%s %s  %s  %s  sent %s (%s)%s", bar, percentage, progress, files, readableBytes(st.UploadedBytes), rate, label)
 		p.lineActive = true
 		return
 	}
 	if percent >= 0 {
-		fmt.Fprintf(p.out, "Backup %s: %d%%  %s  %s  uploaded %s (%s)\n", p.job, percent, progress, files, readableBytes(st.UploadedBytes), rate)
+		if p.logLine != nil {
+			p.logLine("Backup %s: %d%%  %s  %s  uploaded %s (%s)", p.job, percent, progress, files, readableBytes(st.UploadedBytes), rate)
+		} else {
+			fmt.Fprintf(p.out, "Backup %s: %d%%  %s  %s  uploaded %s (%s)\n", p.job, percent, progress, files, readableBytes(st.UploadedBytes), rate)
+		}
 	} else {
-		fmt.Fprintf(p.out, "Backup %s: %s read  %s  uploaded %s (%s)\n", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
+		if p.logLine != nil {
+			p.logLine("Backup %s: %s read  %s  uploaded %s (%s)", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
+		} else {
+			fmt.Fprintf(p.out, "Backup %s: %s read  %s  uploaded %s (%s)\n", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
+		}
 	}
 }
 
 func (p *backupProgress) finish(success bool, st model.Stats) {
-	if p.lineActive {
-		if success {
-			fmt.Fprintf(p.out, "\r\033[2K[%s] 100%%  %s  %d files  sent %s\n", strings.Repeat("=", 18), readableBytes(st.ProcessedBytes), st.Files, readableBytes(st.UploadedBytes))
+	if p.terminal && success {
+		fmt.Fprintf(p.out, "\r\033[2K[%s] 100%%  %s  %d file%s  sent %s\n", strings.Repeat("=", 18), readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes))
+	} else if success {
+		if p.logLine != nil {
+			p.logLine("Backup %s: 100%%  %s processed  %d file%s  uploaded %s", p.job, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes))
 		} else {
-			fmt.Fprint(p.out, "\r\033[2K")
+			fmt.Fprintf(p.out, "Backup %s: 100%%  %s processed  %d file%s  uploaded %s\n", p.job, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes))
 		}
-		p.lineActive = false
+	} else if p.lineActive {
+		fmt.Fprint(p.out, "\r\033[2K")
 	}
+	p.lineActive = false
 }

@@ -32,6 +32,7 @@ type Options struct {
 	ExcludePaths []string
 	Compression  string
 	Progress     func(Stats)
+	Debug        func(string)
 	Dump         func(context.Context, Job, func(io.Reader) error) error
 }
 type Stats struct {

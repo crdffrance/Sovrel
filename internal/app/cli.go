@@ -23,11 +23,11 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.5"
+var Version = "0.1.6"
 
 const usage = ` - encrypted incremental backups
 
-sovrel [--config FILE] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
+sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
   keygen --private FILE --public FILE     generate an offline recovery identity
   config-get FIELD                      print a configured setup value
   setup                                 interactively configure and initialize
@@ -48,6 +48,12 @@ sovrel [--config FILE] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
 `
 
 func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
+	journal := newRunLog(log)
+	defer func() {
+		if err != nil {
+			journal.errorf("%v", err)
+		}
+	}()
 	global := flag.NewFlagSet("sovrel", flag.ContinueOnError)
 	global.SetOutput(log)
 	if len(args) == 1 && args[0] == "--version" {
@@ -71,6 +77,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 	}
 	file := global.String("config", defaultConfig, "configuration YAML")
+	global.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	identity := global.String("identity", "", "offline private recovery key")
 	fingerprint := global.String("fingerprint", "", "repository fingerprint from the offline kit")
 	global.Usage = func() { fmt.Fprintf(out, "sovrel %s%s", Version, usage) }
@@ -98,11 +105,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if len(args) != 0 {
 			return errors.New("setup does not accept arguments")
 		}
+		journal.info("Starting setup assistant...")
 		return runSetup(ctx, os.Stdin, out, *file)
 	case "source":
+		journal.debugf("Managing sources in %q", *file)
 		return runSource(*file, args, out, log)
 	case "init":
 		if len(args) == 1 && args[0] == "--wizard" {
+			journal.info("Starting setup assistant...")
 			return runSetup(ctx, os.Stdin, out, *file)
 		}
 		if len(args) == 0 {
@@ -170,6 +180,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(log)
+	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var all, dry, full, apply bool
 	var dest, selection, token string
 	switch cmd {
@@ -217,8 +228,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	journal.protect(c)
+	journal.debugf("Command %s; loaded configuration %q", cmd, *file)
+	journal.debugf("Configuration ready: host=%q, jobs=%d", c.Host, len(c.Jobs))
 	opt := c.options(*file)
 	opt.Dump = sqlbackup.Dump
+	if journal.debug {
+		opt.Debug = func(message string) { journal.debugf("%s", message) }
+	}
 	var jobs []model.Job
 	if cmd == "backup" {
 		for _, j := range c.Jobs {
@@ -242,6 +259,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return nil
 		}
 	}
+	if cmd == "backup" && !dry {
+		journal.info("Checking repository access and backup lock...")
+	}
+	journal.debugf("Connecting to repository...")
 	s, err := store.New(ctx, c.Repository)
 	if err != nil {
 		return err
@@ -254,13 +275,16 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if c.PublicKey == "" || c.SecretFile == "" || c.LocalVault == "" {
 			return errors.New("init requires recovery_public_key, local_vault and secret_file")
 		}
+		journal.info("Initializing repository...")
 		v, err = vault.Init(ctx, s, c.LocalVault, c.SecretFile, c.PublicKey, c.SecretMode == "phrase")
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "repository fingerprint: %s\nKeep this fingerprint with the offline private identity.\n", v.Fingerprint())
+		journal.info("Repository initialized.")
 		return nil
 	}
+	journal.debugf("Opening local vault...")
 	if *identity != "" {
 		v, err = vault.Recover(ctx, s, *identity, *fingerprint)
 	} else {
@@ -272,10 +296,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if err = vault.Validate(ctx, s, v); err != nil {
 		return err
 	}
+	journal.debugf("Repository identity verified.")
 	if cmd == "unlock" {
 		return unlock(ctx, s, v, token)
 	}
 	// A single CAS-protected lock also prevents prune racing a reader on another host.
+	journal.debugf("Acquiring repository lock...")
 	release, err := acquire(ctx, s, v, c.Host, cmd)
 	if err != nil {
 		return err
@@ -283,6 +309,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	defer func() {
 		if e := release(); e != nil {
 			err = errors.Join(err, fmt.Errorf("release repository lock: %w", e))
+		} else {
+			journal.debugf("Repository lock released.")
 		}
 	}()
 	cache := filepath.Join(c.CacheDir, v.Fingerprint())
@@ -331,29 +359,34 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		var count, total int64
 		if j.Database != nil {
-			fmt.Fprintf(log, "Preparing database backup %s...\n", j.Name)
+			journal.info("Preparing database backup %s...", j.Name)
 		} else {
-			fmt.Fprintf(log, "Scanning sources for %s...\n", j.Name)
+			journal.info("Indexing sources for %s...", j.Name)
 			var estimateErr error
 			count, total, estimateErr = engine.Estimate(ctx, opt, j)
 			if estimateErr != nil {
-				fmt.Fprintf(log, "Size estimate unavailable: %v\n", estimateErr)
+				journal.warn("Size estimate unavailable: %v", estimateErr)
 			} else {
-				fmt.Fprintf(log, "Selected %d files, about %s.\n", count, readableBytes(total))
+				journal.info("Index complete: %d file%s, about %s.", count, pluralSuffix(count), readableBytes(total))
 			}
 		}
-		fmt.Fprintf(log, "Backing up %s...\n", j.Name)
+		journal.info("Preparing cache and backing up %s...", j.Name)
 		progress := newBackupProgress(log, j.Name, count, total)
+		progress.redact = journal.redact
+		progress.logLine = journal.info
+		journal.progress = progress
 		opt.Progress = progress.update
 		snap, stats, e := engine.Backup(ctx, s, v, opt, j)
 		progress.finish(e == nil, stats)
+		journal.progress = nil
 		if e != nil {
 			msg := fmt.Errorf("%s: %w", j.Name, e)
+			journal.warn("Backup %s stopped: %v", j.Name, e)
 			failures = append(failures, msg)
 			continue
 		}
 		retention[j.Name] = j.RetentionDays
-		fmt.Fprintf(log, "Snapshot saved: %s (%d files, %s read, %s reused, %s uploaded, %s verified).\n", snap.ID, stats.Files, readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.UploadedBytes), readableBytes(stats.VerifiedBytes))
+		journal.info("Snapshot saved: %s (%d file%s, %s read, %s reused, %s uploaded, %s verified).", snap.ID, stats.Files, pluralSuffix(stats.Files), readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.UploadedBytes), readableBytes(stats.VerifiedBytes))
 		if e = json.NewEncoder(out).Encode(struct {
 			Job, Snapshot string
 			Stats         model.Stats
@@ -361,17 +394,17 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return e
 		}
 	}
-	fmt.Fprintln(log, "Verifying repository...")
+	journal.info("Verifying repository...")
 	if e := maint.Verify(ctx, s, v, cache, c.VerifyDays, false); e != nil {
 		failures = append(failures, e)
 	}
 	if len(failures) > 0 {
 		return errors.Join(failures...)
 	}
-	fmt.Fprintln(log, "Applying retention policy...")
+	journal.info("Applying retention policy...")
 	if err := maint.Prune(ctx, s, v, c.Host, retention, true, out); err != nil {
 		return err
 	}
-	fmt.Fprintln(log, "Backup completed successfully.")
+	journal.info("Backup completed successfully.")
 	return nil
 }
