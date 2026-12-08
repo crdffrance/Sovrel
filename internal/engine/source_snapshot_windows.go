@@ -60,7 +60,20 @@ func vssCommand(ctx context.Context, script, variable, value string) ([]byte, er
 func createShadow(ctx context.Context, volume string) (shadowCopy, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	output, err := vssCommand(ctx, createShadowScript, "SOVREL_VSS_VOLUME", volume+`\`)
+	var output []byte
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		output, err = vssCommand(ctx, createShadowScript, "SOVREL_VSS_VOLUME", volume+`\`)
+		if err == nil || !strings.Contains(err.Error(), "VSS returned 9") || attempt == 4 {
+			break
+		}
+		pause := time.Duration(1<<attempt) * time.Second
+		select {
+		case <-ctx.Done():
+			return shadowCopy{}, ctx.Err()
+		case <-time.After(pause):
+		}
+	}
 	if err != nil {
 		return shadowCopy{}, err
 	}
