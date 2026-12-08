@@ -259,6 +259,21 @@ func TestAgentScheduleCommandAndIntervals(t *testing.T) {
 	}
 }
 
+func TestAgentMaintenanceOnlyConfiguration(t *testing.T) {
+	if err := validateAgentTasks(Config{BackupInterval: "off", VerifyInterval: "24h"}); err != nil {
+		t.Fatalf("verification-only agent rejected: %v", err)
+	}
+	if err := validateAgentTasks(Config{BackupInterval: "off", PruneInterval: "7d"}); err != nil {
+		t.Fatalf("retention-only agent rejected: %v", err)
+	}
+	if err := validateAgentTasks(Config{BackupInterval: "off"}); err == nil {
+		t.Fatal("agent without tasks was accepted")
+	}
+	if err := validateAgentTasks(Config{}); err == nil {
+		t.Fatal("scheduled backup without a source was accepted")
+	}
+}
+
 func TestAgentRunsScheduledVerifyAndPrune(t *testing.T) {
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }

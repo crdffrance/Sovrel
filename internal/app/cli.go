@@ -25,16 +25,16 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.23"
+var Version = "0.1.24"
 
-const usage = ` - encrypted incremental backups
+const usage = ` - incremental backups
 
 sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
   keygen --private FILE --public FILE     generate an offline recovery identity
   config-get FIELD                      print a configured setup value
   setup [--recover [--kit DIR]]         configure or recover an installed repository
   init [--wizard]                        initialize; guide first-time setup
-  secret convert                        protect the existing repository with a phrase
+  secret convert                        unlock the local vault with a phrase
   config simplify                       convert grouped file jobs to one path per backup
   config encryption aes-256-gcm|xchacha20-poly1305|off
                                           choose cipher before repository init
@@ -177,7 +177,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return runSetup(ctx, os.Stdin, out, *file)
 	case "secret":
 		if len(args) != 1 || args[0] != "convert" {
-			return errors.New("use secret convert to protect the existing repository with a phrase")
+			return errors.New("use secret convert to unlock the local vault with a phrase")
 		}
 		if *identity != "" || *fingerprint != "" {
 			return errors.New("secret conversion uses the installed local vault")

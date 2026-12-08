@@ -199,6 +199,16 @@ func nextDaemonTask(state daemonState) (string, time.Time) {
 	return name, next
 }
 
+func validateAgentTasks(c Config) error {
+	if len(c.Jobs) == 0 && backupScheduleLabel(c) != "off" {
+		return errors.New("configure at least one backup before starting the agent, or set backup_interval: off")
+	}
+	if backupScheduleLabel(c) == "off" && maintenanceScheduleLabel(c.VerifyInterval) == "off" && maintenanceScheduleLabel(c.PruneInterval) == "off" {
+		return errors.New("all agent tasks are disabled")
+	}
+	return nil
+}
+
 func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error {
 	c, err := readConfig(configPath)
 	if err != nil {
@@ -207,11 +217,8 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 	if c.LocalVault == "" {
 		return errors.New("initialize the repository before starting the daemon")
 	}
-	if len(c.Jobs) == 0 && c.BackupInterval != "off" {
-		return errors.New("configure at least one backup before starting the daemon")
-	}
-	if c.BackupInterval == "off" && maintenanceScheduleLabel(c.VerifyInterval) == "off" && maintenanceScheduleLabel(c.PruneInterval) == "off" {
-		return errors.New("all agent tasks are disabled")
+	if err := validateAgentTasks(c); err != nil {
+		return err
 	}
 	if _, err := os.Stat(c.LocalVault); err != nil {
 		return fmt.Errorf("initialize the repository before starting the daemon: %w", err)

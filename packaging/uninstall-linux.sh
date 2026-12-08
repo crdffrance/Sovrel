@@ -33,6 +33,11 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl disable --now sovrel-daemon.service >/dev/null 2>&1 || true
   systemctl disable --now sovrel-backup.timer >/dev/null 2>&1 || true
   systemctl stop sovrel-backup.service >/dev/null 2>&1 || true
+  for unit in sovrel-daemon.service sovrel-backup.service; do
+    if systemctl is-active --quiet "$unit"; then
+      fail "$unit is still running; stop it before uninstalling."
+    fi
+  done
 fi
 rm -f /etc/systemd/system/sovrel-daemon.service \
   /etc/systemd/system/sovrel-backup.service /etc/systemd/system/sovrel-backup.timer

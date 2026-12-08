@@ -22,7 +22,13 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-func randomName() string { b := make([]byte, 16); rand.Read(b); return hex.EncodeToString(b) }
+func randomName() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
 
 type s3Store struct {
 	client         *s3.Client

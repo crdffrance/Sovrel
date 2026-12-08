@@ -97,7 +97,7 @@ func TestDebugFlagsKeepSnapshotJSONOnStdout(t *testing.T) {
 			t.Fatalf("snapshot JSON changed: %q, %v", stdout.String(), err)
 		}
 		logs := stderr.String()
-		for _, want := range []string{"INFO[", "DEBU[", "Remote cache index:", "Publishing encrypted snapshot manifest", "Backup documents: 100%", "Backup completed successfully."} {
+		for _, want := range []string{"INFO[", "DEBU[", "Remote cache index:", "Publishing snapshot manifest", "Backup documents: 100%", "Backup completed successfully."} {
 			if !strings.Contains(logs, want) {
 				t.Fatalf("missing %q in %q", want, logs)
 			}

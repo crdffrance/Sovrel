@@ -86,6 +86,59 @@ func installDaemonUnit(account string) (bool, error) {
 	return true, nil
 }
 
+func checkAgentAccountAccess(ctx context.Context, c Config, configPath, account string) error {
+	if account == "root" {
+		return nil
+	}
+	if c.CacheDir == "" {
+		return errors.New("cache_dir is not configured")
+	}
+	cacheAccessPath := c.CacheDir
+	for {
+		if _, err := os.Stat(cacheAccessPath); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		parent := filepath.Dir(cacheAccessPath)
+		if parent == cacheAccessPath {
+			return fmt.Errorf("no accessible parent for cache directory %s", c.CacheDir)
+		}
+		cacheAccessPath = parent
+	}
+	for _, item := range []struct{ path, flag, description string }{
+		{configPath, "-r", "configuration"},
+		{c.LocalVault, "-r", "local vault"},
+		{c.SecretFile, "-r", "local secret"},
+		{cacheAccessPath, "-w", "cache directory or its parent"},
+		{cacheAccessPath, "-x", "cache directory or its parent"},
+	} {
+		if item.path == "" {
+			return fmt.Errorf("%s is not configured", item.description)
+		}
+		if err := exec.CommandContext(ctx, "runuser", "-u", account, "--", "/usr/bin/test", item.flag, item.path).Run(); err != nil {
+			return fmt.Errorf("%s cannot access %s (%s); adjust permissions or use agent enable --user root", account, item.description, item.path)
+		}
+	}
+	if backupScheduleLabel(c) != "off" {
+		for _, job := range c.Jobs {
+			if job.Database != nil && job.Database.DefaultsFile != "" {
+				if err := exec.CommandContext(ctx, "runuser", "-u", account, "--", "/usr/bin/test", "-r", job.Database.DefaultsFile).Run(); err != nil {
+					return fmt.Errorf("%s cannot read database credentials %s; adjust permissions or use agent enable --user root", account, job.Database.DefaultsFile)
+				}
+			}
+			for _, root := range job.Roots {
+				for _, flag := range []string{"-r", "-x"} {
+					if err := exec.CommandContext(ctx, "runuser", "-u", account, "--", "/usr/bin/test", flag, root.Path).Run(); err != nil {
+						return fmt.Errorf("%s cannot access backup source %s; adjust permissions or use agent enable --user root", account, root.Path)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func enableDaemon(ctx context.Context, configPath, account string, out io.Writer) error {
 	if err := requireDaemonSystemd(); err != nil {
 		return err
@@ -104,14 +157,17 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if err != nil {
 		return err
 	}
-	if len(c.Jobs) == 0 {
-		return errors.New("configure at least one backup before enabling the daemon")
+	if err := validateAgentTasks(c); err != nil {
+		return err
 	}
 	if c.LocalVault == "" {
 		return errors.New("initialize the repository before enabling the daemon")
 	}
 	if _, err := os.Stat(c.LocalVault); err != nil {
 		return fmt.Errorf("initialize the repository before enabling the daemon: %w", err)
+	}
+	if err := checkAgentAccountAccess(ctx, c, configPath, account); err != nil {
+		return err
 	}
 	wasActive := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "sovrel-daemon.service").Run() == nil
 	changed, err := installDaemonUnit(account)
@@ -134,7 +190,7 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 			return err
 		}
 	}
-	fmt.Fprintf(out, "Sovrel daemon enabled as %s. It runs configured backups daily at backup_time.\n", account)
+	fmt.Fprintf(out, "Sovrel agent enabled as %s: backup=%s, verify=%s, prune=%s.\n", account, backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
 	return nil
 }
 

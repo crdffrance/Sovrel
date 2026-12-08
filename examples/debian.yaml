@@ -22,7 +22,7 @@ cache_dir: /var/lib/sovrel/cache
 local_vault: /var/lib/sovrel/vault.json
 secret_file: /etc/sovrel/secret
 secret_mode: file
-encryption: aes-256-gcm # or xchacha20-poly1305 for a new repository
+encryption: aes-256-gcm # or xchacha20-poly1305 or off for a new repository
 recovery_public_key: /etc/sovrel/recovery-public.json
 protected_paths:
   - /etc/sovrel

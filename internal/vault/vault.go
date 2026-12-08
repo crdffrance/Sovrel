@@ -195,13 +195,19 @@ func InitWithCipher(ctx context.Context, s store.Store, localPath, secretPath, p
 		master := input
 		b = binding{Version: 1, Mode: mode, PublicDigest: publicDigest[:], Encryption: encryption}
 		repoID := make([]byte, 32)
-		rand.Read(repoID)
+		if _, e := rand.Read(repoID); e != nil {
+			return nil, e
+		}
 		if passphrase {
 			master = make([]byte, 32)
-			rand.Read(master)
 			defer clear(master)
+			if _, e := rand.Read(master); e != nil {
+				return nil, e
+			}
 			b.Salt = make([]byte, 16)
-			rand.Read(b.Salt)
+			if _, e := rand.Read(b.Salt); e != nil {
+				return nil, e
+			}
 			k := localKEK(input, b.Salt)
 			defer clear(k)
 			a, e := newAEAD(k)

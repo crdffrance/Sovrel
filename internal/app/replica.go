@@ -96,7 +96,7 @@ func runReplicaSync(ctx context.Context, configPath string, args []string, out i
 	if err := maint.Verify(ctx, primary, v, cache, c.VerifyDays, true, workers); err != nil {
 		return err
 	}
-	journal.info("Copying encrypted repository objects; committed snapshots are copied last...")
+	journal.info("Copying repository objects; committed snapshots are copied last...")
 	count, err := r.Sync(ctx, workers)
 	if err != nil {
 		return err
@@ -104,6 +104,6 @@ func runReplicaSync(ctx context.Context, configPath string, args []string, out i
 	if err := r.Ready(ctx); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Replica synchronized: %d encrypted objects checked; existing history is retained.\n", count)
+	_, err = fmt.Fprintf(out, "Replica synchronized: %d objects checked; existing history is retained.\n", count)
 	return err
 }

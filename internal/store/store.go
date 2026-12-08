@@ -187,7 +187,11 @@ func (l *localStore) PutNew(ctx context.Context, key string, data []byte) error 
 
 func (l *localStore) publish(ctx context.Context, key string, data []byte, replace bool) error {
 	dir := path.Dir(key)
-	temp := path.Join(dir, tempPrefix+randomName())
+	name, err := randomName()
+	if err != nil {
+		return err
+	}
+	temp := path.Join(dir, tempPrefix+name)
 	f, err := l.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err

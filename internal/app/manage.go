@@ -111,6 +111,11 @@ func runUninstall(ctx context.Context, args []string, out, log io.Writer) error 
 	default:
 		return errors.New("uninstall requires an installed Sovrel executable")
 	}
+	if info, err := os.Lstat(helper); err != nil {
+		return fmt.Errorf("uninstall helper is unavailable: %w", err)
+	} else if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return fmt.Errorf("uninstall helper must be an executable regular file: %s", helper)
+	}
 	helperArgs, err := uninstallHelperArgs(ctx, helper, keepData, help)
 	if err != nil {
 		return err
@@ -121,6 +126,24 @@ func runUninstall(ctx context.Context, args []string, out, log io.Writer) error 
 				return fmt.Errorf("refusing to remove symbolic link at %s", dir)
 			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
+			}
+		}
+	}
+	if !help && path == "/usr/local/bin/sovrel" {
+		if _, err := os.Stat("/run/systemd/system"); err == nil {
+			// The installed helper may predate the current binary after an update.
+			// Stop and check services here before any helper can remove local state.
+			for _, args := range [][]string{
+				{"disable", "--now", "sovrel-daemon.service"},
+				{"disable", "--now", "sovrel-backup.timer"},
+				{"stop", "sovrel-backup.service"},
+			} {
+				_ = exec.CommandContext(ctx, "systemctl", args...).Run()
+			}
+			for _, unit := range []string{"sovrel-daemon.service", "sovrel-backup.service"} {
+				if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", unit).Run() == nil {
+					return fmt.Errorf("%s is still running; stop it before uninstalling", unit)
+				}
 			}
 		}
 	}

@@ -113,3 +113,54 @@ func TestUninstallScriptsRemoveLocalState(t *testing.T) {
 		}
 	}
 }
+
+func TestLinuxUninstallStopsBeforeRemovingRunningService(t *testing.T) {
+	root := t.TempDir()
+	original, err := os.ReadFile(filepath.Join("..", "..", "packaging", "uninstall-linux.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(original)
+	for _, path := range []string{"/etc/sovrel", "/var/lib/sovrel", "/root/sovrel-recovery-kit", "/usr/local/bin/sovrel", "/usr/local/sbin/sovrel-uninstall", "/etc/systemd/system", "/run/systemd/system"} {
+		script = strings.ReplaceAll(script, path, filepath.Join(root, strings.TrimPrefix(path, "/")))
+	}
+	for _, path := range []string{"etc/sovrel/secret", "usr/local/bin/sovrel"} {
+		name := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "run/systemd/system"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(root, "uninstall-test.sh")
+	if err := os.WriteFile(scriptPath, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(root, "test-bin")
+	if err := os.Mkdir(binDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, contents := range map[string]string{
+		"id":        "#!/bin/sh\necho 0\n",
+		"systemctl": "#!/bin/sh\ncase \"$1\" in is-active) exit 0 ;; *) exit 1 ;; esac\n",
+	} {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(contents), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := exec.Command("sh", scriptPath)
+	command.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+	output, err := command.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "is still running") {
+		t.Fatalf("expected active service refusal, got %v: %s", err, output)
+	}
+	for _, path := range []string{"etc/sovrel/secret", "usr/local/bin/sovrel"} {
+		if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+			t.Fatalf("uninstaller removed %s while service was running: %v", path, err)
+		}
+	}
+}

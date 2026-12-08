@@ -497,10 +497,20 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 			return errors.New("source directory cannot be inside the local repository")
 		}
 	}
+	agentAccount := layout.user
 	if layout.user != "" {
 		for _, flag := range []string{"-r", "-x"} {
 			if err := exec.CommandContext(ctx, "runuser", "-u", layout.user, "--", "/usr/bin/test", flag, source).Run(); err != nil {
-				return fmt.Errorf("backup account cannot access %s: %w", source, err)
+				fmt.Fprintf(out, "The %s account cannot read %s. Root can back it up, but grants the agent access to the entire host.\n", layout.user, source)
+				useRoot, promptErr := prompt.yes("Run scheduled backups as root for this source?")
+				if promptErr != nil {
+					return promptErr
+				}
+				if !useRoot {
+					return fmt.Errorf("backup account cannot access %s; grant access or choose the root agent account", source)
+				}
+				agentAccount = "root"
+				break
 			}
 		}
 	}
@@ -733,19 +743,24 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	}
 	if layout.user != "" {
 		if _, err := os.Stat("/run/systemd/system"); err == nil {
-			enable, err := prompt.yes("Enable the daily backup daemon now?")
+			enable, err := prompt.yes("Enable the agent with the configured schedule now?")
 			if errors.Is(err, errInputExhausted) {
 				enable = false
 			} else if err != nil {
 				return err
 			}
 			if enable {
-				if err := enableDaemon(ctx, layout.config, "sovrel", out); err != nil {
+				if err := enableDaemon(ctx, layout.config, agentAccount, out); err != nil {
 					return err
 				}
 			}
 		}
-		fmt.Fprintln(out, "Run a manual backup: sudo -u sovrel /usr/local/bin/sovrel backup --all")
+		if agentAccount == "root" {
+			fmt.Fprintln(out, "Run a manual backup: sudo /usr/local/bin/sovrel backup --all")
+			fmt.Fprintln(out, "To enable the agent later: sudo sovrel agent enable --user root")
+		} else {
+			fmt.Fprintln(out, "Run a manual backup: sudo -u sovrel /usr/local/bin/sovrel backup --all")
+		}
 	} else {
 		fmt.Fprintln(out, "In DSM Task Scheduler, run /volume1/sovrel-admin/daemon-task.sh at boot as this account.")
 	}
