@@ -158,10 +158,10 @@ func (s *Service) Schedule(backup, verify, prune, clock string) (string, error) 
 	return s.run(context.Background(), args...)
 }
 func (s *Service) AgentEnable() (string, error) {
-	return s.run(context.Background(), "agent", "enable")
+	return privilegedAgent("enable")
 }
 func (s *Service) AgentDisable() (string, error) {
-	return s.run(context.Background(), "agent", "disable")
+	return privilegedAgent("disable")
 }
 func (s *Service) ReplicaSync() (string, error) {
 	return s.run(context.Background(), "replica", "sync")

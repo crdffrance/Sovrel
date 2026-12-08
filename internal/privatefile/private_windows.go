@@ -18,13 +18,17 @@ func Check(path string, info os.FileInfo) error {
 }
 
 func CheckOpen(file *os.File, info os.FileInfo) error {
-	if !info.Mode().IsRegular() { return fmt.Errorf("expected a regular file: %s", file.Name()) }
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a regular file: %s", file.Name())
+	}
 	sd, err := windows.GetSecurityInfo(windows.Handle(file.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	return checkDescriptor(sd)
 }
 
-func CheckConfig(path string, info os.FileInfo) error { return Check(path, info) }
+func CheckConfig(path string, info os.FileInfo) error       { return Check(path, info) }
 func CheckConfigOpen(file *os.File, info os.FileInfo) error { return CheckOpen(file, info) }
 
 func CheckDirectory(path string, info os.FileInfo) error {
@@ -63,6 +67,11 @@ func checkDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 	aces := sddl[start+3:]
 	if end := strings.Index(aces, "S:"); end >= 0 {
 		aces = aces[:end]
+	}
+	// SDDL may place auto-inheritance control flags between D:P and the ACEs.
+	// They do not grant access; the protected-DACL flag above is still required.
+	for strings.HasPrefix(aces, "AI") || strings.HasPrefix(aces, "AR") {
+		aces = aces[2:]
 	}
 	for aces != "" {
 		if !strings.HasPrefix(aces, "(") {
