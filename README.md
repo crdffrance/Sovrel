@@ -33,12 +33,14 @@ Release archives are covered by [signed checksums](https://github.com/crdffrance
 
 The graphical app uses [Fyne](https://fyne.io/), a Go desktop toolkit. It renders a local desktop window and contains no HTML frontend, WebView or web server. The CLI remains available as `sovrel` on all four platforms.
 
-- **Overview:** repository health, scheduled agent status and a one-click backup.
-- **Sources:** add or remove a folder, configure a MariaDB/MySQL job and manage paths without editing YAML.
+- **Overview:** latest restore point, next scheduled backup, integrity state and protected source count, with one-click backup.
+- **Sources:** select, add or remove a folder, configure a MariaDB/MySQL job and manage paths without editing YAML.
 - **Restore:** select a dated snapshot, optional path and fresh destination.
 - **Schedule:** set backup, verification and retention intervals; enable or disable the agent.
 - **Maintenance:** full verification, retention preview and cleanup, replica sync, signed updates and rollback.
 - **Desktop integration:** system tray or menu bar, launch at sign-in, notifications and About with the version and [www.crdf.fr](https://www.crdf.fr/).
+
+During a backup, restore or repository check, a progress panel stays visible above every page. It shows the current step, files and bytes processed, a percentage when a size estimate is available, and a cancellation button for long operations. The first backup has a moving bar and live counts until Sovrel has a baseline for percentage estimates. Results remain in Activity after the panel closes.
 
 On Linux the desktop app creates a user-owned repository under `~/.local/share/sovrel`; the installed CLI automatically selects that configuration for the same user. Its automatic agent runs as a `systemd --user` service. The existing server CLI installation under `/etc/sovrel` and its system service remain available for headless machines. The graphical app needs a Linux desktop with OpenGL support; server-only installations can continue using the CLI. Run `sudo sovrel uninstall` from the desktop user's account to remove that user's local repository and recovery kit as well as the system installation. On a shared computer, each other desktop user can first run `sovrel-gui --remove-personal-data` to remove their own data.
 
@@ -55,6 +57,8 @@ These images come from Sovrel's Fyne interface with disposable documentation dat
 | ![Native Sovrel restore point selection](docs/screenshots/restore.png) | ![Native Sovrel agent schedule](docs/screenshots/schedule.png) |
 | **Maintenance** | **Setup** |
 | ![Native Sovrel verification and update controls](docs/screenshots/maintenance.png) | ![Native Sovrel first-time setup](docs/screenshots/setup.png) |
+
+![Backup progress in the Sovrel desktop app](docs/screenshots/backup-progress.png)
 
 [About](docs/screenshots/about.png) displays the installed version, product name and website. See [screenshot reproduction instructions](docs/screenshots/README.md).
 

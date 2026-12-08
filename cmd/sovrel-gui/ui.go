@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	sovrelapp "sovrel.local/sovrel/internal/app"
 )
@@ -28,9 +29,16 @@ type desktopUI struct {
 	progress       *widget.ProgressBar
 	indeterminate  *widget.ProgressBarInfinite
 	progressText   *widget.Label
+	operationPanel fyne.CanvasObject
+	lastBackup     *widget.Label
+	nextBackup     *widget.Label
+	integrity      *widget.Label
+	sourceCount    *widget.Label
 	activity       *widget.Label
 	busy           bool
 	sources        *widget.Label
+	folderRows     *fyne.Container
+	folderPath     *widget.Entry
 	databases      *widget.Label
 	snapshots      *widget.Select
 	snapshotIDs    map[string]string
@@ -41,6 +49,13 @@ type desktopUI struct {
 	updateText     *widget.Label
 	updateInstall  *widget.Button
 	updateRollback *widget.Button
+	scheduleBackup *widget.SelectEntry
+	scheduleVerify *widget.SelectEntry
+	schedulePrune  *widget.SelectEntry
+	scheduleTime   *widget.Entry
+	scheduleLoaded bool
+	operationID    uint64
+	lastProgress   int
 }
 
 func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
@@ -68,8 +83,15 @@ func (u *desktopUI) content() fyne.CanvasObject {
 	u.indeterminate = widget.NewProgressBarInfinite()
 	u.indeterminate.Hide()
 	u.progressText = widget.NewLabel("")
+	u.progressText.Wrapping = fyne.TextWrapWord
+	u.lastBackup, u.nextBackup, u.integrity, u.sourceCount = readout(), readout(), readout(), readout()
+	u.lastBackup.SetText("No backups yet")
+	u.nextBackup.SetText("Schedule not active")
+	u.integrity.SetText("Not verified yet")
+	u.sourceCount.SetText("No folders added")
 	u.activity = readout()
 	u.statusText, u.agentText, u.sources, u.databases = readout(), readout(), readout(), readout()
+	u.folderRows = container.NewVBox(widget.NewLabel("No folders added yet. Choose a folder below to protect it."))
 	u.snapshots = widget.NewSelect(nil, nil)
 	u.snapshots.PlaceHolder = "Select a restore point"
 	u.updateText = widget.NewLabel("Check for a newer signed release.")
@@ -93,10 +115,20 @@ func (u *desktopUI) content() fyne.CanvasObject {
 		}
 	})
 	u.cancelButton.Disable()
-	footer := container.NewVBox(widget.NewSeparator(), container.NewBorder(nil, nil, u.status, u.cancelButton, u.progressText), u.progress, u.indeterminate)
-	version := widget.NewLabel("Sovrel " + sovrelapp.Version + "  ·  www.crdf.fr")
-	header := container.NewBorder(nil, nil, widget.NewLabelWithStyle("Sovrel", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), container.NewHBox(widget.NewButton("About", u.about), widget.NewButton("Refresh", u.refresh)), version)
-	return container.NewBorder(header, footer, nil, nil, u.tabs)
+	u.operationPanel = widget.NewCard("Operation in progress", "", container.NewVBox(
+		container.NewBorder(nil, nil, nil, u.cancelButton, u.progressText),
+		u.progress, u.indeterminate,
+	))
+	u.operationPanel.Hide()
+	brand := container.NewHBox(widget.NewIcon(fyne.NewStaticResource("sovrel.png", appIcon())), container.NewVBox(
+		widget.NewLabelWithStyle("Sovrel", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		widget.NewLabel("Simple backups. Confident restores."),
+	))
+	version := widget.NewLabel(sovrelapp.Version + "  ·  www.crdf.fr")
+	header := container.NewBorder(nil, nil, brand, container.NewHBox(version, widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), u.refresh), widget.NewButton("About", u.about)))
+	top := container.NewVBox(header, widget.NewSeparator(), u.operationPanel)
+	footer := container.NewVBox(widget.NewSeparator(), container.NewPadded(u.status))
+	return container.NewBorder(top, footer, nil, nil, u.tabs)
 }
 
 func (u *desktopUI) activityPage() fyne.CanvasObject {
@@ -106,21 +138,30 @@ func (u *desktopUI) activityPage() fyne.CanvasObject {
 func (u *desktopUI) overviewPage() fyne.CanvasObject {
 	backup := widget.NewButton("Back up now", u.backupNow)
 	backup.Importance = widget.HighImportance
+	add := widget.NewButton("Add a folder", func() { u.tabs.SelectIndex(1) })
+	restore := widget.NewButton("Restore files", func() { u.tabs.SelectIndex(2) })
 	return container.NewVScroll(container.NewVBox(
-		widget.NewLabelWithStyle("Protect what matters", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		widget.NewLabel("Add a folder, choose a destination, and restore from dated snapshots."), backup,
-		section("Repository status", u.statusText), section("Scheduled agent", u.agentText),
-		widget.NewButton("View restore points", func() { u.tabs.SelectIndex(2) }),
+		widget.NewCard("Your backups", "Keep your important files safe and ready to restore.",
+			container.NewHBox(backup, add, restore)),
+		container.NewGridWithColumns(2,
+			section("Latest backup", u.lastBackup),
+			section("Next backup", u.nextBackup),
+			section("Integrity", u.integrity),
+			section("Protected sources", u.sourceCount),
+		),
+		section("Details", container.NewVBox(widget.NewLabel("Repository"), u.statusText, widget.NewSeparator(), widget.NewLabel("Automatic agent"), u.agentText)),
 	))
 }
 
 func (u *desktopUI) sourcesPage() fyne.CanvasObject {
 	path := field("")
 	path.SetPlaceHolder("/path/to/folder")
+	u.folderPath = path
 	choose := widget.NewButton("Choose folder…", func() { u.chooseFolder(func(selected string) { path.SetText(selected) }) })
 	add := widget.NewButton("Add folder", func() {
 		u.action("Add folder", func() (string, error) { return u.service.AddDirectory(strings.TrimSpace(path.Text)) })
 	})
+	add.Importance = widget.HighImportance
 	remove := widget.NewButton("Remove folder", func() {
 		selected := strings.TrimSpace(path.Text)
 		dialog.ShowConfirm("Stop backing up this folder?", "Existing restore points remain available.", func(yes bool) {
@@ -149,7 +190,8 @@ func (u *desktopUI) sourcesPage() fyne.CanvasObject {
 		}, u.window)
 	})
 	return container.NewVScroll(container.NewVBox(
-		section("Folders", container.NewVBox(u.sources, container.NewGridWithColumns(2, path, choose), container.NewHBox(add, remove))),
+		widget.NewCard("Folders", "Choose a folder to include in future backups. Select a saved folder to remove it.",
+			container.NewVBox(u.folderRows, widget.NewSeparator(), container.NewBorder(nil, nil, nil, choose, path), container.NewHBox(add, remove))),
 		section("MariaDB / MySQL", container.NewVBox(u.databases, widget.NewForm(formItem("Backup name", job), formItem("Engine", engine), formItem("Database", database), formItem("Host", host), formItem("User", user), formItem("Password", secret)), container.NewHBox(addDatabase, removeDatabase))),
 	))
 }
@@ -174,23 +216,37 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 		}, u.window)
 	})
 	restore.Importance = widget.HighImportance
-	return container.NewVScroll(container.NewVBox(section("Restore point", container.NewVBox(
-		widget.NewLabel("Choose a dated snapshot."), u.snapshots,
-		widget.NewForm(formItem("Path in snapshot", selectedPath), formItem("Destination", destination)), choose, restore,
-	))))
+	return container.NewVScroll(container.NewVBox(
+		widget.NewCard("1. Choose a backup", "Each restore point shows the folder name and date.",
+			container.NewVBox(u.snapshots, widget.NewForm(formItem("Only this path (optional)", selectedPath)))),
+		widget.NewCard("2. Choose where to restore", "Sovrel restores into a new folder. Your existing files are left untouched.",
+			container.NewVBox(container.NewBorder(nil, nil, nil, choose, destination), restore)),
+	))
 }
 
 func (u *desktopUI) schedulePage() fyne.CanvasObject {
-	backup, verify, prune, clock := field("daily"), field("7d"), field("7d"), field("02:15")
+	backup := widget.NewSelectEntry([]string{"daily", "6h", "12h", "24h", "7d", "off"})
+	verify := widget.NewSelectEntry([]string{"24h", "7d", "30d", "off"})
+	prune := widget.NewSelectEntry([]string{"24h", "7d", "30d", "off"})
+	clock := field("02:15")
+	backup.SetText("daily")
+	verify.SetText("7d")
+	prune.SetText("7d")
+	u.scheduleBackup, u.scheduleVerify, u.schedulePrune, u.scheduleTime = backup, verify, prune, clock
 	save := widget.NewButton("Save schedule", func() {
 		u.action("Save schedule", func() (string, error) { return u.service.Schedule(backup.Text, verify.Text, prune.Text, clock.Text) })
 	})
+	save.Importance = widget.HighImportance
 	return container.NewVScroll(container.NewVBox(
-		section("Automatic backups", container.NewVBox(
-			widget.NewLabel("The backup agent also checks integrity and applies retention on its own schedule."),
-			widget.NewForm(formItem("Backup interval", backup), formItem("Backup time (HH:MM)", clock), formItem("Verify interval", verify), formItem("Prune interval", prune)),
-			save, container.NewHBox(widget.NewButton("Enable agent", func() { u.action("Enable agent", u.service.AgentEnable) }), widget.NewButton("Disable agent", func() { u.action("Disable agent", u.service.AgentDisable) })),
-		)),
+		widget.NewCard("Automatic protection", "Set how often Sovrel runs each task. Choose a preset or type an interval such as 3h or 14d.",
+			container.NewVBox(widget.NewForm(
+				formItem("Back up files", backup),
+				formItem("Daily time", clock),
+				formItem("Check integrity", verify),
+				formItem("Clean old backups", prune),
+			), save)),
+		widget.NewCard("Background agent", "Runs your schedule even when this window is closed.",
+			container.NewHBox(widget.NewButton("Turn on", func() { u.action("Enable agent", u.service.AgentEnable) }), widget.NewButton("Turn off", func() { u.action("Disable agent", u.service.AgentDisable) }))),
 	))
 }
 
@@ -315,11 +371,15 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 	})
 	submit.Importance = widget.HighImportance
 	return container.NewVScroll(container.NewVBox(
-		widget.NewLabel("Configure a new repository or reconnect an existing one. Keep the offline recovery kit away from this computer."),
-		widget.NewForm(formItem("Computer name", hostField), formItem("Source folder", source)), selectSource,
-		widget.NewForm(formItem("Storage destination", typeField)), backend, discover,
-		widget.NewForm(formItem("Encryption", encryption), formItem("Secret phrase", phrase), formItem("Confirm phrase", confirm), formItem("Retention days", retention)),
-		recover, widget.NewForm(formItem("Existing repository prefix", prefix), formItem("Recovery kit", kit)), selectKit, submit,
+		widget.NewCard("1. What to protect", "Choose a folder to start. You can add more later.",
+			container.NewVBox(widget.NewForm(formItem("Computer name", hostField), formItem("Source folder", source)), selectSource)),
+		widget.NewCard("2. Where to store it", "Choose S3, a local folder, or an SMB share on Windows and macOS.",
+			container.NewVBox(widget.NewForm(formItem("Storage destination", typeField)), backend, discover)),
+		widget.NewCard("3. Protect your backup", "Keep your secret phrase and offline recovery kit in a safe place.",
+			widget.NewForm(formItem("Encryption", encryption), formItem("Secret phrase", phrase), formItem("Confirm phrase", confirm), formItem("Retention days", retention))),
+		widget.NewCard("Existing repository", "Use your recovery kit to reconnect to a repository you already own.",
+			container.NewVBox(recover, widget.NewForm(formItem("Repository prefix", prefix), formItem("Recovery kit", kit)), selectKit)),
+		submit,
 	))
 }
 
@@ -351,15 +411,28 @@ func (u *desktopUI) message(title string, err error) {
 }
 func (u *desktopUI) onOperationLine(line string) {
 	fyne.Do(func() {
-		u.log(line)
-		u.progressText.SetText(line)
+		message := cleanOperationLine(line)
+		if !u.busy {
+			u.log(message)
+			return
+		}
+		u.progressText.SetText(message)
 		if found := percentLine.FindStringSubmatch(line); len(found) == 2 {
 			if value, err := strconv.Atoi(found[1]); err == nil {
 				u.indeterminate.Stop()
 				u.indeterminate.Hide()
 				u.progress.Show()
-				u.progress.SetValue(float64(value) / 100)
+				u.progress.SetValue(float64(min(value, 100)) / 100)
+				if value == 100 || value/10 > u.lastProgress/10 || value < u.lastProgress {
+					u.log(message)
+				}
+				u.lastProgress = value
 			}
+		} else {
+			u.progress.Hide()
+			u.indeterminate.Show()
+			u.indeterminate.Start()
+			u.log(message)
 		}
 	})
 }
@@ -368,7 +441,12 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 		return
 	}
 	u.busy = true
+	u.operationID++
+	operationID := u.operationID
+	u.lastProgress = -1
 	u.status.SetText(label + "…")
+	u.progressText.SetText(label + ": preparing…")
+	u.operationPanel.Show()
 	switch label {
 	case "Backup", "Restore", "Full verification", "Retention preview", "Retention cleanup", "Replica sync":
 		u.cancelButton.Enable()
@@ -384,17 +462,28 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 		fyne.Do(func() {
 			u.busy = false
 			u.cancelButton.Disable()
-			u.progress.Hide()
 			u.indeterminate.Stop()
 			u.indeterminate.Hide()
 			if err != nil {
 				u.status.SetText(label + " failed")
+				u.progressText.SetText(label + " failed. See Activity for details.")
 				u.message(label, err)
 			} else {
 				u.status.SetText(label + " complete")
-				u.log(label + ": " + result)
+				u.progress.SetValue(1)
+				u.progress.Show()
+				u.progressText.SetText(label + " complete. Your result is in Activity.")
+				u.log(label + ": " + friendlyOperationResult(result))
 			}
 			u.refresh()
+			time.AfterFunc(12*time.Second, func() {
+				fyne.Do(func() {
+					if u.operationID == operationID && !u.busy {
+						u.operationPanel.Hide()
+						u.progress.Hide()
+					}
+				})
+			})
 		})
 	}()
 }
@@ -405,13 +494,13 @@ func (u *desktopUI) refresh() {
 		fyne.Do(func() {
 			if data.NeedsSetup {
 				u.tabs.SelectIndex(5)
-				u.status.SetText("Complete setup to start backing up")
+				if !u.busy {
+					u.status.SetText("Complete setup to start backing up")
+				}
 				return
 			}
-			u.statusText.SetText(data.Status)
-			u.agentText.SetText(data.Agent)
-			u.sources.SetText(data.Sources)
-			u.databases.SetText(data.Databases)
+			u.renderOverview(data)
+			u.databases.SetText(databaseSummary(data.Databases))
 			options := []string{}
 			u.snapshotIDs = make(map[string]string)
 			for _, line := range strings.Split(data.Snapshots, "\n") {
@@ -432,7 +521,7 @@ func (u *desktopUI) refresh() {
 			if len(options) > 0 && u.snapshots.Selected == "" {
 				u.snapshots.SetSelected(options[0])
 			}
-			if data.Error != "" {
+			if data.Error != "" && !u.busy {
 				u.status.SetText(data.Error)
 			}
 		})

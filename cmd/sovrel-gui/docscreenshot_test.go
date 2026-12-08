@@ -33,11 +33,15 @@ func TestDocumentationScreenshots(t *testing.T) {
 	u := newDesktopUI(a, window)
 	window.SetContent(u.content())
 	window.Resize(fyne.NewSize(1100, 760))
-	u.status.SetText("Repository healthy")
-	u.statusText.SetText("Repository healthy\nLast backup: 8 Dec 2026 at 10:42\nLast full verification: 7 Dec 2026\nStorage: S3-compatible")
-	u.agentText.SetText("Running\nBackups: daily at 02:15\nIntegrity: every 7 days\nRetention: every 7 days")
-	u.sources.SetText("BACKUP NAME\tPATH\nDocuments\t/Users/alex/Documents\nPhotos\t/Users/alex/Pictures")
-	u.databases.SetText("BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject")
+	u.status.SetText("Ready to back up")
+	u.renderOverview(Overview{
+		Status:    "last_complete_verification=2026-12-07T10:42:00Z integrity_failure=false cycle_overdue=false cycle_verified_packs=42",
+		Agent:     "daemon=running pid=42\nnext_backup=2026-12-09T02:15:00Z\nlast_success=2026-12-08T10:42:00Z",
+		Sources:   "BACKUP NAME\tPATH\nDocuments\t/Users/alex/Documents\nPhotos\t/Users/alex/Pictures",
+		Databases: "BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject",
+		Snapshots: "2cb84fa23b81\t2026-12-08T10:42:00Z\tworkstation-01\tDocuments\n7d031930e5cb\t2026-12-08T10:38:00Z\tworkstation-01\tPhotos",
+	})
+	u.databases.SetText(databaseSummary("BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject"))
 	u.snapshots.Options = []string{"Documents · 8 Dec 2026, 10:42 · workstation-01 · 2cb84fa23b81", "Photos · 8 Dec 2026, 10:38 · workstation-01 · 7d031930e5cb"}
 	u.snapshots.Refresh()
 	u.snapshots.SetSelected(u.snapshots.Options[0])
@@ -65,6 +69,30 @@ func TestDocumentationScreenshots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	u.tabs.SelectIndex(0)
+	u.operationPanel.Show()
+	u.cancelButton.Enable()
+	u.progressText.SetText("Backing up Documents · 8.4 GiB of about 18.9 GiB · 843 files · 120 MiB uploaded")
+	u.progress.Show()
+	u.progress.SetValue(0.45)
+	window.Canvas().Content().Refresh()
+	progress := window.Canvas().Capture()
+	if progress == nil {
+		t.Fatal("empty backup progress screenshot")
+	}
+	progressFile, err := os.Create(filepath.Join(output, "backup-progress.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(progressFile, progress); err != nil {
+		progressFile.Close()
+		t.Fatal(err)
+	}
+	if err := progressFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	u.operationPanel.Hide()
+	u.progress.Hide()
 	u.tabs.SelectIndex(0)
 	u.about()
 	window.Canvas().Content().Refresh()
