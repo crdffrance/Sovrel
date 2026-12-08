@@ -18,27 +18,29 @@ Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or 
 
 ## Download
 
-Download **v0.1.25** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.25). Windows and macOS archives contain the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
+Download **v0.1.26** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.26). Windows and macOS archives contain the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
 
 | Platform | Intel / AMD 64-bit | ARM 64-bit | Install |
 | --- | --- | --- | --- |
-| Windows 11 | [Windows x64 ZIP](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-desktop-windows-amd64.zip) | Use the Windows x64 ZIP through Windows emulation | Run `install.ps1` in an elevated PowerShell terminal |
-| macOS 13+ | [macOS Intel archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-desktop-macos-amd64.tar.gz) | [macOS Apple silicon archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-desktop-macos-arm64.tar.gz) | Run `sudo ./install.sh` in Terminal |
-| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
-| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
+| Windows 11 | [Windows x64 ZIP](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-desktop-windows-amd64.zip) | Use the Windows x64 ZIP through Windows emulation | Run `install.ps1` in an elevated PowerShell terminal |
+| macOS 13+ | [macOS Intel archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-desktop-macos-amd64.tar.gz) | [macOS Apple silicon archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-desktop-macos-arm64.tar.gz) | Run `sudo ./install.sh` in Terminal |
+| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
+| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
 
-Release archives are covered by [signed checksums](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.25) and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The application binaries are not signed with Windows Authenticode or Apple Developer ID.
+Release archives are covered by [signed checksums](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.26) and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The application binaries are not signed with Windows Authenticode or Apple Developer ID.
 
 ## Native desktop app
 
 The graphical app uses [Fyne](https://fyne.io/), a Go desktop toolkit. It renders a local desktop window and contains no HTML frontend, WebView or web server. The CLI remains available as `sovrel` on all four platforms.
 
-- **Overview:** repository health, scheduled agent status and a one-click backup.
-- **Sources:** add or remove a folder, configure a MariaDB/MySQL job and manage paths without editing YAML.
+- **Overview:** latest restore point, next scheduled backup, integrity state and protected source count, with one-click backup.
+- **Sources:** select, add or remove a folder, configure a MariaDB/MySQL job and manage paths without editing YAML.
 - **Restore:** select a dated snapshot, optional path and fresh destination.
 - **Schedule:** set backup, verification and retention intervals; enable or disable the agent.
 - **Maintenance:** full verification, retention preview and cleanup, replica sync, signed updates and rollback.
 - **Desktop integration:** system tray or menu bar, launch at sign-in, notifications and About with the version and [www.crdf.fr](https://www.crdf.fr/).
+
+During a backup, restore or repository check, a progress panel stays visible above every page. It shows the current step, files and bytes processed, a percentage when a size estimate is available, and a cancellation button for long operations. The first backup has a moving bar and live counts until Sovrel has a baseline for percentage estimates. Results remain in Activity after the panel closes.
 
 On Linux the desktop app creates a user-owned repository under `~/.local/share/sovrel`; the installed CLI automatically selects that configuration for the same user. Its automatic agent runs as a `systemd --user` service. The existing server CLI installation under `/etc/sovrel` and its system service remain available for headless machines. The graphical app needs a Linux desktop with OpenGL support; server-only installations can continue using the CLI. Run `sudo sovrel uninstall` from the desktop user's account to remove that user's local repository and recovery kit as well as the system installation. On a shared computer, each other desktop user can first run `sovrel-gui --remove-personal-data` to remove their own data.
 
@@ -56,6 +58,8 @@ These images come from Sovrel's Fyne interface with disposable documentation dat
 | **Maintenance** | **Setup** |
 | ![Native Sovrel verification and update controls](docs/screenshots/maintenance.png) | ![Native Sovrel first-time setup](docs/screenshots/setup.png) |
 
+![Backup progress in the Sovrel desktop app](docs/screenshots/backup-progress.png)
+
 [About](docs/screenshots/about.png) displays the installed version, product name and website. See [screenshot reproduction instructions](docs/screenshots/README.md).
 
 ## Desktop installation
@@ -66,7 +70,7 @@ These images come from Sovrel's Fyne interface with disposable documentation dat
 
 **Linux:** Use the [Debian quick installer](#quick-start-on-debian) or extract the matching Linux archive and run `sudo ./install.sh`. Open Sovrel from the application menu or run `sovrel-gui`. The CLI setup assistant remains the default during installation; the graphical app can also create a personal repository after installation.
 
-If an older Linux CLI updated itself to v0.1.25, rerun the signed Debian installer once to add the new desktop binary and application menu entry. Existing configuration and backups are preserved.
+If an older Linux CLI updated itself to v0.1.26, rerun the signed Debian installer once to add the new desktop binary and application menu entry. Existing configuration and backups are preserved.
 
 **DSM:** Extract the matching DSM archive and follow the [DSM installation steps](#automatic-installation-and-removal). DSM archives are CLI packages, not SPK files.
 

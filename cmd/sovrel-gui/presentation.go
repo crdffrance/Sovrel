@@ -1,0 +1,217 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/widget"
+)
+
+var logPrefix = regexp.MustCompile(`^[A-Z]{4}\[\d+\]\s*`)
+
+func cleanOperationLine(line string) string {
+	return strings.TrimSpace(logPrefix.ReplaceAllString(line, ""))
+}
+
+func displayTime(value string) string {
+	if value == "" || value == "never" {
+		return "Not yet"
+	}
+	if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+		return parsed.Local().Format("2 Jan 2006 at 15:04")
+	}
+	return value
+}
+
+func statusFields(status string) map[string]string {
+	fields := make(map[string]string)
+	for _, line := range strings.Split(status, "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok && (key == "last_error" || key == "last_verify_error" || key == "last_prune_error") {
+			fields[key] = value
+			continue
+		}
+		for _, token := range strings.Fields(line) {
+			if key, value, ok := strings.Cut(token, "="); ok {
+				fields[key] = value
+			}
+		}
+	}
+	return fields
+}
+
+type sourceRow struct{ name, path string }
+
+func parseSources(output string) []sourceRow {
+	var rows []sourceRow
+	for _, line := range strings.Split(output, "\n") {
+		name, path, ok := strings.Cut(line, "\t")
+		if !ok || name == "BACKUP NAME" || name == "" || path == "" {
+			continue
+		}
+		rows = append(rows, sourceRow{name: name, path: path})
+	}
+	return rows
+}
+
+func databaseCount(output string) int {
+	count := 0
+	for _, line := range strings.Split(output, "\n") {
+		if strings.Contains(line, "\t") && !strings.HasPrefix(line, "BACKUP NAME\t") {
+			count++
+		}
+	}
+	return count
+}
+
+func databaseSummary(output string) string {
+	var rows []string
+	for _, line := range strings.Split(output, "\n") {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) == 3 && parts[0] != "BACKUP NAME" {
+			rows = append(rows, parts[0]+" · "+parts[1]+" · "+parts[2])
+		}
+	}
+	if len(rows) == 0 {
+		return "No databases added."
+	}
+	return strings.Join(rows, "\n")
+}
+
+func friendlyOperationResult(output string) string {
+	var snapshots []string
+	var last string
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var result struct {
+			Job      string `json:"Job"`
+			Snapshot string `json:"Snapshot"`
+			Stats    struct {
+				Files                 int64 `json:"files"`
+				UploadedContentBytes  int64 `json:"uploaded_content_bytes"`
+				UploadedMetadataBytes int64 `json:"uploaded_metadata_bytes"`
+			} `json:"Stats"`
+		}
+		if strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &result) == nil && result.Snapshot != "" {
+			bytes := result.Stats.UploadedContentBytes + result.Stats.UploadedMetadataBytes
+			snapshots = append(snapshots, fmt.Sprintf("%s saved · %d files · %s uploaded", result.Job, result.Stats.Files, displayBytes(bytes)))
+			continue
+		}
+		last = cleanOperationLine(line)
+	}
+	if len(snapshots) > 0 {
+		return strings.Join(snapshots, "; ")
+	}
+	if last != "" {
+		return last
+	}
+	return "Finished"
+}
+
+func displayBytes(value int64) string {
+	if value < 1024 {
+		return fmt.Sprintf("%d B", value)
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB"}
+	number := float64(value)
+	for _, unit := range units {
+		number /= 1024
+		if number < 1024 || unit == "TiB" {
+			return fmt.Sprintf("%.1f %s", number, unit)
+		}
+	}
+	return fmt.Sprintf("%d B", value)
+}
+
+func latestBackup(snapshots string) string {
+	for _, line := range strings.Split(snapshots, "\n") {
+		parts := strings.SplitN(line, "\t", 4)
+		if len(parts) == 4 {
+			return parts[3] + " · " + displayTime(parts[1])
+		}
+	}
+	return "No backups yet"
+}
+
+func (u *desktopUI) renderOverview(data Overview) {
+	rows := parseSources(data.Sources)
+	u.sources.SetText(data.Sources)
+	u.lastBackup.SetText(latestBackup(data.Snapshots))
+	agent := statusFields(data.Agent)
+	status := statusFields(data.Status)
+	if !u.scheduleLoaded && u.scheduleBackup != nil {
+		for _, setting := range []struct {
+			entry *widget.SelectEntry
+			key   string
+		}{{u.scheduleBackup, "backup_interval"}, {u.scheduleVerify, "verify_interval"}, {u.schedulePrune, "prune_interval"}} {
+			if value := agent[setting.key]; value != "" {
+				setting.entry.SetText(value)
+			}
+		}
+		if value := agent["backup_time"]; value != "" {
+			u.scheduleTime.SetText(value)
+		}
+		u.scheduleLoaded = true
+	}
+	if agent["backup_interval"] == "off" {
+		u.nextBackup.SetText("Automatic backups are off")
+	} else if strings.HasPrefix(agent["daemon"], "running") {
+		u.nextBackup.SetText(displayTime(agent["next_backup"]))
+	} else {
+		u.nextBackup.SetText("Automatic backup is off")
+	}
+	if agent["last_error"] != "" {
+		u.nextBackup.SetText("Backup needs attention · " + agent["last_error"])
+	}
+	verification := displayTime(status["last_complete_verification"])
+	switch {
+	case status["integrity_failure"] == "true":
+		u.integrity.SetText("Integrity failure · check Activity")
+	case status["cycle_overdue"] == "true":
+		u.integrity.SetText("Verification overdue")
+	case verification == "Not yet":
+		u.integrity.SetText("Not verified yet")
+	default:
+		u.integrity.SetText("Verified " + verification)
+	}
+	dbCount := databaseCount(data.Databases)
+	u.sourceCount.SetText(fmt.Sprintf("%d folder%s · %d database%s", len(rows), plural(len(rows)), dbCount, plural(dbCount)))
+	u.statusText.SetText(fmt.Sprintf("Last complete verification: %s\nRepository integrity: %s", verification, map[bool]string{true: "Needs attention", false: "Healthy"}[status["integrity_failure"] == "true"]))
+	if data.Error != "" {
+		u.statusText.SetText("Needs attention: " + data.Error)
+	}
+	agentDetail := "Stopped. Enable the agent to run backups automatically."
+	if strings.HasPrefix(agent["daemon"], "running") {
+		agentDetail = "Running · next backup " + displayTime(agent["next_backup"])
+	}
+	if agent["last_success"] != "" {
+		agentDetail += "\nLast successful run: " + displayTime(agent["last_success"])
+	}
+	if agent["last_error"] != "" {
+		agentDetail += "\nLast error: " + agent["last_error"]
+	}
+	u.agentText.SetText(agentDetail)
+	u.folderRows.RemoveAll()
+	if len(rows) == 0 {
+		u.folderRows.Add(widget.NewLabel("No folders added yet. Choose a folder below to protect it."))
+	}
+	for _, row := range rows {
+		selected := row.path
+		button := widget.NewButton(row.name, func() { u.folderPath.SetText(selected) })
+		u.folderRows.Add(container.NewBorder(nil, nil, button, nil, widget.NewLabel(row.path)))
+	}
+	u.folderRows.Refresh()
+}
+
+func plural(count int) string {
+	if count == 1 {
+		return ""
+	}
+	return "s"
+}
