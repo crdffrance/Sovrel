@@ -195,7 +195,7 @@ func (r *blockReader) file(ctx context.Context, root *os.Root, name string, e mo
 	return root.Link(temp, name) // no-replace publication on the same volume
 }
 
-func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, workerLimit ...int) error {
+func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, progress func(done, total int), workerLimit ...int) error {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
@@ -310,10 +310,17 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 			return fmt.Errorf("restore %s: %w", name, err)
 		}
 	}
+	completed := 0
 	if err := parallel.Each(ctx, workers, len(files), func(ctx context.Context, i int) (string, error) {
 		task := files[i]
 		return task.name, reader.file(ctx, root, task.name, task.entry)
-	}, func(_ int, _ string) error { return nil }); err != nil {
+	}, func(_ int, _ string) error {
+		completed++
+		if progress != nil && completed < len(files) {
+			progress(completed, len(files))
+		}
+		return nil
+	}); err != nil {
 		return fmt.Errorf("restore file: %w", err)
 	}
 	for _, link := range links {
@@ -331,19 +338,28 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 			return err
 		}
 	}
+	if progress != nil {
+		progress(len(files), len(files))
+	}
 	return nil
 }
 
 // Restore keeps archive root aliases under dest, even for one selected file.
 // Existing target entries are never overwritten.
 func Restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest string, workerLimit ...int) error {
-	return restore(ctx, s, v, id, selection, dest, "", workerLimit...)
+	return restore(ctx, s, v, id, selection, dest, "", nil, workerLimit...)
 }
 
 // RestoreWithCache uses local backup metadata as a hint for selected paths.
 // Remote indexes and packs still authenticate every restored byte.
 func RestoreWithCache(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, workerLimit ...int) error {
-	return restore(ctx, s, v, id, selection, dest, cacheDir, workerLimit...)
+	return restore(ctx, s, v, id, selection, dest, cacheDir, nil, workerLimit...)
+}
+
+// RestoreWithProgress reports authenticated file materialization after each
+// completed file. The callback runs serially, outside worker goroutines.
+func RestoreWithProgress(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, progress func(done, total int), workerLimit ...int) error {
+	return restore(ctx, s, v, id, selection, dest, cacheDir, progress, workerLimit...)
 }
 
 func snapshotForSelection(snap model.Snapshot, selection string) (model.Snapshot, error) {

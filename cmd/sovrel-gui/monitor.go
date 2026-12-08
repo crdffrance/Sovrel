@@ -32,7 +32,7 @@ func (s *Service) monitorAgent(ctx context.Context) {
 			if err == nil {
 				problems := agentErrors(output.String())
 				if problems != "" && problems != last {
-					s.notify("Scheduled backup needs attention", "Open Sovrel to review the agent error.")
+					_ = s.notify("Scheduled backup needs attention", "Open Sovrel to review the agent error.")
 					if s.events != nil {
 						s.events.Emit("agent:error", problems)
 					}
@@ -58,11 +58,11 @@ func agentErrors(status string) string {
 	return strings.Join(found, "\n")
 }
 
-func (s *Service) notify(title, body string) {
+func (s *Service) notify(title, body string) error {
 	if s.notifications == nil {
-		return
+		return fmt.Errorf("system notifications are unavailable")
 	}
-	_ = s.notifications.SendNotification(notifications.NotificationOptions{
+	return s.notifications.SendNotification(notifications.NotificationOptions{
 		ID: fmt.Sprintf("sovrel-%d", time.Now().UnixNano()), Title: title, Body: body, ThreadID: "sovrel-alerts",
 	})
 }
@@ -78,7 +78,9 @@ func (s *Service) EnableNotifications() (string, error) {
 	if !approved {
 		return "", fmt.Errorf("allow Sovrel notifications in the operating system settings")
 	}
-	s.notify("Sovrel alerts enabled", "Backup failures will appear here while Sovrel is running in the tray.")
+	if err := s.notify("Sovrel alerts enabled", "Backup failures will appear here while Sovrel is running in the tray."); err != nil {
+		return "", fmt.Errorf("could not deliver a test notification: %w", err)
+	}
 	return "System notifications enabled.", nil
 }
 

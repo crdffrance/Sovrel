@@ -199,3 +199,27 @@ func (p *backupProgress) finish(success bool, st model.Stats) {
 	}
 	p.lineActive = false
 }
+
+func fileProgressLog(journal *runLog, label, unit string) func(done, total int) {
+	last := time.Time{}
+	previous := -1
+	interval := 5 * time.Second
+	if live, ok := journal.out.(interface{ LiveProgress() bool }); ok && live.LiveProgress() {
+		interval = 250 * time.Millisecond
+	}
+	return func(done, total int) {
+		percent := 100
+		if total > 0 {
+			percent = int(math.Min(100, float64(done)*100/float64(total)))
+		}
+		if percent == previous && done >= total {
+			return
+		}
+		if done < total && !last.IsZero() && time.Since(last) < interval {
+			return
+		}
+		last = time.Now()
+		previous = percent
+		journal.info("%s: %d%% (%d/%d %s)", label, percent, done, total, unit)
+	}
+}

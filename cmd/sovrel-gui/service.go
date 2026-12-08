@@ -19,6 +19,7 @@ import (
 
 type Overview struct {
 	Version       string `json:"version"`
+	Host          string `json:"host"`
 	Config        string `json:"config"`
 	NeedsSetup    bool   `json:"needsSetup"`
 	NeedsRecovery bool   `json:"needsRecovery"`
@@ -32,8 +33,21 @@ type Overview struct {
 
 type Service struct {
 	mu            sync.Mutex
+	operationMu   sync.Mutex
+	operationStop context.CancelFunc
 	events        *application.EventManager
 	notifications *notifications.NotificationService
+}
+
+func longOperation(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "backup", "restore", "verify", "prune", "replica":
+		return true
+	}
+	return false
 }
 
 func setupState(config string) (bool, bool) {
@@ -55,6 +69,19 @@ func setupState(config string) (bool, bool) {
 func (s *Service) run(ctx context.Context, args ...string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if longOperation(args) {
+		var stop context.CancelFunc
+		ctx, stop = context.WithCancel(ctx)
+		s.operationMu.Lock()
+		s.operationStop = stop
+		s.operationMu.Unlock()
+		defer func() {
+			s.operationMu.Lock()
+			s.operationStop = nil
+			s.operationMu.Unlock()
+			stop()
+		}()
+	}
 	var output bytes.Buffer
 	logs := &activityWriter{emit: func(line string) {
 		if s.events != nil {
@@ -65,16 +92,30 @@ func (s *Service) run(ctx context.Context, args ...string) (string, error) {
 	err := app.Run(ctx, command, &output, logs)
 	result := strings.TrimSpace(output.String() + "\n" + logs.String())
 	if err != nil {
-		if len(args) > 0 && (args[0] == "backup" || args[0] == "restore" || args[0] == "verify" || args[0] == "prune") {
-			s.notify("Sovrel operation failed", "Open Sovrel to review the error and retry.")
+		if longOperation(args) && !errors.Is(err, context.Canceled) {
+			_ = s.notify("Sovrel operation failed", "Open Sovrel to review the error and retry.")
 		}
 		return result, err
 	}
 	return result, nil
 }
 
+func (s *Service) CancelOperation() (string, error) {
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	if s.operationStop == nil {
+		return "", errors.New("no operation is running")
+	}
+	s.operationStop()
+	return "Cancellation requested. Sovrel will finish the current safe step and release its repository lock.", nil
+}
+
 func (s *Service) Overview() Overview {
 	result := Overview{Version: app.Version, Config: app.DefaultConfigPath()}
+	result.Host, _ = os.Hostname()
+	if result.Host == "" {
+		result.Host = "backup-host"
+	}
 	result.NeedsSetup, result.NeedsRecovery = setupState(result.Config)
 	if result.NeedsSetup {
 		return result

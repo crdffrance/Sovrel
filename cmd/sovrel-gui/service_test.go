@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,5 +34,18 @@ func TestSetupStateDetectsIncompleteVault(t *testing.T) {
 	write("secret")
 	if setup, recover := setupState(config); setup || recover {
 		t.Fatalf("complete installation: setup=%v recover=%v", setup, recover)
+	}
+}
+
+func TestCancelOperationSignalsActiveContext(t *testing.T) {
+	service := &Service{}
+	if _, err := service.CancelOperation(); err == nil {
+		t.Fatal("cancellation succeeded without an active operation")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	service.operationStop = cancel
+	message, err := service.CancelOperation()
+	if err != nil || message == "" || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("operation was not cancelled: %q, %v, %v", message, err, ctx.Err())
 	}
 }

@@ -88,6 +88,16 @@ func saveCycle(dir string, v *vault.Vault, state cycle) error {
 // Verify authenticates the complete metadata graph and a deterministic share
 // of remaining packs. A full pass alone clears a repository-wide corruption latch.
 func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, workerLimit ...int) error {
+	return verify(ctx, s, v, cacheDir, days, full, nil, workerLimit...)
+}
+
+// VerifyWithProgress reports authenticated pack reads after metadata checks.
+// The callback runs serially, outside repository worker goroutines.
+func VerifyWithProgress(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), workerLimit ...int) error {
+	return verify(ctx, s, v, cacheDir, days, full, progress, workerLimit...)
+}
+
+func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), workerLimit ...int) error {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
@@ -131,7 +141,13 @@ func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 		state.Checked = make(map[string]bool)
 	}
 	if state.LastRun == today && !full {
-		return saveCycle(cacheDir, v, state)
+		if err := saveCycle(cacheDir, v, state); err != nil {
+			return err
+		}
+		if progress != nil {
+			progress(0, 0)
+		}
+		return nil
 	}
 	pending := make([]string, 0, len(c.packs))
 	for _, id := range c.packs {
@@ -151,6 +167,9 @@ func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 		return id, err
 	}, func(i int, id string) error {
 		state.Checked[id] = true
+		if progress != nil && i+1 < quota {
+			progress(i+1, quota)
+		}
 		if (i+1)%64 == 0 {
 			ledgerErr = saveCycle(cacheDir, v, state)
 			return ledgerErr
@@ -179,7 +198,12 @@ func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 				return err
 			}
 		}
-		return s.Delete(ctx, healthKey)
+		if err := s.Delete(ctx, healthKey); err != nil {
+			return err
+		}
+	}
+	if progress != nil {
+		progress(quota, quota)
 	}
 	return nil
 }
