@@ -3,6 +3,9 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
 )
 
 func TestBackupProgressPresentation(t *testing.T) {
@@ -18,6 +21,26 @@ func TestBackupProgressPresentation(t *testing.T) {
 		if match := percentLine.FindStringSubmatch(other); len(match) != 2 {
 			t.Fatalf("operation percentage not detected: %q", other)
 		}
+	}
+}
+
+func TestProgressPanelFollowsBackupAndVerification(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	window := a.NewWindow("Sovrel")
+	u := newDesktopUI(a, window)
+	window.SetContent(u.content())
+	u.busy = true
+	u.operationPanel.Show()
+	u.onOperationLine("INFO[0012] Backup documents: 45%  8.4 GiB / ~18.9 GiB  843/~1737 files")
+	fyne.DoAndWait(func() {})
+	if u.progress.Hidden || u.progress.Value != 0.45 || !u.indeterminate.Hidden {
+		t.Fatalf("backup progress bar: hidden=%v value=%v indeterminate=%v", u.progress.Hidden, u.progress.Value, u.indeterminate.Hidden)
+	}
+	u.onOperationLine("INFO[0013] Verifying repository...")
+	fyne.DoAndWait(func() {})
+	if !u.progress.Hidden || u.indeterminate.Hidden || !strings.Contains(u.progressText.Text, "Verifying repository") {
+		t.Fatalf("verification stage not reflected in progress panel")
 	}
 }
 
