@@ -29,6 +29,7 @@ if [ -e "$admin/vault.json" ]; then
 fi
 install -d -m 0700 -o "$account" "$admin" "$kit"
 install -d -m 0755 "$app/Contents/MacOS"
+install -d -m 0755 /usr/local/bin /usr/local/sbin
 install -m 0755 "$package_dir/sovrel" /usr/local/bin/sovrel
 install -m 0755 "$package_dir/sovrel-gui" "$app/Contents/MacOS/Sovrel"
 install -m 0644 "$package_dir/Info.plist" "$app/Contents/Info.plist"
