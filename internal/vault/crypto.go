@@ -12,22 +12,31 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
-// Each envelope is an AES-GCM message under a fresh per-message key. The 256-bit
-// salt separates messages even across concurrent machines and restores.
+// Encrypted objects use a fresh per-object key. A 256-bit salt separates
+// messages even across concurrent machines and restores.
 // Version 1 domain separators are fixed bytes so existing archives stay readable.
 const objectMagic = "\x72\x75\x73\x74\x69\x63\x01"
 const plainMagic = "sovrel\x02"
+const xchachaMagic = "sovrel\x03"
 const v1KDFPrefix = "\x72\x75\x73\x74\x69\x63/v1/"
 const saltSize = 32
+
+const (
+	EncryptionAES     = "aes-256-gcm"
+	EncryptionXChaCha = "xchacha20-poly1305"
+	EncryptionOff     = "off"
+)
 
 type Vault struct {
 	objectKey    []byte
 	idKey        []byte
 	fingerprint  string
 	headerDigest [32]byte
-	encrypted    bool
+	cipher       string
 }
 
 func derive(secret, salt []byte, info string) []byte {
@@ -42,21 +51,38 @@ func createVault(master, id []byte, header []byte) *Vault {
 }
 
 func createVaultMode(master, id []byte, header []byte, encrypted bool) *Vault {
+	cipher := EncryptionOff
+	if encrypted {
+		cipher = EncryptionAES
+	}
+	return createVaultCipher(master, id, header, cipher)
+}
+
+func createVaultCipher(master, id []byte, header []byte, cipher string) *Vault {
 	return &Vault{
 		objectKey: derive(master, id, "objects"), idKey: derive(master, id, "ids"),
 		fingerprint:  hex.EncodeToString(derive(master, id, "repository-pin")),
 		headerDigest: sha256.Sum256(header),
-		encrypted:    encrypted,
+		cipher:       cipher,
 	}
 }
 
 func (v *Vault) Fingerprint() string { return v.fingerprint }
-func (v *Vault) Encryption() string {
-	if v.encrypted {
-		return "on"
+
+func NormalizeEncryption(mode string) (string, error) {
+	switch mode {
+	case "", "on", "aes-256", EncryptionAES:
+		return EncryptionAES, nil
+	case "xchacha20", EncryptionXChaCha:
+		return EncryptionXChaCha, nil
+	case EncryptionOff:
+		return mode, nil
+	default:
+		return "", errors.New("encryption must be aes-256-gcm, xchacha20-poly1305 or off")
 	}
-	return "off"
 }
+
+func (v *Vault) Encryption() string { return v.cipher }
 
 // ID detects duplicates only within a repository and its supplied domain.
 func (v *Vault) ID(domain string, b []byte) string {
@@ -80,7 +106,7 @@ func (v *Vault) Seal(domain string, b []byte) ([]byte, error) {
 	if domain == "" || strings.ContainsRune(domain, 0) {
 		return nil, errors.New("invalid encryption domain")
 	}
-	if !v.encrypted {
+	if v.cipher == EncryptionOff {
 		label := sha256.Sum256([]byte(domain))
 		mac := hmac.New(sha256.New, v.objectKey)
 		mac.Write(label[:])
@@ -88,10 +114,31 @@ func (v *Vault) Seal(domain string, b []byte) ([]byte, error) {
 		out := append([]byte(plainMagic), mac.Sum(nil)...)
 		return append(out, b...), nil
 	}
+	if v.cipher == EncryptionXChaCha {
+		header := make([]byte, len(xchachaMagic)+saltSize+chacha20poly1305.NonceSizeX)
+		copy(header, xchachaMagic)
+		salt := header[len(xchachaMagic) : len(xchachaMagic)+saltSize]
+		nonce := header[len(xchachaMagic)+saltSize:]
+		if _, err := rand.Read(header[len(xchachaMagic):]); err != nil {
+			return nil, err
+		}
+		key := derive(v.objectKey, salt, "object/"+domain)
+		defer clear(key)
+		aead, err := chacha20poly1305.NewX(key)
+		if err != nil {
+			return nil, err
+		}
+		return aead.Seal(header, nonce, b, header), nil
+	}
+	if v.cipher != EncryptionAES {
+		return nil, errors.New("unsupported object cipher")
+	}
 	header := make([]byte, len(objectMagic)+saltSize)
 	copy(header, objectMagic)
 	salt := header[len(objectMagic):]
-	rand.Read(salt)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, err
+	}
 	key := derive(v.objectKey, salt, "object/"+domain)
 	defer clear(key)
 	aead, err := newAEAD(key)
@@ -102,7 +149,7 @@ func (v *Vault) Seal(domain string, b []byte) ([]byte, error) {
 }
 
 func (v *Vault) Open(domain string, b []byte) ([]byte, error) {
-	if !v.encrypted {
+	if v.cipher == EncryptionOff {
 		n := len(plainMagic) + sha256.Size
 		if domain == "" || strings.ContainsRune(domain, 0) || len(b) < n || !bytes.Equal(b[:len(plainMagic)], []byte(plainMagic)) {
 			return nil, errors.New("invalid unencrypted object")
@@ -115,6 +162,22 @@ func (v *Vault) Open(domain string, b []byte) ([]byte, error) {
 			return nil, errors.New("unencrypted object failed integrity verification")
 		}
 		return append([]byte(nil), b[n:]...), nil
+	}
+	if v.cipher == EncryptionXChaCha {
+		n := len(xchachaMagic) + saltSize + chacha20poly1305.NonceSizeX
+		if domain == "" || strings.ContainsRune(domain, 0) || len(b) < n+chacha20poly1305.Overhead || !bytes.Equal(b[:len(xchachaMagic)], []byte(xchachaMagic)) {
+			return nil, errors.New("invalid XChaCha20-Poly1305 object")
+		}
+		key := derive(v.objectKey, b[len(xchachaMagic):len(xchachaMagic)+saltSize], "object/"+domain)
+		defer clear(key)
+		aead, err := chacha20poly1305.NewX(key)
+		if err != nil {
+			return nil, err
+		}
+		return aead.Open(nil, b[len(xchachaMagic)+saltSize:n], b[n:], b[:n])
+	}
+	if v.cipher != EncryptionAES {
+		return nil, errors.New("unsupported object cipher")
 	}
 	n := len(objectMagic) + saltSize
 	if domain == "" || strings.ContainsRune(domain, 0) || len(b) < n || !bytes.Equal(b[:len(objectMagic)], []byte(objectMagic)) {

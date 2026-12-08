@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
 )
 
 type Config struct {
@@ -146,8 +147,8 @@ func readConfig(path string) (Config, error) {
 	if c.Encryption == "" {
 		c.Encryption = "on"
 	}
-	if c.Encryption != "on" && c.Encryption != "off" {
-		return c, errors.New("encryption must be on or off")
+	if _, err := vault.NormalizeEncryption(c.Encryption); err != nil {
+		return c, err
 	}
 	if c.RetentionDays == 0 {
 		c.RetentionDays = 30

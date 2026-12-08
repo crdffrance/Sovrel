@@ -7,11 +7,16 @@ import (
 	"os"
 
 	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/vault"
 )
 
 func runEncryptionConfig(configPath string, args []string, out io.Writer) error {
-	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
-		return errors.New("use config encryption on or config encryption off before initialization")
+	if len(args) != 1 {
+		return errors.New("use config encryption aes-256-gcm, xchacha20-poly1305 or off before initialization")
+	}
+	cipher, err := vault.NormalizeEncryption(args[0])
+	if err != nil {
+		return err
 	}
 	c, err := readConfig(configPath)
 	if err != nil {
@@ -26,11 +31,11 @@ func runEncryptionConfig(configPath string, args []string, out io.Writer) error 
 		return err
 	}
 	if err := editConfigYAML(configPath, func(root *yaml.Node) error {
-		setConfigScalar(root, "encryption", args[0])
+		setConfigScalar(root, "encryption", cipher)
 		return nil
 	}); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "New repository encryption: %s\n", args[0])
+	fmt.Fprintf(out, "New repository encryption: %s\n", cipher)
 	return nil
 }

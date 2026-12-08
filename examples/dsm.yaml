@@ -13,7 +13,7 @@ cache_dir: /volume1/sovrel-admin/cache
 local_vault: /volume1/sovrel-admin/vault.json
 secret_file: /volume1/sovrel-admin/secret
 secret_mode: file
-encryption: on
+encryption: aes-256-gcm # or xchacha20-poly1305 for a new repository
 recovery_public_key: /volume1/sovrel-admin/recovery-public.json
 protected_paths:
   - /volume1/sovrel-admin

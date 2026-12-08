@@ -25,7 +25,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.22"
+var Version = "0.1.23"
 
 const usage = ` - encrypted incremental backups
 
@@ -36,7 +36,8 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   init [--wizard]                        initialize; guide first-time setup
   secret convert                        protect the existing repository with a phrase
   config simplify                       convert grouped file jobs to one path per backup
-  config encryption on|off              choose encryption before repository init
+  config encryption aes-256-gcm|xchacha20-poly1305|off
+                                          choose cipher before repository init
   backup files --path DIR [-n NAME] [--exclude PATTERNS] [--configure]
   backup files --all                    back up every configured directory
   list files                            show backup names and their paths
@@ -517,7 +518,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return errors.New("init requires recovery_public_key, local_vault and secret_file")
 		}
 		journal.info("Initializing repository...")
-		v, err = vault.InitWithEncryption(ctx, s, c.LocalVault, c.SecretFile, c.PublicKey, c.SecretMode == "phrase", c.Encryption == "on")
+		v, err = vault.InitWithCipher(ctx, s, c.LocalVault, c.SecretFile, c.PublicKey, c.SecretMode == "phrase", c.Encryption)
 		if err != nil {
 			return err
 		}
@@ -534,7 +535,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
-	if c.Encryption != v.Encryption() {
+	configuredCipher, _ := vault.NormalizeEncryption(c.Encryption) // validated by readConfig
+	if configuredCipher != v.Encryption() {
 		return fmt.Errorf("configuration encryption=%s differs from initialized repository encryption=%s; use a new empty repository prefix to choose another mode", c.Encryption, v.Encryption())
 	}
 	if err = vault.Validate(ctx, s, v); err != nil {

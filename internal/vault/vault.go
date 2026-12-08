@@ -104,9 +104,17 @@ const v1RecoveryPrefix = "\x72\x75\x73\x74\x69\x63/recovery/v1/"
 
 func info(id []byte) []byte { return append([]byte(v1RecoveryPrefix+suite+"\x00"), id...) }
 
+func recoveryInfo(id []byte, encryption string) []byte {
+	base := info(id)
+	if encryption == EncryptionXChaCha {
+		return append(base, []byte("/"+EncryptionXChaCha)...)
+	}
+	return base // preserve the existing AES and unencrypted recovery format
+}
+
 func readEnvelope(b []byte) (envelope, error) {
 	var e envelope
-	if len(b) > 16<<10 || json.Unmarshal(b, &e) != nil || e.Version != 1 || e.Suite != suite || len(e.ID) != 32 || len(e.Cipher) != mlkem.CiphertextSize1024+32+16 || (e.Encryption != "" && e.Encryption != "off") {
+	if len(b) > 16<<10 || json.Unmarshal(b, &e) != nil || e.Version != 1 || e.Suite != suite || len(e.ID) != 32 || len(e.Cipher) != mlkem.CiphertextSize1024+32+16 || (e.Encryption != "" && e.Encryption != EncryptionOff && e.Encryption != EncryptionXChaCha) {
 		return e, errors.New("invalid or unsupported repository recovery envelope")
 	}
 	return e, nil
@@ -136,6 +144,18 @@ func Init(ctx context.Context, s store.Store, localPath, secretPath, publicPath 
 }
 
 func InitWithEncryption(ctx context.Context, s store.Store, localPath, secretPath, publicPath string, passphrase, encrypted bool) (*Vault, error) {
+	mode := EncryptionOff
+	if encrypted {
+		mode = EncryptionAES
+	}
+	return InitWithCipher(ctx, s, localPath, secretPath, publicPath, passphrase, mode)
+}
+
+func InitWithCipher(ctx context.Context, s store.Store, localPath, secretPath, publicPath string, passphrase bool, selectedCipher string) (*Vault, error) {
+	cipher, err := NormalizeEncryption(selectedCipher)
+	if err != nil {
+		return nil, err
+	}
 	if err := distinct(localPath, secretPath, publicPath); err != nil {
 		return nil, err
 	}
@@ -153,8 +173,8 @@ func InitWithEncryption(ctx context.Context, s store.Store, localPath, secretPat
 		mode = "passphrase"
 	}
 	encryption := ""
-	if !encrypted {
-		encryption = "off"
+	if cipher != EncryptionAES {
+		encryption = cipher
 	}
 	// Write the local binding before uploading the envelope: network failures
 	// can be retried with the identical secret and ciphertext.
@@ -190,7 +210,7 @@ func InitWithEncryption(ctx context.Context, s store.Store, localPath, secretPat
 			}
 			b.Wrapped = a.Seal(nil, nil, master, info(repoID))
 		}
-		ct, e := hpke.Seal(pub, hpke.HKDFSHA256(), hpke.AES256GCM(), info(repoID), master)
+		ct, e := hpke.Seal(pub, hpke.HKDFSHA256(), hpke.AES256GCM(), recoveryInfo(repoID, encryption), master)
 		if e != nil {
 			return nil, e
 		}
@@ -198,7 +218,7 @@ func InitWithEncryption(ctx context.Context, s store.Store, localPath, secretPat
 		if e != nil {
 			return nil, e
 		}
-		b.Fingerprint = createVaultMode(master, repoID, b.RepoEnvelope, encrypted).Fingerprint()
+		b.Fingerprint = createVaultCipher(master, repoID, b.RepoEnvelope, cipher).Fingerprint()
 		data, e := json.Marshal(b)
 		if e != nil {
 			return nil, e
@@ -247,7 +267,7 @@ func readBinding(name string) (binding, error) {
 	if err != nil {
 		return b, err
 	}
-	if err = json.Unmarshal(data, &b); err != nil || b.Version != 1 || (b.Mode != "raw" && b.Mode != "passphrase") || (b.Encryption != "" && b.Encryption != "off") {
+	if err = json.Unmarshal(data, &b); err != nil || b.Version != 1 || (b.Mode != "raw" && b.Mode != "passphrase") || (b.Encryption != "" && b.Encryption != EncryptionOff && b.Encryption != EncryptionXChaCha) {
 		return b, errors.New("invalid local repository binding")
 	}
 	return b, nil
@@ -265,10 +285,7 @@ func LocalEncryption(localPath string) (string, error) {
 	if b.Encryption != e.Encryption {
 		return "", errors.New("local binding encryption mode does not match repository envelope")
 	}
-	if e.Encryption == "off" {
-		return "off", nil
-	}
-	return "on", nil
+	return NormalizeEncryption(e.Encryption)
 }
 func Load(localPath, secretPath string) (*Vault, error) {
 	if err := distinct(localPath, secretPath); err != nil {
@@ -308,7 +325,8 @@ func Load(localPath, secretPath string) (*Vault, error) {
 	if unwrappedKey {
 		defer clear(master)
 	}
-	v := createVaultMode(master, e.ID, b.RepoEnvelope, e.Encryption != "off")
+	cipher, _ := NormalizeEncryption(e.Encryption) // validated by readEnvelope
+	v := createVaultCipher(master, e.ID, b.RepoEnvelope, cipher)
 	if !hmac.Equal([]byte(b.Fingerprint), []byte(v.fingerprint)) {
 		return nil, errors.New("secret does not match local repository")
 	}
@@ -467,12 +485,13 @@ func Recover(ctx context.Context, s store.Store, privatePath, fingerprint string
 	if err != nil {
 		return nil, err
 	}
-	master, err := hpke.Open(priv, hpke.HKDFSHA256(), hpke.AES256GCM(), info(e.ID), e.Cipher)
+	master, err := hpke.Open(priv, hpke.HKDFSHA256(), hpke.AES256GCM(), recoveryInfo(e.ID, e.Encryption), e.Cipher)
 	if err != nil || len(master) != 32 {
 		return nil, errors.New("cannot decrypt recovery envelope")
 	}
 	defer clear(master)
-	v := createVaultMode(master, e.ID, header, e.Encryption != "off")
+	cipher, _ := NormalizeEncryption(e.Encryption) // validated by readEnvelope
+	v := createVaultCipher(master, e.ID, header, cipher)
 	if !hmac.Equal([]byte(v.Fingerprint()), []byte(fingerprint)) {
 		return nil, errors.New("recovery fingerprint mismatch")
 	}

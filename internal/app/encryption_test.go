@@ -75,3 +75,53 @@ func TestUnencryptedBackupRestoreAndModePin(t *testing.T) {
 		t.Fatalf("mode mismatch was accepted: %v", err)
 	}
 }
+
+func TestXChaChaBackupRestoreVerifyAndPrune(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	if err := os.Mkdir(path("source"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path("source/message.txt"), []byte("XChaCha repository backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path("secret"), secret, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Keygen(path("private"), path("public")); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nencryption: xchacha20-poly1305\nbackups:\n  - path: %q\n", path("repo"), path("cache"), path("vault"), path("secret"), path("public"), path("source"))
+	if err := os.WriteFile(path("config.yaml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) error {
+		return Run(ctx, append([]string{"--config", path("config.yaml")}, args...), io.Discard, io.Discard)
+	}
+	if err := run("config", "encryption", "xchacha20-poly1305"); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range [][]string{{"init"}, {"backup", "--all"}, {"restore", "latest", "--to", path("restore")}, {"verify", "--full"}, {"prune", "--apply"}} {
+		if err := run(command...); err != nil {
+			t.Fatalf("%v: %v", command, err)
+		}
+	}
+	got, err := os.ReadFile(path("restore/source/message.txt"))
+	if err != nil || string(got) != "XChaCha repository backup" {
+		t.Fatalf("restored file: %q, %v", got, err)
+	}
+	if err := run("config", "encryption", "aes-256-gcm"); err == nil {
+		t.Fatal("initialized repository accepted a cipher change")
+	}
+	if err := os.WriteFile(path("config.yaml"), []byte(strings.Replace(config, "xchacha20-poly1305", "aes-256-gcm", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("snapshots"); err == nil || !strings.Contains(err.Error(), "differs from initialized repository") {
+		t.Fatalf("cipher mismatch was accepted: %v", err)
+	}
+}

@@ -174,6 +174,110 @@ func TestUnencryptedRepositoryKeepsIntegrityAndRecovery(t *testing.T) {
 	}
 }
 
+func TestXChaChaRepositoryRecoveryAndModePin(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	s, err := store.New(ctx, store.Config{LocalPath: path("repository")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.(interface{ Close() error }).Close()
+	if err := InitSecretForTest(path("secret")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Keygen(path("private"), path("public")); err != nil {
+		t.Fatal(err)
+	}
+	v, err := InitWithCipher(ctx, s, path("vault"), path("secret"), path("public"), false, EncryptionXChaCha)
+	if err != nil || v.Encryption() != EncryptionXChaCha {
+		t.Fatalf("XChaCha initialization: %v", err)
+	}
+	plain := []byte("secret content in an XChaCha backup")
+	object, err := v.Seal("test/object", plain)
+	if err != nil || bytes.Contains(object, plain) || !bytes.HasPrefix(object, []byte(xchachaMagic)) {
+		t.Fatalf("XChaCha object format: %v", err)
+	}
+	again, err := v.Seal("test/object", plain)
+	if err != nil || bytes.Equal(again, object) {
+		t.Fatal("XChaCha object reused a nonce")
+	}
+	if got, err := v.Open("test/object", object); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("XChaCha object unreadable: %v", err)
+	}
+	if _, err := v.Open("test/other", object); err == nil {
+		t.Fatal("wrong object domain accepted")
+	}
+	for _, index := range []int{len(xchachaMagic), len(xchachaMagic) + saltSize, len(object) - 1} {
+		altered := append([]byte(nil), object...)
+		altered[index] ^= 1
+		if _, err := v.Open("test/object", altered); err == nil {
+			t.Fatalf("tampered XChaCha object accepted at %d", index)
+		}
+	}
+	if _, err := InitWithCipher(ctx, s, path("vault"), path("secret"), path("public"), false, EncryptionAES); err == nil {
+		t.Fatal("initialized repository accepted a cipher change")
+	}
+	loaded, err := Load(path("vault"), path("secret"))
+	if err != nil || loaded.Encryption() != EncryptionXChaCha {
+		t.Fatalf("local reload: %v", err)
+	}
+	recovered, err := Recover(ctx, s, path("private"), v.Fingerprint())
+	if err != nil || recovered.Encryption() != EncryptionXChaCha {
+		t.Fatalf("offline recovery: %v", err)
+	}
+	if got, err := recovered.Open("test/object", object); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("offline restored object: %v", err)
+	}
+	if err := replacePrivate(path("secret"), []byte("A new phrase for the recovered XChaCha repository\n")); err != nil {
+		t.Fatal(err)
+	}
+	rebound, err := RebindLocal(ctx, s, path("vault"), path("secret"), path("private"), path("public"), v.Fingerprint())
+	if err != nil || rebound.Encryption() != EncryptionXChaCha {
+		t.Fatalf("local rebind: %v", err)
+	}
+	if got, err := rebound.Open("test/object", object); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("rebound object: %v", err)
+	}
+	header, err := s.Get(ctx, recoveryKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope envelope
+	if err := json.Unmarshal(header, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	envelope.Encryption = ""
+	alteredHeader, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, recoveryKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutNew(ctx, recoveryKey, alteredHeader); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Recover(ctx, s, path("private"), v.Fingerprint()); err == nil {
+		t.Fatal("cipher downgrade in recovery envelope accepted")
+	}
+}
+
+func TestEncryptionNames(t *testing.T) {
+	for input, expected := range map[string]string{
+		"": EncryptionAES, "on": EncryptionAES, "aes-256": EncryptionAES,
+		EncryptionAES: EncryptionAES, "xchacha20": EncryptionXChaCha,
+		EncryptionXChaCha: EncryptionXChaCha, EncryptionOff: EncryptionOff,
+	} {
+		if got, err := NormalizeEncryption(input); err != nil || got != expected {
+			t.Fatalf("%q: %q, %v", input, got, err)
+		}
+	}
+	if _, err := NormalizeEncryption("aes-128-gcm"); err == nil {
+		t.Fatal("unsupported cipher was accepted")
+	}
+}
+
 func TestInitRejectsNonemptyAndAliases(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

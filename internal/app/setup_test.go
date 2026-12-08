@@ -50,7 +50,7 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	answers := strings.Join([]string{
 		"s3", "test-host", "bucket", "eu-central-1", "https://s3.example.test", "",
 		"y", "ACCESS", "SECRET", "", source, "documents", "45", "03:30",
-		"", "", "", "14", "off", "y", "", "y",
+		"", "", "", "14", "off", "xchacha20-poly1305", "", "y",
 	}, "\n") + "\n"
 	var output strings.Builder
 	if err := runSetupWithLayout(context.Background(), strings.NewReader(answers), &output, layout); err != nil {
@@ -66,7 +66,7 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Repository.AccessKeyID != "ACCESS" || c.Repository.SecretAccessKey != "SECRET" || !c.Repository.PathStyle || c.VerifyDays != 14 || c.BackupTime != "03:30" || c.Compression != "off" || !strings.HasPrefix(c.Repository.Prefix, "sovrel/test-host/") {
+	if c.Repository.AccessKeyID != "ACCESS" || c.Repository.SecretAccessKey != "SECRET" || !c.Repository.PathStyle || c.VerifyDays != 14 || c.BackupTime != "03:30" || c.Compression != "off" || c.Encryption != vault.EncryptionXChaCha || !strings.HasPrefix(c.Repository.Prefix, "sovrel/test-host/") {
 		t.Fatalf("wizard values not saved: %+v", c)
 	}
 	if len(c.ProtectedPaths) != 2 || c.ProtectedPaths[1] != layout.kit {
@@ -143,7 +143,7 @@ func TestInitWizardCanInstallReadablePhrase(t *testing.T) {
 	phrase := "A memorable phrase with at least twenty four characters"
 	answers := strings.Join([]string{
 		"local", "test-host", "", source, "", "", "",
-		"", "", "", "", "", "n", "phrase", phrase, phrase, "y",
+		"", "", "", "", "", "off", "phrase", phrase, phrase, "y",
 	}, "\n") + "\n"
 	var output strings.Builder
 	if err := runSetupWithLayout(context.Background(), strings.NewReader(answers), &output, layout); err != nil {

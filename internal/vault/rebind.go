@@ -88,12 +88,13 @@ func RebindLocal(ctx context.Context, s store.Store, localPath, secretPath, priv
 	if !bytes.Equal(priv.PublicKey().Bytes(), public.Key) {
 		return nil, errors.New("recovery private and public keys do not match")
 	}
-	master, err := hpke.Open(priv, hpke.HKDFSHA256(), hpke.AES256GCM(), info(e.ID), e.Cipher)
+	master, err := hpke.Open(priv, hpke.HKDFSHA256(), hpke.AES256GCM(), recoveryInfo(e.ID, e.Encryption), e.Cipher)
 	if err != nil || len(master) != 32 {
 		return nil, errors.New("cannot decrypt the existing recovery envelope")
 	}
 	defer clear(master)
-	v := createVaultMode(master, e.ID, b.RepoEnvelope, e.Encryption != "off")
+	cipher, _ := NormalizeEncryption(e.Encryption) // validated by readEnvelope
+	v := createVaultCipher(master, e.ID, b.RepoEnvelope, cipher)
 	if !hmac.Equal([]byte(v.Fingerprint()), []byte(fingerprint)) {
 		return nil, errors.New("recovered repository fingerprint mismatch")
 	}

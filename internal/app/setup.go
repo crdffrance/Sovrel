@@ -559,7 +559,7 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	if err != nil || (compression != "auto" && compression != "off") {
 		return errors.New("compression must be auto or off")
 	}
-	encryptionMode := "on"
+	encryptionMode := vault.EncryptionAES
 	if recoverExisting {
 		encryptionMode, err = vault.LocalEncryption(layout.vault)
 		if err != nil {
@@ -567,17 +567,16 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		}
 		fmt.Fprintf(out, "Existing repository encryption: %s\n", encryptionMode)
 	} else {
-		answer, e := prompt.ask("Encrypt backups (y/n)", "y")
+		answer, e := prompt.ask("Backup encryption (aes-256-gcm/xchacha20-poly1305/off)", vault.EncryptionAES)
 		if e != nil {
 			return e
 		}
-		switch strings.ToLower(answer) {
-		case "y", "yes":
-		case "n", "no":
-			encryptionMode = "off"
+		encryptionMode, err = vault.NormalizeEncryption(answer)
+		if err != nil {
+			return err
+		}
+		if encryptionMode == vault.EncryptionOff {
 			fmt.Fprintln(out, "Backup content and metadata will be readable by anyone with repository access.")
-		default:
-			return errors.New("enter y or n for backup encryption")
 		}
 	}
 	secretChoice := "phrase"
