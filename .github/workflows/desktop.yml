@@ -1,4 +1,4 @@
-name: Desktop preview
+name: Native desktop builds
 
 on:
   pull_request:
@@ -27,6 +27,8 @@ jobs:
     name: ${{ matrix.platform }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      CGO_ENABLED: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -44,8 +46,24 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Validate desktop frontend script
-        run: node --check cmd/sovrel-gui/frontend/app.js
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        if: matrix.platform == 'windows'
+        id: msys2
+        with:
+          msystem: ${{ matrix.arch == 'arm64' && 'CLANGARM64' || 'UCRT64' }}
+          cache: false
+          install: ${{ matrix.arch == 'arm64' && 'mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-gcc-compat mingw-w64-clang-aarch64-llvm' || 'mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils' }}
+      - name: Use native Windows C compiler
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $variant = if ('${{ matrix.arch }}' -eq 'arm64') { 'clangarm64' } else { 'ucrt64' }
+          $bin = Join-Path $env:MSYS_ROOT "$variant/bin"
+          if (-not (Test-Path (Join-Path $bin 'gcc.exe'))) { throw 'Native Windows C compiler is missing' }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value 'CC=gcc' -Encoding utf8
       - name: Validate Windows installer syntax
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -75,23 +93,29 @@ jobs:
         shell: pwsh
         env:
           GOARCH: ${{ matrix.arch }}
-          CGO_ENABLED: '0'
           SOVREL_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path dist, stage -Force | Out-Null
           $versionFlag = if ($env:SOVREL_VERSION) { "-X sovrel.local/sovrel/internal/app.Version=$env:SOVREL_VERSION" } else { '' }
           $resource = "cmd/sovrel-gui/rsrc_windows_$env:GOARCH.syso"
-          & windres.exe -I packaging -i packaging/sovrel.rc -O coff -o $resource
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GOARCH -eq 'amd64') {
+            & windres.exe -I packaging -i packaging/sovrel.rc -O coff -o $resource
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $env:CGO_ENABLED = '0'
           go build -mod=readonly -trimpath -ldflags $versionFlag -o stage/sovrel.exe ./cmd/sovrel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -mod=readonly -tags production -trimpath -ldflags "-H=windowsgui $versionFlag" -o stage/sovrel-gui.exe ./cmd/sovrel-gui
+          $env:CGO_ENABLED = '1'
+          go build -mod=readonly -trimpath -ldflags "-H=windowsgui $versionFlag" -o stage/sovrel-gui.exe ./cmd/sovrel-gui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item packaging/install-windows.ps1 stage/install.ps1
           Copy-Item packaging/uninstall-windows.ps1 stage/uninstall.ps1
           Copy-Item packaging/assets/Sovrel.ico stage/Sovrel.ico
           Copy-Item README.md,LICENSE stage/
+          New-Item -ItemType Directory -Path stage/docs/screenshots,stage/packaging/assets -Force | Out-Null
+          Copy-Item docs/screenshots/*.png,docs/screenshots/README.md stage/docs/screenshots/
+          Copy-Item packaging/assets/Sovrel.png stage/packaging/assets/
           $name = if ($env:SOVREL_VERSION) { "sovrel-$env:SOVREL_VERSION-desktop-windows-$env:GOARCH.zip" } else { "sovrel-desktop-windows-$env:GOARCH.zip" }
           Compress-Archive -Path stage/* -DestinationPath "dist/$name"
       - name: Smoke test Windows installation and removal
@@ -132,6 +156,9 @@ jobs:
           cp packaging/Info.plist stage/Info.plist
           cp packaging/assets/Sovrel.icns stage/Sovrel.icns
           cp README.md LICENSE stage/
+          mkdir -p stage/docs/screenshots stage/packaging/assets
+          cp docs/screenshots/*.png docs/screenshots/README.md stage/docs/screenshots/
+          cp packaging/assets/Sovrel.png stage/packaging/assets/
           chmod 0755 stage/install.sh stage/uninstall.sh stage/sovrel stage/sovrel-gui
           name="sovrel-desktop-macos-$GOARCH.tar.gz"
           if [[ -n "$SOVREL_VERSION" ]]; then name="sovrel-$SOVREL_VERSION-desktop-macos-$GOARCH.tar.gz"; fi

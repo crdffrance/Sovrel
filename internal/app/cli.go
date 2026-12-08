@@ -33,10 +33,16 @@ func DefaultConfigPath() string {
 	if value := os.Getenv("SOVREL_CONFIG"); value != "" {
 		return value
 	}
-	if runtime.GOOS != "linux" {
-		if layout, err := installedSetupLayout(); err == nil {
-			return layout.config
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		if home, err := os.UserHomeDir(); err == nil {
+			personal := filepath.Join(home, ".local", "share", "sovrel", "config.yaml")
+			if info, err := os.Lstat(personal); err == nil && info.Mode().IsRegular() {
+				return personal
+			}
 		}
+	}
+	if layout, err := installedSetupLayout(); err == nil {
+		return layout.config
 	}
 	if executable, err := os.Executable(); err == nil {
 		switch executable {

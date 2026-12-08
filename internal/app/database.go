@@ -24,8 +24,8 @@ type DesktopDatabase struct {
 }
 
 func AddDesktopDatabase(request DesktopDatabase) (string, error) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		return "", errors.New("desktop database setup is available on Windows and macOS")
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return "", errors.New("desktop database setup is unavailable on this platform")
 	}
 	if !nameOK(request.Job) || request.Database == "" || request.Username == "" || request.Password == "" {
 		return "", errors.New("job, database, username and password are required")

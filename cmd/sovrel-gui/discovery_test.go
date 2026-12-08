@@ -1,5 +1,3 @@
-//go:build darwin || windows
-
 package main
 
 import "testing"

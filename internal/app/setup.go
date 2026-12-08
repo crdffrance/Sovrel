@@ -72,6 +72,20 @@ func installedSetupLayout() (setupLayout, error) {
 			kit: filepath.Join(home, "Sovrel-Recovery-Kit"), localRepo: filepath.Join(admin, "repository"), bin: executable,
 		}, nil
 	}
+	if runtime.GOOS == "linux" && filepath.Base(executable) == "sovrel-gui" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return setupLayout{}, err
+		}
+		admin := filepath.Join(home, ".local", "share", "sovrel")
+		kit := filepath.Join(home, "Sovrel-Recovery-Kit")
+		return setupLayout{
+			admin: admin, config: filepath.Join(admin, "config.yaml"),
+			vault: filepath.Join(admin, "vault.json"), secret: filepath.Join(admin, "secret"),
+			public: filepath.Join(admin, "recovery-public.json"), cache: filepath.Join(admin, "cache"),
+			kit: kit, localRepo: filepath.Join(admin, "repository"), bin: executable,
+		}, nil
+	}
 	switch executable {
 	case "/usr/local/bin/sovrel":
 		if os.Geteuid() != 0 {

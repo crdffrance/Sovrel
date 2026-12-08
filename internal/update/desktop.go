@@ -22,6 +22,8 @@ type DesktopTargets struct {
 
 func InstalledDesktopTargets() (DesktopTargets, error) {
 	switch runtime.GOOS {
+	case "linux":
+		return DesktopTargets{CLI: "/usr/local/bin/sovrel", GUI: "/usr/local/bin/sovrel-gui"}, nil
 	case "darwin":
 		return DesktopTargets{CLI: "/usr/local/bin/sovrel", GUI: "/Applications/Sovrel.app/Contents/MacOS/Sovrel"}, nil
 	case "windows":
@@ -32,7 +34,7 @@ func InstalledDesktopTargets() (DesktopTargets, error) {
 		base := filepath.Join(programFiles, "Sovrel")
 		return DesktopTargets{CLI: filepath.Join(base, "sovrel.exe"), GUI: filepath.Join(base, "Sovrel-GUI.exe")}, nil
 	default:
-		return DesktopTargets{}, errors.New("desktop updates require Windows or macOS")
+		return DesktopTargets{}, errors.New("desktop updates require Linux, Windows or macOS")
 	}
 }
 
@@ -172,6 +174,7 @@ func extractDesktop(archive string, targets DesktopTargets) (staged DesktopTarge
 		}
 		defer compressed.Close()
 		reader := tar.NewReader(compressed)
+		linuxPackage := strings.TrimSuffix(filepath.Base(archive), ".tar.gz")
 		for {
 			header, nextErr := reader.Next()
 			if errors.Is(nextErr, io.EOF) {
@@ -180,13 +183,22 @@ func extractDesktop(archive string, targets DesktopTargets) (staged DesktopTarge
 			if nextErr != nil {
 				return staged, nextErr
 			}
-			if header.Name != "./sovrel" && header.Name != "./sovrel-gui" {
+			name := header.Name
+			if runtime.GOOS == "linux" {
+				switch name {
+				case linuxPackage + "/sovrel":
+					name = "./sovrel"
+				case linuxPackage + "/sovrel-gui":
+					name = "./sovrel-gui"
+				}
+			}
+			if name != "./sovrel" && name != "./sovrel-gui" {
 				continue
 			}
 			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
 				return staged, errors.New("invalid executable in desktop TAR")
 			}
-			if err := write(header.Name, reader, header.Size); err != nil {
+			if err := write(name, reader, header.Size); err != nil {
 				return staged, err
 			}
 		}

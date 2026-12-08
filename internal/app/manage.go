@@ -16,6 +16,16 @@ import (
 	"sovrel.local/sovrel/internal/update"
 )
 
+func pathIsRegular(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func updateTargetIsInstalledCLI() bool {
+	path, err := os.Executable()
+	return err == nil && path == "/usr/local/bin/sovrel"
+}
+
 func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -34,9 +44,10 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 	if flags.NArg() != 0 || (*rollback && (*check || *yes)) || (*check && *yes) || *waitPID < 0 || (*waitPID > 0 && !*desktop && !*worker) {
 		return errors.New("use update, update --check, update --yes, or update --rollback")
 	}
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || *desktop || *worker {
-		if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-			return errors.New("desktop updates require Windows or macOS")
+	linuxDesktop := runtime.GOOS == "linux" && pathIsRegular("/usr/local/bin/sovrel-gui")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || (linuxDesktop && updateTargetIsInstalledCLI()) || *desktop || *worker {
+		if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+			return errors.New("desktop updates require Linux, Windows or macOS")
 		}
 		if *worker {
 			if !*desktop && !*check && !*yes {

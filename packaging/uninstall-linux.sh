@@ -27,6 +27,17 @@ if [ "$keep_data" -eq 0 ]; then
   for path in /etc/sovrel /var/lib/sovrel /root/sovrel-recovery-kit; do
     [ ! -L "$path" ] || fail "Refusing to remove a symbolic link at $path."
   done
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -x /usr/local/bin/sovrel-gui ]; then
+    command -v runuser >/dev/null 2>&1 || fail "runuser is required to remove personal desktop data."
+    user_id=$(id -u "$SUDO_USER") || fail "Cannot identify the invoking desktop user."
+    if [ -d "/run/user/$user_id" ]; then
+      runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="/run/user/$user_id" /usr/local/bin/sovrel-gui --remove-personal-data ||
+        fail "Could not remove the desktop user's local repository. Close Sovrel and retry."
+    else
+      runuser -u "$SUDO_USER" -- /usr/local/bin/sovrel-gui --remove-personal-data ||
+        fail "Could not remove the desktop user's local repository. Close Sovrel and retry."
+    fi
+  fi
 fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
@@ -44,8 +55,10 @@ rm -f /etc/systemd/system/sovrel-daemon.service \
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
 fi
-rm -f /usr/local/bin/sovrel /usr/local/bin/sovrel.previous \
+rm -f /usr/local/bin/sovrel /usr/local/bin/sovrel.previous /usr/local/bin/sovrel-gui \
   /usr/local/bin/sovrel.update.lock /usr/local/sbin/sovrel-uninstall
+rm -f /usr/local/share/applications/sovrel.desktop \
+  /usr/local/share/icons/hicolor/256x256/apps/sovrel.png
 
 if [ "$keep_data" -eq 0 ]; then
   rm -rf /etc/sovrel /var/lib/sovrel

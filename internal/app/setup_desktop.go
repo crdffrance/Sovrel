@@ -48,14 +48,63 @@ type DesktopSetup struct {
 }
 
 func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		return "", errors.New("desktop setup is available on Windows and macOS")
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return "", errors.New("desktop setup is unavailable on this platform")
 	}
 	layout, err := installedSetupLayout()
 	if err != nil {
 		return "", err
 	}
+	if runtime.GOOS == "linux" && !request.Recover {
+		if err := prepareLinuxDesktopIdentity(layout); err != nil {
+			return "", err
+		}
+	}
 	return setupDesktopWithLayout(ctx, request, layout)
+}
+
+func prepareLinuxDesktopIdentity(layout setupLayout) error {
+	if _, err := os.Lstat(layout.vault); err == nil {
+		return nil // setupDesktopWithLayout reports the existing repository.
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, directory := range []string{layout.admin, layout.kit} {
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			return err
+		}
+		if err := privatefile.Restrict(directory, 0700); err != nil {
+			return err
+		}
+	}
+	private := filepath.Join(layout.kit, "private.json")
+	public := filepath.Join(layout.kit, "public.json")
+	if _, err := os.Lstat(private); errors.Is(err, os.ErrNotExist) {
+		if err := vault.Keygen(private, public); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if err := checkRegular(private); err != nil {
+		return err
+	}
+	if err := checkRegular(public); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(public)
+	if err != nil {
+		return err
+	}
+	if current, err := os.ReadFile(layout.public); err == nil {
+		if string(current) != string(data) {
+			return errors.New("installed public key differs from the offline recovery kit")
+		}
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return writeSetupFile(layout.public, data, 0600, os.Geteuid(), os.Getegid())
 }
 
 func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout setupLayout) (string, error) {

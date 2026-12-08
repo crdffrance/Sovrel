@@ -2,29 +2,80 @@
 
 <p align="center"><img src="packaging/assets/Sovrel.png" width="96" alt="Sovrel icon"></p>
 
-<p align="center"><strong>Simple, verifiable backups for your computers and servers.</strong><br>
-Encrypted, incremental, deduplicated. A CLI everywhere; a desktop app on Windows and macOS.</p>
+<p align="center"><strong>Back up your files. Know you can restore them.</strong><br>
+Incremental, deduplicated backups for Windows, macOS, Linux and Synology DSM.<br>
+A native desktop app for Windows, macOS and Linux; the same CLI on every platform.</p>
 
-<p align="center"><a href="https://github.com/crdffrance/Sovrel/releases">Download releases</a> · <a href="#quick-start-on-debian">Linux quick start</a> · <a href="#macos-and-windows-desktop-preview">Desktop preview</a> · <a href="https://www.crdf.fr/">www.crdf.fr</a></p>
+<p align="center">
+<a href="https://github.com/crdffrance/Sovrel/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/crdffrance/Sovrel?label=release"></a>
+<a href="https://github.com/crdffrance/Sovrel/actions/workflows/build.yml"><img alt="Build status" src="https://github.com/crdffrance/Sovrel/actions/workflows/build.yml/badge.svg"></a>
+<a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
 
-Sovrel backs up folders and MariaDB/MySQL databases to S3-compatible storage or a local directory. Windows and macOS also support SMB 3.1.1 shares. Each source has its own restore points and filters. Sovrel can verify repository integrity, enforce retention, and run scheduled jobs in the background. The repository format is specific to this project. Licensed under Apache-2.0.
+<p align="center"><a href="#download">Download</a> · <a href="#native-desktop-app">Desktop app</a> · <a href="#screenshots">Screenshots</a> · <a href="#quick-start-on-debian">Linux quick start</a> · <a href="https://www.crdf.fr/">www.crdf.fr</a></p>
 
-| Platform | Interface | Destinations | Scheduled agent | Release package |
-| --- | --- | --- | --- | --- |
-| Debian/Linux | CLI | S3, local | systemd | `linux-amd64`, `linux-arm64` |
-| Synology DSM | CLI | S3, local | DSM task | `dsm-amd64`, `dsm-arm64` |
-| Windows 11 | CLI and desktop | S3, SMB, local | Scheduled Task | `desktop-windows-amd64`, `desktop-windows-arm64` |
-| macOS 13+ | CLI and desktop | S3, SMB, local | launchd | `desktop-macos-amd64`, `desktop-macos-arm64` |
+Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or a local directory. Windows and macOS can also use SMB 3.1.1 shares. Choose a destination, add a folder, set a schedule, and restore from dated snapshots. The backup engine and repository format belong to this project. Licensed under Apache-2.0.
 
-**How it works:** choose a folder and a destination, select AES-256-GCM, XChaCha20-Poly1305, or no encryption for a new repository, then set the backup, verification and retention schedule. The desktop app provides restore-point browsing, a live backup progress indicator, an activity log, connected SMB-share discovery, a tray/menu-bar menu, and startup and notification controls. Keep the offline recovery kit away from the computer that runs backups.
+## Download
 
-## macOS and Windows desktop preview
+Download **v0.1.25** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.25). Windows and macOS archives contain the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
 
-The [desktop workflow](.github/workflows/desktop.yml) builds CLI and graphical application archives for macOS arm64, macOS amd64, Windows arm64, and Windows amd64. Release archives are included in the signed `SHA256SUMS`; pull request artifacts are unsigned previews. The executables are not yet signed with Windows Authenticode or Apple Developer ID. On macOS, extract an archive and run `sudo ./install.sh` in Terminal; on Windows, extract the ZIP and run `./install.ps1` in an elevated PowerShell terminal. Both installers place the CLI and GUI on the computer, create a protected configuration and recovery key for a new repository, then run the first-time CLI setup. They preserve an existing vault and recovery identity on reinstall. If its local configuration has been lost, reinstall the application, open the GUI's Recover screen, and provide the original repository prefix and offline kit. You can also launch the GUI to set up a new repository after installing without completing CLI setup. Choose an S3 bucket, SMB share, or local directory; select a source, encryption mode, secret phrase, and retention. Copy the recovery kit off the computer before relying on backups.
+| Platform | Intel / AMD 64-bit | ARM 64-bit | Install |
+| --- | --- | --- | --- |
+| Windows 11 | [Windows x64 ZIP](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-desktop-windows-amd64.zip) | [Windows ARM64 ZIP](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-desktop-windows-arm64.zip) | Run `install.ps1` in an elevated PowerShell terminal |
+| macOS 13+ | [macOS Intel archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-desktop-macos-amd64.tar.gz) | [macOS Apple silicon archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-desktop-macos-arm64.tar.gz) | Run `sudo ./install.sh` in Terminal |
+| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
+| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.25/sovrel-v0.1.25-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
 
-The GUI manages directory and MySQL/MariaDB jobs, backup, restore, verification, retention, replica sync, and agent schedules. It shows live progress for backup, restore, and repository verification, and lets you cancel a long operation cleanly. Sovrel remains available from the system tray or macOS menu bar, can start when you sign in, discovers currently connected SMB shares, and checks for a newer signed release. Its Install update button asks for administrator approval, closes the app, verifies the release archive, updates the CLI and GUI together, and saves the previous pair for Restore previous version. The result appears in the Updates card when Sovrel opens again. `sovrel update --check`, `sovrel update --yes`, and `sovrel update --rollback` provide the same desktop workflow from an elevated terminal. Updates follow stable releases. The CLI remains available on every platform. Database backups require the MySQL or MariaDB client tools in `PATH`; on Windows, use a private client defaults file. `sovrel database add --engine mariadb --database DB --defaults-file FILE JOB` and `sovrel database remove JOB` manage SQL jobs without editing YAML. The GUI creates a protected client defaults file when you add a database with connection credentials.
+Release archives are covered by [signed checksums](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.25) and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The application binaries are not signed with Windows Authenticode or Apple Developer ID.
 
-The Windows arm64 package was tested end to end on a Windows 11 Parallels VM using disposable local repositories: installer, CLI and GUI setup, all three encryption modes, incremental backup, restore, full verification, retention, scheduled agent, and uninstall. The macOS S3 and SMB integration tests also passed against disposable local services, including backup, restore, full verification and S3 corruption detection. Windows amd64 and macOS still require native installer and GUI end-to-end testing. On Windows, an elevated backup tries a VSS source snapshot for each local drive before reading files. The default `source_snapshots: auto` warns and uses live reads if VSS is unavailable; `required` aborts instead, while `off` always uses live reads. SMB sources use live reads. macOS uses direct live reads by choice; files that change during a backup are detected but there is no APFS point-in-time snapshot. New snapshot manifests record `vss-per-volume` or `live` source consistency. Native app signing is not included.
+## Native desktop app
+
+The graphical app uses [Fyne](https://fyne.io/), a Go desktop toolkit. It renders a local desktop window and contains no HTML frontend, WebView or web server. The CLI remains available as `sovrel` on all four platforms.
+
+- **Overview:** repository health, scheduled agent status and a one-click backup.
+- **Sources:** add or remove a folder, configure a MariaDB/MySQL job and manage paths without editing YAML.
+- **Restore:** select a dated snapshot, optional path and fresh destination.
+- **Schedule:** set backup, verification and retention intervals; enable or disable the agent.
+- **Maintenance:** full verification, retention preview and cleanup, replica sync, signed updates and rollback.
+- **Desktop integration:** system tray or menu bar, launch at sign-in, notifications and About with the version and [www.crdf.fr](https://www.crdf.fr/).
+
+On Linux the desktop app creates a user-owned repository under `~/.local/share/sovrel`; the installed CLI automatically selects that configuration for the same user. Its automatic agent runs as a `systemd --user` service. The existing server CLI installation under `/etc/sovrel` and its system service remain available for headless machines. The graphical app needs a Linux desktop with OpenGL support; server-only installations can continue using the CLI. Run `sudo sovrel uninstall` from the desktop user's account to remove that user's local repository and recovery kit as well as the system installation. On a shared computer, each other desktop user can first run `sovrel-gui --remove-personal-data` to remove their own data.
+
+On Windows, backups attempt a VSS source snapshot for local drives. `source_snapshots: auto` warns and uses live reads if VSS is unavailable; `required` aborts; `off` always uses live reads. SMB sources and macOS sources use live reads. A changing file is detected, but macOS does not create an APFS point-in-time snapshot.
+
+## Screenshots
+
+These images come from Sovrel's Fyne interface with disposable documentation data. The [screenshot test](cmd/sovrel-gui/docscreenshot_test.go) reproduces them without a display server.
+
+| Overview | Sources |
+| --- | --- |
+| ![Native Sovrel overview and repository status](docs/screenshots/overview.png) | ![Native Sovrel folder and database configuration](docs/screenshots/sources.png) |
+| **Restore** | **Schedule** |
+| ![Native Sovrel restore point selection](docs/screenshots/restore.png) | ![Native Sovrel agent schedule](docs/screenshots/schedule.png) |
+| **Maintenance** | **Setup** |
+| ![Native Sovrel verification and update controls](docs/screenshots/maintenance.png) | ![Native Sovrel first-time setup](docs/screenshots/setup.png) |
+
+[About](docs/screenshots/about.png) displays the installed version, product name and website. See [screenshot reproduction instructions](docs/screenshots/README.md).
+
+## Desktop installation
+
+**Windows:** Extract the ZIP, run `./install.ps1` from an elevated PowerShell terminal and open Sovrel from the Start menu. The installer preserves an existing vault and recovery identity on reinstall. The setup assistant can create a new repository or reconnect an existing one from its offline kit.
+
+**macOS:** Extract the archive, run `sudo ./install.sh` in Terminal and open Sovrel from Applications. The CLI is installed as `sovrel`. Because the application is unsigned, macOS may require an explicit first-open approval in Privacy & Security.
+
+**Linux:** Use the [Debian quick installer](#quick-start-on-debian) or extract the matching Linux archive and run `sudo ./install.sh`. Open Sovrel from the application menu or run `sovrel-gui`. The CLI setup assistant remains the default during installation; the graphical app can also create a personal repository after installation.
+
+**DSM:** Extract the matching DSM archive and follow the [DSM installation steps](#automatic-installation-and-removal). DSM archives are CLI packages, not SPK files.
+
+Keep the offline recovery kit away from the computer that runs backups. Restore a test file before depending on an automatic schedule.
+
+## Documentation
+
+- [Debian quick start](#quick-start-on-debian) · [binary installation](#install-the-binary) · [existing repositories](#existing-installations)
+- [S3, secrets and sources](#configure-s3-and-sources) · [restoring a snapshot](#initialize-and-test-a-restore)
+- [Schedules and monitoring](#schedule-and-monitor) · [database backups](#mariadb-and-mysql-databases)
+- [Format and security guarantees](#version-1-format-and-guarantees) · [test suite](#reproduce-the-tests)
 
 ## Quick start on Debian
 
@@ -87,12 +138,12 @@ For an existing DSM task, update the executable path. Under systemd, adapt the s
 
 ## Install the binary
 
-Download an archive and `SHA256SUMS` from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases). Each push to `main` publishes a development prerelease named `main-COMMIT`; tags `vX.Y.Z`, `vX.Y.Z-alpha.N`, and `vX.Y.Z-beta.N` publish numbered releases. The archives contain static Linux executables:
+Download an archive and `SHA256SUMS` from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases). Each push to `main` publishes a development prerelease named `main-COMMIT`; tags `vX.Y.Z`, `vX.Y.Z-alpha.N`, and `vX.Y.Z-beta.N` publish numbered releases. The Linux archives contain a static CLI and, for Linux desktop users, a native graphical executable:
 
 | Archive | Contents |
 | --- | --- |
-| `sovrel-TAG-linux-amd64.tar.gz` / `sovrel-TAG-linux-arm64.tar.gz` | Binary, Debian configuration example, install/uninstall scripts, systemd units, README, and license |
-| `sovrel-TAG-dsm-amd64.tar.gz` / `sovrel-TAG-dsm-arm64.tar.gz` | Binary, DSM configuration example, install/uninstall scripts, README, and license; these are not `.spk` packages |
+| `sovrel-TAG-linux-amd64.tar.gz` / `sovrel-TAG-linux-arm64.tar.gz` | Static CLI, native desktop app, menu icon, Debian configuration example, install/uninstall scripts, systemd units, README, screenshots, and license |
+| `sovrel-TAG-dsm-amd64.tar.gz` / `sovrel-TAG-dsm-arm64.tar.gz` | Static CLI, DSM configuration example, install/uninstall scripts, README, and license; these are not `.spk` packages |
 | `sovrel-TAG-desktop-windows-amd64.zip` / `sovrel-TAG-desktop-windows-arm64.zip` | CLI, GUI, PowerShell installers, icon, README, and license |
 | `sovrel-TAG-desktop-macos-amd64.tar.gz` / `sovrel-TAG-desktop-macos-arm64.tar.gz` | CLI, GUI, shell installers, app metadata and icon, README, and license |
 
@@ -112,7 +163,7 @@ For a manual package install, edit `config.example.yaml` with your bucket, host,
 sudo ./install.sh --config ./config.yaml --init
 ```
 
-The installer installs the binary in `/usr/local/bin`, configures the `sovrel` account, and leaves automatic backups disabled unless setup explicitly enables them. After a successful backup and restore test, run `sudo sovrel daemon enable` or rerun the installer with `--enable-daemon`. To remove the application and all standard local data, run `sudo sovrel uninstall`. It stops the daemon and timer, removes `/etc/sovrel`, `/var/lib/sovrel`, and `/root/sovrel-recovery-kit`, and leaves remote S3 backups untouched. Use `--keep-data` if you intend to reconnect to the same repository later.
+The installer installs the CLI and native desktop app in `/usr/local/bin`, configures the `sovrel` account, and leaves automatic backups disabled unless setup explicitly enables them. After a successful backup and restore test, run `sudo sovrel daemon enable` or rerun the installer with `--enable-daemon`. To remove the application and all standard local data, run `sudo sovrel uninstall`. It stops the daemon and timer, removes `/etc/sovrel`, `/var/lib/sovrel`, and `/root/sovrel-recovery-kit`, and leaves remote S3 backups untouched. Use `--keep-data` if you intend to reconnect to the same repository later.
 
 **Synology DSM:** Run the installer as the account that will execute the task. It creates `/volume1/sovrel-admin/bin/sovrel`, a secret and public key, and `/volume1/sovrel-admin/daemon-task.sh`. Without `--public-key`, it creates a recovery kit under `/volume1/sovrel-admin/recovery-kit`, which the example configuration excludes from backup; **copy that kit and the fingerprint off the NAS**. After testing a backup and restore, configure one DSM boot-up task to run the generated daemon script as the same account. The older `backup-task.sh` remains available for a daily scheduled task; do not activate both.
 

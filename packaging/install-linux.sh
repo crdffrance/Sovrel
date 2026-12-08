@@ -28,6 +28,7 @@ check_match() {
 
 package_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 binary="$package_dir/sovrel"
+gui_binary="$package_dir/sovrel-gui"
 config_source="$package_dir/config.example.yaml"
 [ ! -f "$package_dir/config.yaml" ] || config_source="$package_dir/config.yaml"
 public_source=
@@ -64,6 +65,9 @@ done
 
 [ "$(id -u)" -eq 0 ] || fail "Run as root, for example: sudo ./install.sh"
 [ -x "$binary" ] || fail "Package is missing the executable sovrel binary."
+[ -x "$gui_binary" ] || fail "Package is missing the native Sovrel desktop binary."
+regular "$package_dir/desktop/sovrel.desktop"
+regular "$package_dir/desktop/sovrel.png"
 regular "$config_source"
 regular "$package_dir/uninstall.sh"
 regular "$package_dir/systemd/sovrel-backup.service"
@@ -80,9 +84,10 @@ secret_dest=/etc/sovrel/secret
 credentials_dest=/etc/sovrel/aws-credentials
 vault_dest=/var/lib/sovrel/vault.json
 binary_dest=/usr/local/bin/sovrel
+gui_dest=/usr/local/bin/sovrel-gui
 uninstall_dest=/usr/local/sbin/sovrel-uninstall
 for target in /etc/sovrel /var/lib/sovrel "$config_dest" "$public_dest" \
-  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" "$uninstall_dest"; do
+  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" "$gui_dest" "$uninstall_dest"; do
   no_link "$target"
 done
 if [ -e "$vault_dest" ]; then
@@ -222,6 +227,11 @@ if [ -e "$binary_dest" ]; then
   mv -f "$binary_dest.previous.new.$$" "$binary_dest.previous"
 fi
 mv -f "$binary_dest.new.$$" "$binary_dest"
+install -m 0755 "$gui_binary" "$gui_dest.new.$$"
+mv -f "$gui_dest.new.$$" "$gui_dest"
+install -d -m 0755 /usr/local/share/applications /usr/local/share/icons/hicolor/256x256/apps
+install -m 0644 "$package_dir/desktop/sovrel.desktop" /usr/local/share/applications/sovrel.desktop
+install -m 0644 "$package_dir/desktop/sovrel.png" /usr/local/share/icons/hicolor/256x256/apps/sovrel.png
 install -m 0755 "$package_dir/uninstall.sh" "$uninstall_dest"
 install -m 0644 "$package_dir/systemd/sovrel-backup.service" /etc/systemd/system/sovrel-backup.service
 install -m 0644 "$package_dir/systemd/sovrel-backup.timer" /etc/systemd/system/sovrel-backup.timer

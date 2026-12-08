@@ -1,5 +1,3 @@
-//go:build darwin || windows
-
 package main
 
 import (
@@ -9,8 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
-
-	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/update"
@@ -56,10 +52,9 @@ func (s *Service) InstallUpdate(rollback bool) (string, error) {
 	if err := launchElevatedDesktopUpdate(targets.CLI, rollback, os.Getpid()); err != nil {
 		return "", err
 	}
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		application.Get().Quit()
-	}()
+	if s.onQuit != nil {
+		go func() { time.Sleep(500 * time.Millisecond); s.onQuit() }()
+	}
 	return "Sovrel is closing so both desktop executables can be updated. Reopen Sovrel shortly to see the result.", nil
 }
 
