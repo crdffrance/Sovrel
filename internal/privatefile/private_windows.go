@@ -59,6 +59,15 @@ func checkDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 		return errors.New("private file has no DACL")
 	}
 	sddl := sd.String()
+	ownerSDDL := ""
+	if strings.HasPrefix(sddl, "O:") {
+		ownerSDDL = strings.TrimPrefix(sddl, "O:")
+		for _, marker := range []string{"G:", "D:", "S:"} {
+			if at := strings.Index(ownerSDDL, marker); at >= 0 {
+				ownerSDDL = ownerSDDL[:at]
+			}
+		}
+	}
 	start := strings.Index(sddl, "D:")
 	if start < 0 || !strings.HasPrefix(sddl[start:], "D:P") {
 		return errors.New("private file DACL must be protected from inheritance")
@@ -85,7 +94,7 @@ func checkDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 		if len(parts) < 6 || (parts[0] != "A" && parts[0] != "D") {
 			return errors.New("private file has an unsupported ACL entry")
 		}
-		if parts[0] == "A" && parts[5] != "SY" && parts[5] != "BA" && parts[5] != ownerID {
+		if parts[0] == "A" && parts[5] != "SY" && parts[5] != "BA" && parts[5] != ownerID && parts[5] != ownerSDDL {
 			return fmt.Errorf("private file grants access to %s", parts[5])
 		}
 		aces = aces[end+1:]
