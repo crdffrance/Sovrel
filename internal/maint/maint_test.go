@@ -375,6 +375,30 @@ func TestRestoreReadsIndependentPacksConcurrently(t *testing.T) {
 	}
 }
 
+func TestRestoreAndVerificationReportAuthenticatedProgress(t *testing.T) {
+	r := setup(t)
+	r.chunks(t, "first")
+	r.chunks(t, "second")
+	id := r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("a", "first"), r.file("b", "second")})
+	var restored, verified [][2]int
+	if err := RestoreWithProgress(t.Context(), r.s, r.v, id, "", t.TempDir(), "", func(done, total int) {
+		restored = append(restored, [2]int{done, total})
+	}, 2); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored) < 2 || restored[0] != [2]int{1, 2} || restored[len(restored)-1] != [2]int{2, 2} {
+		t.Fatalf("restore progress: %v", restored)
+	}
+	if err := VerifyWithProgress(t.Context(), r.s, r.v, filepath.Join(r.dir, "verify-progress"), 30, true, func(done, total int) {
+		verified = append(verified, [2]int{done, total})
+	}, 2); err != nil {
+		t.Fatal(err)
+	}
+	if len(verified) != 2 || verified[0] != [2]int{1, 2} || verified[1] != [2]int{2, 2} {
+		t.Fatalf("verification progress: %v", verified)
+	}
+}
+
 func TestRestorePrefetchesPacksOfOneFile(t *testing.T) {
 	r := setup(t)
 	r.chunks(t, "first")

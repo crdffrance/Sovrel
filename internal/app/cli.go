@@ -580,7 +580,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	opt.CacheDir = cache
 	if cmd == "verify" {
-		return maint.Verify(ctx, s, v, cache, c.VerifyDays, full, workers)
+		return maint.VerifyWithProgress(ctx, s, v, cache, c.VerifyDays, full, fileProgressLog(journal, "Verify", "packs"), workers)
 	}
 	if cmd == "restore" {
 		selection, restoreJob, err = resolveRestorePath(c, selection, restoreJob)
@@ -605,7 +605,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 		}
 		journal.info("Restoring into %s...", dest)
-		return maint.RestoreWithCache(ctx, s, v, pos, selection, dest, cache, workers)
+		return maint.RestoreWithProgress(ctx, s, v, pos, selection, dest, cache, fileProgressLog(journal, "Restore", "files"), workers)
 	}
 	if cmd == "status" {
 		return maint.Status(ctx, s, v, cache, out, workers)

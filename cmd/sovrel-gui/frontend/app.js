@@ -2,7 +2,7 @@ import { Call, Events } from '/wails/runtime.js';
 
 const $ = id => document.getElementById(id);
 const call = (method, ...args) => Call.ByName(`main.Service.${method}`, ...args);
-const state = { busy: false, overview: null, operation: null, update: null };
+const state = { busy: false, overview: null, operation: null, cancellable: false, update: null };
 
 function showNotice(message, error = false) {
   const notice = $('notice');
@@ -16,17 +16,20 @@ function appendActivity(label, output) {
 }
 function setBusy(value) {
   state.busy = value;
-  document.querySelectorAll('button').forEach(button => { if (button.id !== 'refresh') button.disabled = value; });
+  document.querySelectorAll('button').forEach(button => { if (button.id !== 'refresh' && button.id !== 'operation-cancel') button.disabled = value; });
   $('refresh').disabled = value;
+  $('operation-cancel').disabled = !value || !state.cancellable;
   if (!value) $('update-download').disabled = !state.update?.available;
 }
-function beginOperation(label) {
+function beginOperation(label, method) {
   state.operation = label;
+  state.cancellable = ['BackupNow', 'Restore', 'Verify', 'Prune', 'ReplicaSync'].includes(method);
   $('operation-panel').hidden = false;
   $('operation-title').textContent = label;
   $('operation-detail').textContent = 'Preparing…';
   $('operation-percent').textContent = '';
   $('operation-progress').removeAttribute('value');
+  $('operation-cancel').disabled = !state.cancellable;
 }
 function operationLine(line) {
   if (!state.operation || !line) return;
@@ -41,19 +44,21 @@ function operationLine(line) {
 async function action(label, method, ...args) {
   if (state.busy) return;
   setBusy(true);
-  beginOperation(label);
+  beginOperation(label, method);
   showNotice(`${label} is running…`);
   try {
     const result = await call(method, ...args);
     appendActivity(label, result);
-    showNotice(`${label} completed.`);
+    showNotice(method === 'DownloadUpdate' ? result : `${label} completed.`);
     $('operation-progress').value = 100;
     $('operation-percent').textContent = '100%';
-    await refresh();
+    try { await refresh(); }
+    catch (error) { appendActivity('Refresh', String(error)); showNotice(`${label} completed, but status refresh failed: ${error?.message || error}`, true); }
   } catch (error) {
     appendActivity(label, String(error));
-    showNotice(`${label}: ${error?.message || error}`, true);
-  } finally { state.operation = null; setBusy(false); }
+    const message = error?.message || String(error);
+    showNotice(/context canceled|operation cancelled|operation canceled/i.test(message) ? `${label} cancelled.` : `${label}: ${message}`, true);
+  } finally { state.operation = null; state.cancellable = false; setBusy(false); }
 }
 function rows(text) { return (text || '').split('\n').map(line => line.trim()).filter(Boolean); }
 function renderSources(raw) {
@@ -109,6 +114,7 @@ async function refresh() {
   $('version').textContent = `Version ${data.version}`;
   $('header-version').textContent = data.version;
   $('about-version').textContent = `Version ${data.version}`;
+  if ($('setup-host').value === 'backup-host' && data.host) $('setup-host').value = data.host;
   $('setup-nav').hidden = !data.needsSetup;
   if (data.needsSetup) {
     $('setup-recover').checked = Boolean(data.needsRecovery);
@@ -191,6 +197,11 @@ $('verify-full').onclick = () => action('Full verification', 'Verify', true);
 $('prune-preview').onclick = () => action('Retention preview', 'Prune', false);
 $('prune-apply').onclick = () => { if (confirm('Permanently delete snapshots outside retention?')) action('Retention cleanup', 'Prune', true); };
 $('replica-sync').onclick = () => action('Replica synchronization', 'ReplicaSync');
+$('operation-cancel').onclick = async () => {
+  $('operation-cancel').disabled = true;
+  try { showNotice(await call('CancelOperation')); }
+  catch (error) { showNotice(`Cancellation: ${error?.message || error}`, true); }
+};
 $('clear-activity').onclick = () => { $('activity-log').textContent = 'Ready.'; };
 $('about-open').onclick = () => $('about-dialog').showModal();
 $('about-close').onclick = () => $('about-dialog').close();

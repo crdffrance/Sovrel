@@ -79,6 +79,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path dist, stage -Force | Out-Null
           $versionFlag = if ($env:SOVREL_VERSION) { "-X sovrel.local/sovrel/internal/app.Version=$env:SOVREL_VERSION" } else { '' }
+          $resource = "cmd/sovrel-gui/rsrc_windows_$env:GOARCH.syso"
+          & windres.exe -I packaging -i packaging/sovrel.rc -O coff -o $resource
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build -mod=readonly -trimpath -ldflags $versionFlag -o stage/sovrel.exe ./cmd/sovrel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go build -mod=readonly -tags production -trimpath -ldflags "-H=windowsgui $versionFlag" -o stage/sovrel-gui.exe ./cmd/sovrel-gui
