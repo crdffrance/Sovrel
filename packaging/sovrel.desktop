@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Sovrel
+Comment=Back up and restore your files
+Exec=/usr/local/bin/sovrel-gui
+Icon=sovrel
+Terminal=false
+Categories=Utility;Archiving;
+StartupNotify=true

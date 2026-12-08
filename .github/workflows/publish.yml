@@ -88,7 +88,6 @@ jobs:
             "sovrel-$TAG-dsm-amd64.tar.gz"
             "sovrel-$TAG-dsm-arm64.tar.gz"
             "sovrel-$TAG-desktop-windows-amd64.zip"
-            "sovrel-$TAG-desktop-windows-arm64.zip"
             "sovrel-$TAG-desktop-macos-amd64.tar.gz"
             "sovrel-$TAG-desktop-macos-arm64.tar.gz"
             "sovrel-$TAG.sbom.cdx.json"
@@ -152,7 +151,7 @@ jobs:
             fi
           else
             cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          Sovrel $TAG for Linux, Synology DSM, Windows and macOS on amd64 and arm64. Run \`sovrel setup\` to configure backups and \`sovrel uninstall\` to remove the application. Linux and DSM support \`sovrel update\`; desktop updates require manual installation of a verified newer archive. The Debian online installer and release checksums have SSH signatures. Desktop packages are not operating-system code signed, and DSM archives are not .spk packages. Windows and macOS do not yet create VSS/APFS source snapshots; use application-aware database backups for live SQL data.
+          Sovrel $TAG includes the native Fyne desktop app and CLI for Windows, macOS and Linux, plus a CLI package for Synology DSM. Windows ARM64 users should install the x64 ZIP through Windows emulation; the native ARM64 GUI package is withheld pending a graphics fix. Use the desktop setup assistant or \`sovrel setup\` to configure backups. The signed updater installs the CLI and desktop app together on installed desktop systems and keeps a rollback pair. The Debian online installer and release checksums have SSH signatures. Desktop applications are not operating-system code signed, and DSM archives are not .spk packages. Windows uses VSS for local sources when available; macOS reads sources directly.
 
           Verify SHA256SUMS and the GitHub provenance attestation with \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`. Keep your original data until you have tested a restore. [Installation guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/README.md)
           EOF

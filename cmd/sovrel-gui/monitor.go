@@ -1,5 +1,3 @@
-//go:build darwin || windows
-
 package main
 
 import (
@@ -9,15 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 	"sovrel.local/sovrel/internal/app"
 )
-
-func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
-	go s.monitorAgent(ctx)
-	return nil
-}
 
 func (s *Service) monitorAgent(ctx context.Context) {
 	timer := time.NewTicker(45 * time.Second)
@@ -33,8 +24,8 @@ func (s *Service) monitorAgent(ctx context.Context) {
 				problems := agentErrors(output.String())
 				if problems != "" && problems != last {
 					_ = s.notify("Scheduled backup needs attention", "Open Sovrel to review the agent error.")
-					if s.events != nil {
-						s.events.Emit("agent:error", problems)
+					if s.onLine != nil {
+						s.onLine("Scheduled agent: " + problems)
 					}
 				}
 				last = problems
@@ -59,29 +50,17 @@ func agentErrors(status string) string {
 }
 
 func (s *Service) notify(title, body string) error {
-	if s.notifications == nil {
+	if s.onNotify == nil {
 		return fmt.Errorf("system notifications are unavailable")
 	}
-	return s.notifications.SendNotification(notifications.NotificationOptions{
-		ID: fmt.Sprintf("sovrel-%d", time.Now().UnixNano()), Title: title, Body: body, ThreadID: "sovrel-alerts",
-	})
+	return s.onNotify(title, body)
 }
 
 func (s *Service) EnableNotifications() (string, error) {
-	if s.notifications == nil {
-		return "", fmt.Errorf("system notifications are unavailable")
-	}
-	approved, err := s.notifications.RequestNotificationAuthorization()
-	if err != nil {
-		return "", err
-	}
-	if !approved {
-		return "", fmt.Errorf("allow Sovrel notifications in the operating system settings")
-	}
 	if err := s.notify("Sovrel alerts enabled", "Backup failures will appear here while Sovrel is running in the tray."); err != nil {
 		return "", fmt.Errorf("could not deliver a test notification: %w", err)
 	}
-	return "System notifications enabled.", nil
+	return "Test notification submitted. Check the operating system's notification settings if it does not appear.", nil
 }
 
 func (s *Service) StartupStatus() (bool, error) { return desktopStartupStatus() }

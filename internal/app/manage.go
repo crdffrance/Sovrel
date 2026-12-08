@@ -16,20 +16,85 @@ import (
 	"sovrel.local/sovrel/internal/update"
 )
 
+func pathIsRegular(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func updateTargetIsInstalledCLI() bool {
+	path, err := os.Executable()
+	return err == nil && path == "/usr/local/bin/sovrel"
+}
+
 func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
 	flags.SetOutput(out)
 	check := flags.Bool("check", false, "check for a newer signed release")
 	yes := flags.Bool("yes", false, "install without a confirmation prompt")
 	rollback := flags.Bool("rollback", false, "restore the previous executable")
+	desktop := flags.Bool("desktop", false, "update the desktop CLI and GUI together")
+	worker := flags.Bool("desktop-worker", false, "internal desktop update worker")
+	waitPID := flags.Int("wait-pid", 0, "wait for the desktop process to exit")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	if flags.NArg() != 0 || (*rollback && (*check || *yes)) || (*check && *yes) {
+	if flags.NArg() != 0 || (*rollback && (*check || *yes)) || (*check && *yes) || *waitPID < 0 || (*waitPID > 0 && !*desktop && !*worker) {
 		return errors.New("use update, update --check, update --yes, or update --rollback")
+	}
+	linuxDesktop := runtime.GOOS == "linux" && pathIsRegular("/usr/local/bin/sovrel-gui")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || (linuxDesktop && updateTargetIsInstalledCLI()) || *desktop || *worker {
+		if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+			return errors.New("desktop updates require Linux, Windows or macOS")
+		}
+		if *worker {
+			if !*desktop && !*check && !*yes {
+				return update.RunDesktopWorker(ctx, *rollback, *waitPID, Version, out)
+			}
+			return errors.New("invalid desktop worker options")
+		}
+		targets, err := update.InstalledDesktopTargets()
+		if err != nil {
+			return err
+		}
+		if *rollback {
+			if err := update.StartDesktopWorker(ctx, true, *waitPID); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "Sovrel rollback started. Close the desktop app; reopen it after completion.")
+			return nil
+		}
+		client := update.NewClient()
+		candidate, err := client.CheckForPlatform(ctx, Version, runtime.GOOS, runtime.GOARCH)
+		if err != nil {
+			return err
+		}
+		if candidate == nil {
+			fmt.Fprintf(out, "Sovrel %s is up to date.\n", Version)
+			return nil
+		}
+		fmt.Fprintf(out, "Sovrel %s is available (installed: %s).\n", candidate.Tag, Version)
+		if *check {
+			return nil
+		}
+		if !*yes {
+			fmt.Fprint(out, "Install this verified desktop update? [y/N]: ")
+			answer, readErr := bufio.NewReader(input).ReadString('\n')
+			if readErr != nil && !errors.Is(readErr, io.EOF) {
+				return readErr
+			}
+			if strings.ToLower(strings.TrimSpace(answer)) != "y" && strings.ToLower(strings.TrimSpace(answer)) != "yes" {
+				fmt.Fprintln(out, "Update cancelled.")
+				return nil
+			}
+		}
+		if err := update.StartDesktopWorker(ctx, false, *waitPID); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Installing verified Sovrel %s in the background. Close the desktop app; reopen it after completion. Status: %s\n", candidate.Tag, targets.CLI+".update-status.json")
+		return nil
 	}
 	target, err := update.InstalledTarget()
 	if err != nil {

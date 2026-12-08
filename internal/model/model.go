@@ -8,12 +8,14 @@ import (
 )
 
 type Root struct {
-	Name     string   `yaml:"name"`
-	Path     string   `yaml:"path"`
-	Include  []string `yaml:"include"`
-	Exclude  []string `yaml:"exclude"`
-	Marker   string   `yaml:"marker"`
-	Cautious bool     `yaml:"cautious"`
+	Name string `yaml:"name"`
+	Path string `yaml:"path"`
+	// OriginalPath is the logical source path when Path points to a read-only OS snapshot.
+	OriginalPath string   `yaml:"-"`
+	Include      []string `yaml:"include"`
+	Exclude      []string `yaml:"exclude"`
+	Marker       string   `yaml:"marker"`
+	Cautious     bool     `yaml:"cautious"`
 }
 type Database struct {
 	Engine       string `yaml:"engine"`
@@ -36,14 +38,16 @@ type Job struct {
 	KeepForever bool     `yaml:"keep_forever"`
 }
 type Options struct {
-	Host         string
-	CacheDir     string
-	ExcludePaths []string
-	Compression  string
-	Workers      int // concurrent repository operations; zero uses the default
-	Progress     func(Stats)
-	Debug        func(string)
-	Dump         func(context.Context, Job, func(io.Reader) error) error
+	Host            string
+	CacheDir        string
+	ExcludePaths    []string
+	Compression     string
+	SourceSnapshots string // auto, required, or off
+	Warning         func(string)
+	Workers         int // concurrent repository operations; zero uses the default
+	Progress        func(Stats)
+	Debug           func(string)
+	Dump            func(context.Context, Job, func(io.Reader) error) error
 }
 type Stats struct {
 	Files          int64  `json:"files"`
@@ -58,12 +62,13 @@ type Stats struct {
 	VerifiedBytes  int64  `json:"downloaded_verification_bytes"`
 }
 type Snapshot struct {
-	Version int       `json:"version"`
-	ID      string    `json:"id,omitempty"`
-	Host    string    `json:"host"`
-	Job     string    `json:"job"`
-	Created time.Time `json:"created"`
-	Entries []Entry   `json:"entries"`
+	Version           int       `json:"version"`
+	ID                string    `json:"id,omitempty"`
+	Host              string    `json:"host"`
+	Job               string    `json:"job"`
+	Created           time.Time `json:"created"`
+	SourceConsistency string    `json:"source_consistency,omitempty"`
+	Entries           []Entry   `json:"entries"`
 }
 type Entry struct {
 	Path   string    `json:"path"`

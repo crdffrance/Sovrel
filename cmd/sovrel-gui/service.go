@@ -1,5 +1,3 @@
-//go:build darwin || windows
-
 package main
 
 import (
@@ -12,8 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 	"sovrel.local/sovrel/internal/app"
 )
 
@@ -35,8 +31,9 @@ type Service struct {
 	mu            sync.Mutex
 	operationMu   sync.Mutex
 	operationStop context.CancelFunc
-	events        *application.EventManager
-	notifications *notifications.NotificationService
+	onLine        func(string)
+	onNotify      func(string, string) error
+	onQuit        func()
 }
 
 func longOperation(args []string) bool {
@@ -83,11 +80,7 @@ func (s *Service) run(ctx context.Context, args ...string) (string, error) {
 		}()
 	}
 	var output bytes.Buffer
-	logs := &activityWriter{emit: func(line string) {
-		if s.events != nil {
-			s.events.Emit("operation:line", line)
-		}
-	}}
+	logs := &activityWriter{emit: s.onLine}
 	command := append([]string{"--config", app.DefaultConfigPath()}, args...)
 	err := app.Run(ctx, command, &output, logs)
 	result := strings.TrimSpace(output.String() + "\n" + logs.String())
@@ -155,11 +148,6 @@ func (s *Service) Setup(request app.DesktopSetup) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return app.SetupDesktop(context.Background(), request)
-}
-
-func (s *Service) ChooseDirectory() (string, error) {
-	return application.Get().Dialog.OpenFile().CanChooseDirectories(true).CanChooseFiles(false).
-		SetTitle("Choose a directory").PromptForSingleSelection()
 }
 
 func (s *Service) AddDirectory(name string) (string, error) {

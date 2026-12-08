@@ -25,6 +25,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=readonly -trimpath \
   -ldflags="-s -w -X sovrel.local/sovrel/internal/app.Version=$version" \
   -o "$work_dir/sovrel" ./cmd/sovrel
 
+if [[ $(go env GOHOSTARCH) != "$arch" || $(go env GOHOSTOS) != linux ]]; then
+  echo "Build the native Linux desktop app on a Linux $arch runner." >&2
+  exit 1
+fi
+CGO_ENABLED=1 GOOS=linux GOARCH="$arch" go build -mod=readonly -trimpath \
+  -ldflags="-s -w -X sovrel.local/sovrel/internal/app.Version=$version" \
+  -o "$work_dir/sovrel-gui" ./cmd/sovrel-gui
+
 for platform in linux dsm; do
   package="sovrel-$version-$platform-$arch"
   stage="$work_dir/$package"
@@ -32,7 +40,14 @@ for platform in linux dsm; do
   install -m 0755 "$work_dir/sovrel" "$stage/sovrel"
   install -m 0644 README.md "$stage/README.md"
   install -m 0644 LICENSE "$stage/LICENSE"
+  mkdir -p "$stage/docs/screenshots" "$stage/packaging/assets"
+  install -m 0644 docs/screenshots/*.png docs/screenshots/README.md "$stage/docs/screenshots/"
+  install -m 0644 packaging/assets/Sovrel.png "$stage/packaging/assets/Sovrel.png"
   if [[ $platform == linux ]]; then
+	install -m 0755 "$work_dir/sovrel-gui" "$stage/sovrel-gui"
+	mkdir -p "$stage/desktop"
+	install -m 0644 packaging/sovrel.desktop "$stage/desktop/sovrel.desktop"
+	install -m 0644 packaging/assets/Sovrel.png "$stage/desktop/sovrel.png"
     install -m 0755 packaging/install-linux.sh "$stage/install.sh"
     install -m 0755 packaging/uninstall-linux.sh "$stage/uninstall.sh"
     install -m 0644 examples/debian.yaml "$stage/config.example.yaml"

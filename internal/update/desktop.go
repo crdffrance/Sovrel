@@ -1,0 +1,361 @@
+package update
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+type DesktopTargets struct {
+	CLI string
+	GUI string
+}
+
+func InstalledDesktopTargets() (DesktopTargets, error) {
+	switch runtime.GOOS {
+	case "linux":
+		return DesktopTargets{CLI: "/usr/local/bin/sovrel", GUI: "/usr/local/bin/sovrel-gui"}, nil
+	case "darwin":
+		return DesktopTargets{CLI: "/usr/local/bin/sovrel", GUI: "/Applications/Sovrel.app/Contents/MacOS/Sovrel"}, nil
+	case "windows":
+		programFiles, err := desktopProgramFiles()
+		if err != nil {
+			return DesktopTargets{}, err
+		}
+		base := filepath.Join(programFiles, "Sovrel")
+		return DesktopTargets{CLI: filepath.Join(base, "sovrel.exe"), GUI: filepath.Join(base, "Sovrel-GUI.exe")}, nil
+	default:
+		return DesktopTargets{}, errors.New("desktop updates require Linux, Windows or macOS")
+	}
+}
+
+func desktopVersion(ctx context.Context, path string) (string, error) {
+	output, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return "", fmt.Errorf("check desktop executable: %w", err)
+	}
+	version := strings.TrimSpace(string(output))
+	if _, _, err := parseInstalledVersion(version); err != nil || strings.ContainsAny(version, "\r\n") {
+		return "", errors.New("desktop executable returned an invalid version")
+	}
+	return version, nil
+}
+
+func checkDesktopPair(ctx context.Context, targets DesktopTargets, version string) error {
+	cliVersion, err := executableVersion(ctx, targets.CLI)
+	if err != nil {
+		return fmt.Errorf("CLI version check failed: %w", err)
+	}
+	if cliVersion != version {
+		return fmt.Errorf("CLI version mismatch: got %q, want %q", cliVersion, version)
+	}
+	guiVersion, err := desktopVersion(ctx, targets.GUI)
+	if err != nil {
+		return fmt.Errorf("desktop version check failed: %w", err)
+	}
+	if guiVersion != version {
+		return fmt.Errorf("desktop version mismatch: got %q, want %q", guiVersion, version)
+	}
+	return nil
+}
+
+func stageExecutable(target string, input io.Reader, size int64) (string, error) {
+	if size <= 0 || size > maxBinary {
+		return "", errors.New("invalid desktop executable size")
+	}
+	pattern := ".sovrel-desktop-update-"
+	if runtime.GOOS == "windows" {
+		pattern += "*.exe"
+	}
+	file, err := os.CreateTemp(filepath.Dir(target), pattern)
+	if err != nil {
+		return "", err
+	}
+	name := file.Name()
+	remove := true
+	defer func() {
+		_ = file.Close()
+		if remove {
+			_ = os.Remove(name)
+		}
+	}()
+	n, err := io.CopyN(file, input, size)
+	if err != nil || n != size {
+		return "", errors.New("truncated desktop executable")
+	}
+	if err := file.Chmod(0755); err != nil {
+		return "", err
+	}
+	if err := file.Sync(); err != nil {
+		return "", err
+	}
+	if err := file.Close(); err != nil {
+		return "", err
+	}
+	remove = false
+	return name, nil
+}
+
+func extractDesktop(archive string, targets DesktopTargets) (staged DesktopTargets, err error) {
+	defer func() {
+		if err != nil {
+			_ = os.Remove(staged.CLI)
+			_ = os.Remove(staged.GUI)
+		}
+	}()
+	write := func(name string, input io.Reader, size int64) error {
+		var target *string
+		switch name {
+		case "sovrel.exe", "./sovrel":
+			if staged.CLI != "" {
+				return errors.New("duplicate CLI in desktop archive")
+			}
+			target = &staged.CLI
+		case "sovrel-gui.exe", "./sovrel-gui":
+			if staged.GUI != "" {
+				return errors.New("duplicate GUI in desktop archive")
+			}
+			target = &staged.GUI
+		default:
+			return nil
+		}
+		path := targets.CLI
+		if target == &staged.GUI {
+			path = targets.GUI
+		}
+		var stageErr error
+		*target, stageErr = stageExecutable(path, input, size)
+		return stageErr
+	}
+	if strings.HasSuffix(archive, ".zip") {
+		reader, openErr := zip.OpenReader(archive)
+		if openErr != nil {
+			return staged, openErr
+		}
+		defer reader.Close()
+		for _, file := range reader.File {
+			if file.Name != "sovrel.exe" && file.Name != "sovrel-gui.exe" {
+				continue
+			}
+			if !file.Mode().IsRegular() || file.UncompressedSize64 > maxBinary {
+				return staged, errors.New("invalid executable in desktop ZIP")
+			}
+			input, openErr := file.Open()
+			if openErr != nil {
+				return staged, openErr
+			}
+			writeErr := write(file.Name, input, int64(file.UncompressedSize64))
+			closeErr := input.Close()
+			if writeErr != nil {
+				return staged, writeErr
+			}
+			if closeErr != nil {
+				return staged, closeErr
+			}
+		}
+	} else if strings.HasSuffix(archive, ".tar.gz") {
+		file, openErr := os.Open(archive)
+		if openErr != nil {
+			return staged, openErr
+		}
+		defer file.Close()
+		compressed, openErr := gzip.NewReader(file)
+		if openErr != nil {
+			return staged, openErr
+		}
+		defer compressed.Close()
+		reader := tar.NewReader(compressed)
+		linuxPackage := strings.TrimSuffix(filepath.Base(archive), ".tar.gz")
+		for {
+			header, nextErr := reader.Next()
+			if errors.Is(nextErr, io.EOF) {
+				break
+			}
+			if nextErr != nil {
+				return staged, nextErr
+			}
+			name := header.Name
+			if runtime.GOOS == "linux" {
+				switch name {
+				case linuxPackage + "/sovrel":
+					name = "./sovrel"
+				case linuxPackage + "/sovrel-gui":
+					name = "./sovrel-gui"
+				}
+			}
+			if name != "./sovrel" && name != "./sovrel-gui" {
+				continue
+			}
+			if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
+				return staged, errors.New("invalid executable in desktop TAR")
+			}
+			if err := write(name, reader, header.Size); err != nil {
+				return staged, err
+			}
+		}
+	} else {
+		return staged, errors.New("unsupported desktop archive format")
+	}
+	if staged.CLI == "" || staged.GUI == "" {
+		return staged, errors.New("desktop archive does not contain both executables")
+	}
+	return staged, nil
+}
+
+func restoreDesktopTargets(targets, backups DesktopTargets, indexes []int) error {
+	targetsList := []string{targets.CLI, targets.GUI}
+	backupList := []string{backups.CLI, backups.GUI}
+	var problems []error
+	for _, i := range indexes {
+		link, err := pendingLink(backupList[i], ".sovrel-desktop-restore-")
+		if err == nil {
+			err = os.Rename(link, targetsList[i])
+			_ = os.Remove(link)
+		}
+		if err != nil {
+			problems = append(problems, fmt.Errorf("restore %s: %w", targetsList[i], err))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func replaceDesktopPair(ctx context.Context, targets, staged DesktopTargets, wantVersion string) error {
+	paths := []string{targets.CLI, targets.GUI}
+	stages := []string{staged.CLI, staged.GUI}
+	backups := DesktopTargets{CLI: targets.CLI + ".previous", GUI: targets.GUI + ".previous"}
+	backupPaths := []string{backups.CLI, backups.GUI}
+	for _, path := range paths {
+		if err := regularFile(path); err != nil {
+			return err
+		}
+	}
+	for i, path := range paths {
+		link, err := pendingLink(path, ".sovrel-desktop-previous-")
+		if err != nil {
+			return err
+		}
+		if err := os.Rename(link, backupPaths[i]); err != nil {
+			_ = os.Remove(link)
+			return err
+		}
+	}
+	var replaced []int
+	for i, path := range paths {
+		if err := os.Rename(stages[i], path); err != nil {
+			return errors.Join(fmt.Errorf("replace %s: %w", path, err), restoreDesktopTargets(targets, backups, replaced))
+		}
+		replaced = append(replaced, i)
+	}
+	if err := checkDesktopPair(ctx, targets, wantVersion); err != nil {
+		return errors.Join(err, restoreDesktopTargets(targets, backups, replaced))
+	}
+	syncDirectory(filepath.Dir(targets.CLI))
+	syncDirectory(filepath.Dir(targets.GUI))
+	return nil
+}
+
+// ApplyDesktopPair verifies a signed release, stages both binaries beside their
+// targets, and restores both previous binaries if the swap or health check fails.
+func (c *Client) ApplyDesktopPair(ctx context.Context, candidate *Candidate, targets DesktopTargets) error {
+	if candidate == nil || candidate.Arch != runtime.GOARCH {
+		return errors.New("invalid desktop update candidate")
+	}
+	wantArchive, err := desktopArchive(candidate.Tag, runtime.GOOS, runtime.GOARCH)
+	if err != nil || candidate.Archive != wantArchive {
+		return errors.New("desktop update archive does not match this computer")
+	}
+	if err := VerifySignature(candidate.checksums, candidate.signature); err != nil {
+		return err
+	}
+	if hash, err := checksumFor(candidate.checksums, candidate.Archive); err != nil || hash != candidate.SHA256 {
+		return errors.New("desktop update candidate changed after verification")
+	}
+	lock, err := lockUpdate(targets.CLI)
+	if err != nil {
+		return err
+	}
+	defer unlockUpdate(lock)
+	if err := regularFile(targets.CLI); err != nil {
+		return err
+	}
+	if err := regularFile(targets.GUI); err != nil {
+		return err
+	}
+	current, err := executableVersion(ctx, targets.CLI)
+	if err != nil {
+		return err
+	}
+	oldVersion, oldPreview, err := parseInstalledVersion(current)
+	if err != nil {
+		return err
+	}
+	newVersion, err := parseVersion(candidate.Tag)
+	if err != nil || (!newVersion.newerThan(oldVersion) && !(oldPreview && newVersion == oldVersion)) {
+		return errors.New("refusing a desktop update that is not newer")
+	}
+	dir, err := os.MkdirTemp("", "sovrel-desktop-update-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	archive, err := c.download(ctx, candidate, dir)
+	if err != nil {
+		return err
+	}
+	staged, err := extractDesktop(archive, targets)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged.CLI)
+	defer os.Remove(staged.GUI)
+	if err := checkDesktopPair(ctx, staged, candidate.Tag); err != nil {
+		return fmt.Errorf("signed desktop archive failed its version checks: %w", err)
+	}
+	return replaceDesktopPair(ctx, targets, staged, candidate.Tag)
+}
+
+// RollbackDesktopPair swaps both installed executables with their previous
+// versions, preserving the current pair as the next rollback candidate.
+func RollbackDesktopPair(ctx context.Context, targets DesktopTargets) (string, error) {
+	lock, err := lockUpdate(targets.CLI)
+	if err != nil {
+		return "", err
+	}
+	defer unlockUpdate(lock)
+	backups := DesktopTargets{CLI: targets.CLI + ".previous", GUI: targets.GUI + ".previous"}
+	staged := DesktopTargets{}
+	pattern := ".sovrel-desktop-rollback-"
+	if runtime.GOOS == "windows" {
+		pattern += "*.exe"
+	}
+	staged.CLI, err = pendingLink(backups.CLI, pattern)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(staged.CLI)
+	staged.GUI, err = pendingLink(backups.GUI, pattern)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(staged.GUI)
+	version, err := executableVersion(ctx, staged.CLI)
+	if err != nil {
+		return "", err
+	}
+	if err := checkDesktopPair(ctx, staged, version); err != nil {
+		return "", err
+	}
+	if err := replaceDesktopPair(ctx, targets, staged, version); err != nil {
+		return "", err
+	}
+	return version, nil
+}
