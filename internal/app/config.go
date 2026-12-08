@@ -31,6 +31,10 @@ type Config struct {
 	PublicKey       string         `yaml:"recovery_public_key"`
 	VerifyDays      int            `yaml:"verify_days"`
 	BackupTime      string         `yaml:"backup_time"`
+	BackupInterval  string         `yaml:"backup_interval"`
+	VerifyInterval  string         `yaml:"verify_interval"`
+	PruneInterval   string         `yaml:"prune_interval"`
+	Encryption      string         `yaml:"encryption"`
 	RetentionDays   int            `yaml:"retention_days"`
 	LegacyRetention map[string]int `yaml:"legacy_retention"`
 	Compression     string         `yaml:"compression"`
@@ -127,6 +131,23 @@ func readConfig(path string) (Config, error) {
 	}
 	if _, err := time.Parse("15:04", c.BackupTime); err != nil {
 		return c, errors.New("backup_time must be HH:MM in the server's local time zone")
+	}
+	if err := validateBackupInterval(c.BackupInterval); err != nil {
+		return c, err
+	}
+	for _, setting := range []struct{ name, value string }{
+		{"verify_interval", c.VerifyInterval},
+		{"prune_interval", c.PruneInterval},
+	} {
+		if _, err := parseScheduleInterval(setting.value); err != nil {
+			return c, fmt.Errorf("%s: %w", setting.name, err)
+		}
+	}
+	if c.Encryption == "" {
+		c.Encryption = "on"
+	}
+	if c.Encryption != "on" && c.Encryption != "off" {
+		return c, errors.New("encryption must be on or off")
 	}
 	if c.RetentionDays == 0 {
 		c.RetentionDays = 30

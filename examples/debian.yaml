@@ -22,11 +22,15 @@ cache_dir: /var/lib/sovrel/cache
 local_vault: /var/lib/sovrel/vault.json
 secret_file: /etc/sovrel/secret
 secret_mode: file
+encryption: on
 recovery_public_key: /etc/sovrel/recovery-public.json
 protected_paths:
   - /etc/sovrel
 verify_days: 30
 backup_time: "02:15"
+backup_interval: daily
+verify_interval: 24h
+prune_interval: 7d # requires DeleteObject permission on the primary repository
 retention_days: 30
 compression: auto
 backups:

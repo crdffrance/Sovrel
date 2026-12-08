@@ -518,6 +518,27 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	if _, err := time.Parse("15:04", backupTime); err != nil {
 		return errors.New("daily backup time must be HH:MM")
 	}
+	backupInterval, err := prompt.ask("Backup cadence (daily/off/6h/24h)", "daily")
+	if err != nil {
+		return err
+	}
+	if err := validateBackupInterval(backupInterval); err != nil {
+		return err
+	}
+	verifyInterval, err := prompt.ask("Repository check cadence (off/24h/7d)", "24h")
+	if err != nil {
+		return err
+	}
+	if _, err := parseScheduleInterval(verifyInterval); err != nil {
+		return fmt.Errorf("verification cadence: %w", err)
+	}
+	pruneInterval, err := prompt.ask("Retention cleanup cadence (off/7d; requires delete access)", "7d")
+	if err != nil {
+		return err
+	}
+	if _, err := parseScheduleInterval(pruneInterval); err != nil {
+		return fmt.Errorf("retention cleanup cadence: %w", err)
+	}
 	verifyText, err := prompt.ask("Verification interval in days", "30")
 	if err != nil {
 		return err
@@ -529,6 +550,27 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	compression, err := prompt.ask("Compression (auto/off)", "auto")
 	if err != nil || (compression != "auto" && compression != "off") {
 		return errors.New("compression must be auto or off")
+	}
+	encryptionMode := "on"
+	if recoverExisting {
+		encryptionMode, err = vault.LocalEncryption(layout.vault)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Existing repository encryption: %s\n", encryptionMode)
+	} else {
+		answer, e := prompt.ask("Encrypt backups (y/n)", "y")
+		if e != nil {
+			return e
+		}
+		switch strings.ToLower(answer) {
+		case "y", "yes":
+		case "n", "no":
+			encryptionMode = "off"
+			fmt.Fprintln(out, "Backup content and metadata will be readable by anyone with repository access.")
+		default:
+			return errors.New("enter y or n for backup encryption")
+		}
 	}
 	secretChoice := "phrase"
 	if !recoverExisting {
@@ -557,14 +599,17 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		"host": host, "repository": repository, "cache_dir": layout.cache,
 		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": secretMode,
 		"recovery_public_key": layout.public, "protected_paths": []string{layout.admin, layout.kit},
-		"verify_days": verifyDays, "backup_time": backupTime, "compression": compression, "retention_days": days,
-		"backups": []map[string]any{fileBackup},
+		"verify_days": verifyDays, "backup_time": backupTime, "backup_interval": backupInterval,
+		"verify_interval": verifyInterval, "prune_interval": pruneInterval,
+		"compression": compression, "retention_days": days,
+		"encryption": encryptionMode,
+		"backups":    []map[string]any{fileBackup},
 	}
 	encoded, err := yaml.Marshal(config)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\nRepository: %s\nSource: %s\nRetention: %d days\n", kind, source, days)
+	fmt.Fprintf(out, "\nRepository: %s\nSource: %s\nRetention: %d days\nEncryption: %s\nBackup cadence: %s\nVerification cadence: %s\nRetention cleanup cadence: %s\n", kind, source, days, encryptionMode, backupInterval, verifyInterval, pruneInterval)
 	confirmation := "Save this configuration and initialize the repository?"
 	if recoverExisting {
 		confirmation = "Restore this configuration and unlock the existing repository?"

@@ -452,6 +452,17 @@ func yamlField(node *yaml.Node, name string) *yaml.Node {
 	return nil
 }
 
+func setConfigScalar(root *yaml.Node, name, value string) {
+	field := yamlField(root, name)
+	if field == nil {
+		root.Content = append(root.Content, yamlScalar(name), yamlScalar(value))
+		return
+	}
+	field.Kind = yaml.ScalarNode
+	field.Tag = "!!str"
+	field.Value = value
+}
+
 func appendSourceYAML(path, jobName, rootName, source string) error {
 	return editConfigYAML(path, func(root *yaml.Node) error {
 		jobs := yamlField(root, "backups")

@@ -25,7 +25,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.20"
+var Version = "0.1.21"
 
 const usage = ` - encrypted incremental backups
 
@@ -36,6 +36,7 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   init [--wizard]                        initialize; guide first-time setup
   secret convert                        protect the existing repository with a phrase
   config simplify                       convert grouped file jobs to one path per backup
+  config encryption on|off              choose encryption before repository init
   backup files --path DIR [-n NAME] [--exclude PATTERNS] [--configure]
   backup files --all                    back up every configured directory
   list files                            show backup names and their paths
@@ -48,8 +49,9 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   backup list | backup add DIR | backup remove DIR  manage backup paths
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
                                           back up without repository maintenance
-  daemon run | status | enable [--user sovrel|root] | disable
-                                          schedule backups in the background
+  agent run | status | schedule | enable [--user sovrel|root] | disable
+                                          schedule backup, verification and retention
+  daemon ...                            alias for agent
   snapshots                              list committed snapshots
   restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore to a fresh directory
   restore list                          list available snapshots
@@ -116,6 +118,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	restoreFilesMode := false
 	if cmd == "config" && len(args) == 1 && args[0] == "simplify" {
 		return simplifyConfig(*file, out)
+	}
+	if cmd == "config" && len(args) > 0 && args[0] == "encryption" {
+		return runEncryptionConfig(*file, args[1:], out)
 	}
 	if cmd == "list" && len(args) == 1 && isFilesCommand(args[0]) {
 		return runListFiles(*file, out)
@@ -185,7 +190,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return errors.New("replica sync uses the local repository identity")
 		}
 		return runReplicaSync(ctx, *file, args, out, journal)
-	case "daemon":
+	case "daemon", "agent":
 		if *identity != "" || *fingerprint != "" {
 			return errors.New("daemon commands use the local installed repository identity")
 		}
@@ -252,6 +257,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			value = c.SecretMode
 		case "backup_time":
 			value = c.BackupTime
+		case "backup_interval":
+			value = backupScheduleLabel(c)
+		case "verify_interval":
+			value = maintenanceScheduleLabel(c.VerifyInterval)
+		case "prune_interval":
+			value = maintenanceScheduleLabel(c.PruneInterval)
+		case "encryption":
+			value = c.Encryption
 		case "recovery_public_key":
 			value = c.PublicKey
 		case "repository_bucket":
@@ -504,7 +517,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return errors.New("init requires recovery_public_key, local_vault and secret_file")
 		}
 		journal.info("Initializing repository...")
-		v, err = vault.Init(ctx, s, c.LocalVault, c.SecretFile, c.PublicKey, c.SecretMode == "phrase")
+		v, err = vault.InitWithEncryption(ctx, s, c.LocalVault, c.SecretFile, c.PublicKey, c.SecretMode == "phrase", c.Encryption == "on")
 		if err != nil {
 			return err
 		}
@@ -520,6 +533,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if err != nil {
 		return err
+	}
+	if c.Encryption != v.Encryption() {
+		return fmt.Errorf("configuration encryption=%s differs from initialized repository encryption=%s; use a new empty repository prefix to choose another mode", c.Encryption, v.Encryption())
 	}
 	if err = vault.Validate(ctx, s, v); err != nil {
 		return err

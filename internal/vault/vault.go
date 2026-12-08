@@ -28,10 +28,11 @@ type identity struct {
 	Key       []byte `json:"key"`
 }
 type envelope struct {
-	Version int    `json:"version"`
-	Suite   string `json:"suite"`
-	ID      []byte `json:"repository_id"`
-	Cipher  []byte `json:"ciphertext"`
+	Version    int    `json:"version"`
+	Suite      string `json:"suite"`
+	ID         []byte `json:"repository_id"`
+	Cipher     []byte `json:"ciphertext"`
+	Encryption string `json:"encryption,omitempty"`
 }
 type binding struct {
 	Version      int    `json:"version"`
@@ -41,6 +42,7 @@ type binding struct {
 	PublicDigest []byte `json:"recipient_hash"`
 	Salt         []byte `json:"argon2id_salt,omitempty"`
 	Wrapped      []byte `json:"wrapped_secret,omitempty"`
+	Encryption   string `json:"encryption,omitempty"`
 }
 
 func Keygen(privatePath, publicPath string) error {
@@ -104,7 +106,7 @@ func info(id []byte) []byte { return append([]byte(v1RecoveryPrefix+suite+"\x00"
 
 func readEnvelope(b []byte) (envelope, error) {
 	var e envelope
-	if len(b) > 16<<10 || json.Unmarshal(b, &e) != nil || e.Version != 1 || e.Suite != suite || len(e.ID) != 32 || len(e.Cipher) != mlkem.CiphertextSize1024+32+16 {
+	if len(b) > 16<<10 || json.Unmarshal(b, &e) != nil || e.Version != 1 || e.Suite != suite || len(e.ID) != 32 || len(e.Cipher) != mlkem.CiphertextSize1024+32+16 || (e.Encryption != "" && e.Encryption != "off") {
 		return e, errors.New("invalid or unsupported repository recovery envelope")
 	}
 	return e, nil
@@ -130,6 +132,10 @@ func readSecret(name string, phrase bool) ([]byte, error) {
 func localKEK(pass, salt []byte) []byte { return argon2.IDKey(pass, salt, 3, 64*1024, 4, 32) }
 
 func Init(ctx context.Context, s store.Store, localPath, secretPath, publicPath string, passphrase bool) (*Vault, error) {
+	return InitWithEncryption(ctx, s, localPath, secretPath, publicPath, passphrase, true)
+}
+
+func InitWithEncryption(ctx context.Context, s store.Store, localPath, secretPath, publicPath string, passphrase, encrypted bool) (*Vault, error) {
 	if err := distinct(localPath, secretPath, publicPath); err != nil {
 		return nil, err
 	}
@@ -145,6 +151,10 @@ func Init(ctx context.Context, s store.Store, localPath, secretPath, publicPath 
 	mode := "raw"
 	if passphrase {
 		mode = "passphrase"
+	}
+	encryption := ""
+	if !encrypted {
+		encryption = "off"
 	}
 	// Write the local binding before uploading the envelope: network failures
 	// can be retried with the identical secret and ciphertext.
@@ -163,7 +173,7 @@ func Init(ctx context.Context, s store.Store, localPath, secretPath, publicPath 
 		}
 		defer clear(input)
 		master := input
-		b = binding{Version: 1, Mode: mode, PublicDigest: publicDigest[:]}
+		b = binding{Version: 1, Mode: mode, PublicDigest: publicDigest[:], Encryption: encryption}
 		repoID := make([]byte, 32)
 		rand.Read(repoID)
 		if passphrase {
@@ -184,11 +194,11 @@ func Init(ctx context.Context, s store.Store, localPath, secretPath, publicPath 
 		if e != nil {
 			return nil, e
 		}
-		b.RepoEnvelope, e = json.Marshal(envelope{1, suite, repoID, ct})
+		b.RepoEnvelope, e = json.Marshal(envelope{Version: 1, Suite: suite, ID: repoID, Cipher: ct, Encryption: encryption})
 		if e != nil {
 			return nil, e
 		}
-		b.Fingerprint = createVault(master, repoID, b.RepoEnvelope).Fingerprint()
+		b.Fingerprint = createVaultMode(master, repoID, b.RepoEnvelope, encrypted).Fingerprint()
 		data, e := json.Marshal(b)
 		if e != nil {
 			return nil, e
@@ -199,8 +209,8 @@ func Init(ctx context.Context, s store.Store, localPath, secretPath, publicPath 
 	} else if err != nil {
 		return nil, err
 	}
-	if b.Mode != mode || !hmac.Equal(b.PublicDigest, publicDigest[:]) {
-		return nil, errors.New("local binding uses a different recipient or secret mode")
+	if b.Mode != mode || b.Encryption != encryption || !hmac.Equal(b.PublicDigest, publicDigest[:]) {
+		return nil, errors.New("local binding uses a different recipient, secret mode or encryption mode")
 	}
 	v, err := Load(localPath, secretPath)
 	if err != nil {
@@ -237,10 +247,28 @@ func readBinding(name string) (binding, error) {
 	if err != nil {
 		return b, err
 	}
-	if err = json.Unmarshal(data, &b); err != nil || b.Version != 1 || (b.Mode != "raw" && b.Mode != "passphrase") {
+	if err = json.Unmarshal(data, &b); err != nil || b.Version != 1 || (b.Mode != "raw" && b.Mode != "passphrase") || (b.Encryption != "" && b.Encryption != "off") {
 		return b, errors.New("invalid local repository binding")
 	}
 	return b, nil
+}
+
+func LocalEncryption(localPath string) (string, error) {
+	b, err := readBinding(localPath)
+	if err != nil {
+		return "", err
+	}
+	e, err := readEnvelope(b.RepoEnvelope)
+	if err != nil {
+		return "", err
+	}
+	if b.Encryption != e.Encryption {
+		return "", errors.New("local binding encryption mode does not match repository envelope")
+	}
+	if e.Encryption == "off" {
+		return "off", nil
+	}
+	return "on", nil
 }
 func Load(localPath, secretPath string) (*Vault, error) {
 	if err := distinct(localPath, secretPath); err != nil {
@@ -253,6 +281,9 @@ func Load(localPath, secretPath string) (*Vault, error) {
 	e, err := readEnvelope(b.RepoEnvelope)
 	if err != nil {
 		return nil, err
+	}
+	if b.Encryption != e.Encryption {
+		return nil, errors.New("local binding encryption mode does not match repository envelope")
 	}
 	input, err := readFile(secretPath, true)
 	if err != nil {
@@ -277,7 +308,7 @@ func Load(localPath, secretPath string) (*Vault, error) {
 	if unwrappedKey {
 		defer clear(master)
 	}
-	v := createVault(master, e.ID, b.RepoEnvelope)
+	v := createVaultMode(master, e.ID, b.RepoEnvelope, e.Encryption != "off")
 	if !hmac.Equal([]byte(b.Fingerprint), []byte(v.fingerprint)) {
 		return nil, errors.New("secret does not match local repository")
 	}
@@ -441,7 +472,7 @@ func Recover(ctx context.Context, s store.Store, privatePath, fingerprint string
 		return nil, errors.New("cannot decrypt recovery envelope")
 	}
 	defer clear(master)
-	v := createVault(master, e.ID, header)
+	v := createVaultMode(master, e.ID, header, e.Encryption != "off")
 	if !hmac.Equal([]byte(v.Fingerprint()), []byte(fingerprint)) {
 		return nil, errors.New("recovery fingerprint mismatch")
 	}

@@ -112,6 +112,68 @@ func TestRecoveryAndIntegrity(t *testing.T) {
 	}
 }
 
+func TestUnencryptedRepositoryKeepsIntegrityAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	s, err := store.New(ctx, store.Config{LocalPath: path("repository")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.(interface{ Close() error }).Close()
+	phrase := []byte("A long unique phrase for an unencrypted repository\n")
+	if err := os.WriteFile(path("secret"), phrase, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Keygen(path("private"), path("public")); err != nil {
+		t.Fatal(err)
+	}
+	v, err := InitWithEncryption(ctx, s, path("vault"), path("secret"), path("public"), true, false)
+	if err != nil || v.Encryption() != "off" {
+		t.Fatalf("unencrypted init: %v", err)
+	}
+	plain := []byte("content visible without decryption")
+	object, err := v.Seal("test/object", plain)
+	if err != nil || !bytes.Contains(object, plain) {
+		t.Fatal("unencrypted object did not contain clear content")
+	}
+	if got, err := v.Open("test/object", object); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("unencrypted object unreadable: %v", err)
+	}
+	if _, err := v.Open("test/other", object); err == nil {
+		t.Fatal("wrong object domain accepted")
+	}
+	altered := append([]byte(nil), object...)
+	altered[len(altered)-1] ^= 1
+	if _, err := v.Open("test/object", altered); err == nil {
+		t.Fatal("tampered plaintext accepted")
+	}
+	if _, err := InitWithEncryption(ctx, s, path("vault"), path("secret"), path("public"), true, true); err == nil {
+		t.Fatal("initialized repository accepted an encryption mode change")
+	}
+	loaded, err := Load(path("vault"), path("secret"))
+	if err != nil || loaded.Encryption() != "off" {
+		t.Fatalf("local reload: %v", err)
+	}
+	recovered, err := Recover(ctx, s, path("private"), v.Fingerprint())
+	if err != nil || recovered.Encryption() != "off" {
+		t.Fatalf("offline recovery: %v", err)
+	}
+	if got, err := recovered.Open("test/object", object); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("offline recovered object: %v", err)
+	}
+	if err := replacePrivate(path("secret"), []byte("Another long phrase for recovering clear backups\n")); err != nil {
+		t.Fatal(err)
+	}
+	rebound, err := RebindLocal(ctx, s, path("vault"), path("secret"), path("private"), path("public"), v.Fingerprint())
+	if err != nil || rebound.Encryption() != "off" {
+		t.Fatalf("local recovery changed encryption mode: %v", err)
+	}
+	if got, err := rebound.Open("test/object", object); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("rebound object: %v", err)
+	}
+}
+
 func TestInitRejectsNonemptyAndAliases(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

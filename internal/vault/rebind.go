@@ -93,7 +93,7 @@ func RebindLocal(ctx context.Context, s store.Store, localPath, secretPath, priv
 		return nil, errors.New("cannot decrypt the existing recovery envelope")
 	}
 	defer clear(master)
-	v := createVault(master, e.ID, b.RepoEnvelope)
+	v := createVaultMode(master, e.ID, b.RepoEnvelope, e.Encryption != "off")
 	if !hmac.Equal([]byte(v.Fingerprint()), []byte(fingerprint)) {
 		return nil, errors.New("recovered repository fingerprint mismatch")
 	}

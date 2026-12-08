@@ -21,6 +21,17 @@ type daemonState struct {
 	LastAttempt time.Time `json:"last_attempt,omitempty"`
 	LastSuccess time.Time `json:"last_success,omitempty"`
 	LastError   string    `json:"last_error,omitempty"`
+	Running     string    `json:"running,omitempty"`
+	Verify      taskState `json:"verify,omitempty"`
+	Prune       taskState `json:"prune,omitempty"`
+}
+
+type taskState struct {
+	Next        time.Time `json:"next,omitempty"`
+	LastAttempt time.Time `json:"last_attempt,omitempty"`
+	LastSuccess time.Time `json:"last_success,omitempty"`
+	LastError   string    `json:"last_error,omitempty"`
+	Period      string    `json:"period,omitempty"`
 }
 
 func daemonStatePath(cacheDir string) string { return filepath.Join(cacheDir, "daemon-state.json") }
@@ -135,6 +146,59 @@ func nextDaemonBackup(now time.Time, state daemonState, backupTime string) time.
 	return now // catch up after a missed backup
 }
 
+func plannedBackup(now time.Time, state daemonState, c Config) time.Time {
+	if c.BackupInterval == "off" {
+		return time.Time{}
+	}
+	if c.BackupInterval == "" || c.BackupInterval == "daily" {
+		return nextDaemonBackup(now, state, c.BackupTime)
+	}
+	interval, _ := parseScheduleInterval(c.BackupInterval) // validated by readConfig
+	if state.LastAttempt.After(state.LastSuccess) {
+		return state.LastAttempt.Add(daemonRetry)
+	}
+	if state.LastSuccess.IsZero() {
+		return now
+	}
+	return state.LastSuccess.Add(interval)
+}
+
+func plannedMaintenance(now time.Time, state taskState, period string) taskState {
+	interval, _ := parseScheduleInterval(period) // validated by readConfig
+	if interval == 0 {
+		state.Next = time.Time{}
+		state.Period = period
+		return state
+	}
+	if state.LastAttempt.After(state.LastSuccess) {
+		state.Next = state.LastAttempt.Add(daemonRetry)
+	} else if !state.LastSuccess.IsZero() {
+		state.Next = state.LastSuccess.Add(interval)
+	} else if state.Next.IsZero() || state.Period != period {
+		state.Next = now.Add(interval)
+	}
+	state.Period = period
+	return state
+}
+
+func nextDaemonTask(state daemonState) (string, time.Time) {
+	name, next := "", time.Time{}
+	for _, candidate := range []struct {
+		name string
+		next time.Time
+	}{
+		{"backup", state.Next}, {"verify", state.Verify.Next}, {"prune", state.Prune.Next},
+	} {
+		if candidate.next.IsZero() {
+			continue
+		}
+		if next.IsZero() || candidate.next.Before(next) {
+			name, next = candidate.name, candidate.next
+		}
+	}
+	return name, next
+}
+
 func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error {
 	c, err := readConfig(configPath)
 	if err != nil {
@@ -143,8 +207,11 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 	if c.LocalVault == "" {
 		return errors.New("initialize the repository before starting the daemon")
 	}
-	if len(c.Jobs) == 0 {
+	if len(c.Jobs) == 0 && c.BackupInterval != "off" {
 		return errors.New("configure at least one backup before starting the daemon")
+	}
+	if c.BackupInterval == "off" && maintenanceScheduleLabel(c.VerifyInterval) == "off" && maintenanceScheduleLabel(c.PruneInterval) == "off" {
+		return errors.New("all agent tasks are disabled")
 	}
 	if _, err := os.Stat(c.LocalVault); err != nil {
 		return fmt.Errorf("initialize the repository before starting the daemon: %w", err)
@@ -166,12 +233,13 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 	defer func() {
 		state.PID = 0
 		state.Next = time.Time{}
+		state.Running = ""
 		if err := saveDaemonState(c.CacheDir, state); err != nil {
 			journal.warn("Could not save final daemon state: %v", err)
 		}
 		journal.info("Daemon stopped.")
 	}()
-	journal.info("Daemon started; daily backup time %s (server local time).", c.BackupTime)
+	journal.info("Agent started: backup=%s, verify=%s, prune=%s.", backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -183,44 +251,95 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 			}
 		}
 		updated, err := readConfig(configPath)
+		configUnavailable := err != nil
 		if err != nil {
 			journal.warn("Configuration unavailable: %v", err)
 			state.LastError = journal.redact(err.Error())
-			state.Next = time.Now().Add(time.Minute)
 		} else if updated.CacheDir != c.CacheDir {
 			return errors.New("cache_dir changed; restart the daemon to use the new state directory")
 		} else {
 			c = updated
 			journal.protect(c)
-			state.Next = nextDaemonBackup(time.Now(), state, c.BackupTime)
+			now := time.Now()
+			state.Next = plannedBackup(now, state, c)
+			state.Verify = plannedMaintenance(now, state.Verify, c.VerifyInterval)
+			state.Prune = plannedMaintenance(now, state.Prune, c.PruneInterval)
 		}
 		if err := saveDaemonState(c.CacheDir, state); err != nil {
 			return err
 		}
-		now := time.Now()
-		if !state.Next.After(now) {
-			state.LastAttempt = now
-			state.Next = time.Time{}
-			if err := saveDaemonState(c.CacheDir, state); err != nil {
-				return err
-			}
-			journal.info("Starting scheduled backup of all configured jobs...")
-			backupErr := Run(ctx, []string{"--config", configPath, "backup", "--all"}, out, log)
-			if ctx.Err() != nil {
+		if configUnavailable {
+			timer := time.NewTimer(time.Minute)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
 				return nil
-			}
-			if backupErr == nil {
-				state.LastSuccess = time.Now()
-				state.LastError = ""
-				journal.info("Scheduled backup completed successfully.")
-			} else {
-				state.LastAttempt = time.Now() // retry delay begins when the failed run ends
-				state.LastError = journal.redact(backupErr.Error())
-				journal.warn("Scheduled backup failed; retrying in %s.", daemonRetry)
+			case <-timer.C:
 			}
 			continue
 		}
-		wait := min(time.Until(state.Next), time.Minute)
+		now := time.Now()
+		task, next := nextDaemonTask(state)
+		if task != "" && !next.After(now) {
+			state.Running = task
+			switch task {
+			case "backup":
+				state.LastAttempt, state.Next = now, time.Time{}
+			case "verify":
+				state.Verify.LastAttempt, state.Verify.Next = now, time.Time{}
+			case "prune":
+				state.Prune.LastAttempt, state.Prune.Next = now, time.Time{}
+			}
+			if err := saveDaemonState(c.CacheDir, state); err != nil {
+				return err
+			}
+			var command []string
+			switch task {
+			case "backup":
+				journal.info("Starting scheduled backup of all configured jobs...")
+				command = []string{"--config", configPath, "backup", "--all"}
+			case "verify":
+				journal.info("Starting scheduled repository verification...")
+				command = []string{"--config", configPath, "verify"}
+			case "prune":
+				journal.info("Starting scheduled retention cleanup...")
+				command = []string{"--config", configPath, "prune", "--apply"}
+			}
+			runErr := Run(ctx, command, out, log)
+			if ctx.Err() != nil {
+				return nil
+			}
+			state.Running = ""
+			finished := time.Now()
+			if runErr == nil {
+				switch task {
+				case "backup":
+					state.LastSuccess, state.LastError = finished, ""
+				case "verify":
+					state.Verify.LastSuccess, state.Verify.LastError = finished, ""
+				case "prune":
+					state.Prune.LastSuccess, state.Prune.LastError = finished, ""
+					// Pruning runs repository verification before deleting objects.
+					state.Verify.LastSuccess, state.Verify.LastError = finished, ""
+				}
+				journal.info("Scheduled %s completed successfully.", task)
+			} else {
+				switch task {
+				case "backup":
+					state.LastAttempt, state.LastError = finished, journal.redact(runErr.Error())
+				case "verify":
+					state.Verify.LastAttempt, state.Verify.LastError = finished, journal.redact(runErr.Error())
+				case "prune":
+					state.Prune.LastAttempt, state.Prune.LastError = finished, journal.redact(runErr.Error())
+				}
+				journal.warn("Scheduled %s failed; retrying in %s.", task, daemonRetry)
+			}
+			continue
+		}
+		wait := time.Minute
+		if !next.IsZero() {
+			wait = min(time.Until(next), time.Minute)
+		}
 		if wait <= 0 {
 			continue
 		}
@@ -249,31 +368,53 @@ func daemonStatus(configPath string, out io.Writer) error {
 	}
 	if running {
 		fmt.Fprintf(out, "daemon=running pid=%d\n", state.PID)
-		if state.Next.IsZero() && !state.LastAttempt.IsZero() {
-			fmt.Fprintln(out, "backup=running")
+		if state.Running != "" {
+			fmt.Fprintf(out, "running=%s\n", state.Running)
 		}
 	} else {
 		fmt.Fprintln(out, "daemon=stopped")
 	}
 	fmt.Fprintf(out, "backup_time=%s\n", c.BackupTime)
+	fmt.Fprintf(out, "backup_interval=%s\nverify_interval=%s\nprune_interval=%s\n", backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
 	if running && !state.Next.IsZero() {
 		fmt.Fprintf(out, "next_backup=%s\n", state.Next.In(time.Local).Format(time.RFC3339))
 	}
 	if !state.LastSuccess.IsZero() {
 		fmt.Fprintf(out, "last_success=%s\n", state.LastSuccess.In(time.Local).Format(time.RFC3339))
 	}
+	if running && !state.Verify.Next.IsZero() {
+		fmt.Fprintf(out, "next_verify=%s\n", state.Verify.Next.In(time.Local).Format(time.RFC3339))
+	}
+	if running && !state.Prune.Next.IsZero() {
+		fmt.Fprintf(out, "next_prune=%s\n", state.Prune.Next.In(time.Local).Format(time.RFC3339))
+	}
+	if !state.Verify.LastSuccess.IsZero() {
+		fmt.Fprintf(out, "last_verify=%s\n", state.Verify.LastSuccess.In(time.Local).Format(time.RFC3339))
+	}
+	if !state.Prune.LastSuccess.IsZero() {
+		fmt.Fprintf(out, "last_prune=%s\n", state.Prune.LastSuccess.In(time.Local).Format(time.RFC3339))
+	}
 	if state.LastError != "" {
 		fmt.Fprintf(out, "last_error=%s\n", state.LastError)
+	}
+	if state.Verify.LastError != "" {
+		fmt.Fprintf(out, "last_verify_error=%s\n", state.Verify.LastError)
+	}
+	if state.Prune.LastError != "" {
+		fmt.Fprintf(out, "last_prune_error=%s\n", state.Prune.LastError)
 	}
 	return nil
 }
 
 func runDaemonCommand(ctx context.Context, configPath string, args []string, out, log io.Writer) error {
+	if len(args) > 0 && args[0] == "schedule" {
+		return runDaemonSchedule(configPath, args[1:], out, log)
+	}
 	if len(args) == 3 && args[0] == "enable" && args[1] == "--user" {
 		return enableDaemon(ctx, configPath, args[2], out)
 	}
 	if len(args) != 1 {
-		return errors.New("use daemon run, daemon status, daemon enable [--user sovrel|root], or daemon disable")
+		return errors.New("use agent run, status, schedule, enable [--user sovrel|root], or disable")
 	}
 	switch args[0] {
 	case "run":

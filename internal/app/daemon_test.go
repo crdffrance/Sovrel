@@ -219,3 +219,116 @@ func TestDaemonRetriesFromFailureCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentScheduleCommandAndIntervals(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(file, []byte("# retain this comment\nhost: test\ncache_dir: /tmp/sovrel-cache\nbackups: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	args := []string{"--config", file, "agent", "schedule", "--backup", "6h", "--verify", "24h", "--prune", "7d", "--time", "03:15"}
+	if err := Run(t.Context(), args, &output, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	c, err := readConfig(file)
+	if err != nil || c.BackupInterval != "6h" || c.VerifyInterval != "24h" || c.PruneInterval != "7d" || c.BackupTime != "03:15" {
+		t.Fatalf("schedule not saved: %+v, %v", c, err)
+	}
+	encoded, err := os.ReadFile(file)
+	if err != nil || !bytes.Contains(encoded, []byte("retain this comment")) {
+		t.Fatal("schedule edit removed YAML comment")
+	}
+	if err := Run(t.Context(), []string{"--config", file, "agent", "schedule", "--prune", "0d"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("invalid interval accepted")
+	}
+	unchanged, err := os.ReadFile(file)
+	if err != nil || !bytes.Equal(encoded, unchanged) {
+		t.Fatal("invalid schedule changed configuration")
+	}
+	if got, err := parseScheduleInterval("7d"); err != nil || got != 7*24*time.Hour {
+		t.Fatalf("day interval: %v, %v", got, err)
+	}
+	if got := plannedBackup(time.Now(), daemonState{}, Config{BackupInterval: "off"}); !got.IsZero() {
+		t.Fatal("disabled backup was scheduled")
+	}
+	now := time.Now()
+	first := plannedMaintenance(now, taskState{}, "7d")
+	restarted := plannedMaintenance(now.Add(2*time.Hour), first, "7d")
+	if !restarted.Next.Equal(first.Next) {
+		t.Fatal("agent restart postponed the first retention run")
+	}
+}
+
+func TestAgentRunsScheduledVerifyAndPrune(t *testing.T) {
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	if err := os.Mkdir(path("source"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path("source/note.txt"), []byte("retained snapshot"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path("secret"), key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Keygen(path("private"), path("public")); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("host: agent-test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackup_interval: off\nverify_interval: 1m\nprune_interval: 1m\nbackups:\n  - path: %q\n", path("repo"), path("cache"), path("vault"), path("secret"), path("public"), path("source"))
+	if err := os.WriteFile(path("config.yaml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(ctx context.Context, args ...string) error {
+		return Run(ctx, append([]string{"--config", path("config.yaml")}, args...), io.Discard, io.Discard)
+	}
+	if err := run(t.Context(), "init"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), "backup", "--all"); err != nil {
+		t.Fatal(err)
+	}
+	due := time.Now().Add(-time.Second)
+	state := daemonState{Verify: taskState{Next: due, Period: "1m"}, Prune: taskState{Next: due, Period: "1m"}}
+	if err := saveDaemonState(path("cache"), state); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, "agent", "run") }()
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("agent shutdown: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("agent did not stop")
+		}
+	}()
+	deadline := time.After(10 * time.Second)
+	for {
+		current, err := readDaemonState(path("cache"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !current.Verify.LastSuccess.IsZero() && !current.Prune.LastSuccess.IsZero() {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("agent exited before maintenance: %v", err)
+		case <-deadline:
+			t.Fatalf("maintenance did not complete: verify=%s prune=%s errors=%q/%q", current.Verify.LastSuccess, current.Prune.LastSuccess, current.Verify.LastError, current.Prune.LastError)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	var snapshots bytes.Buffer
+	if err := Run(t.Context(), []string{"--config", path("config.yaml"), "snapshots"}, &snapshots, io.Discard); err != nil || snapshots.Len() == 0 {
+		t.Fatalf("prune lost the retained snapshot: %v", err)
+	}
+}

@@ -1,6 +1,6 @@
 # Sovrel
 
-`sovrel` backs up directories and MariaDB/MySQL databases to an S3 bucket from Debian or Synology DSM. Each directory is an independent file backup with its own snapshots and filters. Data is deduplicated, compressed, and encrypted on the source machine. The repository format is specific to this project. Licensed under Apache-2.0.
+`sovrel` backs up directories and MariaDB/MySQL databases to an S3 bucket from Debian or Synology DSM. Each directory is an independent file backup with its own snapshots and filters. Data is deduplicated and optionally compressed and encrypted on the source machine. The repository format is specific to this project. Licensed under Apache-2.0.
 
 ## Quick start on Debian
 
@@ -8,7 +8,7 @@
 curl -fsSLo install-sovrel.sh https://raw.githubusercontent.com/crdffrance/Sovrel/main/install-sovrel.sh && sudo bash install-sovrel.sh
 ```
 
-The [single Bash installer](install-sovrel.sh) downloads and verifies the signed release installer, installs Sovrel, then runs `sovrel setup` on the server. Use an interactive terminal. The assistant asks for the repository, S3 keys, source directory, retention, and local secret type. Choose `phrase` to enter a private, readable phrase; Sovrel saves it in `/etc/sovrel/secret` and sets `secret_mode: phrase` automatically. The configuration remains in one protected `config.yaml`. Existing initialized installations keep their configuration. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
+The [single Bash installer](install-sovrel.sh) downloads and verifies the signed release installer, installs Sovrel, then runs `sovrel setup` on the server. Use an interactive terminal. The assistant asks for the repository, S3 keys, source directory, retention, agent intervals, encryption choice, and local secret type. Choose `phrase` to enter a private, readable phrase; Sovrel saves it in `/etc/sovrel/secret` and sets `secret_mode: phrase` automatically. The configuration remains in one protected `config.yaml`. Existing initialized installations keep their configuration. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
 
 If the vault still exists but `config.yaml` or the secret file is missing, the installer enters recovery mode. It checks the original public key in `/root/sovrel-recovery-kit` against the vault, then starts `sudo sovrel setup --recover`. Enter the original repository settings and S3 credentials, choose a new phrase, and confirm the recovery. Sovrel checks the remote repository and the offline identity before changing the local vault. The repository key, fingerprint and older snapshots remain unchanged. Keep the recovery kit's private key and fingerprint available; a new identity cannot replace them for existing backups. For a kit stored elsewhere, run the signed archive installer with `--recover --recovery-kit DIR`, then `sudo sovrel setup --recover --kit DIR`.
 
@@ -23,11 +23,12 @@ sudo sovrel list files
 sudo sovrel backup files --all
 sudo sovrel restore list
 sudo sovrel restore files --name photos --path /srv/sovrel-restore --latest
-sudo sovrel daemon enable
-sudo sovrel daemon status
+sudo sovrel agent enable
+sudo sovrel agent status
+sudo sovrel agent schedule --backup 6h --verify 24h --prune 7d
 ```
 
-`backup files --path DIR` backs up **only that directory** and saves it in the configuration for future runs. The name is generated consistently from its absolute path; `--name NAME` chooses a readable name instead. `--include` and `--exclude` accept comma-separated relative paths or patterns. `--configure` saves the source and filters without running a backup. `--dry-run` previews a selection without changing YAML or contacting S3. `backup files --all` runs every configured directory; `backup --all` also runs database jobs. The daemon runs all configured jobs automatically.
+`backup files --path DIR` backs up **only that directory** and saves it in the configuration for future runs. The name is generated consistently from its absolute path; `--name NAME` chooses a readable name instead. `--include` and `--exclude` accept comma-separated relative paths or patterns. `--configure` saves the source and filters without running a backup. `--dry-run` previews a selection without changing YAML or contacting S3. `backup files --all` runs every configured directory; `backup --all` also runs database jobs. The agent schedules configured backups, repository checks and retention cleanup. `agent` and `daemon` are interchangeable CLI names.
 
 Use `list files` to see names and paths, and `delete files --path DIR` or `delete files --name NAME` to stop scheduling a directory. Deletion changes future backups, not existing snapshots. `backup add DIR`, `backup remove DIR`, and `source` commands remain available. If the `sovrel` account cannot read a directory such as `/root`, grant access or enable the daemon with `sudo sovrel daemon enable --user root`. Root mode grants the backup process access to the entire host.
 
@@ -166,7 +167,7 @@ Keep this file out of Git and other backups. On Debian, the installer sets `/etc
 
 To move an existing installation to one configuration file, add the two key fields to its installed `repository:` block and keep the same bucket, prefix, host, vault, and secret paths. Test `sovrel snapshots` with that configuration before removing the old AWS profile file. Inline keys take precedence over the old profile.
 
-The backup S3 account needs permission to list the prefix and read and create its objects; it does not need deletion rights. `prune --apply` requires a separate maintenance identity with deletion rights. The repository lock uses a conditional update of `control/lock-v1`. Restoration also needs write access to that object so a concurrent prune cannot run. Load the configuration, secrets, and source access rights as the account that runs each task.
+The backup S3 account needs permission to list the prefix and read and create its objects. The agent uses the configured repository identity for every scheduled task, so enabling `prune_interval` also requires deletion rights on the primary repository. To keep an append-only backup identity, leave scheduled pruning off and run `prune --apply` separately with a maintenance identity that has deletion rights. The repository lock uses a conditional update of `control/lock-v1`. Restoration also needs write access to that object so a concurrent prune cannot run. Load the configuration, secrets, and source access rights as the account that runs each task.
 
 Complete examples are available for [DSM](examples/dsm.yaml) and [Debian](examples/debian.yaml).
 
@@ -175,7 +176,8 @@ Complete examples are available for [DSM](examples/dsm.yaml) and [Debian](exampl
 - For UNAS, `cautious: true` rereads content when remote mount metadata could hide a change. Deduplication still reuses known chunks. Place the regular file named by `marker` **inside the mounted share itself**. If it disappears, the backup cannot accept an empty mount point as a valid source.
 - `protected_paths` lists absolute paths to exclude from every job, such as an administration directory or an additional secret file. The engine already protects Sovrel's configuration, secrets, and caches.
 - `retention_days: 30` keeps recent snapshots and each backup's most recent successful snapshot when `prune --apply` runs. For older grouped jobs, `retention_days: 0` continues to mean unlimited history. `verify_days: 30` spreads repository rereads over a 30-day cycle when `verify` runs daily. `compression: auto` keeps the smaller representation of each chunk. `off` disables compression for new writes.
-- `backup_time: "02:15"` sets the daily daemon run in the server's local time zone. The daemon runs once when first started, then daily at that time. A missed day is caught up on restart; a failed run retries after 15 minutes. It reloads configuration changes within a minute.
+- `encryption: on` is the default. Choose `off` in the setup assistant or run `sovrel config encryption off` **before** initializing a new, empty repository. Unencrypted repositories store backup data and metadata in clear form with a keyed integrity tag; the local secret and offline recovery identity remain necessary to authenticate objects. The mode is fixed in the repository identity. An existing encrypted repository cannot be changed to `off` by editing YAML; use a different empty prefix for a new repository. Existing snapshots remain readable in their original repository.
+- `backup_time: "02:15"` sets the legacy daily agent run in the server's local time zone. `backup_interval: 6h` replaces that daily clock with an elapsed interval. `backup_interval: off` disables scheduled backups. `verify_interval: 24h` schedules rolling repository verification; `prune_interval: 7d` schedules verification followed by retention cleanup. Use `off` to disable either maintenance task. Intervals accept `m`, `h` and whole `d` values from one minute to 365 days. New agents back up once when first started, then follow the schedule; maintenance begins after its first interval. Missed runs catch up and failures retry after 15 minutes. Configuration changes are reloaded within a minute. Existing configurations without the new interval fields keep daily backups and leave maintenance disabled until configured.
 
 ### Initialize and test a restore
 
@@ -232,15 +234,16 @@ Compare restored content, modes, timestamps, and links. An administrator can als
 
 Run the task manually once and check `/volume1/sovrel-admin/bin/sovrel daemon status`. Disable an older daily `backup-task.sh` task to avoid duplicate schedules. The daemon writes progress to the task log; enable DSM email alerts for failed tasks. After a binary update, restart the boot-up task to load the new executable. If a long-running boot-up task is not suitable for your DSM setup, keep the supplied daily `backup-task.sh` task instead. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
 
-**Debian.** The daemon uses the `sovrel` account, `/etc/sovrel/config.yaml`, and the `/var/lib/sovrel` state directory. It starts one backup when enabled, then runs daily at `backup_time`. It does not run repository-wide verification or retention. After the first restore test:
+**Debian.** The agent uses the `sovrel` account, `/etc/sovrel/config.yaml`, and the `/var/lib/sovrel` state directory. After the first restore test:
 
 ```sh
 sudo sovrel daemon enable
+sudo sovrel agent schedule --backup 6h --verify 24h --prune 7d
 sudo sovrel daemon status
 sudo journalctl -u sovrel-daemon.service -n 50
 ```
 
-`sudo sovrel daemon disable` stops automatic runs without removing backups or configuration. The older `sovrel-backup.timer` remains available for sites that prefer systemd timers. Each backup job processes its sources and reads back new encrypted objects before publishing a snapshot. Schedule `sovrel verify` daily and `sovrel prune --apply` at the desired retention interval under the appropriate credentials. Pruning performs a verification first. `sovrel status` shows the most recent full check and latest snapshot per source. `sovrel verify --full` rereads all repository data from S3 and consumes download bandwidth. `sovrel prune --dry-run` previews retention. After an integrity alert, fix the cause and run a full verification before resuming pruning.
+`sudo sovrel daemon disable` stops automatic runs without removing backups or configuration. The older `sovrel-backup.timer` remains available for sites that prefer systemd timers. Each backup job reads back new objects before publishing a snapshot. The agent serializes backup, verification and pruning under the repository lock. Scheduled pruning needs delete permission on the primary repository; it verifies before deleting. `sovrel agent status` reports the next runs and the last result of each task. `sovrel status` shows the most recent full check and latest snapshot per source. `sovrel verify --full` rereads all repository data from S3 and consumes download bandwidth. `sovrel prune --dry-run` previews retention. After an integrity alert, fix the cause and run a full verification before resuming pruning.
 
 ### Append-only replica
 

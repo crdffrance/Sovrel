@@ -13,11 +13,15 @@ cache_dir: /volume1/sovrel-admin/cache
 local_vault: /volume1/sovrel-admin/vault.json
 secret_file: /volume1/sovrel-admin/secret
 secret_mode: file
+encryption: on
 recovery_public_key: /volume1/sovrel-admin/recovery-public.json
 protected_paths:
   - /volume1/sovrel-admin
 verify_days: 30
 backup_time: "02:15"
+backup_interval: daily
+verify_interval: 24h
+prune_interval: 7d # requires deletion rights on the primary repository
 retention_days: 30
 compression: auto
 backups:

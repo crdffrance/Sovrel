@@ -1,0 +1,77 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"sovrel.local/sovrel/internal/vault"
+)
+
+func TestUnencryptedBackupRestoreAndModePin(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	if err := os.Mkdir(path("source"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path("source/message.txt"), []byte("plain repository backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path("secret"), key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Keygen(path("private"), path("public")); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nencryption: off\nbackups:\n  - path: %q\n", path("repo"), path("cache"), path("vault"), path("secret"), path("public"), path("source"))
+	if err := os.WriteFile(path("config.yaml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) error {
+		return Run(ctx, append([]string{"--config", path("config.yaml")}, args...), io.Discard, io.Discard)
+	}
+	if err := run("config", "encryption", "on"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("config", "encryption", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("init"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("backup", "--all"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("restore", "latest", "--to", path("restore")); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("verify", "--full"); err != nil {
+		t.Fatalf("full verification of clear repository: %v", err)
+	}
+	if err := run("prune", "--apply"); err != nil {
+		t.Fatalf("retention cleanup of clear repository: %v", err)
+	}
+	got, err := os.ReadFile(path("restore/source/message.txt"))
+	if err != nil || string(got) != "plain repository backup" {
+		t.Fatalf("restore: %v", err)
+	}
+	if err := run("config", "encryption", "on"); err == nil {
+		t.Fatal("initialized repository accepted a mode change")
+	}
+	if err := os.WriteFile(path("config.yaml"), []byte(strings.Replace(config, "encryption: off", "encryption: on", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("snapshots"); err == nil || !strings.Contains(err.Error(), "differs from initialized repository") {
+		t.Fatalf("mode mismatch was accepted: %v", err)
+	}
+}

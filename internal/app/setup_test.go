@@ -49,7 +49,8 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	}
 	answers := strings.Join([]string{
 		"s3", "test-host", "bucket", "eu-central-1", "https://s3.example.test", "sovrel/test-host",
-		"y", "ACCESS", "SECRET", "", source, "documents", "45", "03:30", "14", "off", "", "y",
+		"y", "ACCESS", "SECRET", "", source, "documents", "45", "03:30",
+		"", "", "", "14", "off", "y", "", "y",
 	}, "\n") + "\n"
 	var output strings.Builder
 	if err := runSetupWithLayout(context.Background(), strings.NewReader(answers), &output, layout); err != nil {
@@ -141,14 +142,15 @@ func TestInitWizardCanInstallReadablePhrase(t *testing.T) {
 	}
 	phrase := "A memorable phrase with at least twenty four characters"
 	answers := strings.Join([]string{
-		"local", "test-host", "", source, "", "", "", "", "", "phrase", phrase, phrase, "y",
+		"local", "test-host", "", source, "", "", "",
+		"", "", "", "", "", "n", "phrase", phrase, phrase, "y",
 	}, "\n") + "\n"
 	var output strings.Builder
 	if err := runSetupWithLayout(context.Background(), strings.NewReader(answers), &output, layout); err != nil {
 		t.Fatal(err)
 	}
 	config, err := readConfig(layout.config)
-	if err != nil || config.SecretMode != "phrase" {
+	if err != nil || config.SecretMode != "phrase" || config.Encryption != "off" {
 		t.Fatalf("phrase mode not configured: %v", err)
 	}
 	secret, err := os.ReadFile(layout.secret)
@@ -223,7 +225,8 @@ func TestRecoveryWizardRestoresMissingLocalFiles(t *testing.T) {
 	}
 	phrase := "A new readable phrase for this recovered repository"
 	answers := strings.Join([]string{
-		"local", "test-host", "", source, "", "", "", "", "", phrase, phrase, "y",
+		"local", "test-host", "", source, "", "", "",
+		"", "", "", "", "", phrase, phrase, "y",
 	}, "\n") + "\n"
 	var output strings.Builder
 	if err := runSetupMode(ctx, strings.NewReader(answers), &output, layout, true); err != nil {
