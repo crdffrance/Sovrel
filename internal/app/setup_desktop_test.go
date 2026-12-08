@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
 
@@ -55,6 +56,9 @@ func TestDesktopSetupLocalBackupRestore(t *testing.T) {
 	}
 	defaults := filepath.Join(admin, "db.cnf")
 	if err := os.WriteFile(defaults, []byte("[client]\nuser=test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(defaults, 0600); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
