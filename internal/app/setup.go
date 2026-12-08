@@ -418,7 +418,15 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		if err != nil {
 			return err
 		}
-		prefix, err := prompt.ask("Repository prefix", "sovrel/"+host)
+		defaultPrefix := "sovrel/" + host
+		if !recoverExisting {
+			var suffix [6]byte
+			if _, err := rand.Read(suffix[:]); err != nil {
+				return err
+			}
+			defaultPrefix += "/" + time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(suffix[:])
+		}
+		prefix, err := prompt.ask("Repository prefix", defaultPrefix)
 		if err != nil || prefix == "" || strings.HasPrefix(prefix, "/") || strings.Contains(prefix, "..") {
 			return errors.New("enter a relative repository prefix without '..'")
 		}

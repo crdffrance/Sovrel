@@ -25,7 +25,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.21"
+var Version = "0.1.22"
 
 const usage = ` - encrypted incremental backups
 
@@ -61,7 +61,7 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   status                                 report verification state, latest snapshots
   unlock --token OWNER                   release a confirmed abandoned operation
   update [--check | --yes | --rollback]  install a signed newer release
-  uninstall [--purge-local --yes]        remove the installed application
+  uninstall [--keep-data]               remove the application and local keys
   version                                display the binary version
 
 Use --workers N (1-16) with backup, restore, verify, prune, status or snapshots.

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -74,6 +75,29 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 }
 
 func runUninstall(ctx context.Context, args []string, out, log io.Writer) error {
+	keepData := false
+	for _, arg := range args {
+		switch arg {
+		case "--keep-data":
+			keepData = true
+		case "--purge-local", "--yes", "--help", "-h": // older installer options
+		default:
+			return fmt.Errorf("unknown uninstall option %q", arg)
+		}
+	}
+	if keepData {
+		for _, arg := range args {
+			if arg == "--purge-local" {
+				return errors.New("--keep-data and --purge-local cannot be combined")
+			}
+		}
+	}
+	help := false
+	for _, arg := range args {
+		if arg == "--help" || arg == "-h" {
+			help = true
+		}
+	}
 	path, err := os.Executable()
 	if err != nil {
 		return err
@@ -87,16 +111,36 @@ func runUninstall(ctx context.Context, args []string, out, log io.Writer) error 
 	default:
 		return errors.New("uninstall requires an installed Sovrel executable")
 	}
-	command := exec.CommandContext(ctx, helper, args...)
+	helperArgs, err := uninstallHelperArgs(ctx, helper, keepData, help)
+	if err != nil {
+		return err
+	}
+	if !keepData && !help {
+		for _, dir := range uninstallLocalDirs(path) {
+			if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing to remove symbolic link at %s", dir)
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	command := exec.CommandContext(ctx, helper, helperArgs...)
 	command.Stdin = os.Stdin
 	command.Stdout = out
 	command.Stderr = log
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("uninstall: %w", err)
 	}
-	for _, arg := range args {
-		if arg == "--help" || arg == "-h" {
-			return nil
+	if help {
+		return nil
+	}
+	if !keepData {
+		// Upgraded binaries may still have the older uninstall helper installed.
+		// Finish removal of directories that helper versions used to retain.
+		for _, dir := range uninstallLocalDirs(path) {
+			if err := os.RemoveAll(dir); err != nil {
+				return fmt.Errorf("remove %s: %w", dir, err)
+			}
 		}
 	}
 	for _, suffix := range []string{".previous", ".update.lock"} {
@@ -105,4 +149,34 @@ func runUninstall(ctx context.Context, args []string, out, log io.Writer) error 
 		}
 	}
 	return nil
+}
+
+func uninstallHelperArgs(ctx context.Context, helper string, keepData, help bool) ([]string, error) {
+	if help {
+		return []string{"--help"}, nil
+	}
+	if !keepData {
+		// Old installed helpers require these options. New helpers accept them too.
+		return []string{"--purge-local", "--yes"}, nil
+	}
+	// Updated helpers purge by default; older ones retain data by default.
+	usage, err := exec.CommandContext(ctx, helper, "--help").Output()
+	if err != nil {
+		return nil, fmt.Errorf("check uninstall helper: %w", err)
+	}
+	if bytes.Contains(usage, []byte("--keep-data")) {
+		return []string{"--keep-data"}, nil
+	}
+	return nil, nil
+}
+
+func uninstallLocalDirs(binary string) []string {
+	switch binary {
+	case "/usr/local/bin/sovrel":
+		return []string{"/etc/sovrel", "/var/lib/sovrel", "/root/sovrel-recovery-kit"}
+	case "/volume1/sovrel-admin/bin/sovrel":
+		return []string{"/volume1/sovrel-admin", "/volume1/sovrel-repository"}
+	default:
+		return nil
+	}
 }

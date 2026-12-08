@@ -46,10 +46,10 @@ Operational messages use `INFO[elapsed seconds]`, `WARN[elapsed seconds]`, and `
 sudo sovrel update             # Check for and install a signed newer release
 sudo sovrel update --check     # Check without installing
 sudo sovrel update --rollback  # Restore the previous executable
-sudo sovrel uninstall          # Keep configuration and recovery material
+sudo sovrel uninstall          # Remove the application and its local keys
 ```
 
-`sudo sovrel uninstall --purge-local --yes` also removes the local configuration, secret, and vault. The remote repository and recovery kit remain untouched. The quick install uses GitHub HTTPS for its initial script, verifies the downloaded release installer's signature, then verifies signed release checksums before installing the archive.
+`sudo sovrel uninstall` removes the installed configuration, S3 credentials, secret, vault, cache, standard local repository, and recovery kit on that machine. Copy the recovery kit off the machine first if you need to restore old S3 backups: deleting the only copy of its private key can make them inaccessible. Use `--keep-data` to retain local state for a later reinstall. Remote S3 backups and recovery kits copied elsewhere are not deleted. A fresh setup suggests a unique, empty S3 prefix so an old repository cannot block initialization; keep that suggestion or enter another empty prefix. The quick install uses GitHub HTTPS for its initial script, verifies the downloaded release installer's signature, then verifies signed release checksums before installing the archive.
 
 `sovrel update` follows stable releases. It verifies the pinned release signature and the archive digest, tests the downloaded executable, then replaces the installed binary atomically. Configuration, credentials, recovery material, and schedules stay in place. One previous executable is kept for `sovrel update --rollback`. The Debian daemon finishes any current backup, then systemd restarts it with the replaced binary. Updates need working HTTPS trust certificates (`ca-certificates` on Debian).
 
@@ -86,7 +86,7 @@ For a manual package install, edit `config.example.yaml` with your bucket, host,
 sudo ./install.sh --config ./config.yaml --init
 ```
 
-The installer installs the binary in `/usr/local/bin`, configures the `sovrel` account, and leaves automatic backups disabled unless setup explicitly enables them. After a successful backup and restore test, run `sudo sovrel daemon enable` or rerun the installer with `--enable-daemon`. To remove the application, run `sudo sovrel uninstall`. It stops the daemon and timer and keeps local keys and state. `sudo sovrel uninstall --purge-local --yes` also removes the standard local configuration, secret, vault, and cache; it never deletes the S3 repository or a separate recovery kit.
+The installer installs the binary in `/usr/local/bin`, configures the `sovrel` account, and leaves automatic backups disabled unless setup explicitly enables them. After a successful backup and restore test, run `sudo sovrel daemon enable` or rerun the installer with `--enable-daemon`. To remove the application and all standard local data, run `sudo sovrel uninstall`. It stops the daemon and timer, removes `/etc/sovrel`, `/var/lib/sovrel`, and `/root/sovrel-recovery-kit`, and leaves remote S3 backups untouched. Use `--keep-data` if you intend to reconnect to the same repository later.
 
 **Synology DSM:** Run the installer as the account that will execute the task. It creates `/volume1/sovrel-admin/bin/sovrel`, a secret and public key, and `/volume1/sovrel-admin/daemon-task.sh`. Without `--public-key`, it creates a recovery kit under `/volume1/sovrel-admin/recovery-kit`, which the example configuration excludes from backup; **copy that kit and the fingerprint off the NAS**. After testing a backup and restore, configure one DSM boot-up task to run the generated daemon script as the same account. The older `backup-task.sh` remains available for a daily scheduled task; do not activate both.
 
@@ -94,7 +94,7 @@ The installer installs the binary in `/usr/local/bin`, configures the `sovrel` a
 ./install.sh --config ./config.yaml --init
 ```
 
-Remove the scheduled task in DSM first, then run `/volume1/sovrel-admin/bin/sovrel uninstall`. This keeps local state unless you explicitly add `--purge-local --yes`; the remote repository and separate recovery kit are preserved. Run `/volume1/sovrel-admin/bin/sovrel update` to check for a signed newer binary.
+Remove the scheduled task in DSM first, then run `/volume1/sovrel-admin/bin/sovrel uninstall`. It removes `/volume1/sovrel-admin` and the standard local repository at `/volume1/sovrel-repository`. Use `--keep-data` to retain local state. Remote S3 backups and recovery kits copied outside the administration directory remain available. Run `/volume1/sovrel-admin/bin/sovrel update` to check for a signed newer binary.
 
 For `secret_mode: phrase`, supply `--secret FILE` with a private passphrase file. For `secret_mode: file`, the installer generates a 32-byte secret if none exists. The installer refuses a placeholder bucket when `--init` is requested. The examples below also show the individual steps for a manual installation.
 
@@ -281,7 +281,7 @@ For MySQL, use the `mysql` client version that matches the target. Compare table
 
 Content-defined chunks have repository-specific HMAC identifiers. After optional Zstandard compression, chunks are grouped into immutable objects under `packs/`. Authenticated indexes map chunks to objects. A manifest contains paths and Unix metadata. A marker under `commits/` publishes the snapshot after its data has been read back. The storage service can still observe object names and sizes, transfer times, and the volume of changes.
 
-Object encryption uses AES-256-GCM and HKDF-derived keys separate from identification keys. `repo/recovery-v1` holds an HPKE envelope using **pure ML-KEM-1024**, HKDF-SHA-256, and AES-256-GCM. Checking the original fingerprint prevents accepting a different repository envelope. The format is versioned and has an independent read fixture. Remote transport uses HTTPS with certificate validation. The post-quantum guarantees described here concern archive encryption on the source machine.
+Encrypted repositories use AES-256-GCM and HKDF-derived keys separate from identification keys. Repositories initialized with `encryption: off` store clear content and metadata with a keyed integrity tag. `repo/recovery-v1` holds an HPKE envelope using **pure ML-KEM-1024**, HKDF-SHA-256, and AES-256-GCM. Checking the original fingerprint prevents accepting a different repository envelope. The format is versioned and has an independent read fixture. Remote transport uses HTTPS with certificate validation. The post-quantum guarantees described here concern encrypted archives on the source machine.
 
 A verifier keeps a locally authenticated record of observed snapshots. Retention writes an authenticated expiration receipt to the repository. These records can flag the unexplained loss of a known generation and block pruning. On a new machine, verification covers the available repository. To detect the removal of entire past generations as well, keep verification history on separate media.
 
