@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 	"sovrel.local/sovrel/internal/store"
@@ -253,26 +254,27 @@ func Load(localPath, secretPath string) (*Vault, error) {
 	if err != nil {
 		return nil, err
 	}
-	input, err := readSecret(secretPath, b.Mode == "passphrase")
+	input, err := readFile(secretPath, true)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(input)
 	master := input
-	if b.Mode == "passphrase" {
-		if len(b.Salt) != 16 || len(b.Wrapped) != 12+32+16 {
-			return nil, errors.New("invalid passphrase vault")
+	unwrappedKey := false
+	if b.Mode == "passphrase" || len(b.Wrapped) != 0 {
+		phrase := bytes.TrimSuffix(bytes.TrimSuffix(input, []byte("\n")), []byte("\r"))
+		unwrapped, unlockErr := unwrapSecret(b, e.ID, phrase)
+		if unlockErr == nil {
+			master = unwrapped
+			unwrappedKey = true
+		} else if b.Mode != "raw" || len(input) != 32 {
+			return nil, unlockErr
 		}
-		k := localKEK(input, b.Salt)
-		defer clear(k)
-		a, err := newAEAD(k)
-		if err != nil {
-			return nil, err
-		}
-		master, err = a.Open(nil, nil, b.Wrapped, info(e.ID))
-		if err != nil {
-			return nil, errors.New("could not unlock local vault")
-		}
+	}
+	if b.Mode == "raw" && len(master) != 32 {
+		return nil, errors.New("repository key file must contain exactly 32 random binary bytes")
+	}
+	if unwrappedKey {
 		defer clear(master)
 	}
 	v := createVault(master, e.ID, b.RepoEnvelope)
@@ -280,6 +282,120 @@ func Load(localPath, secretPath string) (*Vault, error) {
 		return nil, errors.New("secret does not match local repository")
 	}
 	return v, nil
+}
+
+func unwrapSecret(b binding, repoID, phrase []byte) ([]byte, error) {
+	if len(b.Salt) != 16 || len(b.Wrapped) != 12+32+16 {
+		return nil, errors.New("invalid passphrase vault")
+	}
+	k := localKEK(phrase, b.Salt)
+	defer clear(k)
+	a, err := newAEAD(k)
+	if err != nil {
+		return nil, err
+	}
+	master, err := a.Open(nil, nil, b.Wrapped, info(repoID))
+	if err != nil || len(master) != 32 {
+		return nil, errors.New("could not unlock local vault")
+	}
+	return master, nil
+}
+
+// ConvertSecret rewraps the existing repository key in a local passphrase.
+// A raw binding with a wrapped key is an intermediate state accepted with
+// either the old binary secret or the new phrase, so interrupted conversions
+// can be resumed without changing the remote repository identity.
+func ConvertSecret(localPath, secretPath string, phrase []byte) (*Vault, error) {
+	if !utf8.Valid(phrase) || utf8.RuneCount(phrase) < 24 || len(phrase) > 4096 || bytes.ContainsAny(phrase, "\x00\r\n") {
+		return nil, errors.New("passphrase must contain 24 to 4096 characters and no line breaks")
+	}
+	before, err := Load(localPath, secretPath)
+	if err != nil {
+		return nil, err
+	}
+	b, err := readBinding(localPath)
+	if err != nil {
+		return nil, err
+	}
+	e, err := readEnvelope(b.RepoEnvelope)
+	if err != nil {
+		return nil, err
+	}
+	oldSecret, err := readFile(secretPath, true)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(oldSecret)
+	currentPhrase := bytes.TrimSuffix(bytes.TrimSuffix(oldSecret, []byte("\n")), []byte("\r"))
+	if b.Mode == "passphrase" {
+		if !bytes.Equal(currentPhrase, phrase) {
+			return nil, errors.New("local vault already uses a different passphrase")
+		}
+		return before, nil
+	}
+	master := oldSecret
+	rawMaster := true
+	if len(b.Wrapped) != 0 {
+		if unwrapped, err := unwrapSecret(b, e.ID, currentPhrase); err == nil {
+			defer clear(unwrapped)
+			if !bytes.Equal(currentPhrase, phrase) {
+				return nil, errors.New("conversion is waiting for its original passphrase; retry with that passphrase")
+			}
+			master = unwrapped
+			rawMaster = false
+		}
+	}
+	if rawMaster && len(oldSecret) != 32 {
+		return nil, errors.New("cannot resume conversion: local secret is neither the old binary key nor the new passphrase")
+	}
+	if len(b.Wrapped) == 0 || rawMaster {
+		b.Salt = make([]byte, 16)
+		if _, err = rand.Read(b.Salt); err != nil {
+			return nil, err
+		}
+		k := localKEK(phrase, b.Salt)
+		a, aeadErr := newAEAD(k)
+		clear(k)
+		if aeadErr != nil {
+			return nil, aeadErr
+		}
+		b.Wrapped = a.Seal(nil, nil, master, info(e.ID))
+		encoded, marshalErr := json.Marshal(b)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		if err = replacePrivate(localPath, encoded); err != nil {
+			return nil, err
+		}
+		if _, err = Load(localPath, secretPath); err != nil {
+			return nil, err
+		}
+	}
+	if rawMaster {
+		content := append(append([]byte(nil), phrase...), '\n')
+		err = replacePrivate(secretPath, content)
+		clear(content)
+		if err != nil {
+			return nil, err
+		}
+	}
+	converted, err := Load(localPath, secretPath)
+	if err != nil || converted == nil || converted.Fingerprint() != before.Fingerprint() {
+		return nil, errors.New("local vault verification failed after secret replacement")
+	}
+	b.Mode = "passphrase"
+	encoded, err := json.Marshal(b)
+	if err != nil {
+		return nil, err
+	}
+	if err = replacePrivate(localPath, encoded); err != nil {
+		return nil, err
+	}
+	converted, err = Load(localPath, secretPath)
+	if err != nil || converted == nil || converted.Fingerprint() != before.Fingerprint() {
+		return nil, errors.New("local vault verification failed after conversion")
+	}
+	return converted, nil
 }
 
 func Validate(ctx context.Context, s store.Store, v *Vault) error {

@@ -43,7 +43,7 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	}
 	answers := strings.Join([]string{
 		"s3", "test-host", "bucket", "eu-central-1", "https://s3.example.test", "sovrel/test-host",
-		"y", "ACCESS", "SECRET", "", source, "documents", "45", "03:30", "14", "off", "y",
+		"y", "ACCESS", "SECRET", "", source, "documents", "45", "03:30", "14", "off", "", "y",
 	}, "\n") + "\n"
 	var output strings.Builder
 	if err := runSetupWithLayout(context.Background(), strings.NewReader(answers), &output, layout); err != nil {
@@ -97,5 +97,59 @@ func TestWizardKeepsUnreadableExistingConfigWithoutConsent(t *testing.T) {
 	current, err := os.ReadFile(config)
 	if err != nil || string(current) != string(original) || !strings.Contains(output.String(), "Setup cancelled") {
 		t.Fatalf("existing config was changed: %q, %v", current, err)
+	}
+}
+
+func TestInitWizardCanInstallReadablePhrase(t *testing.T) {
+	dir := t.TempDir()
+	admin := filepath.Join(dir, "admin")
+	source := filepath.Join(dir, "source")
+	for _, path := range []string{admin, source} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "fake-sovrel")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'repository fingerprint: "+strings.Repeat("a", 64)+"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	layout := setupLayout{
+		admin: admin, config: filepath.Join(admin, "config.yaml"), vault: filepath.Join(admin, "vault.json"),
+		secret: filepath.Join(admin, "secret"), public: filepath.Join(admin, "public.json"),
+		cache: filepath.Join(admin, "cache"), kit: filepath.Join(dir, "kit"),
+		localRepo: filepath.Join(dir, "repository"), bin: bin,
+	}
+	if err := os.WriteFile(layout.secret, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(layout.public, []byte("public"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(layout.kit, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"private.json": "private", "public.json": "public"} {
+		if err := os.WriteFile(filepath.Join(layout.kit, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	phrase := "A memorable phrase with at least twenty four characters"
+	answers := strings.Join([]string{
+		"local", "test-host", "", source, "", "", "", "", "", "phrase", phrase, phrase, "y",
+	}, "\n") + "\n"
+	var output strings.Builder
+	if err := runSetupWithLayout(context.Background(), strings.NewReader(answers), &output, layout); err != nil {
+		t.Fatal(err)
+	}
+	config, err := readConfig(layout.config)
+	if err != nil || config.SecretMode != "phrase" {
+		t.Fatalf("phrase mode not configured: %v", err)
+	}
+	secret, err := os.ReadFile(layout.secret)
+	if err != nil || string(secret) != phrase+"\n" {
+		t.Fatal("phrase was not saved in the secret file")
+	}
+	if strings.Contains(output.String(), phrase) {
+		t.Fatal("phrase echoed to output")
 	}
 }

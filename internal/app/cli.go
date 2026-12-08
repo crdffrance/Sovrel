@@ -25,7 +25,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.18"
+var Version = "0.1.19"
 
 const usage = ` - encrypted incremental backups
 
@@ -34,6 +34,7 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   config-get FIELD                      print a configured setup value
   setup                                 interactively configure and initialize
   init [--wizard]                        initialize; guide first-time setup
+  secret convert                        protect the existing repository with a phrase
   config simplify                       convert grouped file jobs to one path per backup
   backup files --path DIR [-n NAME] [--exclude PATTERNS] [--configure]
   backup files --all                    back up every configured directory
@@ -155,6 +156,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		journal.info("Starting setup assistant...")
 		return runSetup(ctx, os.Stdin, out, *file)
+	case "secret":
+		if len(args) != 1 || args[0] != "convert" {
+			return errors.New("use secret convert to protect the existing repository with a phrase")
+		}
+		if *identity != "" || *fingerprint != "" {
+			return errors.New("secret conversion uses the installed local vault")
+		}
+		return runSecretConvert(ctx, *file, os.Stdin, out)
 	case "source":
 		journal.debugf("Managing sources in %q", *file)
 		return runSource(*file, args, out, log)

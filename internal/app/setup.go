@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -142,6 +144,24 @@ func (p setupPrompt) secret(label string) (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
+func (p setupPrompt) passphrase() ([]byte, error) {
+	first, err := p.secret("Local passphrase (24+ characters, hidden)")
+	if err != nil {
+		return nil, err
+	}
+	if !utf8.ValidString(first) || utf8.RuneCountInString(first) < 24 {
+		return nil, errors.New("passphrase must contain at least 24 characters")
+	}
+	second, err := p.secret("Confirm local passphrase (hidden)")
+	if err != nil {
+		return nil, err
+	}
+	if first != second {
+		return nil, errors.New("passphrases do not match")
+	}
+	return []byte(first), nil
+}
+
 func setupIdentity(layout setupLayout) (uid, gid int, err error) {
 	if layout.user == "" {
 		return os.Geteuid(), os.Getegid(), nil
@@ -190,7 +210,15 @@ func writeSetupFile(path string, content []byte, mode os.FileMode, uid, gid int)
 	if err = file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err = os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func checkRegular(path string) error {
@@ -292,8 +320,8 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 			return fmt.Errorf("installation is incomplete: %w", err)
 		}
 	}
-	if info, err := os.Stat(layout.secret); err != nil || info.Size() != 32 {
-		return errors.New("setup requires the installed 32-byte file-mode secret")
+	if info, err := os.Stat(layout.secret); err != nil || info.Mode().Perm()&0077 != 0 {
+		return errors.New("setup requires a private installed secret file")
 	}
 	if _, err := os.Lstat(layout.vault); err == nil {
 		return errors.New("repository is already initialized; setup will not replace its identity")
@@ -324,7 +352,7 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	fmt.Fprintln(out, "Sovrel setup. The recovery key and local secret are already installed.")
+	fmt.Fprintln(out, "Sovrel setup. The recovery key is already installed.")
 	kind, err := prompt.ask("Repository type (s3/local)", "s3")
 	if err != nil {
 		return err
@@ -466,13 +494,29 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	if err != nil || (compression != "auto" && compression != "off") {
 		return errors.New("compression must be auto or off")
 	}
+	secretChoice, err := prompt.ask("Local secret type (random/phrase)", "random")
+	if err != nil || (secretChoice != "random" && secretChoice != "phrase") {
+		return errors.New("local secret type must be random or phrase")
+	}
+	var phrase []byte
+	if secretChoice == "phrase" {
+		phrase, err = prompt.passphrase()
+		if err != nil {
+			return err
+		}
+		defer clear(phrase)
+	}
+	secretMode := "file"
+	if secretChoice == "phrase" {
+		secretMode = "phrase"
+	}
 	fileBackup := map[string]any{"path": source}
 	if job != "" {
 		fileBackup["name"] = job
 	}
 	config := map[string]any{
 		"host": host, "repository": repository, "cache_dir": layout.cache,
-		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": "file",
+		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": secretMode,
 		"recovery_public_key": layout.public, "protected_paths": []string{layout.admin, layout.kit},
 		"verify_days": verifyDays, "backup_time": backupTime, "compression": compression, "retention_days": days,
 		"backups": []map[string]any{fileBackup},
@@ -494,6 +538,16 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	if err != nil {
 		return err
 	}
+	var secretContent []byte
+	if secretMode == "phrase" {
+		secretContent = append(append([]byte(nil), phrase...), '\n')
+	} else {
+		secretContent = make([]byte, 32)
+		if _, err := rand.Read(secretContent); err != nil {
+			return err
+		}
+	}
+	defer clear(secretContent)
 	if kind == "local" {
 		path := repository["local_path"].(string)
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -512,6 +566,9 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	configUID, configGID, mode := uid, gid, os.FileMode(0600)
 	if layout.user != "" {
 		configUID, mode = 0, 0640
+	}
+	if err := writeSetupFile(layout.secret, secretContent, 0600, uid, gid); err != nil {
+		return err
 	}
 	if err := writeSetupFile(layout.config, encoded, mode, configUID, configGID); err != nil {
 		return err

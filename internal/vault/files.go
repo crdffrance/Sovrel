@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // writeNew fsyncs before publishing and never replaces an existing path.
@@ -33,6 +34,68 @@ func writeNew(name string, data []byte, mode os.FileMode) error {
 		return closeErr
 	}
 	if err = os.Link(tmp.Name(), name); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// replacePrivate atomically replaces a private regular file, retaining its owner
+// and permissions. A directory sync makes the rename durable across a restart.
+func replacePrivate(name string, data []byte) error {
+	old, err := os.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !old.Mode().IsRegular() || old.Mode().Perm()&0077 != 0 {
+		return fmt.Errorf("expected a private regular file: %s", name)
+	}
+	owner, ok := old.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("cannot preserve private file ownership")
+	}
+	if owner.Nlink != 1 {
+		return errors.New("private file has multiple hard links; remove the extra links before conversion")
+	}
+	dir := filepath.Dir(name)
+	tmp, err := os.CreateTemp(dir, ".sovrel-secret-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Chmod(old.Mode().Perm()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if os.Geteuid() != int(owner.Uid) || os.Getegid() != int(owner.Gid) {
+		if err = tmp.Chown(int(owner.Uid), int(owner.Gid)); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	if err = tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	current, err := os.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(old, current) || !old.ModTime().Equal(current.ModTime()) || old.Size() != current.Size() {
+		return errors.New("private file changed during conversion; retry")
+	}
+	if err = os.Rename(tmp.Name(), name); err != nil {
 		return err
 	}
 	d, err := os.Open(dir)

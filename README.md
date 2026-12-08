@@ -8,7 +8,7 @@
 curl -fsSLo install-sovrel.sh https://raw.githubusercontent.com/crdffrance/Sovrel/main/install-sovrel.sh && sudo bash install-sovrel.sh
 ```
 
-The [single Bash installer](install-sovrel.sh) downloads and verifies the signed release installer, installs Sovrel, then runs `sovrel setup` on the server. Use an interactive terminal. The assistant asks for the repository, S3 keys, source directory, and retention, writes them into one protected `config.yaml`, then initializes the repository. Existing initialized installations keep their configuration. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
+The [single Bash installer](install-sovrel.sh) downloads and verifies the signed release installer, installs Sovrel, then runs `sovrel setup` on the server. Use an interactive terminal. The assistant asks for the repository, S3 keys, source directory, retention, and local secret type. Choose `phrase` to enter a private, readable phrase; Sovrel saves it in `/etc/sovrel/secret` and sets `secret_mode: phrase` automatically. The configuration remains in one protected `config.yaml`. Existing initialized installations keep their configuration. Copy the recovery kit and its fingerprint off the server before relying on backups. Run `sudo sovrel setup` to resume an unfinished setup.
 
 After installation, `sudo sovrel init` also opens the assistant when the configuration is missing or still has the placeholder bucket. Run `sudo sovrel init --wizard` to start it explicitly before the repository has been initialized. With a complete configuration, `init` initializes the repository without asking questions, which keeps installation scripts working.
 
@@ -53,6 +53,8 @@ sudo sovrel uninstall          # Keep configuration and recovery material
 ## Existing installations
 
 To continue using an existing repository, run `sovrel --config /path/to/current/config.yaml snapshots` as the usual backup account. Keep the existing configuration, keys, S3 prefix, host name, and mount markers. The version 1 repository format remains readable, so an initialized repository can be used directly. Set `SOVREL_CONFIG` in the task environment if the configuration path is supplied through an environment variable.
+
+To replace an existing 32-byte binary local secret with a readable phrase, run `sudo sovrel secret convert` on Debian, or `sovrel secret convert` as the backup account on DSM. Enter a unique phrase of at least 24 characters twice at the terminal. The command keeps the repository key and fingerprint, verifies the remote identity, updates the local vault and secret file, then sets `secret_mode: phrase` in `config.yaml`. It preserves file ownership and permissions. Existing snapshots and the offline recovery kit remain readable. A repository lock prevents conversion during another backup or maintenance operation. If interrupted, run the same command with the same phrase to finish. Do not edit the existing secret file or switch `secret_mode` by hand before conversion.
 
 For an existing DSM task, update the executable path. Under systemd, adapt the supplied service unit to the historical account, paths, and S3 credentials. `sovrel daemon enable` disables the previous `sovrel-backup.timer` after starting the daemon so only one schedule remains active.
 
