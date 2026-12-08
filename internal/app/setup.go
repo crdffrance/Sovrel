@@ -18,6 +18,8 @@ import (
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
 )
 
 type setupLayout struct {
@@ -315,18 +317,48 @@ func runSetup(ctx context.Context, input io.Reader, out io.Writer, configPath st
 }
 
 func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, layout setupLayout) error {
-	for _, path := range []string{layout.public, layout.secret} {
-		if err := checkRegular(path); err != nil {
-			return fmt.Errorf("installation is incomplete: %w", err)
-		}
-	}
-	if info, err := os.Stat(layout.secret); err != nil || info.Mode().Perm()&0077 != 0 {
-		return errors.New("setup requires a private installed secret file")
-	}
-	if _, err := os.Lstat(layout.vault); err == nil {
-		return errors.New("repository is already initialized; setup will not replace its identity")
-	} else if !errors.Is(err, os.ErrNotExist) {
+	return runSetupMode(ctx, input, out, layout, false)
+}
+
+func runRecover(ctx context.Context, input io.Reader, out io.Writer, configPath, kitPath string) error {
+	layout, err := installedSetupLayout()
+	if err != nil {
 		return err
+	}
+	layout.config = configPath
+	if kitPath != "" {
+		if !filepath.IsAbs(kitPath) {
+			return errors.New("recovery kit path must be absolute")
+		}
+		layout.kit = filepath.Clean(kitPath)
+	}
+	return runSetupMode(ctx, input, out, layout, true)
+}
+
+func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout setupLayout, recoverExisting bool) error {
+	if recoverExisting {
+		for _, path := range []string{layout.vault, filepath.Join(layout.kit, "private.json"), filepath.Join(layout.kit, "public.json"), filepath.Join(layout.kit, "fingerprint.txt")} {
+			if err := checkRegular(path); err != nil {
+				return fmt.Errorf("recovery kit or existing vault is incomplete: %w", err)
+			}
+		}
+		if err := vault.CheckPublicKey(layout.vault, filepath.Join(layout.kit, "public.json")); err != nil {
+			return err
+		}
+	} else {
+		for _, path := range []string{layout.public, layout.secret} {
+			if err := checkRegular(path); err != nil {
+				return fmt.Errorf("installation is incomplete: %w", err)
+			}
+		}
+		if info, err := os.Stat(layout.secret); err != nil || info.Mode().Perm()&0077 != 0 {
+			return errors.New("setup requires a private installed secret file")
+		}
+		if _, err := os.Lstat(layout.vault); err == nil {
+			return errors.New("repository is already initialized; use setup --recover only when restoring lost local files")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	prompt := setupPrompt{in: bufio.NewReader(input), out: out}
 	if file, ok := input.(*os.File); ok && file.Fd() == os.Stdin.Fd() {
@@ -352,7 +384,11 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	fmt.Fprintln(out, "Sovrel setup. The recovery key is already installed.")
+	if recoverExisting {
+		fmt.Fprintln(out, "Sovrel recovery. The existing vault and offline recovery identity will be preserved.")
+	} else {
+		fmt.Fprintln(out, "Sovrel setup. The recovery key is already installed.")
+	}
 	kind, err := prompt.ask("Repository type (s3/local)", "s3")
 	if err != nil {
 		return err
@@ -494,9 +530,12 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	if err != nil || (compression != "auto" && compression != "off") {
 		return errors.New("compression must be auto or off")
 	}
-	secretChoice, err := prompt.ask("Local secret type (random/phrase)", "random")
-	if err != nil || (secretChoice != "random" && secretChoice != "phrase") {
-		return errors.New("local secret type must be random or phrase")
+	secretChoice := "phrase"
+	if !recoverExisting {
+		secretChoice, err = prompt.ask("Local secret type (random/phrase)", "random")
+		if err != nil || (secretChoice != "random" && secretChoice != "phrase") {
+			return errors.New("local secret type must be random or phrase")
+		}
 	}
 	var phrase []byte
 	if secretChoice == "phrase" {
@@ -526,7 +565,11 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 		return err
 	}
 	fmt.Fprintf(out, "\nRepository: %s\nSource: %s\nRetention: %d days\n", kind, source, days)
-	proceed, err := prompt.yes("Save this configuration and initialize the repository?")
+	confirmation := "Save this configuration and initialize the repository?"
+	if recoverExisting {
+		confirmation = "Restore this configuration and unlock the existing repository?"
+	}
+	proceed, err := prompt.yes(confirmation)
 	if err != nil {
 		return err
 	}
@@ -567,25 +610,75 @@ func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, lay
 	if layout.user != "" {
 		configUID, mode = 0, 0640
 	}
-	if err := writeSetupFile(layout.secret, secretContent, 0600, uid, gid); err != nil {
-		return err
+	if recoverExisting {
+		fingerprintData, err := os.ReadFile(filepath.Join(layout.kit, "fingerprint.txt"))
+		if err != nil {
+			return err
+		}
+		fingerprint := strings.TrimSpace(string(fingerprintData))
+		var pending Config
+		if err := yaml.Unmarshal(encoded, &pending); err != nil {
+			return err
+		}
+		s, err := store.New(ctx, pending.Repository)
+		if err != nil {
+			return err
+		}
+		if closer, ok := s.(io.Closer); ok {
+			defer closer.Close()
+		}
+		if err := vault.CheckRecoverySource(ctx, s, layout.vault, filepath.Join(layout.kit, "public.json"), fingerprint); err != nil {
+			return fmt.Errorf("existing local and remote repositories do not match: %w", err)
+		}
+		if _, err := vault.Recover(ctx, s, filepath.Join(layout.kit, "private.json"), fingerprint); err != nil {
+			return fmt.Errorf("existing remote repository could not be verified: %w", err)
+		}
+		publicData, err := os.ReadFile(filepath.Join(layout.kit, "public.json"))
+		if err != nil {
+			return err
+		}
+		publicMode := os.FileMode(0600)
+		if layout.user != "" {
+			publicMode = 0640
+		}
+		if err := writeSetupFile(layout.public, publicData, publicMode, configUID, configGID); err != nil {
+			return err
+		}
+		if err := writeSetupFile(layout.secret, secretContent, 0600, uid, gid); err != nil {
+			return err
+		}
+		if err := writeSetupFile(layout.config, encoded, mode, configUID, configGID); err != nil {
+			return err
+		}
+		if _, err := readConfig(layout.config); err != nil {
+			return fmt.Errorf("generated configuration is invalid: %w", err)
+		}
+		rebound, err := vault.RebindLocal(ctx, s, layout.vault, layout.secret, filepath.Join(layout.kit, "private.json"), layout.public, fingerprint)
+		if err != nil {
+			return fmt.Errorf("local vault recovery failed: %w", err)
+		}
+		fmt.Fprintf(out, "Existing repository recovered. Fingerprint: %s\n", rebound.Fingerprint())
+	} else {
+		if err := writeSetupFile(layout.secret, secretContent, 0600, uid, gid); err != nil {
+			return err
+		}
+		if err := writeSetupFile(layout.config, encoded, mode, configUID, configGID); err != nil {
+			return err
+		}
+		if _, err := readConfig(layout.config); err != nil {
+			return fmt.Errorf("generated configuration is invalid: %w", err)
+		}
+		command := initCommand(ctx, layout)
+		output, err := command.CombinedOutput()
+		fmt.Fprint(out, string(output))
+		if err != nil {
+			return fmt.Errorf("repository initialization failed: %w", err)
+		}
+		if err := saveFingerprint(layout, string(output)); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Copy %s and its fingerprint off this machine.\n", layout.kit)
 	}
-	if err := writeSetupFile(layout.config, encoded, mode, configUID, configGID); err != nil {
-		return err
-	}
-	if _, err := readConfig(layout.config); err != nil {
-		return fmt.Errorf("generated configuration is invalid: %w", err)
-	}
-	command := initCommand(ctx, layout)
-	output, err := command.CombinedOutput()
-	fmt.Fprint(out, string(output))
-	if err != nil {
-		return fmt.Errorf("repository initialization failed: %w", err)
-	}
-	if err := saveFingerprint(layout, string(output)); err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "Copy %s and its fingerprint off this machine.\n", layout.kit)
 	if layout.user != "" {
 		if _, err := os.Stat("/run/systemd/system"); err == nil {
 			enable, err := prompt.yes("Enable the daily backup daemon now?")

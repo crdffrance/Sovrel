@@ -306,8 +306,8 @@ func unwrapSecret(b binding, repoID, phrase []byte) ([]byte, error) {
 // either the old binary secret or the new phrase, so interrupted conversions
 // can be resumed without changing the remote repository identity.
 func ConvertSecret(localPath, secretPath string, phrase []byte) (*Vault, error) {
-	if !utf8.Valid(phrase) || utf8.RuneCount(phrase) < 24 || len(phrase) > 4096 || bytes.ContainsAny(phrase, "\x00\r\n") {
-		return nil, errors.New("passphrase must contain 24 to 4096 characters and no line breaks")
+	if err := checkPassphrase(phrase); err != nil {
+		return nil, err
 	}
 	before, err := Load(localPath, secretPath)
 	if err != nil {
@@ -396,6 +396,13 @@ func ConvertSecret(localPath, secretPath string, phrase []byte) (*Vault, error) 
 		return nil, errors.New("local vault verification failed after conversion")
 	}
 	return converted, nil
+}
+
+func checkPassphrase(phrase []byte) error {
+	if !utf8.Valid(phrase) || utf8.RuneCount(phrase) < 24 || len(phrase) > 4096 || bytes.ContainsAny(phrase, "\x00\r\n") {
+		return errors.New("passphrase must contain 24 to 4096 characters and no line breaks")
+	}
+	return nil
 }
 
 func Validate(ctx context.Context, s store.Store, v *Vault) error {

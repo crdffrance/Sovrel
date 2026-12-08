@@ -2,10 +2,16 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
 )
 
 func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
@@ -151,5 +157,104 @@ func TestInitWizardCanInstallReadablePhrase(t *testing.T) {
 	}
 	if strings.Contains(output.String(), phrase) {
 		t.Fatal("phrase echoed to output")
+	}
+}
+
+func TestRecoveryWizardRestoresMissingLocalFiles(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	admin := filepath.Join(dir, "admin")
+	kit := filepath.Join(dir, "kit")
+	source := filepath.Join(dir, "source")
+	for _, path := range []string{admin, kit, source} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(source, "before.txt"), []byte("old snapshot content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	layout := setupLayout{
+		admin: admin, config: filepath.Join(admin, "config.yaml"), vault: filepath.Join(admin, "vault.json"),
+		secret: filepath.Join(admin, "secret"), public: filepath.Join(admin, "public.json"),
+		cache: filepath.Join(admin, "cache"), kit: kit, localRepo: filepath.Join(dir, "repo"),
+	}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(layout.secret, secret, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Keygen(filepath.Join(kit, "private.json"), filepath.Join(kit, "public.json")); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.New(ctx, store.Config{LocalPath: layout.localRepo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.(interface{ Close() error }).Close()
+	before, err := vault.Init(ctx, s, layout.vault, layout.secret, filepath.Join(kit, "public.json"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, []string{"key-check", "--vault", layout.vault, "--public", filepath.Join(kit, "public.json")}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("installer key check failed: %v", err)
+	}
+	old, err := before.Seal("test/snapshot", []byte("old backup"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kit, "fingerprint.txt"), []byte(before.Fingerprint()+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initialConfig := fmt.Sprintf("host: test-host\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackups:\n  - name: documents\n    path: %q\n", layout.localRepo, layout.cache, layout.vault, layout.secret, layout.public, source)
+	if err := os.WriteFile(layout.config, []byte(initialConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, []string{"--config", layout.config, "backup", "--all"}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("backup before loss: %v", err)
+	}
+	if err := os.Remove(layout.config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(layout.secret); err != nil {
+		t.Fatal(err)
+	}
+	phrase := "A new readable phrase for this recovered repository"
+	answers := strings.Join([]string{
+		"local", "test-host", "", source, "", "", "", "", "", phrase, phrase, "y",
+	}, "\n") + "\n"
+	var output strings.Builder
+	if err := runSetupMode(ctx, strings.NewReader(answers), &output, layout, true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output.String(), phrase) {
+		t.Fatal("recovery assistant echoed phrase")
+	}
+	c, err := readConfig(layout.config)
+	if err != nil || c.SecretMode != "phrase" {
+		t.Fatalf("recovery config not written: %v", err)
+	}
+	after, err := vault.Load(layout.vault, layout.secret)
+	if err != nil || after.Fingerprint() != before.Fingerprint() {
+		t.Fatalf("recovered identity changed: %v", err)
+	}
+	plaintext, err := after.Open("test/snapshot", old)
+	if err != nil || string(plaintext) != "old backup" {
+		t.Fatalf("old backup unreadable: %v", err)
+	}
+	if err := vault.Validate(ctx, s, after); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, []string{"--config", layout.config, "restore", "latest", "--to", filepath.Join(dir, "restore")}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("restore after recovery: %v", err)
+	}
+	restored, err := os.ReadFile(filepath.Join(dir, "restore", "source", "before.txt"))
+	if err != nil || string(restored) != "old snapshot content" {
+		t.Fatalf("old snapshot not restored: %v", err)
+	}
+	if _, err := os.Stat(layout.public); err != nil {
+		t.Fatal("public key was not restored")
 	}
 }

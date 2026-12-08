@@ -7,7 +7,7 @@ usage() {
   cat <<'EOF'
 Usage: ./install.sh [--config FILE] [--public-key FILE]
                     [--recovery-kit DIR] [--secret FILE]
-                    [--aws-credentials FILE] [--init] [--no-setup]
+                    [--aws-credentials FILE] [--init] [--recover] [--no-setup]
 
 Run as the account that will execute the DSM scheduled task. Existing files
 are kept. Without a supplied public key, a recovery kit is created at
@@ -32,6 +32,7 @@ recovery_kit=/volume1/sovrel-admin/recovery-kit
 do_init=0
 auto_setup=1
 explicit_config=0
+recover_mode=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --config|--public-key|--recovery-kit|--secret|--aws-credentials)
@@ -45,6 +46,7 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2 ;;
     --init) do_init=1; shift ;;
+    --recover) recover_mode=1; shift ;;
     --no-setup) auto_setup=0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "Unknown option: $1" ;;
@@ -70,12 +72,28 @@ for target in "$admin" "$admin/bin" "$admin/cache" "$config_dest" "$public_dest"
   "$admin/uninstall.sh" "$admin/backup-task.sh" "$admin/daemon-task.sh"; do
   no_link "$target"
 done
+if [ -e "$vault_dest" ]; then
+  regular "$vault_dest"
+  if [ ! -e "$config_dest" ] || [ ! -e "$secret_dest" ]; then
+    [ "$recover_mode" -eq 1 ] || fail "Existing vault has missing config or secret. Reinstall with --recover and the original recovery kit."
+  fi
+else
+  [ "$recover_mode" -eq 0 ] || fail "--recover requires an existing local vault."
+fi
+[ "$recover_mode" -eq 0 ] || [ "$do_init" -eq 0 ] || fail "--recover and --init cannot be combined."
+if [ "$recover_mode" -eq 1 ]; then
+  case "$recovery_kit" in /*) ;; *) fail "--recovery-kit must be an absolute path." ;; esac
+  regular "$recovery_kit/private.json"
+  regular "$recovery_kit/public.json"
+  regular "$recovery_kit/fingerprint.txt"
+fi
 effective_config=$config_source
 if [ -e "$config_dest" ]; then
   regular "$config_dest"
   effective_config=$config_dest
 fi
 config_get() { "$binary" --config "$effective_config" config-get "$1"; }
+if [ "$recover_mode" -eq 0 ]; then
 [ "$(config_get cache_dir)" = "$admin/cache" ] || fail "Config must use cache_dir: $admin/cache"
 [ "$(config_get local_vault)" = "$vault_dest" ] || fail "Config must use local_vault: $vault_dest"
 [ "$(config_get secret_file)" = "$secret_dest" ] || fail "Config must use secret_file: $secret_dest"
@@ -88,6 +106,7 @@ fi
 if [ "$secret_mode" = file ] && [ -n "$secret_source" ]; then
   [ "$(wc -c < "$secret_source")" -eq 32 ] || fail "The supplied secret must contain exactly 32 bytes."
 fi
+fi
 if [ "$do_init" -eq 1 ]; then
   bucket=$(config_get repository_bucket)
   local_path=$(config_get repository_local_path)
@@ -98,18 +117,25 @@ if [ "$do_init" -eq 1 ]; then
     fail "Set repository access_key_id and secret_access_key in config.yaml, or provide legacy AWS credentials."
   fi
 fi
+if [ -e "$vault_dest" ] && [ ! -e "$public_dest" ]; then
+  if [ -z "$public_source" ] && [ -e "$recovery_kit/public.json" ]; then
+    public_source=$recovery_kit/public.json
+  fi
+  [ -n "$public_source" ] || fail "Existing vault needs its original public key; supply --public-key FILE or the recovery kit."
+  regular "$public_source"
+  "$binary" key-check --vault "$vault_dest" --public "$public_source" || fail "Recovery public key does not match the existing vault."
+fi
 check_match "$public_source" "$public_dest"
 check_match "$secret_source" "$secret_dest"
 check_match "$credentials_source" "$credentials_dest"
-if [ -z "$public_source" ] && [ ! -e "$public_dest" ] && [ -e "$vault_dest" ]; then
-  fail "An existing vault needs its original public key; supply --public-key FILE."
-fi
 
 mkdir -p "$admin/bin" "$admin/cache"
 chmod 0700 "$admin" "$admin/bin" "$admin/cache"
 if [ ! -e "$config_dest" ]; then
-  cp "$config_source" "$config_dest"
-  chmod 0600 "$config_dest"
+  if [ ! -e "$vault_dest" ]; then
+    cp "$config_source" "$config_dest"
+    chmod 0600 "$config_dest"
+  fi
 else
   printf 'Keeping existing configuration: %s\n' "$config_dest"
 fi
@@ -135,7 +161,9 @@ if [ ! -e "$public_dest" ]; then
   chmod 0600 "$public_dest"
 fi
 if [ ! -e "$secret_dest" ]; then
-  if [ -n "$secret_source" ]; then
+  if [ -e "$vault_dest" ]; then
+    : # The recovery assistant installs the new phrase.
+  elif [ -n "$secret_source" ]; then
     cp "$secret_source" "$secret_dest"
     chmod 0600 "$secret_dest"
   else
@@ -146,7 +174,7 @@ else
   regular "$secret_dest"
   chmod 0600 "$secret_dest"
 fi
-if [ "$secret_mode" = file ]; then
+if [ "$recover_mode" -eq 0 ] && [ "$secret_mode" = file ]; then
   [ "$(wc -c < "$secret_dest")" -eq 32 ] || fail "Installed secret must contain exactly 32 bytes."
 fi
 if [ -n "$credentials_source" ] && [ ! -e "$credentials_dest" ]; then
@@ -203,6 +231,13 @@ if [ "$do_init" -eq 1 ]; then
   fi
 fi
 printf 'Installed Sovrel at %s.\n' "$binary_dest"
+if [ "$recover_mode" -eq 1 ]; then
+  printf 'Recover the existing repository with: %s setup --recover --kit %s\n' "$binary_dest" "$recovery_kit"
+  if [ "$auto_setup" -eq 1 ] && [ -t 0 ]; then
+    "$binary_dest" setup --recover --kit "$recovery_kit"
+  fi
+  exit 0
+fi
 if [ "$do_init" -eq 0 ] && [ "$auto_setup" -eq 1 ] && [ "$explicit_config" -eq 0 ] &&
   [ ! -f "$vault_dest" ] && [ -t 0 ]; then
   if ! "$binary_dest" setup; then

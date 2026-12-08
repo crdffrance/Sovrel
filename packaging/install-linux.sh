@@ -9,6 +9,7 @@ Usage: sudo ./install.sh [--config FILE] [--public-key FILE]
                          [--recovery-kit DIR] [--secret FILE]
                          [--aws-credentials FILE] [--init] [--enable-daemon]
                          [--enable-timer]
+                         [--recover]
                          [--no-setup]
 
 Existing configuration and secrets are kept. Without a supplied public key,
@@ -38,6 +39,7 @@ enable_timer=0
 enable_daemon=0
 auto_setup=1
 explicit_config=0
+recover_mode=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --config|--public-key|--recovery-kit|--secret|--aws-credentials)
@@ -51,6 +53,7 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2 ;;
     --init) do_init=1; shift ;;
+    --recover) recover_mode=1; shift ;;
     --enable-timer) enable_timer=1; shift ;;
     --enable-daemon) enable_daemon=1; shift ;;
     --no-setup) auto_setup=0; shift ;;
@@ -82,12 +85,29 @@ for target in /etc/sovrel /var/lib/sovrel "$config_dest" "$public_dest" \
   "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" "$uninstall_dest"; do
   no_link "$target"
 done
+if [ -e "$vault_dest" ]; then
+  regular "$vault_dest"
+  if [ ! -e "$config_dest" ] || [ ! -e "$secret_dest" ]; then
+    [ "$recover_mode" -eq 1 ] || fail "Existing vault has missing config or secret. Reinstall with --recover and the original recovery kit; do not initialize a new repository."
+  fi
+else
+  [ "$recover_mode" -eq 0 ] || fail "--recover requires an existing local vault."
+fi
+[ "$recover_mode" -eq 0 ] || [ "$do_init" -eq 0 ] || fail "--recover and --init cannot be combined."
+[ "$recover_mode" -eq 0 ] || { [ "$enable_timer" -eq 0 ] && [ "$enable_daemon" -eq 0 ]; } || fail "Enable automatic backups after recovery."
+if [ "$recover_mode" -eq 1 ]; then
+  case "$recovery_kit" in /*) ;; *) fail "--recovery-kit must be an absolute path." ;; esac
+  regular "$recovery_kit/private.json"
+  regular "$recovery_kit/public.json"
+  regular "$recovery_kit/fingerprint.txt"
+fi
 effective_config=$config_source
 if [ -e "$config_dest" ]; then
   regular "$config_dest"
   effective_config=$config_dest
 fi
 config_get() { "$binary" --config "$effective_config" config-get "$1"; }
+if [ "$recover_mode" -eq 0 ]; then
 [ "$(config_get cache_dir)" = /var/lib/sovrel/cache ] || fail "Config must use cache_dir: /var/lib/sovrel/cache"
 [ "$(config_get local_vault)" = "$vault_dest" ] || fail "Config must use local_vault: $vault_dest"
 [ "$(config_get secret_file)" = "$secret_dest" ] || fail "Config must use secret_file: $secret_dest"
@@ -99,6 +119,7 @@ if [ "$secret_mode" = phrase ] && [ ! -e "$secret_dest" ] && [ -z "$secret_sourc
 fi
 if [ "$secret_mode" = file ] && [ -n "$secret_source" ]; then
   [ "$(wc -c < "$secret_source")" -eq 32 ] || fail "The supplied secret must contain exactly 32 bytes."
+fi
 fi
 if [ "$do_init" -eq 1 ]; then
   command -v runuser >/dev/null 2>&1 || fail "runuser is required for --init."
@@ -120,12 +141,17 @@ if [ "$enable_timer" -eq 1 ] || [ "$enable_daemon" -eq 1 ]; then
   command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] ||
     fail "An active systemd instance is required to enable automatic backups."
 fi
+if [ -e "$vault_dest" ] && [ ! -e "$public_dest" ]; then
+  if [ -z "$public_source" ] && [ -e "$recovery_kit/public.json" ]; then
+    public_source=$recovery_kit/public.json
+  fi
+  [ -n "$public_source" ] || fail "Existing vault needs its original public key; supply --public-key FILE or the recovery kit."
+  regular "$public_source"
+  "$binary" key-check --vault "$vault_dest" --public "$public_source" || fail "Recovery public key does not match the existing vault."
+fi
 check_match "$public_source" "$public_dest"
 check_match "$secret_source" "$secret_dest"
 check_match "$credentials_source" "$credentials_dest"
-if [ -z "$public_source" ] && [ ! -e "$public_dest" ] && [ -e "$vault_dest" ]; then
-  fail "An existing vault needs its original public key; supply --public-key FILE."
-fi
 
 if ! getent passwd sovrel >/dev/null; then
   useradd --system --user-group --home-dir /var/lib/sovrel --shell /usr/sbin/nologin sovrel
@@ -135,7 +161,9 @@ install -d -m 0750 -o root -g sovrel /etc/sovrel
 install -d -m 0700 -o sovrel -g sovrel /var/lib/sovrel
 mkdir -p /usr/local/bin /usr/local/sbin /etc/systemd/system
 if [ ! -e "$config_dest" ]; then
-  install -m 0640 -o root -g sovrel "$config_source" "$config_dest"
+  if [ ! -e "$vault_dest" ]; then
+    install -m 0640 -o root -g sovrel "$config_source" "$config_dest"
+  fi
 else
   printf 'Keeping existing configuration: %s\n' "$config_dest"
 fi
@@ -162,7 +190,9 @@ if [ ! -e "$public_dest" ]; then
 fi
 
 if [ ! -e "$secret_dest" ]; then
-  if [ -n "$secret_source" ]; then
+  if [ -e "$vault_dest" ]; then
+    : # The recovery assistant will install a new phrase after verifying the kit.
+  elif [ -n "$secret_source" ]; then
     install -m 0600 -o sovrel -g sovrel "$secret_source" "$secret_dest"
   else
     (set -C; head -c 32 /dev/urandom > "$secret_dest")
@@ -174,7 +204,7 @@ else
   chown sovrel:sovrel "$secret_dest"
   chmod 0600 "$secret_dest"
 fi
-if [ "$secret_mode" = file ]; then
+if [ "$recover_mode" -eq 0 ] && [ "$secret_mode" = file ]; then
   [ "$(wc -c < "$secret_dest")" -eq 32 ] || fail "Installed secret must contain exactly 32 bytes."
 fi
 if [ -n "$credentials_source" ] && [ ! -e "$credentials_dest" ]; then
@@ -215,6 +245,13 @@ if [ "$enable_daemon" -eq 1 ]; then
   "$binary_dest" --config "$config_dest" daemon enable
 fi
 printf 'Installed Sovrel at %s.\n' "$binary_dest"
+if [ "$recover_mode" -eq 1 ]; then
+  printf 'Recover the existing repository with: sudo sovrel setup --recover --kit %s\n' "$recovery_kit"
+  if [ "$auto_setup" -eq 1 ] && [ -t 0 ]; then
+    "$binary_dest" setup --recover --kit "$recovery_kit"
+  fi
+  exit 0
+fi
 if [ "$do_init" -eq 0 ] && [ "$auto_setup" -eq 1 ] && [ "$explicit_config" -eq 0 ] &&
   [ ! -f "$vault_dest" ] && [ -t 0 ]; then
   if ! "$binary_dest" setup; then

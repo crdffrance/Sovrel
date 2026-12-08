@@ -40,10 +40,28 @@ if ! ssh-keygen -Y verify -f "$work_dir/allowed_signers" \
 fi
 
 printf 'Installer signature verified. Installing Sovrel...\n'
-bash "$work_dir/install-debian.sh" --no-setup
+recover_existing=0
+if [[ -f /var/lib/sovrel/vault.json ]] &&
+   { [[ ! -f /etc/sovrel/config.yaml ]] || [[ ! -f /etc/sovrel/secret ]]; }; then
+  recover_existing=1
+fi
+if (( recover_existing )); then
+  bash "$work_dir/install-debian.sh" --no-setup --recover
+else
+  bash "$work_dir/install-debian.sh" --no-setup
+fi
 
 if [[ -f /var/lib/sovrel/vault.json ]]; then
-  printf 'Sovrel is installed and already configured.\n'
+  if (( recover_existing )); then
+    if ! (: </dev/tty) 2>/dev/null; then
+      printf 'Sovrel is installed. Restore its original configuration with: sudo sovrel setup --recover\n' >&2
+      exit 1
+    fi
+    printf 'Starting recovery of the existing repository...\n'
+    /usr/local/bin/sovrel setup --recover </dev/tty
+  else
+    printf 'Sovrel is installed and already configured.\n'
+  fi
   exit 0
 fi
 

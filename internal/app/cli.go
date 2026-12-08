@@ -25,14 +25,14 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.19"
+var Version = "0.1.20"
 
 const usage = ` - encrypted incremental backups
 
 sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
   keygen --private FILE --public FILE     generate an offline recovery identity
   config-get FIELD                      print a configured setup value
-  setup                                 interactively configure and initialize
+  setup [--recover [--kit DIR]]         configure or recover an installed repository
   init [--wizard]                        initialize; guide first-time setup
   secret convert                        protect the existing repository with a phrase
   config simplify                       convert grouped file jobs to one path per backup
@@ -151,8 +151,21 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		fmt.Fprintf(out, "sovrel %s\n", Version)
 		return nil
 	case "setup":
+		if len(args) > 0 && args[0] == "--recover" {
+			f := flag.NewFlagSet("setup --recover", flag.ContinueOnError)
+			f.SetOutput(log)
+			kit := f.String("kit", "", "offline recovery kit directory")
+			if err := f.Parse(args[1:]); err != nil {
+				return err
+			}
+			if f.NArg() != 0 {
+				return errors.New("setup --recover accepts only --kit DIR")
+			}
+			journal.info("Starting repository recovery assistant...")
+			return runRecover(ctx, os.Stdin, out, *file, *kit)
+		}
 		if len(args) != 0 {
-			return errors.New("setup does not accept arguments")
+			return errors.New("setup accepts only --recover")
 		}
 		journal.info("Starting setup assistant...")
 		return runSetup(ctx, os.Stdin, out, *file)
@@ -207,6 +220,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return errors.New("keygen requires --private FILE --public FILE")
 		}
 		return vault.Keygen(*priv, *pub)
+	case "key-check":
+		f := flag.NewFlagSet(cmd, flag.ContinueOnError)
+		f.SetOutput(log)
+		local := f.String("vault", "", "existing local vault")
+		pub := f.String("public", "", "recovery public key")
+		if err = f.Parse(args); err != nil {
+			return err
+		}
+		if *local == "" || *pub == "" || f.NArg() != 0 {
+			return errors.New("key-check requires --vault FILE --public FILE")
+		}
+		return vault.CheckPublicKey(*local, *pub)
 	case "config-get":
 		if len(args) != 1 {
 			return errors.New("config-get requires one field")
