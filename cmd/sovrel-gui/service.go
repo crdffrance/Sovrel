@@ -31,6 +31,22 @@ type Overview struct {
 
 type Service struct{ mu sync.Mutex }
 
+func setupState(config string) (bool, bool) {
+	admin := filepath.Dir(config)
+	_, configErr := os.Stat(config)
+	_, vaultErr := os.Stat(filepath.Join(admin, "vault.json"))
+	recover := false
+	if vaultErr == nil {
+		for _, required := range []string{config, filepath.Join(admin, "secret"), filepath.Join(admin, "recovery-public.json")} {
+			if _, err := os.Stat(required); errors.Is(err, os.ErrNotExist) {
+				recover = true
+				break
+			}
+		}
+	}
+	return errors.Is(configErr, os.ErrNotExist) || errors.Is(vaultErr, os.ErrNotExist) || recover, recover
+}
+
 func (s *Service) run(ctx context.Context, args ...string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -46,10 +62,8 @@ func (s *Service) run(ctx context.Context, args ...string) (string, error) {
 
 func (s *Service) Overview() Overview {
 	result := Overview{Version: app.Version, Config: app.DefaultConfigPath()}
-	if _, err := os.Stat(result.Config); errors.Is(err, os.ErrNotExist) {
-		result.NeedsSetup = true
-		_, err = os.Stat(filepath.Join(filepath.Dir(result.Config), "vault.json"))
-		result.NeedsRecovery = err == nil
+	result.NeedsSetup, result.NeedsRecovery = setupState(result.Config)
+	if result.NeedsSetup {
 		return result
 	}
 	ctx := context.Background()

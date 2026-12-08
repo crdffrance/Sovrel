@@ -65,7 +65,7 @@ jobs:
         run: go test -mod=readonly -count=1 ./...
       - name: Test Windows backup and restore
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestPrivateACL' ./...
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestSetupStateDetectsIncompleteVault|TestPrivateACL' ./...
       - name: Build Windows CLI and GUI
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -96,10 +96,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist stage
-          ldflags=()
-          if [[ -n "$SOVREL_VERSION" ]]; then ldflags=(-ldflags "-X sovrel.local/sovrel/internal/app.Version=$SOVREL_VERSION"); fi
-          go build -mod=readonly -trimpath "${ldflags[@]}" -o stage/sovrel ./cmd/sovrel
-          go build -mod=readonly -tags production -trimpath "${ldflags[@]}" -o stage/sovrel-gui ./cmd/sovrel-gui
+          version_flags=''
+          if [[ -n "$SOVREL_VERSION" ]]; then version_flags="-X sovrel.local/sovrel/internal/app.Version=$SOVREL_VERSION"; fi
+          go build -mod=readonly -trimpath -ldflags "$version_flags" -o stage/sovrel ./cmd/sovrel
+          go build -mod=readonly -tags production -trimpath -ldflags "$version_flags" -o stage/sovrel-gui ./cmd/sovrel-gui
           cp packaging/install-macos.sh stage/install.sh
           cp packaging/uninstall-macos.sh stage/uninstall.sh
           cp packaging/Info.plist stage/Info.plist
