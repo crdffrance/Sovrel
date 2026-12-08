@@ -25,7 +25,7 @@ func TestDocumentationScreenshots(t *testing.T) {
 	}
 	a := test.NewApp()
 	previousVersion := sovrelapp.Version
-	sovrelapp.Version = "v0.1.25"
+	sovrelapp.Version = "v0.1.26"
 	t.Cleanup(func() { sovrelapp.Version = previousVersion })
 	a.Settings().SetTheme(theme.DarkTheme())
 	defer a.Quit()
@@ -45,7 +45,7 @@ func TestDocumentationScreenshots(t *testing.T) {
 	u.snapshots.Options = []string{"Documents · 8 Dec 2026, 10:42 · workstation-01 · 2cb84fa23b81", "Photos · 8 Dec 2026, 10:38 · workstation-01 · 7d031930e5cb"}
 	u.snapshots.Refresh()
 	u.snapshots.SetSelected(u.snapshots.Options[0])
-	u.updateText.SetText("Sovrel v0.1.25 is up to date. Signed release checksums verified during updates.")
+	u.updateText.SetText("Sovrel v0.1.26 is up to date. Signed release checksums verified during updates.")
 	window.Show()
 	for _, item := range []struct {
 		name  string
