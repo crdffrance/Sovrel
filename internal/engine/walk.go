@@ -10,7 +10,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -229,8 +228,8 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 			return nil
 		}
-		st := info.Sys().(*syscall.Stat_t)
-		entry := model.Entry{Path: name, Mode: uint32(info.Mode()), Mtime: info.ModTime().UTC(), UID: int(st.Uid), GID: int(st.Gid)}
+		uid, gid := sourceOwner(info)
+		entry := model.Entry{Path: name, Mode: uint32(info.Mode()), Mtime: info.ModTime().UTC(), UID: uid, GID: gid}
 		switch {
 		case info.IsDir():
 			entry.Kind = "dir"

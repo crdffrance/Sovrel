@@ -1,0 +1,79 @@
+name: Desktop preview
+
+on:
+  pull_request:
+  push:
+    branches: [codex/multiplatform]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  desktop:
+    name: ${{ matrix.platform }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: windows, arch: amd64, runner: windows-2025}
+          - {platform: macos, arch: arm64, runner: macos-15}
+          - {platform: macos, arch: amd64, runner: macos-15-intel}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Test all Go packages on macOS
+        if: matrix.platform == 'macos'
+        run: go test -mod=readonly -count=1 ./...
+      - name: Test Windows backup and restore
+        if: matrix.platform == 'windows'
+        run: go test -mod=readonly -count=1 -run TestWindowsLocalRoundTrip ./...
+      - name: Build Windows CLI and GUI
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist, stage -Force | Out-Null
+          go build -mod=readonly -trimpath -o stage/sovrel.exe ./cmd/sovrel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -mod=readonly -tags production -trimpath -o stage/sovrel-gui.exe ./cmd/sovrel-gui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item packaging/install-windows.ps1 stage/install.ps1
+          Copy-Item packaging/uninstall-windows.ps1 stage/uninstall.ps1
+          Copy-Item README.md,LICENSE stage/
+          Compress-Archive -Path stage/* -DestinationPath "dist/sovrel-desktop-windows-$env:GOARCH.zip"
+      - name: Build macOS CLI and GUI
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          GOARCH: ${{ matrix.arch }}
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          go build -mod=readonly -trimpath -o stage/sovrel ./cmd/sovrel
+          go build -mod=readonly -tags production -trimpath -o stage/sovrel-gui ./cmd/sovrel-gui
+          cp packaging/install-macos.sh stage/install.sh
+          cp packaging/uninstall-macos.sh stage/uninstall.sh
+          cp packaging/Info.plist stage/Info.plist
+          cp README.md LICENSE stage/
+          chmod 0755 stage/install.sh stage/uninstall.sh stage/sovrel stage/sovrel-gui
+          tar -czf "dist/sovrel-desktop-macos-$GOARCH.tar.gz" -C stage .
+      - name: Upload unsigned test package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error

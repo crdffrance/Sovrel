@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
+
+	"sovrel.local/sovrel/internal/durable"
+	"sovrel.local/sovrel/internal/privatefile"
 )
 
 // writeNew fsyncs before publishing and never replaces an existing path.
@@ -20,7 +22,7 @@ func writeNew(name string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err = tmp.Chmod(mode); err == nil {
+	if err = privatefile.Restrict(tmp.Name(), mode); err == nil {
 		_, err = tmp.Write(data)
 	}
 	if err == nil {
@@ -41,7 +43,7 @@ func writeNew(name string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	defer d.Close()
-	return d.Sync()
+	return durable.SyncDirectory(d)
 }
 
 // replacePrivate atomically replaces a private regular file, retaining its owner
@@ -51,15 +53,11 @@ func replacePrivate(name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if !old.Mode().IsRegular() || old.Mode().Perm()&0077 != 0 {
+	if !old.Mode().IsRegular() {
 		return fmt.Errorf("expected a private regular file: %s", name)
 	}
-	owner, ok := old.Sys().(*syscall.Stat_t)
-	if !ok {
-		return errors.New("cannot preserve private file ownership")
-	}
-	if owner.Nlink != 1 {
-		return errors.New("private file has multiple hard links; remove the extra links before conversion")
+	if err := privatefile.Check(name, old); err != nil {
+		return err
 	}
 	dir := filepath.Dir(name)
 	tmp, err := os.CreateTemp(dir, ".sovrel-secret-*")
@@ -67,19 +65,17 @@ func replacePrivate(name string, data []byte) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
+	if err := privatefile.Restrict(tmp.Name(), 0600); err != nil {
+		tmp.Close()
+		return err
+	}
 	if _, err = tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
-	if err = tmp.Chmod(old.Mode().Perm()); err != nil {
+	if err = privatefile.Preserve(name, old, tmp); err != nil {
 		tmp.Close()
 		return err
-	}
-	if os.Geteuid() != int(owner.Uid) || os.Getegid() != int(owner.Gid) {
-		if err = tmp.Chown(int(owner.Uid), int(owner.Gid)); err != nil {
-			tmp.Close()
-			return err
-		}
 	}
 	if err = tmp.Sync(); err != nil {
 		tmp.Close()
@@ -103,7 +99,7 @@ func replacePrivate(name string, data []byte) error {
 		return err
 	}
 	defer d.Close()
-	return d.Sync()
+	return durable.SyncDirectory(d)
 }
 
 func readFile(name string, private bool) ([]byte, error) {
@@ -127,8 +123,10 @@ func readFile(name string, private bool) ([]byte, error) {
 	if !os.SameFile(stat, info) {
 		return nil, fmt.Errorf("file changed while opening: %s", name)
 	}
-	if private && info.Mode().Perm()&0077 != 0 {
-		return nil, fmt.Errorf("permissions on %s must be 0600 or stricter", name)
+	if private {
+		if err := privatefile.CheckOpen(f, info); err != nil {
+			return nil, err
+		}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, max+1))
 	if len(data) > max {

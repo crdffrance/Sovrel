@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,21 @@ import (
 
 // Version is set to the release tag when building published archives.
 var Version = "0.1.24"
+
+// DefaultConfigPath is shared by the CLI and the desktop application.
+func DefaultConfigPath() string {
+	if value := os.Getenv("SOVREL_CONFIG"); value != "" { return value }
+	if runtime.GOOS != "linux" {
+		if layout, err := installedSetupLayout(); err == nil { return layout.config }
+	}
+	if executable, err := os.Executable(); err == nil {
+		switch executable {
+		case "/usr/local/bin/sovrel": return "/etc/sovrel/config.yaml"
+		case "/volume1/sovrel-admin/bin/sovrel": return "/volume1/sovrel-admin/config.yaml"
+		}
+	}
+	return "config.yaml"
+}
 
 const usage = ` - incremental backups
 
@@ -47,6 +63,7 @@ sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] C
   source remove PATH [--job NAME]         stop backing up a directory
   source exclude PATH [--job NAME] [--name NAME]  exclude a path or pattern
   source list                            list configured directories
+  database list | add [OPTIONS] NAME | remove NAME  manage SQL jobs
   backup list | backup add DIR | backup remove DIR  manage backup paths
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
                                           back up without repository maintenance
@@ -82,22 +99,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		fmt.Fprintf(out, "sovrel %s\n", Version)
 		return nil
 	}
-	defaultConfig := os.Getenv("SOVREL_CONFIG")
-	if defaultConfig == "" {
-		defaultConfig = "config.yaml"
-		if executable, e := os.Executable(); e == nil {
-			installed := ""
-			switch executable {
-			case "/usr/local/bin/sovrel":
-				installed = "/etc/sovrel/config.yaml"
-			case "/volume1/sovrel-admin/bin/sovrel":
-				installed = "/volume1/sovrel-admin/config.yaml"
-			}
-			if installed != "" {
-				defaultConfig = installed
-			}
-		}
-	}
+	defaultConfig := DefaultConfigPath()
 	file := global.String("config", defaultConfig, "configuration YAML")
 	global.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	identity := global.String("identity", "", "offline private recovery key")
@@ -186,6 +188,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "source":
 		journal.debugf("Managing sources in %q", *file)
 		return runSource(*file, args, out, log)
+	case "database":
+		return runDatabase(*file, args, out, log)
 	case "replica":
 		if *identity != "" || *fingerprint != "" {
 			return errors.New("replica sync uses the local repository identity")

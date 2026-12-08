@@ -1,6 +1,14 @@
 # Sovrel
 
-`sovrel` backs up directories and MariaDB/MySQL databases to an S3 bucket from Debian or Synology DSM. Each directory is an independent file backup with its own snapshots and filters. Data is deduplicated and optionally compressed and encrypted on the source machine. The repository format is specific to this project. Licensed under Apache-2.0.
+`sovrel` backs up directories and MariaDB/MySQL databases to S3 or local storage on Linux, macOS, and Windows. The desktop preview also supports SMB 3.1.1 repositories on macOS and Windows. Each directory is an independent file backup with its own snapshots and filters. Data is deduplicated and optionally compressed and encrypted on the source machine. The repository format is specific to this project. Licensed under Apache-2.0.
+
+## macOS and Windows desktop preview
+
+The [desktop workflow](.github/workflows/desktop.yml) builds CLI and graphical application archives for macOS arm64, macOS amd64, and Windows amd64. These are **unsigned test packages**. On macOS, extract an archive and run `sudo ./install.sh` in Terminal; on Windows, extract the ZIP and run `./install.ps1` in an elevated PowerShell terminal. Both installers place the CLI, GUI, protected configuration, and recovery key on the computer, then run the first-time CLI setup. You can also launch the GUI to set up a new repository after installing without completing CLI setup. Choose an S3 bucket, SMB share, or local directory; select a source, encryption mode, secret phrase, and retention. Copy the recovery kit off the computer before relying on backups.
+
+The GUI manages directory and MySQL/MariaDB jobs, backup, restore, verification, retention, replica sync, and agent schedules. The CLI remains available on every platform with the same commands as Linux. Database backups require the MySQL or MariaDB client tools in `PATH`; on Windows, use a private client defaults file. `sovrel database add --engine mariadb --database DB --defaults-file FILE JOB` and `sovrel database remove JOB` manage SQL jobs without editing YAML. The GUI creates a protected client defaults file when you add a database with connection credentials.
+
+This preview does not yet create VSS or APFS source snapshots, so it cannot guarantee a consistent point-in-time view of files that change during a backup. Windows and macOS automatic updates are also pending signed desktop release archives. Continue using the Linux/DSM stable release for production until those features and native platform tests are complete.
 
 ## Quick start on Debian
 

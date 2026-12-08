@@ -16,6 +16,7 @@ import (
 	ds "github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -92,13 +93,21 @@ func readConfig(path string) (Config, error) {
 	if c.Repository.LocalPath != "" && c.Repository.AccessKeyID != "" {
 		return c, errors.New("local repository cannot use S3 credentials")
 	}
+	if c.Repository.SMB != nil {
+		if c.Repository.LocalPath != "" || c.Repository.Bucket != "" || c.Repository.Endpoint != "" || c.Repository.AccessKeyID != "" || c.Repository.SecretAccessKey != "" {
+			return c, errors.New("choose one repository backend")
+		}
+		if c.Repository.SMB.Share == "" || c.Repository.SMB.Username == "" || c.Repository.SMB.Password == "" {
+			return c, errors.New("SMB share, username and password are required")
+		}
+	}
 	if c.Replica != nil {
 		if (c.Replica.AccessKeyID == "") != (c.Replica.SecretAccessKey == "") ||
 			(c.Replica.SessionToken != "" && c.Replica.AccessKeyID == "") {
 			return c, errors.New("replica access_key_id and secret_access_key must be set together; session_token requires both")
 		}
-		if c.Replica.LocalPath == "" && c.Replica.Bucket == "" {
-			return c, errors.New("replica requires a bucket or local_path")
+		if c.Replica.LocalPath == "" && c.Replica.Bucket == "" && c.Replica.SMB == nil {
+			return c, errors.New("replica requires a bucket, local_path or SMB share")
 		}
 		if c.Repository.LocalPath != "" && c.Replica.LocalPath != "" {
 			primary := filepath.Clean(filepath.Join(c.Repository.LocalPath, c.Repository.Prefix))
@@ -108,17 +117,21 @@ func readConfig(path string) (Config, error) {
 			}
 		}
 		if c.Repository.LocalPath == "" && c.Replica.LocalPath == "" &&
-			c.Repository.Bucket == c.Replica.Bucket && c.Repository.Endpoint == c.Replica.Endpoint {
+			c.Repository.SMB == nil && c.Replica.SMB == nil && c.Repository.Bucket == c.Replica.Bucket && c.Repository.Endpoint == c.Replica.Endpoint {
 			return c, errors.New("replica must use a different bucket or S3 endpoint")
 		}
+		if c.Repository.SMB != nil && c.Replica.SMB != nil &&
+			strings.EqualFold(c.Repository.SMB.Share, c.Replica.SMB.Share) && c.Repository.Prefix == c.Replica.Prefix {
+			return c, errors.New("replica must use a separate SMB repository prefix or share")
+		}
 	}
-	if c.Repository.AccessKeyID != "" || (c.Replica != nil && c.Replica.AccessKeyID != "") {
+	if c.Repository.AccessKeyID != "" || c.Repository.SMB != nil || (c.Replica != nil && (c.Replica.AccessKeyID != "" || c.Replica.SMB != nil)) {
 		info, err := f.Stat()
 		if err != nil {
 			return c, err
 		}
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0027 != 0 {
-			return c, errors.New("config with S3 keys must be a regular file, unreadable by others and not group-writable")
+		if err := privatefile.CheckConfigOpen(f, info); err != nil {
+			return c, err
 		}
 	}
 	if c.VerifyDays == 0 {

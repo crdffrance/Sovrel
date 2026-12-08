@@ -1,0 +1,236 @@
+package app
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/privatefile"
+)
+
+type DesktopDatabase struct {
+	Job      string `json:"job"`
+	Engine   string `json:"engine"`
+	Database string `json:"database"`
+	Host     string `json:"host"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func AddDesktopDatabase(request DesktopDatabase) (string, error) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		return "", errors.New("desktop database setup is available on Windows and macOS")
+	}
+	if !nameOK(request.Job) || request.Database == "" || request.Username == "" || request.Password == "" {
+		return "", errors.New("job, database, username and password are required")
+	}
+	if request.Engine != "mysql" && request.Engine != "mariadb" {
+		return "", errors.New("database engine must be mysql or mariadb")
+	}
+	if request.Host == "" {
+		request.Host = "localhost"
+	}
+	for _, value := range []string{request.Database, request.Host, request.Username, request.Password} {
+		if strings.ContainsAny(value, "\x00\r\n") {
+			return "", errors.New("database settings cannot contain line breaks")
+		}
+	}
+	if strings.HasPrefix(request.Database, "-") || strings.ContainsAny(request.Host, " /\\\t;#=\"'") {
+		return "", errors.New("invalid database or host name")
+	}
+	layout, err := installedSetupLayout()
+	if err != nil {
+		return "", err
+	}
+	name := filepath.Join(layout.admin, "database-"+request.Job+".cnf")
+	if _, err := os.Lstat(name); err == nil {
+		return "", errors.New("database credentials file already exists")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	escape := func(value string) string {
+		return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(value) + "\""
+	}
+	content := "[client]\nhost=" + escape(request.Host) + "\nuser=" + escape(request.Username) + "\npassword=" + escape(request.Password) + "\n"
+	uid, gid, err := setupIdentity(layout)
+	if err != nil {
+		return "", err
+	}
+	if err := writeSetupFile(name, []byte(content), 0600, uid, gid); err != nil {
+		return "", err
+	}
+	var out, log strings.Builder
+	err = runDatabase(layout.config, []string{"add", "--engine", request.Engine, "--database", request.Database, "--defaults-file", name, request.Job}, &out, &log)
+	if err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func RemoveDesktopDatabase(job string) (string, error) {
+	if !nameOK(job) {
+		return "", errors.New("invalid database backup name")
+	}
+	layout, err := installedSetupLayout()
+	if err != nil {
+		return "", err
+	}
+	config, err := readConfig(layout.config)
+	if err != nil {
+		return "", err
+	}
+	owned := ""
+	for _, entry := range config.Jobs {
+		if entry.Name == job && entry.Database != nil {
+			candidate := filepath.Join(layout.admin, "database-"+job+".cnf")
+			if entry.Database.DefaultsFile == candidate {
+				owned = candidate
+			}
+			break
+		}
+	}
+	var out, log strings.Builder
+	if err := runDatabase(layout.config, []string{"remove", job}, &out, &log); err != nil {
+		return "", err
+	}
+	if owned != "" {
+		if err := os.Remove(owned); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func runDatabase(configPath string, args []string, out, log io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("use database list, database add NAME, or database remove NAME")
+	}
+	switch args[0] {
+	case "list":
+		if len(args) != 1 {
+			return errors.New("database list takes no arguments")
+		}
+		config, err := readConfig(configPath)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "BACKUP NAME\tENGINE\tDATABASE")
+		for _, job := range config.Jobs {
+			if job.Database != nil {
+				fmt.Fprintf(out, "%s\t%s\t%s\n", job.Name, job.Database.Engine, job.Database.Name)
+			}
+		}
+		return nil
+	case "add":
+		flags := flag.NewFlagSet("database add", flag.ContinueOnError)
+		flags.SetOutput(log)
+		engine := flags.String("engine", "mariadb", "mysql or mariadb")
+		database := flags.String("database", "", "database name")
+		defaults := flags.String("defaults-file", "", "private client defaults file")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 || !nameOK(flags.Arg(0)) || *database == "" {
+			return errors.New("use database add --engine mysql|mariadb --database DB [--defaults-file FILE] NAME")
+		}
+		if *engine != "mysql" && *engine != "mariadb" {
+			return errors.New("database engine must be mysql or mariadb")
+		}
+		if runtime.GOOS == "windows" && *defaults == "" {
+			return errors.New("Windows database backups require a private --defaults-file")
+		}
+		if *defaults != "" {
+			if !filepath.IsAbs(*defaults) {
+				return errors.New("defaults file must have an absolute path")
+			}
+			file, err := os.Open(*defaults)
+			if err != nil {
+				return err
+			}
+			info, err := file.Stat()
+			if err == nil {
+				err = privatefile.CheckOpen(file, info)
+			}
+			file.Close()
+			if err != nil {
+				return err
+			}
+		}
+		config, err := readConfig(configPath)
+		if err != nil {
+			return err
+		}
+		for _, job := range config.Jobs {
+			if job.Name == flags.Arg(0) {
+				return fmt.Errorf("backup name %s is already used", job.Name)
+			}
+		}
+		if err := editConfigYAML(configPath, func(root *yaml.Node) error {
+			jobs := yamlField(root, "backups")
+			if jobs == nil {
+				jobs = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+				root.Content = append(root.Content, yamlScalar("backups"), jobs)
+			}
+			if jobs.Kind != yaml.SequenceNode {
+				return errors.New("backups must be a YAML list")
+			}
+			entry := yamlMapping("name", flags.Arg(0))
+			db := yamlMapping("engine", *engine, "name", *database)
+			if *defaults != "" {
+				db.Content = append(db.Content, yamlScalar("defaults_file"), yamlScalar(filepath.Clean(*defaults)))
+			}
+			entry.Content = append(entry.Content, yamlScalar("database"), db)
+			jobs.Content = append(jobs.Content, entry)
+			return nil
+		}); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Added database backup %s.\n", flags.Arg(0))
+		return nil
+	case "remove":
+		if len(args) != 2 || !nameOK(args[1]) {
+			return errors.New("use database remove NAME")
+		}
+		name := args[1]
+		config, err := readConfig(configPath)
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, job := range config.Jobs {
+			if job.Name == name && job.Database != nil {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("database backup %s is not configured", name)
+		}
+		if err := editConfigYAML(configPath, func(root *yaml.Node) error {
+			jobs := yamlField(root, "backups")
+			if jobs == nil || jobs.Kind != yaml.SequenceNode {
+				return errors.New("backups must be a YAML list")
+			}
+			for i, job := range jobs.Content {
+				if field := yamlField(job, "name"); field != nil && field.Value == name {
+					jobs.Content = append(jobs.Content[:i], jobs.Content[i+1:]...)
+					return nil
+				}
+			}
+			return errors.New("database backup changed while editing; retry")
+		}); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Removed database backup %s. Existing snapshots remain available until retention expires.\n", name)
+		return nil
+	default:
+		return fmt.Errorf("unknown database command %q", strings.TrimSpace(args[0]))
+	}
+}

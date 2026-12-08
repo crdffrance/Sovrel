@@ -14,8 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sovrel.local/sovrel/internal/filelock"
 	"strings"
-	"syscall"
 )
 
 const maxBinary = 128 << 20
@@ -33,7 +33,7 @@ func lockUpdate(target string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := filelock.Lock(file); err != nil {
 		file.Close()
 		return nil, fmt.Errorf("another update is running: %w", err)
 	}
@@ -41,7 +41,7 @@ func lockUpdate(target string) (*os.File, error) {
 }
 
 func unlockUpdate(file *os.File) {
-	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	_ = filelock.Unlock(file)
 	_ = file.Close()
 }
 
