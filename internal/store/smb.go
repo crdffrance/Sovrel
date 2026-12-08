@@ -57,12 +57,14 @@ func newSMB(ctx context.Context, c Config) (Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.SMB.Port < 0 || c.SMB.Port > 65535 { return nil, errors.New("SMB port must be between 1 and 65535") }
+	if c.SMB.Port < 0 || c.SMB.Port > 65535 {
+		return nil, errors.New("SMB port must be between 1 and 65535")
+	}
 	credential := auth.NTLMCredential{User: c.SMB.Username, Password: c.SMB.Password}
 	if c.SMB.Domain != "" {
 		credential.Domain = &c.SMB.Domain
 	}
-	dialer := smb2.Dialer{Credentials: credential, RequireMessageSigning: true, SpecifiedDialects: []smb2.Dialect{smb2.SMB311}, TransportDialer: smb2.TCPDialer{Port:c.SMB.Port, Dialer:&net.Dialer{Timeout:10*time.Second, KeepAlive:30*time.Second}}}
+	dialer := smb2.Dialer{Credentials: credential, RequireMessageSigning: true, SpecifiedDialects: []smb2.Dialect{smb2.SMB311}, TransportDialer: smb2.TCPDialer{Port: c.SMB.Port, Dialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}}}
 	session, err := dialer.Dial(ctx, server)
 	if err != nil {
 		return nil, fmt.Errorf("connect to SMB share: %w", err)
@@ -221,7 +223,9 @@ func (s *smbStore) List(ctx context.Context, prefix string) ([]string, error) {
 			return err
 		}
 		entries, err := smbDirectory(ctx, s.share, s.object(dir))
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		for _, entry := range entries {
 			name := entry.name
 			if temporaryName(name) || name == smbLockName {
@@ -256,7 +260,10 @@ func (s *smbStore) List(ctx context.Context, prefix string) ([]string, error) {
 	return result, nil
 }
 
-type smbDirectoryEntry struct { name string; directory, regular bool }
+type smbDirectoryEntry struct {
+	name               string
+	directory, regular bool
+}
 
 // Some Samba versions return an invalid ShortNameLength in
 // FILE_ID_BOTH_DIR_INFORMATION. Query the simpler directory information class
@@ -265,38 +272,58 @@ func smbDirectory(ctx context.Context, share *smb2.Share, dir string) ([]smbDire
 	opened, err := share.Request().WithFollowSymlinks(true).
 		Create(dir, wire.FILE_LIST_DIRECTORY|wire.FILE_READ_ATTRIBUTES|wire.READ_CONTROL|wire.SYNCHRONIZE,
 			wire.FILE_OPEN, wire.FILE_DIRECTORY_FILE, wire.FILE_ATTRIBUTE_NORMAL).Do(ctx)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	created, err := opened.Create(0)
-	if err != nil { opened.Close(); return nil, err }
+	if err != nil {
+		opened.Close()
+		return nil, err
+	}
 	id := created.FileId().Decode()
 	opened.Close()
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if response, err := share.Request().WithFileID(id).Close().Do(cleanup); err == nil { response.Close() }
+		if response, err := share.Request().WithFileID(id).Close().Do(cleanup); err == nil {
+			response.Close()
+		}
 	}()
 	var result []smbDirectoryEntry
 	for {
 		response, err := share.Request().WithFileID(id).QueryDir(wire.FileDirectoryInformation, "*", 64<<10).Do(ctx)
 		if err != nil {
 			var status *protocol.ResponseError
-			if errors.As(err, &status) && (status.Code == 0x80000006 || status.Code == 0xC000000F) { return result, nil }
+			if errors.As(err, &status) && (status.Code == 0x80000006 || status.Code == 0xC000000F) {
+				return result, nil
+			}
 			return nil, err
 		}
 		query, err := response.QueryDir(0)
-		if err != nil { response.Close(); return nil, err }
+		if err != nil {
+			response.Close()
+			return nil, err
+		}
 		payload := query.Output()
-		if len(payload) == 0 { response.Close(); return result, nil }
+		if len(payload) == 0 {
+			response.Close()
+			return result, nil
+		}
 		for len(payload) > 0 {
 			entry := wire.FileDirectoryInformationDecoder(payload)
-			if entry.IsInvalid() { response.Close(); return nil, errors.New("invalid SMB directory entry") }
+			if entry.IsInvalid() {
+				response.Close()
+				return nil, errors.New("invalid SMB directory entry")
+			}
 			name := entry.FileName()
 			if name != "." && name != ".." {
 				attributes := entry.FileAttributes()
-				result = append(result, smbDirectoryEntry{name:name, directory:attributes&wire.FILE_ATTRIBUTE_DIRECTORY != 0, regular:attributes&(wire.FILE_ATTRIBUTE_DIRECTORY|wire.FILE_ATTRIBUTE_REPARSE_POINT) == 0})
+				result = append(result, smbDirectoryEntry{name: name, directory: attributes&wire.FILE_ATTRIBUTE_DIRECTORY != 0, regular: attributes&(wire.FILE_ATTRIBUTE_DIRECTORY|wire.FILE_ATTRIBUTE_REPARSE_POINT) == 0})
 			}
 			next := entry.NextEntryOffset()
-			if next == 0 { break }
+			if next == 0 {
+				break
+			}
 			payload = payload[next:]
 		}
 		response.Close()

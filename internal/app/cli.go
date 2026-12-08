@@ -30,14 +30,20 @@ var Version = "0.1.24"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
-	if value := os.Getenv("SOVREL_CONFIG"); value != "" { return value }
+	if value := os.Getenv("SOVREL_CONFIG"); value != "" {
+		return value
+	}
 	if runtime.GOOS != "linux" {
-		if layout, err := installedSetupLayout(); err == nil { return layout.config }
+		if layout, err := installedSetupLayout(); err == nil {
+			return layout.config
+		}
 	}
 	if executable, err := os.Executable(); err == nil {
 		switch executable {
-		case "/usr/local/bin/sovrel": return "/etc/sovrel/config.yaml"
-		case "/volume1/sovrel-admin/bin/sovrel": return "/volume1/sovrel-admin/config.yaml"
+		case "/usr/local/bin/sovrel":
+			return "/etc/sovrel/config.yaml"
+		case "/volume1/sovrel-admin/bin/sovrel":
+			return "/volume1/sovrel-admin/config.yaml"
 		}
 	}
 	return "config.yaml"
