@@ -32,7 +32,7 @@ jobs:
       matrix:
         include:
           - {platform: windows, arch: amd64, runner: windows-2025}
-          - {platform: windows, arch: arm64, runner: windows-2025}
+          - {platform: windows, arch: arm64, runner: windows-11-arm}
           - {platform: macos, arch: arm64, runner: macos-15}
           - {platform: macos, arch: amd64, runner: macos-15-intel}
     steps:
@@ -66,7 +66,7 @@ jobs:
         if: matrix.platform == 'macos'
         run: go test -mod=readonly -count=1 ./...
       - name: Test Windows backup and restore
-        if: matrix.platform == 'windows' && matrix.arch == 'amd64'
+        if: matrix.platform == 'windows'
         run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestSetupStateDetectsIncompleteVault|TestPrivateACL' ./...
       - name: Build Windows CLI and GUI
         if: matrix.platform == 'windows'
@@ -90,7 +90,7 @@ jobs:
           $name = if ($env:SOVREL_VERSION) { "sovrel-$env:SOVREL_VERSION-desktop-windows-$env:GOARCH.zip" } else { "sovrel-desktop-windows-$env:GOARCH.zip" }
           Compress-Archive -Path stage/* -DestinationPath "dist/$name"
       - name: Smoke test Windows installation and removal
-        if: matrix.platform == 'windows' && matrix.arch == 'amd64'
+        if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -126,7 +126,7 @@ jobs:
           if [[ -n "$SOVREL_VERSION" ]]; then name="sovrel-$SOVREL_VERSION-desktop-macos-$GOARCH.tar.gz"; fi
           tar -czf "dist/$name" -C stage .
       - name: Smoke test macOS installation and removal
-        if: matrix.platform == 'macos' && matrix.arch == 'arm64'
+        if: matrix.platform == 'macos'
         shell: bash
         run: |
           set -euo pipefail
