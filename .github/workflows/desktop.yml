@@ -2,12 +2,14 @@ name: Desktop preview
 
 on:
   pull_request:
-  push:
-    branches: [codex/multiplatform]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   GOTOOLCHAIN: local
