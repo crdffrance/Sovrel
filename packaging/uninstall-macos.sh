@@ -19,6 +19,15 @@ if [ "$keep" -eq 0 ]; then
   home=$(dscl . -read "/Users/$account" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
   [ -n "$home" ] && [ -d "$home" ] || { printf 'Cannot find the invoking account home directory.\n' >&2; exit 1; }
 fi
+if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-}" != root ]; then
+  login_home=$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
+  if [ -n "$login_home" ]; then
+    startup="$login_home/Library/LaunchAgents/fr.crdf.sovrel.gui.plist"
+    if [ -f "$startup" ] && grep -q '<string>fr.crdf.sovrel.gui</string>' "$startup"; then
+      rm -f "$startup"
+    fi
+  fi
+fi
 launchctl bootout system/com.sovrel.agent >/dev/null 2>&1 || true
 rm -f /Library/LaunchDaemons/com.sovrel.agent.plist
 rm -rf /Applications/Sovrel.app

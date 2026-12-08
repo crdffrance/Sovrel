@@ -3,6 +3,13 @@ set -eu
 umask 077
 
 fail() { printf 'sovrel install: %s\n' "$*" >&2; exit 1; }
+no_setup=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-setup) no_setup=1 ;;
+    *) fail "Unknown option: $arg" ;;
+  esac
+done
 [ "$(id -u)" -eq 0 ] || fail 'Run this script with sudo.'
 account=${SUDO_USER:-}
 [ -n "$account" ] && [ "$account" != root ] || fail 'Run sudo from the account that will use Sovrel.'
@@ -25,6 +32,10 @@ install -d -m 0755 "$app/Contents/MacOS"
 install -m 0755 "$package_dir/sovrel" /usr/local/bin/sovrel
 install -m 0755 "$package_dir/sovrel-gui" "$app/Contents/MacOS/Sovrel"
 install -m 0644 "$package_dir/Info.plist" "$app/Contents/Info.plist"
+if [ -f "$package_dir/Sovrel.icns" ]; then
+  install -d -m 0755 "$app/Contents/Resources"
+  install -m 0644 "$package_dir/Sovrel.icns" "$app/Contents/Resources/Sovrel.icns"
+fi
 install -m 0755 "$package_dir/uninstall.sh" /usr/local/sbin/sovrel-uninstall
 if [ "$existing_vault" -eq 0 ] && [ ! -e "$kit/private.json" ] && [ ! -e "$kit/public.json" ]; then
   /usr/local/bin/sovrel keygen --private "$kit/private.json" --public "$kit/public.json"
@@ -53,5 +64,9 @@ if [ "$existing_vault" -eq 1 ]; then
   exit 0
 fi
 printf 'Copy the recovery kit off this Mac and keep it private.\n'
+if [ "$no_setup" -eq 1 ]; then
+  printf 'Run sovrel setup or open Sovrel.app to finish configuration.\n'
+  exit 0
+fi
 printf 'Starting first-time configuration...\n'
 sudo -u "$account" /usr/local/bin/sovrel setup

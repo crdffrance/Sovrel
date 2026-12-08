@@ -9,8 +9,23 @@ if ($ParentPid -gt 0) {
 }
 try { & schtasks.exe /End /TN '\SovrelAgent' 2>$null | Out-Null } catch { }
 try { & schtasks.exe /Delete /TN '\SovrelAgent' /F 2>$null | Out-Null } catch { }
+$startupName = 'Sovrel'
+$startupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$startupPath = Join-Path (Join-Path $env:ProgramFiles 'Sovrel') 'Sovrel-GUI.exe'
+$startupEntry = Get-ItemProperty -LiteralPath $startupKey -Name $startupName -ErrorAction SilentlyContinue
+$startupValue = if ($null -ne $startupEntry) { $startupEntry.$startupName } else { '' }
+if ($startupValue -ieq ('"' + $startupPath + '" --background')) {
+    Remove-ItemProperty -LiteralPath $startupKey -Name $startupName -ErrorAction Stop
+}
 Get-Process -Name 'sovrel-gui' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $install = Join-Path $env:ProgramFiles 'Sovrel'
+$startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Sovrel.lnk'
+if (Test-Path -LiteralPath $startMenu -PathType Leaf) {
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
+    if ($shortcut.TargetPath -ieq (Join-Path $install 'Sovrel-GUI.exe')) {
+        Remove-Item -LiteralPath $startMenu -Force
+    }
+}
 function Remove-SovrelTree([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
     # Older agents may have created cache files with SYSTEM-only ACLs.

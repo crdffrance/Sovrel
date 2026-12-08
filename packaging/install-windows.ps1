@@ -40,7 +40,15 @@ foreach ($directory in @($install, $admin, $kit)) {
 }
 Copy-Item -LiteralPath $cli -Destination (Join-Path $install 'sovrel.exe') -Force
 Copy-Item -LiteralPath $gui -Destination (Join-Path $install 'Sovrel-GUI.exe') -Force
+Copy-Item -LiteralPath (Join-Path $package 'Sovrel.ico') -Destination (Join-Path $install 'Sovrel.ico') -Force
 Copy-Item -LiteralPath (Join-Path $package 'uninstall.ps1') -Destination (Join-Path $install 'uninstall.ps1') -Force
+$startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Sovrel.lnk'
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
+$shortcut.TargetPath = Join-Path $install 'Sovrel-GUI.exe'
+$shortcut.WorkingDirectory = $install
+$shortcut.IconLocation = (Join-Path $install 'Sovrel.ico') + ',0'
+$shortcut.Description = 'Sovrel backups'
+$shortcut.Save()
 $privateKey = Join-Path $kit 'private.json'
 $publicKey = Join-Path $kit 'public.json'
 if (-not $existingVault -and -not (Test-Path -LiteralPath $privateKey) -and -not (Test-Path -LiteralPath $publicKey)) {

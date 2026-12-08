@@ -5,6 +5,7 @@
 <key>CFBundleDisplayName</key><string>Sovrel</string>
 <key>CFBundleIdentifier</key><string>fr.crdf.sovrel</string>
 <key>CFBundleExecutable</key><string>Sovrel</string>
+<key>CFBundleIconFile</key><string>Sovrel.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>

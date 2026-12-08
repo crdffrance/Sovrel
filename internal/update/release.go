@@ -144,6 +144,27 @@ func checksumFor(checksums []byte, name string) (string, error) {
 // Check discovers a newer stable release and authenticates its asset digest.
 // It performs no filesystem changes.
 func (c *Client) Check(ctx context.Context, current, arch string) (*Candidate, error) {
+	return c.CheckForPlatform(ctx, current, "linux", arch)
+}
+
+func desktopArchive(tag, platform, arch string) (string, error) {
+	if arch != "amd64" && arch != "arm64" {
+		return "", errors.New("unsupported processor")
+	}
+	switch platform {
+	case "linux":
+		return "sovrel-" + tag + "-linux-" + arch + ".tar.gz", nil
+	case "windows":
+		return "sovrel-" + tag + "-desktop-windows-" + arch + ".zip", nil
+	case "darwin":
+		return "sovrel-" + tag + "-desktop-macos-" + arch + ".tar.gz", nil
+	default:
+		return "", errors.New("unsupported operating system")
+	}
+}
+
+// CheckForPlatform authenticates a newer stable release for one operating system.
+func (c *Client) CheckForPlatform(ctx context.Context, current, platform, arch string) (*Candidate, error) {
 	if arch != "amd64" && arch != "arm64" {
 		return nil, errors.New("unsupported processor")
 	}
@@ -170,9 +191,13 @@ func (c *Client) Check(ctx context.Context, current, arch string) (*Candidate, e
 	if !latest.newerThan(installed) {
 		return nil, nil
 	}
+	archive, err := desktopArchive(release.Tag, platform, arch)
+	if err != nil {
+		return nil, err
+	}
 	candidate := &Candidate{
 		Tag: release.Tag, Arch: arch,
-		Archive:    "sovrel-" + release.Tag + "-linux-" + arch + ".tar.gz",
+		Archive:    archive,
 		releaseURL: c.ReleaseURL,
 	}
 	checksums, err := c.fetch(ctx, candidate.assetURL("SHA256SUMS"), maxMetadata)

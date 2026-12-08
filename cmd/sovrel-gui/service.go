@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 	"sovrel.local/sovrel/internal/app"
 )
 
@@ -29,7 +30,11 @@ type Overview struct {
 	Error         string `json:"error,omitempty"`
 }
 
-type Service struct{ mu sync.Mutex }
+type Service struct {
+	mu            sync.Mutex
+	events        *application.EventManager
+	notifications *notifications.NotificationService
+}
 
 func setupState(config string) (bool, bool) {
 	admin := filepath.Dir(config)
@@ -50,11 +55,19 @@ func setupState(config string) (bool, bool) {
 func (s *Service) run(ctx context.Context, args ...string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var output, logs bytes.Buffer
+	var output bytes.Buffer
+	logs := &activityWriter{emit: func(line string) {
+		if s.events != nil {
+			s.events.Emit("operation:line", line)
+		}
+	}}
 	command := append([]string{"--config", app.DefaultConfigPath()}, args...)
-	err := app.Run(ctx, command, &output, &logs)
+	err := app.Run(ctx, command, &output, logs)
 	result := strings.TrimSpace(output.String() + "\n" + logs.String())
 	if err != nil {
+		if len(args) > 0 && (args[0] == "backup" || args[0] == "restore" || args[0] == "verify" || args[0] == "prune") {
+			s.notify("Sovrel operation failed", "Open Sovrel to review the error and retry.")
+		}
 		return result, err
 	}
 	return result, nil

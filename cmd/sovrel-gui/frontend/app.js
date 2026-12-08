@@ -1,8 +1,8 @@
-import { Call } from '/wails/runtime.js';
+import { Call, Events } from '/wails/runtime.js';
 
 const $ = id => document.getElementById(id);
 const call = (method, ...args) => Call.ByName(`main.Service.${method}`, ...args);
-const state = { busy: false, overview: null };
+const state = { busy: false, overview: null, operation: null, update: null };
 
 function showNotice(message, error = false) {
   const notice = $('notice');
@@ -18,20 +18,42 @@ function setBusy(value) {
   state.busy = value;
   document.querySelectorAll('button').forEach(button => { if (button.id !== 'refresh') button.disabled = value; });
   $('refresh').disabled = value;
+  if (!value) $('update-download').disabled = !state.update?.available;
+}
+function beginOperation(label) {
+  state.operation = label;
+  $('operation-panel').hidden = false;
+  $('operation-title').textContent = label;
+  $('operation-detail').textContent = 'Preparing…';
+  $('operation-percent').textContent = '';
+  $('operation-progress').removeAttribute('value');
+}
+function operationLine(line) {
+  if (!state.operation || !line) return;
+  const progress = line.match(/(?:Backup|Restore|Verify|Verification|Prune)[^\n]*?\b(\d{1,3})%/i);
+  if (progress) {
+    const percent = Math.min(100, Number(progress[1]));
+    $('operation-progress').value = percent;
+    $('operation-percent').textContent = `${percent}%`;
+  }
+  $('operation-detail').textContent = line.slice(0, 240);
 }
 async function action(label, method, ...args) {
   if (state.busy) return;
   setBusy(true);
+  beginOperation(label);
   showNotice(`${label} is running…`);
   try {
     const result = await call(method, ...args);
     appendActivity(label, result);
     showNotice(`${label} completed.`);
+    $('operation-progress').value = 100;
+    $('operation-percent').textContent = '100%';
     await refresh();
   } catch (error) {
     appendActivity(label, String(error));
     showNotice(`${label}: ${error?.message || error}`, true);
-  } finally { setBusy(false); }
+  } finally { state.operation = null; setBusy(false); }
 }
 function rows(text) { return (text || '').split('\n').map(line => line.trim()).filter(Boolean); }
 function renderSources(raw) {
@@ -85,6 +107,8 @@ async function refresh() {
   const data = await call('Overview');
   state.overview = data;
   $('version').textContent = `Version ${data.version}`;
+  $('header-version').textContent = data.version;
+  $('about-version').textContent = `Version ${data.version}`;
   $('setup-nav').hidden = !data.needsSetup;
   if (data.needsSetup) {
     $('setup-recover').checked = Boolean(data.needsRecovery);
@@ -168,4 +192,46 @@ $('prune-preview').onclick = () => action('Retention preview', 'Prune', false);
 $('prune-apply').onclick = () => { if (confirm('Permanently delete snapshots outside retention?')) action('Retention cleanup', 'Prune', true); };
 $('replica-sync').onclick = () => action('Replica synchronization', 'ReplicaSync');
 $('clear-activity').onclick = () => { $('activity-log').textContent = 'Ready.'; };
+$('about-open').onclick = () => $('about-dialog').showModal();
+$('about-close').onclick = () => $('about-dialog').close();
+async function checkUpdate() {
+  try {
+    const info = await call('CheckUpdate');
+    state.update = info;
+    $('update-status').textContent = info.available
+      ? `Sovrel ${info.tag} is available. The archive is verified against the signed release manifest before installation.`
+      : `Sovrel ${info.current} is up to date.`;
+    $('update-download').disabled = !info.available;
+    showNotice(info.available ? `Update ${info.tag} is available.` : 'Sovrel is up to date.');
+  } catch (error) { showNotice(`Update check: ${error?.message || error}`, true); }
+}
+$('header-update').onclick = checkUpdate;
+$('update-check').onclick = checkUpdate;
+$('update-download').onclick = () => action('Download verified update', 'DownloadUpdate');
+$('startup-toggle').onchange = async () => {
+  const desired = $('startup-toggle').checked;
+  try { showNotice(await call('SetStartup', desired)); }
+  catch (error) { $('startup-toggle').checked = !desired; showNotice(`Start at sign-in: ${error?.message || error}`, true); }
+};
+$('enable-notifications').onclick = async () => {
+  try { showNotice(await call('EnableNotifications')); }
+  catch (error) { showNotice(`Notifications: ${error?.message || error}`, true); }
+};
+$('discover-shares').onclick = async () => {
+  try {
+    const shares = await call('DiscoverShares');
+    const list = $('discovered-shares'); list.replaceChildren();
+    if (!shares?.length) { list.textContent = 'No connected SMB shares found. Enter a share address above.'; return; }
+    for (const share of shares) {
+      const button = document.createElement('button'); button.className = 'row discovered-share';
+      button.textContent = share; button.onclick = () => { $('setup-share').value = share; showNotice(`Selected ${share}`); };
+      list.append(button);
+    }
+  } catch (error) { showNotice(`Share discovery: ${error?.message || error}`, true); }
+};
+try {
+  Events.On('operation:line', event => operationLine(typeof event.data === 'string' ? event.data : String(event.data ?? '')));
+  Events.On('agent:error', event => { appendActivity('Scheduled agent', String(event.data ?? 'Error')); showNotice('Scheduled backup needs attention. Review Activity.', true); });
+} catch (error) { appendActivity('Desktop events', String(error)); }
+call('StartupStatus').then(enabled => { $('startup-toggle').checked = Boolean(enabled); }).catch(() => {});
 refresh().catch(error => showNotice(String(error), true));
