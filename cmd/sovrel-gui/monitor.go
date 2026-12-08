@@ -60,7 +60,7 @@ func (s *Service) EnableNotifications() (string, error) {
 	if err := s.notify("Sovrel alerts enabled", "Backup failures will appear here while Sovrel is running in the tray."); err != nil {
 		return "", fmt.Errorf("could not deliver a test notification: %w", err)
 	}
-	return "System notifications enabled.", nil
+	return "Test notification submitted. Check the operating system's notification settings if it does not appear.", nil
 }
 
 func (s *Service) StartupStatus() (bool, error) { return desktopStartupStatus() }

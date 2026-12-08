@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"runtime"
@@ -467,5 +468,14 @@ func (u *desktopUI) checkUpdate() {
 	}()
 }
 func (u *desktopUI) about() {
-	dialog.ShowInformation("About Sovrel", "Sovrel "+sovrelapp.Version+"\nEncrypted incremental backups\nwww.crdf.fr\nApache-2.0", u.window)
+	website, _ := url.Parse("https://www.crdf.fr/")
+	releases, _ := url.Parse("https://github.com/crdffrance/Sovrel/releases")
+	dialog.NewCustom("About Sovrel", "Close", container.NewVBox(
+		widget.NewLabelWithStyle("Sovrel", fyne.TextAlignCenter, fyne.TextStyle{Bold: true}),
+		widget.NewLabelWithStyle("Version "+sovrelapp.Version, fyne.TextAlignCenter, fyne.TextStyle{}),
+		widget.NewLabel("Incremental, verifiable backups for your computers and servers."),
+		widget.NewHyperlink("www.crdf.fr", website),
+		widget.NewHyperlink("Releases and source code", releases),
+		widget.NewLabel("Apache-2.0"),
+	), u.window).Show()
 }

@@ -147,6 +147,22 @@ jobs:
             echo 'The release binary is dynamically linked.' >&2
             exit 1
           fi
+      - name: Smoke test native Linux installation and removal
+        if: matrix.arch == 'amd64'
+        shell: bash
+        env:
+          VERSION_TAG: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-amd64"
+          sudo "$package/install.sh" --no-setup
+          test -x /usr/local/bin/sovrel
+          test -x /usr/local/bin/sovrel-gui
+          test -f /usr/local/share/applications/sovrel.desktop
+          test "$(/usr/local/bin/sovrel-gui --version)" = "$VERSION_TAG"
+          sudo /usr/local/bin/sovrel uninstall
+          test ! -e /usr/local/bin/sovrel-gui
+          test ! -e /usr/local/share/applications/sovrel.desktop
       - name: Store tested archives in Actions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

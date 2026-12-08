@@ -66,6 +66,8 @@ These images come from Sovrel's Fyne interface with disposable documentation dat
 
 **Linux:** Use the [Debian quick installer](#quick-start-on-debian) or extract the matching Linux archive and run `sudo ./install.sh`. Open Sovrel from the application menu or run `sovrel-gui`. The CLI setup assistant remains the default during installation; the graphical app can also create a personal repository after installation.
 
+If an older Linux CLI updated itself to v0.1.25, rerun the signed Debian installer once to add the new desktop binary and application menu entry. Existing configuration and backups are preserved.
+
 **DSM:** Extract the matching DSM archive and follow the [DSM installation steps](#automatic-installation-and-removal). DSM archives are CLI packages, not SPK files.
 
 Keep the offline recovery kit away from the computer that runs backups. Restore a test file before depending on an automatic schedule.

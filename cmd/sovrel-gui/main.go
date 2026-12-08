@@ -68,6 +68,7 @@ func main() {
 	if !smoke {
 		go ui.service.monitorAgent(ctx)
 		ui.refresh()
+		time.AfterFunc(5*time.Second, ui.checkUpdate)
 	} else {
 		time.AfterFunc(time.Second, func() { fyne.Do(a.Quit) })
 	}
