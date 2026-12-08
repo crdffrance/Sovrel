@@ -73,3 +73,14 @@ func TestChecksumRejectsMissingAndDuplicateAsset(t *testing.T) {
 		t.Fatal("accepted missing asset")
 	}
 }
+
+func TestPreviewVersionCanMoveToSameStableVersion(t *testing.T) {
+	preview, isPreview, err := parseInstalledVersion("v0.1.25-beta.1")
+	stable, stableIsPreview, stableErr := parseInstalledVersion("v0.1.25")
+	if err != nil || stableErr != nil || !isPreview || stableIsPreview || preview != stable {
+		t.Fatalf("preview to stable comparison: %v %v %v %v", preview, stable, err, stableErr)
+	}
+	if _, _, err := parseInstalledVersion("v0.1.25-beta.0"); err == nil {
+		t.Fatal("accepted invalid preview version")
+	}
+}

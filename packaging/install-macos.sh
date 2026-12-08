@@ -28,7 +28,7 @@ if [ -e "$admin/vault.json" ]; then
   [ -f "$admin/config.yaml" ] && [ -f "$admin/secret" ] && [ -f "$admin/recovery-public.json" ] || recover=1
 fi
 install -d -m 0700 -o "$account" "$admin" "$kit"
-install -d -m 0755 "$app/Contents/MacOS"
+install -d -m 0755 "$app" "$app/Contents" "$app/Contents/MacOS"
 install -d -m 0755 /usr/local/bin /usr/local/sbin
 install -m 0755 "$package_dir/sovrel" /usr/local/bin/sovrel
 install -m 0755 "$package_dir/sovrel-gui" "$app/Contents/MacOS/Sovrel"

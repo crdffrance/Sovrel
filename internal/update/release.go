@@ -25,6 +25,7 @@ const (
 )
 
 var stableVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+var previewVersion = regexp.MustCompile(`^(v?[0-9]+\.[0-9]+\.[0-9]+)-(?:alpha|beta)\.[1-9][0-9]*$`)
 
 type version [3]uint64
 
@@ -42,6 +43,15 @@ func parseVersion(value string) (version, error) {
 		result[i] = part
 	}
 	return result, nil
+}
+
+func parseInstalledVersion(value string) (version, bool, error) {
+	if match := previewVersion.FindStringSubmatch(value); match != nil {
+		v, err := parseVersion(match[1])
+		return v, true, err
+	}
+	v, err := parseVersion(value)
+	return v, false, err
 }
 
 func (v version) newerThan(other version) bool {
@@ -168,7 +178,7 @@ func (c *Client) CheckForPlatform(ctx context.Context, current, platform, arch s
 	if arch != "amd64" && arch != "arm64" {
 		return nil, errors.New("unsupported processor")
 	}
-	installed, err := parseVersion(current)
+	installed, preview, err := parseInstalledVersion(current)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +198,7 @@ func (c *Client) CheckForPlatform(ctx context.Context, current, platform, arch s
 	if err != nil || !strings.HasPrefix(release.Tag, "v") || release.Draft || release.Prerelease {
 		return nil, errors.New("latest GitHub release is not a stable version")
 	}
-	if !latest.newerThan(installed) {
+	if !latest.newerThan(installed) && !(preview && latest == installed) {
 		return nil, nil
 	}
 	archive, err := desktopArchive(release.Tag, platform, arch)
