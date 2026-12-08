@@ -94,7 +94,7 @@ func checkDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 		if len(parts) < 6 || (parts[0] != "A" && parts[0] != "D") {
 			return errors.New("private file has an unsupported ACL entry")
 		}
-		if parts[0] == "A" && parts[5] != "SY" && parts[5] != "BA" && parts[5] != ownerID && parts[5] != ownerSDDL {
+		if parts[0] == "A" && parts[5] != "SY" && parts[5] != "BA" && parts[5] != "LA" && parts[5] != ownerID && parts[5] != ownerSDDL {
 			return fmt.Errorf("private file grants access to %s", parts[5])
 		}
 		aces = aces[end+1:]
