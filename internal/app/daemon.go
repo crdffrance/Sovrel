@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sovrel.local/sovrel/internal/filelock"
+	"sovrel.local/sovrel/internal/privatefile"
 	"time"
 )
 
@@ -62,6 +63,10 @@ func saveDaemonState(cacheDir string, state daemonState) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
+	if err = privatefile.ApplyDirectoryACL(tmp.Name(), cacheDir); err != nil {
+		tmp.Close()
+		return err
+	}
 	if _, err = tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -82,6 +87,10 @@ func daemonLock(cacheDir string) (*os.File, error) {
 	}
 	file, err := os.OpenFile(daemonLockPath(cacheDir), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
+		return nil, err
+	}
+	if err := privatefile.ApplyDirectoryACL(file.Name(), cacheDir); err != nil {
+		file.Close()
 		return nil, err
 	}
 	if err := filelock.Lock(file); err != nil {

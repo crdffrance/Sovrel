@@ -54,7 +54,8 @@ Set-PrivateFileAcl $installedPublic
 $secret = Join-Path $admin 'secret'
 if (-not (Test-Path -LiteralPath $secret)) {
     $bytes = [byte[]]::new(32)
-    [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
     [IO.File]::WriteAllBytes($secret, $bytes)
     [Array]::Clear($bytes, 0, $bytes.Length)
 }

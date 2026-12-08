@@ -616,6 +616,13 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return e
 		}
 		sort.Slice(snaps, func(i, j int) bool { return snaps[i].Created.After(snaps[j].Created) })
+		// Printing to a closed pipe can terminate the CLI before deferred cleanup.
+		// The snapshot list is already in memory, so release the repository lock
+		// before writing it to stdout.
+		if e := release(); e != nil {
+			return e
+		}
+		release = func() error { return nil }
 
 		for _, snap := range snaps {
 

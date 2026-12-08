@@ -64,7 +64,7 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <RegistrationInfo><Description>Sovrel scheduled backup, verification and retention agent</Description></RegistrationInfo>
 <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
-<Principals><Principal id="Author"><UserId>S-1-5-18</UserId><LogonType>ServiceAccount</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+<Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure></Settings>
 <Actions Context="Author"><Exec><Command>` + taskXMLValue(layout.bin) + `</Command><Arguments>--config "` + taskXMLValue(configPath) + `" agent run</Arguments></Exec></Actions></Task>`)
 	file, err := os.CreateTemp(layout.admin, ".sovrel-agent-*.xml")

@@ -36,6 +36,8 @@ func CheckDirectory(path string, info os.FileInfo) error {
 
 func Restrict(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
 
+func ApplyDirectoryACL(_, _ string) error { return nil }
+
 func Preserve(path string, info os.FileInfo, temp *os.File) error {
 	owner, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {

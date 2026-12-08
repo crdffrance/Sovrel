@@ -5,6 +5,7 @@ package privatefile
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -48,5 +49,43 @@ func TestPrivateACL(t *testing.T) {
 	}
 	if err := Check(name, info); err == nil {
 		t.Fatal("Authenticated Users access was accepted")
+	}
+}
+
+func TestPrivateACLAllowsCurrentUserWhenAdministratorsOwnFile(t *testing.T) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + user.User.Sid.String() + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDescriptor(sd); err != nil {
+		t.Fatalf("current user's private access rejected: %v", err)
+	}
+}
+
+func TestRestrictedDirectorySharesInheritedObjects(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "repository")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restrict(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(dir, "lock")
+	if err := os.WriteFile(name, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(name, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl := sd.String()
+	for _, principal := range []string{"SY", "BA"} {
+		if !strings.Contains(acl, ";;;"+principal+")") {
+			t.Fatalf("new repository object does not grant %s access: %s", principal, acl)
+		}
 	}
 }

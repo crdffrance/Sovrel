@@ -24,6 +24,7 @@ jobs:
       matrix:
         include:
           - {platform: windows, arch: amd64, runner: windows-2025}
+          - {platform: windows, arch: arm64, runner: windows-2025}
           - {platform: macos, arch: arm64, runner: macos-15}
           - {platform: macos, arch: amd64, runner: macos-15-intel}
     steps:
@@ -54,19 +55,20 @@ jobs:
         if: matrix.platform == 'macos'
         run: go test -mod=readonly -count=1 ./...
       - name: Test Windows backup and restore
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestPrivateACL' ./...
       - name: Build Windows CLI and GUI
         if: matrix.platform == 'windows'
         shell: pwsh
         env:
           GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path dist, stage -Force | Out-Null
           go build -mod=readonly -trimpath -o stage/sovrel.exe ./cmd/sovrel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -mod=readonly -tags production -trimpath -o stage/sovrel-gui.exe ./cmd/sovrel-gui
+          go build -mod=readonly -tags production -trimpath -ldflags '-H=windowsgui' -o stage/sovrel-gui.exe ./cmd/sovrel-gui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item packaging/install-windows.ps1 stage/install.ps1
           Copy-Item packaging/uninstall-windows.ps1 stage/uninstall.ps1

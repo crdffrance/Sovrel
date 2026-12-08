@@ -73,6 +73,11 @@ func checkDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 		return errors.New("private file DACL must be protected from inheritance")
 	}
 	ownerID := owner.String()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	currentUserID := user.User.Sid.String()
 	aces := sddl[start+3:]
 	if end := strings.Index(aces, "S:"); end >= 0 {
 		aces = aces[:end]
@@ -94,7 +99,7 @@ func checkDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 		if len(parts) < 6 || (parts[0] != "A" && parts[0] != "D") {
 			return errors.New("private file has an unsupported ACL entry")
 		}
-		if parts[0] == "A" && parts[5] != "SY" && parts[5] != "BA" && parts[5] != "LA" && parts[5] != ownerID && parts[5] != ownerSDDL {
+		if parts[0] == "A" && parts[5] != "SY" && parts[5] != "BA" && parts[5] != "LA" && parts[5] != ownerID && parts[5] != ownerSDDL && parts[5] != currentUserID {
 			return fmt.Errorf("private file grants access to %s", parts[5])
 		}
 		aces = aces[end+1:]
@@ -102,13 +107,37 @@ func checkDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 	return nil
 }
 
-func Restrict(path string, _ os.FileMode) error {
+func Restrict(path string, mode os.FileMode) error {
 	token := windows.GetCurrentProcessToken()
 	user, err := token.GetTokenUser()
 	if err != nil {
 		return err
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + user.User.Sid.String() + ")")
+	flags := ""
+	if mode&0700 == 0700 {
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			return statErr
+		}
+		if info.IsDir() {
+			flags = "OICI"
+		}
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;" + flags + ";FA;;;SY)(A;" + flags + ";FA;;;BA)(A;" + flags + ";FA;;;" + user.User.Sid.String() + ")")
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+}
+
+// ApplyDirectoryACL lets the interactive backup user and the scheduled SYSTEM
+// task share agent state without opening it to accounts outside the cache.
+func ApplyDirectoryACL(path, dir string) error {
+	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err
 	}
