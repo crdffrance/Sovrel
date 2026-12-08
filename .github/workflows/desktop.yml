@@ -33,7 +33,7 @@ jobs:
         include:
           - {platform: windows, arch: amd64, runner: windows-2025}
           - {platform: windows, arch: arm64, runner: windows-11-arm}
-          - {platform: macos, arch: arm64, runner: macos-15}
+          - {platform: macos, arch: arm64, runner: macos-15-intel}
           - {platform: macos, arch: amd64, runner: macos-15-intel}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,6 +110,8 @@ jobs:
         shell: bash
         env:
           GOARCH: ${{ matrix.arch }}
+          CC: ${{ matrix.arch == 'arm64' && 'clang -arch arm64' || 'clang' }}
+          CGO_ENABLED: '1'
           MACOSX_DEPLOYMENT_TARGET: '13.0'
           SOVREL_VERSION: ${{ inputs.version }}
         run: |
@@ -119,6 +121,10 @@ jobs:
           if [[ -n "$SOVREL_VERSION" ]]; then version_flags="-X sovrel.local/sovrel/internal/app.Version=$SOVREL_VERSION"; fi
           go build -mod=readonly -trimpath -ldflags "$version_flags" -o stage/sovrel ./cmd/sovrel
           go build -mod=readonly -tags production -trimpath -ldflags "$version_flags" -o stage/sovrel-gui ./cmd/sovrel-gui
+          if [[ "$GOARCH" == arm64 ]]; then
+            test "$(lipo -archs stage/sovrel)" = arm64
+            test "$(lipo -archs stage/sovrel-gui)" = arm64
+          fi
           cp packaging/install-macos.sh stage/install.sh
           cp packaging/uninstall-macos.sh stage/uninstall.sh
           cp packaging/Info.plist stage/Info.plist
@@ -129,7 +135,7 @@ jobs:
           if [[ -n "$SOVREL_VERSION" ]]; then name="sovrel-$SOVREL_VERSION-desktop-macos-$GOARCH.tar.gz"; fi
           tar -czf "dist/$name" -C stage .
       - name: Smoke test macOS installation and removal
-        if: matrix.platform == 'macos'
+        if: matrix.platform == 'macos' && matrix.arch == 'amd64'
         shell: bash
         run: |
           set -euo pipefail
