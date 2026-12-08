@@ -215,13 +215,13 @@ async function checkUpdate() {
     state.update = info;
     $('update-status').textContent = info.available
       ? `Sovrel ${info.tag} is available. Installation needs administrator approval and will close this window.`
-      : `Sovrel ${info.current} is up to date.`;
+      : info.error ? `Could not check releases: ${info.error}` : `Sovrel ${info.current} is up to date.`;
     if (info.status?.state === 'failed') $('update-status').textContent = `Previous update failed: ${info.status.message}`;
     else if (info.status?.state === 'complete') $('update-status').textContent += ` ${info.status.message}`;
     $('update-download').disabled = !info.available;
     $('update-install').disabled = !info.available;
     $('update-rollback').disabled = !info.previous;
-    showNotice(info.available ? `Update ${info.tag} is available.` : 'Sovrel is up to date.');
+    showNotice(info.available ? `Update ${info.tag} is available.` : info.error ? `Update check: ${info.error}` : 'Sovrel is up to date.', Boolean(info.error));
   } catch (error) { showNotice(`Update check: ${error?.message || error}`, true); }
 }
 $('header-update').onclick = checkUpdate;

@@ -23,6 +23,7 @@ type UpdateInfo struct {
 	Archive   string                     `json:"archive,omitempty"`
 	Previous  bool                       `json:"previous"`
 	Status    update.DesktopUpdateStatus `json:"status"`
+	Error     string                     `json:"error,omitempty"`
 }
 
 func (s *Service) CheckUpdate() (UpdateInfo, error) {
@@ -35,7 +36,8 @@ func (s *Service) CheckUpdate() (UpdateInfo, error) {
 	}
 	candidate, err := update.NewClient().CheckForPlatform(context.Background(), app.Version, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
-		return result, err
+		result.Error = err.Error()
+		return result, nil
 	}
 	if candidate != nil {
 		result.Available, result.Tag, result.Archive = true, candidate.Tag, candidate.Archive
