@@ -34,6 +34,7 @@ func main() {
 	}
 	background := len(os.Args) == 2 && os.Args[1] == "--background"
 	smoke := len(os.Args) == 2 && os.Args[1] == "--smoke-test"
+	noTray := len(os.Args) == 2 && os.Args[1] == "--no-tray"
 	appID := "fr.crdf.sovrel"
 	if smoke {
 		appID = ""
@@ -52,7 +53,7 @@ func main() {
 	window.SetContent(ui.content())
 	window.Resize(fyne.NewSize(1100, 760))
 	window.SetCloseIntercept(window.Hide)
-	if desk, ok := a.(desktop.App); ok {
+	if desk, ok := a.(desktop.App); ok && !noTray {
 		menu := fyne.NewMenu("Sovrel",
 			fyne.NewMenuItem("Open Sovrel", func() { window.Show(); window.RequestFocus() }),
 			fyne.NewMenuItem("Back up now", func() { ui.backupNow() }),
