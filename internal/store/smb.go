@@ -269,11 +269,14 @@ type smbDirectoryEntry struct {
 // FILE_ID_BOTH_DIR_INFORMATION. Query the simpler directory information class
 // and validate every record before using its name or attributes.
 func smbDirectory(ctx context.Context, share *smb2.Share, dir string) ([]smbDirectoryEntry, error) {
+	// Raw SMB requests bypass Share's path normalization. Windows SMB servers
+	// reject slash-separated nested names even though Samba accepts them.
+	smbPath := strings.ReplaceAll(dir, "/", `\`)
 	opened, err := share.Request().WithFollowSymlinks(true).
-		Create(dir, wire.FILE_LIST_DIRECTORY|wire.FILE_READ_ATTRIBUTES|wire.READ_CONTROL|wire.SYNCHRONIZE,
+		Create(smbPath, wire.FILE_LIST_DIRECTORY|wire.FILE_READ_ATTRIBUTES|wire.READ_CONTROL|wire.SYNCHRONIZE,
 			wire.FILE_OPEN, wire.FILE_DIRECTORY_FILE, wire.FILE_ATTRIBUTE_NORMAL).Do(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open SMB directory %q: %w", dir, err)
 	}
 	created, err := opened.Create(0)
 	if err != nil {
@@ -297,7 +300,7 @@ func smbDirectory(ctx context.Context, share *smb2.Share, dir string) ([]smbDire
 			if errors.As(err, &status) && (status.Code == 0x80000006 || status.Code == 0xC000000F) {
 				return result, nil
 			}
-			return nil, err
+			return nil, fmt.Errorf("query SMB directory %q: %w", dir, err)
 		}
 		query, err := response.QueryDir(0)
 		if err != nil {
