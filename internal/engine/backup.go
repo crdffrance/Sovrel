@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/restic/chunker"
@@ -251,11 +250,6 @@ func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err e
 	return ids, count, nil
 }
 
-func stamp(info os.FileInfo) fileStamp {
-	st := info.Sys().(*syscall.Stat_t)
-	return fileStamp{Device: uint64(st.Dev), Inode: uint64(st.Ino), Size: info.Size(), Mtime: info.ModTime().UnixNano(), Ctime: changeTime(st)}
-}
-
 func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	entry := i.Entry
 	b.stats.CurrentPath = entry.Path
@@ -265,9 +259,8 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 		b.debugf("Processing large file %q (%d bytes)", entry.Path, entry.Size)
 	}
 	stat := stamp(i.Info)
-	unix := i.Info.Sys().(*syscall.Stat_t)
 	linkID := [2]uint64{stat.Device, stat.Inode}
-	if unix.Nlink > 1 && stat.Inode != 0 {
+	if hardlinkCount(i.Info) > 1 && stat.Inode != 0 {
 		if prior, ok := b.links[linkID]; ok && prior.Stat == stat {
 			entry.Kind = "hardlink"
 			entry.Target = prior.Path
@@ -298,7 +291,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	}
 	// O_NOFOLLOW rejects a symlink substitution between Lstat and open, and
 	// NONBLOCK avoids getting stuck on a FIFO substituted for a regular file.
-	f, e := i.Root.OpenFile(i.Rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, e := openSource(i.Root, i.Rel)
 	if e != nil {
 		return entry, e
 	}
@@ -307,7 +300,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	if e != nil {
 		return entry, e
 	}
-	if !opened.Mode().IsRegular() || stamp(opened) != stat {
+	if !opened.Mode().IsRegular() || !os.SameFile(i.Info, opened) || stamp(opened) != stat {
 		return entry, errors.New("file replaced before backup")
 	}
 	chunks, n, e := b.read(f, i.Info.Size())
@@ -322,7 +315,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	if e != nil {
 		return entry, e
 	}
-	if n != entry.Size || !atPath.Mode().IsRegular() || stamp(end) != stat || stamp(atPath) != stat {
+	if n != entry.Size || !atPath.Mode().IsRegular() || !os.SameFile(i.Info, end) || !os.SameFile(i.Info, atPath) || stamp(end) != stat || stamp(atPath) != stat {
 		return entry, errors.New("file changed during backup")
 	}
 	entry.Chunks = chunks

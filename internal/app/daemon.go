@@ -8,7 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
+	"sovrel.local/sovrel/internal/filelock"
+	"sovrel.local/sovrel/internal/privatefile"
 	"time"
 )
 
@@ -62,6 +63,10 @@ func saveDaemonState(cacheDir string, state daemonState) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
+	if err = privatefile.ApplyDirectoryACL(tmp.Name(), cacheDir); err != nil {
+		tmp.Close()
+		return err
+	}
 	if _, err = tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -84,9 +89,13 @@ func daemonLock(cacheDir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := privatefile.ApplyDirectoryACL(file.Name(), cacheDir); err != nil {
 		file.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, err
+	}
+	if err := filelock.Lock(file); err != nil {
+		file.Close()
+		if errors.Is(err, filelock.ErrBusy) {
 			return nil, errors.New("daemon is already running for this cache directory")
 		}
 		return nil, err
@@ -103,13 +112,13 @@ func daemonRunning(cacheDir string) (bool, error) {
 		return false, err
 	}
 	defer file.Close()
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+	if err := filelock.Lock(file); err != nil {
+		if errors.Is(err, filelock.ErrBusy) {
 			return true, nil
 		}
 		return false, err
 	}
-	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	_ = filelock.Unlock(file)
 	return false, nil
 }
 

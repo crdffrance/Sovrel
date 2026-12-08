@@ -83,6 +83,9 @@ func newBackupProgress(out io.Writer, job string, files, bytes int64) *backupPro
 	if f, ok := out.(*os.File); ok {
 		p.terminal = isatty.IsTerminal(f.Fd())
 	}
+	if live, ok := out.(interface{ LiveProgress() bool }); ok && live.LiveProgress() {
+		p.terminal = false
+	}
 	return p
 }
 
@@ -119,6 +122,8 @@ func shortPath(path string, width int) string {
 func (p *backupProgress) update(st model.Stats) {
 	interval := 30 * time.Second
 	if p.terminal {
+		interval = 250 * time.Millisecond
+	} else if live, ok := p.out.(interface{ LiveProgress() bool }); ok && live.LiveProgress() {
 		interval = 250 * time.Millisecond
 	}
 	if !p.last.IsZero() && time.Since(p.last) < interval {

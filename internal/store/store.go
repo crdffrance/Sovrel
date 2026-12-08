@@ -13,8 +13,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
-	"time"
+
+	"sovrel.local/sovrel/internal/durable"
+	"sovrel.local/sovrel/internal/privatefile"
 )
 
 var (
@@ -24,15 +25,16 @@ var (
 )
 
 type Config struct {
-	Endpoint        string `yaml:"endpoint"`
-	Region          string `yaml:"region"`
-	Bucket          string `yaml:"bucket"`
-	Prefix          string `yaml:"prefix"`
-	LocalPath       string `yaml:"local_path"`
-	PathStyle       bool   `yaml:"path_style"`
-	AccessKeyID     string `yaml:"access_key_id"`
-	SecretAccessKey string `yaml:"secret_access_key"`
-	SessionToken    string `yaml:"session_token"`
+	Endpoint        string     `yaml:"endpoint"`
+	Region          string     `yaml:"region"`
+	Bucket          string     `yaml:"bucket"`
+	Prefix          string     `yaml:"prefix"`
+	LocalPath       string     `yaml:"local_path"`
+	PathStyle       bool       `yaml:"path_style"`
+	AccessKeyID     string     `yaml:"access_key_id"`
+	SecretAccessKey string     `yaml:"secret_access_key"`
+	SessionToken    string     `yaml:"session_token"`
+	SMB             *SMBConfig `yaml:"smb,omitempty"`
 }
 
 type Store interface {
@@ -49,11 +51,17 @@ type CASStore interface {
 }
 
 func New(ctx context.Context, c Config) (Store, error) {
-	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") || (c.SessionToken != "" && c.AccessKeyID == "") {
-		return nil, errors.New("repository access_key_id and secret_access_key must be set together; session_token requires both")
-	}
 	if c.Prefix != "" && !validKey(strings.TrimSuffix(c.Prefix, "/")) {
 		return nil, errors.New("invalid repository prefix")
+	}
+	if c.SMB != nil {
+		if c.Bucket != "" || c.Endpoint != "" || c.LocalPath != "" || c.AccessKeyID != "" || c.SecretAccessKey != "" || c.SessionToken != "" {
+			return nil, errors.New("choose exactly one repository backend")
+		}
+		return newSMB(ctx, c)
+	}
+	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") || (c.SessionToken != "" && c.AccessKeyID == "") {
+		return nil, errors.New("repository access_key_id and secret_access_key must be set together; session_token requires both")
 	}
 	if c.LocalPath != "" {
 		if c.Bucket != "" || c.Endpoint != "" || c.AccessKeyID != "" {
@@ -62,18 +70,40 @@ func New(ctx context.Context, c Config) (Store, error) {
 		if !filepath.IsAbs(c.LocalPath) {
 			return nil, errors.New("local_path must be absolute")
 		}
+		_, existingErr := os.Lstat(c.LocalPath)
+		if existingErr != nil && !errors.Is(existingErr, os.ErrNotExist) {
+			return nil, existingErr
+		}
 		if err := os.MkdirAll(c.LocalPath, 0700); err != nil {
 			return nil, err
+		}
+		if errors.Is(existingErr, os.ErrNotExist) {
+			if err := privatefile.Restrict(c.LocalPath, 0700); err != nil {
+				return nil, err
+			}
 		}
 		root, err := os.OpenRoot(c.LocalPath)
 		if err != nil {
 			return nil, err
 		}
+		checkPath := c.LocalPath
 		if c.Prefix != "" {
 			prefix := strings.TrimSuffix(c.Prefix, "/")
+			checkPath = filepath.Join(c.LocalPath, filepath.FromSlash(prefix))
+			_, prefixErr := os.Lstat(checkPath)
+			if prefixErr != nil && !errors.Is(prefixErr, os.ErrNotExist) {
+				root.Close()
+				return nil, prefixErr
+			}
 			if err = root.MkdirAll(prefix, 0700); err != nil {
 				root.Close()
 				return nil, err
+			}
+			if errors.Is(prefixErr, os.ErrNotExist) {
+				if err = privatefile.Restrict(checkPath, 0700); err != nil {
+					root.Close()
+					return nil, err
+				}
 			}
 			sub, err := root.OpenRoot(prefix)
 			root.Close()
@@ -87,9 +117,9 @@ func New(ctx context.Context, c Config) (Store, error) {
 			root.Close()
 			return nil, err
 		}
-		if dir.Mode().Perm()&0022 != 0 {
+		if err := privatefile.CheckDirectory(checkPath, dir); err != nil {
 			root.Close()
-			return nil, errors.New("local repository must not be writable by group or others")
+			return nil, err
 		}
 		return &localStore{root}, nil
 	}
@@ -114,7 +144,7 @@ const tempPrefix = ".sovrel-tmp-"
 const v1TempPrefix = "\x2e\x72\x75\x73\x74\x69\x63-tmp-"
 
 func temporaryName(name string) bool {
-	return strings.HasPrefix(name, tempPrefix) || strings.HasPrefix(name, v1TempPrefix)
+	return name == ".sovrel-local-lock" || name == smbLockName || strings.HasPrefix(name, tempPrefix) || strings.HasPrefix(name, v1TempPrefix)
 }
 
 func validate(key string) error {
@@ -224,7 +254,7 @@ func (l *localStore) publish(ctx context.Context, key string, data []byte, repla
 		return err
 	}
 	defer d.Close()
-	return d.Sync()
+	return durable.SyncDirectory(d)
 }
 func (l *localStore) List(ctx context.Context, prefix string) ([]string, error) {
 	if err := validatePrefix(prefix); err != nil {
@@ -284,28 +314,6 @@ func (l *localStore) Delete(ctx context.Context, key string) error {
 	return err
 }
 
-func (l *localStore) lockDir(ctx context.Context, dir string) (*os.File, error) {
-	d, err := l.root.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err = syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return d, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			d.Close()
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			d.Close()
-			return nil, ctx.Err()
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
-}
 func (l *localStore) Replace(ctx context.Context, key string, old, next []byte) error {
 	if err := validate(key); err != nil {
 		return err

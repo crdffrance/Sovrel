@@ -1,0 +1,107 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"sovrel.local/sovrel/internal/privatefile"
+	"sovrel.local/sovrel/internal/vault"
+)
+
+func TestDesktopSetupLocalBackupRestore(t *testing.T) {
+	root := t.TempDir()
+	admin := filepath.Join(root, "admin")
+	kit := filepath.Join(root, "kit")
+	source := filepath.Join(root, "source")
+	for _, dir := range []string{admin, kit, source} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(source, "sample.txt"), []byte("Sovrel desktop backup test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	layout := setupLayout{admin: admin, config: filepath.Join(admin, "config.yaml"), vault: filepath.Join(admin, "vault.json"), secret: filepath.Join(admin, "secret"), public: filepath.Join(admin, "recovery-public.json"), cache: filepath.Join(admin, "cache"), kit: kit}
+	if err := vault.Keygen(filepath.Join(kit, "private.json"), filepath.Join(kit, "public.json")); err != nil {
+		t.Fatal(err)
+	}
+	public, err := os.ReadFile(filepath.Join(kit, "public.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(layout.public, public, 0600); err != nil {
+		t.Fatal(err)
+	}
+	message, err := setupDesktopWithLayout(context.Background(), DesktopSetup{Host: "desktop-test", Source: source, RepositoryType: "local", LocalPath: filepath.Join(root, "repository"), Encryption: "aes-256-gcm", Phrase: "A long memorable phrase for this test", RetentionDays: 30}, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(message, "Fingerprint:") {
+		t.Fatalf("missing fingerprint: %s", message)
+	}
+	for _, args := range [][]string{{"backup", "--all"}, {"verify", "--full"}, {"restore", "latest", "--to", filepath.Join(root, "restored")}} {
+		command := append([]string{"--config", layout.config}, args...)
+		var out, log bytes.Buffer
+		if err := Run(context.Background(), command, &out, &log); err != nil {
+			t.Fatalf("%v: %v\n%s\n%s", args, err, out.String(), log.String())
+		}
+	}
+	restored, err := os.ReadFile(filepath.Join(root, "restored", "source", "sample.txt"))
+	if err != nil || string(restored) != "Sovrel desktop backup test\n" {
+		t.Fatalf("restored content: %q, %v", restored, err)
+	}
+	defaults := filepath.Join(admin, "db.cnf")
+	if err := os.WriteFile(defaults, []byte("[client]\nuser=test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(defaults, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := runDatabase(layout.config, []string{"add", "--engine", "mariadb", "--database", "testdb", "--defaults-file", defaults, "test-sql"}, &output, &output); err != nil {
+		t.Fatal(err)
+	}
+	config, err := readConfig(layout.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(config.Jobs) != 2 || config.Jobs[1].Database == nil || config.Jobs[1].Database.DefaultsFile != defaults {
+		t.Fatalf("database job not saved: %+v", config.Jobs)
+	}
+	if err := runDatabase(layout.config, []string{"remove", "test-sql"}, &output, &output); err != nil {
+		t.Fatal(err)
+	}
+	config, err = readConfig(layout.config)
+	if err != nil || len(config.Jobs) != 1 {
+		t.Fatalf("database removal: %v, %+v", err, config.Jobs)
+	}
+	for _, name := range []string{layout.config, layout.secret, layout.public} {
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovery := DesktopSetup{Host: "desktop-test", Source: source, RepositoryType: "local", LocalPath: config.Repository.LocalPath, Prefix: config.Repository.Prefix, Recover: true, Phrase: "A different readable phrase for the recovered vault", RetentionDays: 30}
+	wrong := recovery
+	wrong.Prefix += "-wrong"
+	if _, err := setupDesktopWithLayout(context.Background(), wrong, layout); err == nil {
+		t.Fatal("accepted a different repository during desktop recovery")
+	}
+	if _, err := os.Stat(layout.secret); !os.IsNotExist(err) {
+		t.Fatalf("failed recovery changed the secret: %v", err)
+	}
+	message, err = setupDesktopWithLayout(context.Background(), recovery, layout)
+	if err != nil || !strings.Contains(message, "Existing repository recovered") {
+		t.Fatalf("desktop recovery: %s, %v", message, err)
+	}
+	var out, log bytes.Buffer
+	if err := Run(context.Background(), []string{"--config", layout.config, "restore", "latest", "--to", filepath.Join(root, "recovered")}, &out, &log); err != nil {
+		t.Fatalf("restore after desktop recovery: %v\n%s", err, log.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "recovered", "source", "sample.txt")); err != nil || string(got) != "Sovrel desktop backup test\n" {
+		t.Fatalf("recovered desktop file: %q, %v", got, err)
+	}
+}

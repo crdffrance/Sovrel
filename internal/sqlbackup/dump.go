@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/privatefile"
 )
 
 func Dump(ctx context.Context, job model.Job, consume func(io.Reader) error) error {
@@ -30,12 +31,21 @@ func Dump(ctx context.Context, job model.Job, consume func(io.Reader) error) err
 		connection = []string{"--no-defaults", "--no-login-paths", "--protocol=socket", "--host=localhost"}
 	}
 	if db.DefaultsFile != "" {
-		info, err := os.Stat(db.DefaultsFile)
+		file, err := os.Open(db.DefaultsFile)
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-			return fmt.Errorf("database defaults_file must be a private regular file (0600 or 0400)")
+		info, err := file.Stat()
+		if err == nil {
+			if !info.Mode().IsRegular() {
+				err = fmt.Errorf("database defaults_file must be a regular file")
+			} else {
+				err = privatefile.CheckOpen(file, info)
+			}
+		}
+		file.Close()
+		if err != nil {
+			return fmt.Errorf("database defaults_file must be private: %w", err)
 		}
 		connection = []string{"--defaults-file=" + db.DefaultsFile}
 	} else {

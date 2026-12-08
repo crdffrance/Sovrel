@@ -14,8 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sovrel.local/sovrel/internal/filelock"
 	"strings"
-	"syscall"
 )
 
 const maxBinary = 128 << 20
@@ -33,7 +33,7 @@ func lockUpdate(target string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := filelock.Lock(file); err != nil {
 		file.Close()
 		return nil, fmt.Errorf("another update is running: %w", err)
 	}
@@ -41,7 +41,7 @@ func lockUpdate(target string) (*os.File, error) {
 }
 
 func unlockUpdate(file *os.File) {
-	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	_ = filelock.Unlock(file)
 	_ = file.Close()
 }
 
@@ -84,6 +84,12 @@ func regularFile(path string) error {
 }
 
 func (c *Client) download(ctx context.Context, candidate *Candidate, dir string) (string, error) {
+	if candidate == nil || VerifySignature(candidate.checksums, candidate.signature) != nil {
+		return "", errors.New("unverified update candidate")
+	}
+	if digest, err := checksumFor(candidate.checksums, candidate.Archive); err != nil || digest != candidate.SHA256 {
+		return "", errors.New("update candidate checksum changed")
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate.assetURL(candidate.Archive), nil)
 	if err != nil {
 		return "", err
@@ -101,6 +107,12 @@ func (c *Client) download(ctx context.Context, candidate *Candidate, dir string)
 	if err != nil {
 		return "", err
 	}
+	removeOnFailure := true
+	defer func() {
+		if removeOnFailure {
+			_ = os.Remove(path)
+		}
+	}()
 	hash := sha256.New()
 	count, copyErr := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, maxArchive+1))
 	syncErr := file.Sync()
@@ -117,7 +129,17 @@ func (c *Client) download(ctx context.Context, candidate *Candidate, dir string)
 	if count > maxArchive || hex.EncodeToString(hash.Sum(nil)) != candidate.SHA256 {
 		return "", errors.New("downloaded archive failed its signed SHA-256 checksum")
 	}
+	removeOnFailure = false
 	return path, nil
+}
+
+// DownloadVerified saves a release archive only after checking its pinned
+// signature and entire SHA-256 digest. It does not execute package contents.
+func (c *Client) DownloadVerified(ctx context.Context, candidate *Candidate, dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	return c.download(ctx, candidate, dir)
 }
 
 func extractBinary(archive, target, packageName string) (result string, err error) {

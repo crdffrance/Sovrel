@@ -11,11 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"unicode"
 
 	ds "github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/durable"
+	"sovrel.local/sovrel/internal/privatefile"
 )
 
 func runSource(configPath string, args []string, out, log io.Writer) error {
@@ -528,10 +529,6 @@ func editConfigYAML(path string, mutate func(*yaml.Node) error) error {
 	if err := encoder.Close(); err != nil {
 		return err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return errors.New("cannot preserve configuration ownership")
-	}
 	temp, err := os.CreateTemp(filepath.Dir(path), ".sovrel-config-")
 	if err != nil {
 		return err
@@ -541,15 +538,9 @@ func editConfigYAML(path string, mutate func(*yaml.Node) error) error {
 		temp.Close()
 		return err
 	}
-	if err = temp.Chmod(info.Mode().Perm()); err != nil {
+	if err = privatefile.Preserve(path, info, temp); err != nil {
 		temp.Close()
 		return err
-	}
-	if os.Geteuid() != int(stat.Uid) || os.Getegid() != int(stat.Gid) {
-		if err = temp.Chown(int(stat.Uid), int(stat.Gid)); err != nil {
-			temp.Close()
-			return err
-		}
 	}
 	if err = temp.Sync(); err != nil {
 		temp.Close()
@@ -576,5 +567,5 @@ func editConfigYAML(path string, mutate func(*yaml.Node) error) error {
 		return err
 	}
 	defer dir.Close()
-	return dir.Sync()
+	return durable.SyncDirectory(dir)
 }

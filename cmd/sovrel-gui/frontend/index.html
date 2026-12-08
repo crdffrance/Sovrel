@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sovrel</title>
+  <link rel="icon" href="/icon.png" type="image/png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-mark">S</div><div><strong>Sovrel</strong><small>Backup control</small></div></div>
+      <nav aria-label="Main navigation">
+        <button data-view="setup" id="setup-nav" hidden>Set up</button>
+        <button data-view="setup" id="recover-nav">Recover</button>
+        <button data-view="overview" class="active">Overview</button>
+        <button data-view="sources">Sources</button>
+        <button data-view="restore">Restore</button>
+        <button data-view="schedule">Schedule</button>
+        <button data-view="maintenance">Maintenance</button>
+      </nav>
+      <div class="sidebar-foot"><span id="agent-dot" class="dot"></span><span id="agent-label">Checking agent</span><small id="version"></small><a href="https://www.crdf.fr/" target="_blank" rel="noopener noreferrer">www.crdf.fr</a></div>
+    </aside>
+    <main>
+      <header><div><p class="eyebrow">SOVREL <span id="header-version"></span></p><h1 id="page-title">Overview</h1></div><div class="button-row header-actions"><button id="header-update" class="subtle">Check for updates</button><button id="about-open" class="subtle">About</button><button id="refresh" class="subtle">Refresh</button></div></header>
+      <div id="notice" role="status" hidden></div>
+      <div id="operation-panel" class="card operation-panel" hidden><div class="card-head"><div><strong id="operation-title">Working</strong><small id="operation-detail">Preparing…</small></div><strong id="operation-percent"></strong></div><progress id="operation-progress" max="100"></progress><small>Keep this window open or use the system tray while the operation finishes.</small></div>
+      <section id="setup" class="view">
+        <div class="section-head"><div><h2 id="setup-heading">Set up your first backup</h2><p>Choose one destination and a directory. Copy the recovery key off this computer after setup.</p></div></div>
+        <div class="two-col">
+          <article class="card">
+            <h3>Backup destination</h3>
+            <label>Computer name<input id="setup-host" autocomplete="off" required></label>
+            <label>Destination type<select id="setup-type"><option value="s3">S3 or compatible storage</option><option value="smb">SMB network share</option><option value="local">Local directory</option></select></label>
+            <label><input id="setup-recover" type="checkbox"> Reconnect an existing repository</label>
+            <div id="setup-recovery-fields" hidden><label>Original repository prefix<input id="setup-prefix" autocomplete="off" placeholder="sovrel/host/original-id"></label><label>Recovery kit directory <span class="optional">leave blank for the installed kit</span><input id="setup-kit" autocomplete="off" placeholder="Absolute path to the offline kit"></label></div>
+            <div class="setup-backend" data-backend="s3"><label>Bucket<input id="setup-bucket" autocomplete="off"></label><label>Region<input id="setup-region" value="eu-west-1"></label><label>HTTPS endpoint <span class="optional">optional for AWS</span><input id="setup-endpoint" placeholder="https://s3.example.com"></label><label>Access key ID<input id="setup-access" autocomplete="off"></label><label>Secret access key<input id="setup-access-secret" type="password" autocomplete="new-password"></label></div>
+            <div class="setup-backend" data-backend="smb" hidden><label>Share<input id="setup-share" placeholder="//server/share"></label><button id="discover-shares" class="subtle" type="button">Find connected shares</button><div id="discovered-shares" class="rows discovered-shares"></div><label>Username<input id="setup-user" autocomplete="off"></label><label>Password<input id="setup-password" type="password" autocomplete="new-password"></label><label>Domain <span class="optional">optional</span><input id="setup-domain"></label></div>
+            <div class="setup-backend" data-backend="local" hidden><label>Repository directory<input id="setup-local" placeholder="Absolute path outside the source"></label></div>
+          </article>
+          <article class="card">
+            <h3>Protection</h3>
+            <label>Directory to back up<input id="setup-source" placeholder="Choose a directory"></label><button id="setup-choose-source" class="subtle">Choose directory</button>
+            <label>Encryption<select id="setup-encryption"><option value="aes-256-gcm">AES-256-GCM</option><option value="xchacha20-poly1305">XChaCha20-Poly1305</option><option value="off">No encryption</option></select></label>
+            <label>Local secret phrase (24+ characters)<input id="setup-phrase" type="password" autocomplete="new-password"></label>
+            <label>Confirm phrase<input id="setup-confirm" type="password" autocomplete="new-password"></label>
+            <label>Retention in days<input id="setup-retention" type="number" min="1" max="36500" value="30"></label>
+            <p>Copy your recovery key off this computer after setup. Its location appears when initialization finishes.</p>
+            <button id="setup-start" class="primary full">Initialize repository</button>
+          </article>
+        </div>
+      </section>
+      <section id="overview" class="view active">
+        <div class="hero"><div><p class="eyebrow">YOUR BACKUPS</p><h2>Protect what matters.</h2><p>Choose your sources, run backups, and verify that restore points are ready.</p></div><button id="backup-now" class="primary">Back up now</button></div>
+        <div class="metrics"><article><span>Sources</span><strong id="source-count">—</strong><small>Configured directories</small></article><article><span>Restore points</span><strong id="snapshot-count">—</strong><small>Available snapshots</small></article><article><span>Agent</span><strong id="agent-state">—</strong><small>Background schedule</small></article></div>
+        <div class="two-col"><article class="card"><div class="card-head"><h3>Repository status</h3></div><pre id="status-text">Loading…</pre></article><article class="card"><div class="card-head"><h3>Latest restore points</h3></div><div id="latest-list" class="rows"></div></article></div>
+      </section>
+      <section id="sources" class="view"><div class="section-head"><div><h2>Backup sources</h2><p>Each directory becomes its own backup. Existing snapshots remain after removing a source.</p></div><button id="add-source" class="primary">Add directory</button></div><div class="card"><div id="sources-list" class="rows"></div></div><div class="section-head" style="margin-top:30px"><div><h2>SQL databases</h2><p>Back up transactional MySQL or MariaDB databases with a private client connection.</p></div></div><div class="two-col"><article class="card"><div id="databases-list" class="rows"></div></article><article class="card"><h3>Add database</h3><label>Backup name<input id="database-job" placeholder="application-db"></label><label>Engine<select id="database-engine"><option value="mariadb">MariaDB</option><option value="mysql">MySQL</option></select></label><label>Database name<input id="database-name"></label><label>Server<input id="database-host" value="localhost"></label><label>Username<input id="database-user"></label><label>Password<input id="database-password" type="password" autocomplete="new-password"></label><button id="database-add" class="primary full">Add database</button></article></div></section>
+      <section id="restore" class="view"><div class="section-head"><div><h2>Restore files</h2><p>Restore into a new destination. Existing files are never overwritten.</p></div></div><div class="two-col"><article class="card"><h3>Available snapshots</h3><div id="snapshots-list" class="rows"></div></article><article class="card"><h3>Restore selection</h3><label>Snapshot ID<input id="restore-snapshot" placeholder="Choose a snapshot on the left"></label><label>Path within snapshot <span class="optional">optional</span><input id="restore-path" placeholder="Leave empty for everything"></label><label>Destination directory<input id="restore-destination" placeholder="Choose an empty directory"></label><button id="choose-destination" class="subtle">Choose directory</button><button id="restore-start" class="primary full">Restore</button></article></div></section>
+      <section id="schedule" class="view"><div class="section-head"><div><h2>Schedule</h2><p>The agent runs backups, verification, and retention after you log out.</p></div></div><div class="two-col"><article class="card"><h3>Cadence</h3><label>Backups<select id="schedule-backup"><option value="daily">Daily</option><option value="6h">Every 6 hours</option><option value="12h">Every 12 hours</option><option value="24h">Every 24 hours</option><option value="off">Off</option></select></label><label>Daily time<input id="schedule-time" type="time" value="02:15"></label><label>Integrity verification<select id="schedule-verify"><option value="7d">Every 7 days</option><option value="24h">Daily</option><option value="30d">Every 30 days</option><option value="off">Off</option></select></label><label>Retention cleanup<select id="schedule-prune"><option value="7d">Every 7 days</option><option value="24h">Daily</option><option value="30d">Every 30 days</option><option value="off">Off</option></select></label><button id="save-schedule" class="primary full">Save schedule</button></article><article class="card"><h3>Agent state</h3><pre id="agent-text">Loading…</pre><div class="button-row"><button id="enable-agent" class="primary">Enable agent</button><button id="disable-agent" class="subtle">Disable agent</button></div></article></div></section>
+      <section id="maintenance" class="view"><div class="section-head"><div><h2>Maintenance</h2><p>Check repository integrity, review retention and control desktop behaviour.</p></div></div><div class="maintenance-grid"><article class="card"><h3>Integrity</h3><p>Read and authenticate every remote object.</p><button id="verify-full" class="subtle">Run full verification</button></article><article class="card"><h3>Retention</h3><p>Preview expiring snapshots before deletion.</p><div class="button-row"><button id="prune-preview" class="subtle">Preview</button><button id="prune-apply" class="danger">Apply retention</button></div></article><article class="card"><h3>Replica</h3><p>Synchronize a configured secondary repository.</p><button id="replica-sync" class="subtle">Sync replica</button></article><article class="card"><h3>Updates</h3><p id="update-status">Check for a newer signed release. A verified archive is saved to Downloads; its installer keeps your repository.</p><div class="button-row"><button id="update-check" class="subtle">Check for updates</button><button id="update-download" class="primary" disabled>Download verified update</button></div></article><article class="card"><h3>Start with your computer</h3><p>Keep Sovrel in the system tray after sign-in to show alerts. The backup agent starts separately at system boot.</p><label class="toggle"><input id="startup-toggle" type="checkbox"> Open Sovrel when I sign in</label></article><article class="card"><h3>System notifications</h3><p>Receive an alert if a manual operation or scheduled agent needs attention while Sovrel is running.</p><button id="enable-notifications" class="subtle">Enable and test alerts</button></article></div></section>
+      <section class="card activity"><div class="card-head"><h3>Activity</h3><button id="clear-activity" class="text-button">Clear</button></div><pre id="activity-log">Ready.</pre></section>
+    </main>
+  </div>
+  <dialog id="about-dialog"><div class="about-mark">S</div><h2>Sovrel</h2><p>Encrypted incremental backups for your computer and servers.</p><strong id="about-version">Version</strong><p>Built by <a href="https://www.crdf.fr/" target="_blank" rel="noopener noreferrer">CRDF Labs · www.crdf.fr</a></p><p><a href="https://github.com/crdffrance/Sovrel/releases" target="_blank" rel="noopener noreferrer">Releases and source code</a></p><button id="about-close" class="primary">Close</button></dialog>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

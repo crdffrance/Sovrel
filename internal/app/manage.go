@@ -92,6 +92,9 @@ func runUninstall(ctx context.Context, args []string, out, log io.Writer) error 
 			}
 		}
 	}
+	if runtime.GOOS == "windows" {
+		return uninstallWindows(args, keepData, out)
+	}
 	help := false
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" {
@@ -194,6 +197,9 @@ func uninstallHelperArgs(ctx context.Context, helper string, keepData, help bool
 }
 
 func uninstallLocalDirs(binary string) []string {
+	if runtime.GOOS == "darwin" {
+		return nil
+	}
 	switch binary {
 	case "/usr/local/bin/sovrel":
 		return []string{"/etc/sovrel", "/var/lib/sovrel", "/root/sovrel-recovery-kit"}

@@ -19,10 +19,20 @@ jobs:
       version: main-${{ github.sha }}
       source_ref: ${{ github.sha }}
 
+  desktop:
+    name: Build Windows and macOS
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: main-${{ github.sha }}
+      source_ref: ${{ github.sha }}
+
   publish-main:
     name: Publish main prerelease
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, desktop]
     permissions:
       contents: write
       attestations: write

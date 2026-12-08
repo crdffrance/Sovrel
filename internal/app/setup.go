@@ -12,12 +12,15 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/durable"
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -41,6 +44,33 @@ func installedSetupLayout() (setupLayout, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return setupLayout{}, err
+	}
+	if runtime.GOOS == "windows" {
+		base := os.Getenv("ProgramData")
+		if base == "" {
+			return setupLayout{}, errors.New("ProgramData is required for a Windows installation")
+		}
+		admin := filepath.Join(base, "Sovrel")
+		kit := filepath.Join(base, "Sovrel-Recovery-Kit")
+		return setupLayout{
+			admin: admin, config: filepath.Join(admin, "config.yaml"),
+			vault: filepath.Join(admin, "vault.json"), secret: filepath.Join(admin, "secret"),
+			public: filepath.Join(admin, "recovery-public.json"), cache: filepath.Join(admin, "cache"),
+			kit: kit, localRepo: filepath.Join(admin, "repository"), bin: executable,
+		}, nil
+	}
+	if runtime.GOOS == "darwin" {
+		admin := "/Library/Application Support/Sovrel"
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return setupLayout{}, err
+		}
+		return setupLayout{
+			admin: admin, config: filepath.Join(admin, "config.yaml"),
+			vault: filepath.Join(admin, "vault.json"), secret: filepath.Join(admin, "secret"),
+			public: filepath.Join(admin, "recovery-public.json"), cache: filepath.Join(admin, "cache"),
+			kit: filepath.Join(home, "Sovrel-Recovery-Kit"), localRepo: filepath.Join(admin, "repository"), bin: executable,
+		}, nil
 	}
 	switch executable {
 	case "/usr/local/bin/sovrel":
@@ -119,16 +149,11 @@ func (p setupPrompt) yes(label string) (bool, error) {
 func (p setupPrompt) secret(label string) (string, error) {
 	fmt.Fprintf(p.out, "%s: ", label)
 	if p.hideSecrets {
-		command := exec.Command("stty", "-echo")
-		command.Stdin = os.Stdin
-		if err := command.Run(); err != nil {
+		restore, err := hideEcho()
+		if err != nil {
 			return "", fmt.Errorf("hide credential input: %w", err)
 		}
-		defer func() {
-			command := exec.Command("stty", "echo")
-			command.Stdin = os.Stdin
-			_ = command.Run()
-		}()
+		defer restore()
 	}
 	line, err := p.in.ReadString('\n')
 	if p.hideSecrets {
@@ -195,7 +220,7 @@ func writeSetupFile(path string, content []byte, mode os.FileMode, uid, gid int)
 		file.Close()
 		return err
 	}
-	if err = file.Chmod(mode); err != nil {
+	if err = privatefile.Restrict(file.Name(), mode); err != nil {
 		file.Close()
 		return err
 	}
@@ -220,7 +245,7 @@ func writeSetupFile(path string, content []byte, mode os.FileMode, uid, gid int)
 		return err
 	}
 	defer dir.Close()
-	return dir.Sync()
+	return durable.SyncDirectory(dir)
 }
 
 func checkRegular(path string) error {
@@ -351,7 +376,7 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 				return fmt.Errorf("installation is incomplete: %w", err)
 			}
 		}
-		if info, err := os.Stat(layout.secret); err != nil || info.Mode().Perm()&0077 != 0 {
+		if info, err := os.Stat(layout.secret); err != nil || privatefile.Check(layout.secret, info) != nil {
 			return errors.New("setup requires a private installed secret file")
 		}
 		if _, err := os.Lstat(layout.vault); err == nil {
@@ -389,12 +414,16 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	} else {
 		fmt.Fprintln(out, "Sovrel setup. The recovery key is already installed.")
 	}
-	kind, err := prompt.ask("Repository type (s3/local)", "s3")
+	kinds := "s3/local"
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		kinds += "/smb"
+	}
+	kind, err := prompt.ask("Repository type ("+kinds+")", "s3")
 	if err != nil {
 		return err
 	}
-	if kind != "s3" && kind != "local" {
-		return errors.New("choose s3 or local")
+	if kind != "s3" && kind != "local" && !(kind == "smb" && (runtime.GOOS == "windows" || runtime.GOOS == "darwin")) {
+		return fmt.Errorf("choose %s", kinds)
 	}
 	hostname, _ := os.Hostname()
 	if !nameOK(hostname) {
@@ -472,6 +501,29 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		if sessionToken != "" {
 			repository["session_token"] = sessionToken
 		}
+	} else if kind == "smb" {
+		share, err := prompt.ask("SMB share (//server/share)", "")
+		if err != nil || !strings.HasPrefix(share, "//") {
+			return errors.New("enter an SMB share as //server/share")
+		}
+		username, err := prompt.ask("SMB username", "")
+		if err != nil || username == "" {
+			return errors.New("enter an SMB username")
+		}
+		password, err := prompt.secret("SMB password (hidden)")
+		if err != nil || password == "" {
+			return errors.New("enter an SMB password")
+		}
+		domain, err := prompt.ask("SMB domain (optional)", "")
+		if err != nil {
+			return err
+		}
+		prefix, err := prompt.ask("Repository prefix", "sovrel/"+host)
+		if err != nil || prefix == "" || strings.HasPrefix(prefix, "/") || strings.Contains(prefix, "..") {
+			return errors.New("enter a relative repository prefix without '..'")
+		}
+		repository["prefix"] = prefix
+		repository["smb"] = map[string]any{"share": share, "username": username, "password": password, "domain": domain}
 	} else {
 		path, err := prompt.ask("Local repository directory", layout.localRepo)
 		if err != nil || !filepath.IsAbs(path) || filepath.Clean(path) != path {
@@ -659,6 +711,9 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 			if err := os.MkdirAll(path, 0700); err != nil {
 				return err
 			}
+			if err := privatefile.Restrict(path, 0700); err != nil {
+				return err
+			}
 			if uid != os.Geteuid() || gid != os.Getegid() {
 				if err := os.Chown(path, uid, gid); err != nil {
 					return err
@@ -761,8 +816,11 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		} else {
 			fmt.Fprintln(out, "Run a manual backup: sudo -u sovrel /usr/local/bin/sovrel backup --all")
 		}
-	} else {
+	} else if runtime.GOOS == "linux" {
 		fmt.Fprintln(out, "In DSM Task Scheduler, run /volume1/sovrel-admin/daemon-task.sh at boot as this account.")
+	} else {
+		fmt.Fprintf(out, "Run a manual backup: %s backup --all\n", layout.bin)
+		fmt.Fprintln(out, "Enable scheduled backups with: sovrel agent enable")
 	}
 	return nil
 }

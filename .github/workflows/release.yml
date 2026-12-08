@@ -70,9 +70,19 @@ jobs:
       version: ${{ needs.validate.outputs.tag }}
       source_ref: ${{ needs.validate.outputs.commit }}
 
+  desktop:
+    name: Build Windows and macOS archives
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ needs.validate.outputs.tag }}
+      source_ref: ${{ needs.validate.outputs.commit }}
+
   publish:
     name: Publish release
-    needs: [validate, build]
+    needs: [validate, build, desktop]
     permissions:
       contents: write
       attestations: write

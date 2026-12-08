@@ -61,6 +61,11 @@ jobs:
           pattern: build-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
       - name: Add the online Debian installer
         run: install -m 0755 packaging/bootstrap-debian.sh dist/install-debian.sh
       - name: Generate the dependency SBOM
@@ -82,6 +87,10 @@ jobs:
             "sovrel-$TAG-linux-arm64.tar.gz"
             "sovrel-$TAG-dsm-amd64.tar.gz"
             "sovrel-$TAG-dsm-arm64.tar.gz"
+            "sovrel-$TAG-desktop-windows-amd64.zip"
+            "sovrel-$TAG-desktop-windows-arm64.zip"
+            "sovrel-$TAG-desktop-macos-amd64.tar.gz"
+            "sovrel-$TAG-desktop-macos-arm64.tar.gz"
             "sovrel-$TAG.sbom.cdx.json"
             "install-debian.sh"
           )
@@ -143,7 +152,7 @@ jobs:
             fi
           else
             cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          Sovrel $TAG for Linux and Synology DSM on amd64 and arm64. Run \`sovrel setup\` to configure backups, \`sovrel update\` for verified updates, and \`sovrel uninstall\` to remove the application. The Debian online installer and release checksums have SSH signatures. The DSM archives are not .spk packages.
+          Sovrel $TAG for Linux, Synology DSM, Windows and macOS on amd64 and arm64. Run \`sovrel setup\` to configure backups and \`sovrel uninstall\` to remove the application. Linux and DSM support \`sovrel update\`; desktop updates require manual installation of a verified newer archive. The Debian online installer and release checksums have SSH signatures. Desktop packages are not operating-system code signed, and DSM archives are not .spk packages. Windows and macOS do not yet create VSS/APFS source snapshots; use application-aware database backups for live SQL data.
 
           Verify SHA256SUMS and the GitHub provenance attestation with \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`. Keep your original data until you have tested a restore. [Installation guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/README.md)
           EOF
