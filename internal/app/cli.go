@@ -57,7 +57,9 @@ func DefaultConfigPath() string {
 
 const usage = ` - incremental backups
 
-sovrel [--config FILE] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
+sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
+  plan list | create NAME | recover NAME [--kit DIR]
+                                          manage independent backup plans
   keygen --private FILE --public FILE     generate an offline recovery identity
   config-get FIELD                      print a configured setup value
   setup [--recover [--kit DIR]]         configure or recover an installed repository
@@ -113,6 +115,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	defaultConfig := DefaultConfigPath()
 	file := global.String("config", defaultConfig, "configuration YAML")
+	planName := global.String("plan", "default", "independent backup plan")
 	global.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	identity := global.String("identity", "", "offline private recovery key")
 	fingerprint := global.String("fingerprint", "", "repository fingerprint from the offline kit")
@@ -122,6 +125,13 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return nil
 		}
 		return err
+	}
+	baseConfig := *file
+	if *planName != "default" {
+		*file, err = PlanConfigPath(baseConfig, *planName)
+		if err != nil {
+			return err
+		}
 	}
 	a := global.Args()
 	if len(a) == 0 {
@@ -164,6 +174,76 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 	}
 	switch cmd {
+	case "plan":
+		if *planName != "default" {
+			return errors.New("plan management does not accept --plan")
+		}
+		if len(args) == 1 && args[0] == "list" {
+			plans, err := ListPlanInfo(baseConfig)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "PLAN\tDESTINATION\tSOURCES\tSCHEDULE\tSTATE\tLAST SCHEDULED BACKUP")
+			for _, plan := range plans {
+				last := "never"
+				if !plan.LastSuccess.IsZero() {
+					last = plan.LastSuccess.In(time.Local).Format(time.RFC3339)
+				}
+				state := "agent stopped"
+				if plan.NeedsSetup {
+					state = "needs setup"
+				} else if plan.LastError != "" {
+					state = "needs attention"
+				} else if plan.Running {
+					state = "agent running"
+				}
+				fmt.Fprintf(out, "%s\t%s\t%d\t%s\t%s\t%s\n", plan.Name, plan.Destination, plan.Sources, plan.Schedule, state, last)
+			}
+			return nil
+		}
+		if len(args) == 2 && args[0] == "create" {
+			layout, err := installedSetupLayout()
+			if err != nil {
+				return err
+			}
+			if filepath.Clean(baseConfig) != filepath.Clean(layout.config) {
+				return errors.New("plan create requires the installed configuration")
+			}
+			if _, err := readConfig(baseConfig); err != nil {
+				return fmt.Errorf("initialize the default plan first: %w", err)
+			}
+			layout, err = planLayout(layout, args[1])
+			if err != nil {
+				return err
+			}
+			if err := preparePlanIdentity(layout); err != nil {
+				return err
+			}
+			return runSetupWithLayout(ctx, os.Stdin, out, layout)
+		}
+		if len(args) >= 2 && args[0] == "recover" {
+			layout, err := installedSetupLayout()
+			if err != nil {
+				return err
+			}
+			if filepath.Clean(baseConfig) != filepath.Clean(layout.config) {
+				return errors.New("plan recover requires the installed configuration")
+			}
+			layout, err = planLayout(layout, args[1])
+			if err != nil {
+				return err
+			}
+			if len(args) == 4 && args[2] == "--kit" {
+				if !filepath.IsAbs(args[3]) {
+					return errors.New("recovery kit path must be absolute")
+				}
+				layout.kit = filepath.Clean(args[3])
+			} else if len(args) != 2 {
+				return errors.New("use plan recover NAME [--kit DIR]")
+			}
+			return runSetupMode(ctx, os.Stdin, out, layout, true)
+		}
+		return errors.New("use plan list, plan create NAME, or plan recover NAME [--kit DIR]")
 	case "help":
 		global.Usage()
 		return nil
@@ -171,6 +251,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		fmt.Fprintf(out, "sovrel %s\n", Version)
 		return nil
 	case "setup":
+		if *planName != "default" {
+			return errors.New("use plan create NAME or plan recover NAME [--kit DIR]")
+		}
 		if len(args) > 0 && args[0] == "--recover" {
 			f := flag.NewFlagSet("setup --recover", flag.ContinueOnError)
 			f.SetOutput(log)
@@ -213,6 +296,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		return runDaemonCommand(ctx, *file, args, out, log)
 	case "init":
+		if *planName != "default" {
+			return errors.New("use plan create NAME to initialize a new plan")
+		}
 		if len(args) == 1 && args[0] == "--wizard" {
 			journal.info("Starting setup assistant...")
 			return runSetup(ctx, os.Stdin, out, *file)

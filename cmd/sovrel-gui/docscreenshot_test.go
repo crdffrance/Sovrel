@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
@@ -35,11 +36,17 @@ func TestDocumentationScreenshots(t *testing.T) {
 	window.Resize(fyne.NewSize(1100, 760))
 	u.status.SetText("Ready to back up")
 	u.renderOverview(Overview{
-		Status:    "last_complete_verification=2026-12-07T10:42:00Z integrity_failure=false cycle_overdue=false cycle_verified_packs=42",
-		Agent:     "daemon=running pid=42\nnext_backup=2026-12-09T02:15:00Z\nlast_success=2026-12-08T10:42:00Z",
-		Sources:   "BACKUP NAME\tPATH\nDocuments\t/Users/alex/Documents\nPhotos\t/Users/alex/Pictures",
-		Databases: "BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject",
-		Snapshots: "2cb84fa23b81\t2026-12-08T10:42:00Z\tworkstation-01\tDocuments\n7d031930e5cb\t2026-12-08T10:38:00Z\tworkstation-01\tPhotos",
+		Plan:        "default",
+		Destination: "s3://sovrel-backups/workstation-01",
+		Status:      "last_complete_verification=2026-12-07T10:42:00Z integrity_failure=false cycle_overdue=false cycle_verified_packs=42",
+		Agent:       "daemon=running pid=42\nnext_backup=2026-12-09T02:15:00Z\nlast_success=2026-12-08T10:42:00Z",
+		Sources:     "BACKUP NAME\tPATH\nDocuments\t/Users/alex/Documents\nPhotos\t/Users/alex/Pictures",
+		Databases:   "BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject",
+		Snapshots:   "2cb84fa23b81\t2026-12-08T10:42:00Z\tworkstation-01\tDocuments\n7d031930e5cb\t2026-12-08T10:38:00Z\tworkstation-01\tPhotos",
+	})
+	u.renderPlans([]sovrelapp.PlanInfo{
+		{Name: "default", Destination: "s3://sovrel-backups/workstation-01", Sources: 2, Schedule: "daily", Running: true, LastSuccess: time.Date(2026, 12, 8, 10, 42, 0, 0, time.UTC)},
+		{Name: "Photos", Destination: "//nas.local/photos/sovrel", Sources: 1, Schedule: "6h", Running: true, LastSuccess: time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)},
 	})
 	u.databases.SetText(databaseSummary("BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject"))
 	u.snapshots.Options = []string{"Documents · 8 Dec 2026, 10:42 · workstation-01 · 2cb84fa23b81", "Photos · 8 Dec 2026, 10:38 · workstation-01 · 7d031930e5cb"}

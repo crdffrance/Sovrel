@@ -87,7 +87,7 @@ jobs:
         if: matrix.platform == 'windows'
         env:
           SOVREL_TEST_VSS: ${{ matrix.arch == 'amd64' && '1' || '0' }}
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestSetupStateDetectsIncompleteVault|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestSetupStateDetectsIncompleteVault|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
       - name: Build Windows CLI and GUI
         if: matrix.platform == 'windows'
         shell: pwsh

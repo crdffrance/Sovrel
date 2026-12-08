@@ -182,7 +182,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 	}
 	dbCount := databaseCount(data.Databases)
 	u.sourceCount.SetText(fmt.Sprintf("%d folder%s · %d database%s", len(rows), plural(len(rows)), dbCount, plural(dbCount)))
-	u.statusText.SetText(fmt.Sprintf("Last complete verification: %s\nRepository integrity: %s", verification, map[bool]string{true: "Needs attention", false: "Healthy"}[status["integrity_failure"] == "true"]))
+	u.statusText.SetText(fmt.Sprintf("Plan: %s\nDestination: %s\nLast complete verification: %s\nRepository integrity: %s", data.Plan, data.Destination, verification, map[bool]string{true: "Needs attention", false: "Healthy"}[status["integrity_failure"] == "true"]))
 	if data.Error != "" {
 		u.statusText.SetText("Needs attention: " + data.Error)
 	}

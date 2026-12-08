@@ -47,3 +47,34 @@ func TestCancelOperationSignalsActiveContext(t *testing.T) {
 		t.Fatalf("operation was not cancelled: %q, %v, %v", message, err, ctx.Err())
 	}
 }
+
+func TestServiceSelectsIndependentPlan(t *testing.T) {
+	root := t.TempDir()
+	defaultConfig := filepath.Join(root, "config.yaml")
+	planConfig := filepath.Join(root, "plans", "photos", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(planConfig), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{defaultConfig, planConfig} {
+		if err := os.WriteFile(path, []byte("host: test\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("SOVREL_CONFIG", defaultConfig)
+	service := &Service{}
+	if service.configPath() != defaultConfig {
+		t.Fatal("default plan was not selected")
+	}
+	if err := service.SelectPlan("photos"); err != nil {
+		t.Fatal(err)
+	}
+	if service.configPath() != planConfig {
+		t.Fatalf("selected path: %s", service.configPath())
+	}
+	if err := service.SelectPlan("missing"); err == nil {
+		t.Fatal("selected missing plan")
+	}
+	if service.configPath() != planConfig {
+		t.Fatal("failed selection changed active plan")
+	}
+}

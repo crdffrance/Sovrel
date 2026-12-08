@@ -434,6 +434,9 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 	}
 	switch args[0] {
 	case "run":
+		if filepath.Clean(configPath) == filepath.Clean(DefaultConfigPath()) {
+			return runPlanSupervisor(ctx, configPath, out, log)
+		}
 		return runDaemon(ctx, configPath, out, log)
 	case "status":
 		return daemonStatus(configPath, out)

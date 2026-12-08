@@ -24,6 +24,10 @@ type DesktopDatabase struct {
 }
 
 func AddDesktopDatabase(request DesktopDatabase) (string, error) {
+	return AddDesktopDatabaseAt(request, "default")
+}
+
+func AddDesktopDatabaseAt(request DesktopDatabase, planName string) (string, error) {
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return "", errors.New("desktop database setup is unavailable on this platform")
 	}
@@ -45,6 +49,10 @@ func AddDesktopDatabase(request DesktopDatabase) (string, error) {
 		return "", errors.New("invalid database or host name")
 	}
 	layout, err := installedSetupLayout()
+	if err != nil {
+		return "", err
+	}
+	layout, err = planLayout(layout, defaultPlanName(planName))
 	if err != nil {
 		return "", err
 	}
@@ -75,10 +83,18 @@ func AddDesktopDatabase(request DesktopDatabase) (string, error) {
 }
 
 func RemoveDesktopDatabase(job string) (string, error) {
+	return RemoveDesktopDatabaseAt(job, "default")
+}
+
+func RemoveDesktopDatabaseAt(job, planName string) (string, error) {
 	if !nameOK(job) {
 		return "", errors.New("invalid database backup name")
 	}
 	layout, err := installedSetupLayout()
+	if err != nil {
+		return "", err
+	}
+	layout, err = planLayout(layout, defaultPlanName(planName))
 	if err != nil {
 		return "", err
 	}

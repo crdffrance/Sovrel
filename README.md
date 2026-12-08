@@ -14,7 +14,7 @@ A native desktop app for Windows, macOS and Linux; the same CLI on every platfor
 
 <p align="center"><a href="#download">Download</a> · <a href="#native-desktop-app">Desktop app</a> · <a href="#screenshots">Screenshots</a> · <a href="#quick-start-on-debian">Linux quick start</a> · <a href="https://www.crdf.fr/">www.crdf.fr</a></p>
 
-Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or a local directory. Windows and macOS can also use SMB 3.1.1 shares. Choose a destination, add a folder, set a schedule, and restore from dated snapshots. The backup engine and repository format belong to this project. Licensed under Apache-2.0.
+Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or a local directory. Windows and macOS can also use SMB 3.1.1 shares. Create independent backup plans, each with its own destination, sources, schedule, repository identity and recovery kit. Choose a plan, watch its progress, and restore files from dated snapshots. The backup engine and repository format belong to this project. Licensed under Apache-2.0.
 
 ## Download
 
@@ -33,10 +33,11 @@ Release archives are covered by [signed checksums](https://github.com/crdffrance
 
 The graphical app uses [Fyne](https://fyne.io/), a Go desktop toolkit. It renders a local desktop window and contains no HTML frontend, WebView or web server. The CLI remains available as `sovrel` on all four platforms.
 
-- **Overview:** latest restore point, next scheduled backup, integrity state and protected source count, with one-click backup.
+- **Overview:** see every plan's destination, schedule and agent state; open a plan to see its latest restore point, next scheduled backup, integrity state and protected source count, with one-click backup.
 - **Sources:** select, add or remove a folder, configure a MariaDB/MySQL job and manage paths without editing YAML.
 - **Restore:** select a dated snapshot, optional path and fresh destination.
 - **Schedule:** set backup, verification and retention intervals; enable or disable the agent.
+- **Plans:** use **New plan** to give another set of folders its own S3, local or SMB destination and schedule. The original configuration is shown as `default`.
 - **Maintenance:** full verification, retention preview and cleanup, replica sync, signed updates and rollback.
 - **Desktop integration:** system tray or menu bar, launch at sign-in, notifications and About with the version and [www.crdf.fr](https://www.crdf.fr/).
 
@@ -110,6 +111,8 @@ sudo sovrel agent schedule --backup 6h --verify 24h --prune 7d
 ```
 
 `backup files --path DIR` backs up **only that directory** and saves it in the configuration for future runs. The name is generated consistently from its absolute path; `--name NAME` chooses a readable name instead. `--include` and `--exclude` accept comma-separated relative paths or patterns. `--configure` saves the source and filters without running a backup. `--dry-run` previews a selection without changing YAML or contacting S3. `backup files --all` runs every configured directory; `backup --all` also runs database jobs. The agent schedules configured backups, repository checks and retention cleanup. `agent` and `daemon` are interchangeable CLI names.
+
+For separate destinations or schedules, create another plan in the desktop app or run `sovrel plan create photos` in an interactive terminal (`sudo sovrel plan create photos` on an installed Debian server). The assistant asks for its source, destination, credentials, secret and schedule. `sovrel plan list` shows each destination, source count and schedule. Prefix a command with `--plan photos` to work only with that plan, for example `sovrel --plan photos backup --all`, `sovrel --plan photos snapshots`, or `sovrel --plan photos restore latest --to /tmp/photos-restored`. Every plan has its own repository, vault, cache and offline recovery kit. Copy each kit off the computer; use `sovrel plan recover photos --kit DIR` if its local configuration must be recovered. Existing `config.yaml` installations remain the `default` plan; their snapshots and keys are unchanged. The installed agent runs one scheduler per plan and detects newly created plans within a minute. Enable the agent once using the default configuration.
 
 Use `list files` to see names and paths, and `delete files --path DIR` or `delete files --name NAME` to stop scheduling a directory. Deletion changes future backups, not existing snapshots. `backup add DIR`, `backup remove DIR`, and `source` commands remain available. If the `sovrel` account cannot read a directory such as `/root`, the setup assistant offers root mode; for an existing installation, use `sudo sovrel agent enable --user root`. Root mode grants the backup process access to the entire host. `agent enable` checks that the selected account can read the configuration, local keys, vault and configured source paths before starting the service.
 

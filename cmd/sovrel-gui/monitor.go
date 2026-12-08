@@ -13,22 +13,26 @@ import (
 func (s *Service) monitorAgent(ctx context.Context) {
 	timer := time.NewTicker(45 * time.Second)
 	defer timer.Stop()
-	last := ""
+	last := make(map[string]string)
 	for {
-		if setup, _ := setupState(app.DefaultConfigPath()); !setup {
-			var output, logs bytes.Buffer
-			s.mu.Lock()
-			err := app.Run(ctx, []string{"--config", app.DefaultConfigPath(), "agent", "status"}, &output, &logs)
-			s.mu.Unlock()
-			if err == nil {
-				problems := agentErrors(output.String())
-				if problems != "" && problems != last {
-					_ = s.notify("Scheduled backup needs attention", "Open Sovrel to review the agent error.")
-					if s.onLine != nil {
-						s.onLine("Scheduled agent: " + problems)
-					}
+		plans, err := s.Plans()
+		if err == nil {
+			for _, plan := range plans {
+				if setup, _ := setupState(plan.Config); setup {
+					continue
 				}
-				last = problems
+				var output, logs bytes.Buffer
+				err := app.Run(ctx, []string{"--config", plan.Config, "agent", "status"}, &output, &logs)
+				if err == nil {
+					problems := agentErrors(output.String())
+					if problems != "" && problems != last[plan.Name] {
+						_ = s.notify("Backup plan needs attention", plan.Name+": open Sovrel to review the agent error.")
+						if s.onLine != nil {
+							s.onLine("Scheduled plan " + plan.Name + ": " + problems)
+						}
+					}
+					last[plan.Name] = problems
+				}
 			}
 		}
 		select {
