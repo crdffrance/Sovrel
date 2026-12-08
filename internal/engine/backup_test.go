@@ -405,3 +405,33 @@ func TestSourceReplacedBetweenScanAndOpen(t *testing.T) {
 		t.Fatalf("expected source replacement error, got %v", err)
 	}
 }
+
+func TestSnapshotRootKeepsLogicalPathsAndExclusions(t *testing.T) {
+	f := setup(t)
+	frozen := filepath.Join(t.TempDir(), "frozen")
+	write(t, filepath.Join(f.source, "document.txt"), []byte("new live contents"))
+	write(t, filepath.Join(frozen, "document.txt"), []byte("frozen contents"))
+	write(t, filepath.Join(frozen, "private.txt"), []byte("must not be included"))
+	f.opt.ExcludePaths = append(f.opt.ExcludePaths, filepath.Join(f.source, "private.txt"))
+	f.job.Roots[0].OriginalPath = f.source
+	f.job.Roots[0].Path = frozen
+	snap, _ := f.backup(t)
+	if len(snap.Entries) != 2 || snap.Entries[1].Path != "root/document.txt" {
+		t.Fatalf("snapshot root did not preserve logical archive paths: %+v", snap.Entries)
+	}
+	var restored bytes.Buffer
+	packKeys, err := f.store.List(t.Context(), "packs/")
+	if err != nil || len(packKeys) != 1 {
+		t.Fatalf("expected one source pack: %v, %v", packKeys, err)
+	}
+	chunks, err := ReadPack(t.Context(), f.store, f.vault, strings.TrimPrefix(packKeys[0], "packs/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range snap.Entries[1].Chunks {
+		restored.Write(chunks[id])
+	}
+	if restored.String() != "frozen contents" {
+		t.Fatalf("backup read live data: %q", restored.String())
+	}
+}

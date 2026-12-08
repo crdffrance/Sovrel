@@ -27,6 +27,12 @@ function Set-PrivateFileAcl([string]$Path) {
     & icacls.exe $Path /inheritance:r /grant:r $current $system $admins | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not protect $Path" }
 }
+function Set-InstallAcl([string]$Path) {
+    & icacls.exe $Path /reset /T | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not reset installation permissions on $Path" }
+    & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not protect installation directory $Path" }
+}
 $existingVault = Test-Path -LiteralPath (Join-Path $admin 'vault.json')
 $recover = $false
 if ($existingVault) {
@@ -36,12 +42,13 @@ if ($existingVault) {
 }
 foreach ($directory in @($install, $admin, $kit)) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    Set-PrivateAcl $directory
+    if ($directory -ne $install) { Set-PrivateAcl $directory }
 }
 Copy-Item -LiteralPath $cli -Destination (Join-Path $install 'sovrel.exe') -Force
 Copy-Item -LiteralPath $gui -Destination (Join-Path $install 'Sovrel-GUI.exe') -Force
 Copy-Item -LiteralPath (Join-Path $package 'Sovrel.ico') -Destination (Join-Path $install 'Sovrel.ico') -Force
 Copy-Item -LiteralPath (Join-Path $package 'uninstall.ps1') -Destination (Join-Path $install 'uninstall.ps1') -Force
+Set-InstallAcl $install
 $startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Sovrel.lnk'
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
 $shortcut.TargetPath = Join-Path $install 'Sovrel-GUI.exe'

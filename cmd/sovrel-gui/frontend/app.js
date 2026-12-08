@@ -19,7 +19,11 @@ function setBusy(value) {
   document.querySelectorAll('button').forEach(button => { if (button.id !== 'refresh' && button.id !== 'operation-cancel') button.disabled = value; });
   $('refresh').disabled = value;
   $('operation-cancel').disabled = !value || !state.cancellable;
-  if (!value) $('update-download').disabled = !state.update?.available;
+  if (!value) {
+    $('update-download').disabled = !state.update?.available;
+    $('update-install').disabled = !state.update?.available;
+    $('update-rollback').disabled = !state.update?.previous;
+  }
 }
 function beginOperation(label, method) {
   state.operation = label;
@@ -210,15 +214,29 @@ async function checkUpdate() {
     const info = await call('CheckUpdate');
     state.update = info;
     $('update-status').textContent = info.available
-      ? `Sovrel ${info.tag} is available. The archive is verified against the signed release manifest before installation.`
+      ? `Sovrel ${info.tag} is available. Installation needs administrator approval and will close this window.`
       : `Sovrel ${info.current} is up to date.`;
+    if (info.status?.state === 'failed') $('update-status').textContent = `Previous update failed: ${info.status.message}`;
+    else if (info.status?.state === 'complete') $('update-status').textContent += ` ${info.status.message}`;
     $('update-download').disabled = !info.available;
+    $('update-install').disabled = !info.available;
+    $('update-rollback').disabled = !info.previous;
     showNotice(info.available ? `Update ${info.tag} is available.` : 'Sovrel is up to date.');
   } catch (error) { showNotice(`Update check: ${error?.message || error}`, true); }
 }
 $('header-update').onclick = checkUpdate;
 $('update-check').onclick = checkUpdate;
 $('update-download').onclick = () => action('Download verified update', 'DownloadUpdate');
+$('update-install').onclick = async () => {
+  if (!state.update?.available || !confirm(`Install Sovrel ${state.update.tag}? Sovrel will close and ask for administrator approval.`)) return;
+  try { showNotice(await call('InstallUpdate', false)); }
+  catch (error) { showNotice(`Install update: ${error?.message || error}`, true); }
+};
+$('update-rollback').onclick = async () => {
+  if (!state.update?.previous || !confirm('Restore the previous CLI and desktop app? Sovrel will close and ask for administrator approval.')) return;
+  try { showNotice(await call('InstallUpdate', true)); }
+  catch (error) { showNotice(`Restore previous version: ${error?.message || error}`, true); }
+};
 $('startup-toggle').onchange = async () => {
   const desired = $('startup-toggle').checked;
   try { showNotice(await call('SetStartup', desired)); }
@@ -246,3 +264,4 @@ try {
 } catch (error) { appendActivity('Desktop events', String(error)); }
 call('StartupStatus').then(enabled => { $('startup-toggle').checked = Boolean(enabled); }).catch(() => {});
 refresh().catch(error => showNotice(String(error), true));
+checkUpdate().catch(error => showNotice(String(error), true));

@@ -147,7 +147,18 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	if e := validatePatterns(rule.excludes); e != nil {
 		return e
 	}
-	real, e := filepath.EvalSymlinks(r.Path)
+	real := filepath.Clean(r.Path)
+	logical := real
+	var e error
+	if r.OriginalPath == "" {
+		real, e = filepath.EvalSymlinks(r.Path)
+		logical = real
+	} else {
+		if !filepath.IsAbs(r.OriginalPath) {
+			return fmt.Errorf("invalid original path for %s", r.Name)
+		}
+		logical = filepath.Clean(r.OriginalPath)
+	}
 	if e != nil {
 		return fmt.Errorf("%s: %w", r.Name, e)
 	}
@@ -160,7 +171,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	if e != nil {
 		return e
 	}
-	if w.protected.contains(real, start) {
+	if w.protected.contains(logical, start) {
 		return fmt.Errorf("root %s is reserved for local secrets or cache", r.Name)
 	}
 	var marker os.FileInfo
@@ -182,7 +193,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			return err
 		}
 		name := path.Join(r.Name, rel)
-		abs := filepath.Join(real, filepath.FromSlash(rel))
+		abs := filepath.Join(logical, filepath.FromSlash(rel))
 		for len(w.dirs) > 0 && !strings.HasPrefix(name, w.dirs[len(w.dirs)-1].Entry.Path+"/") {
 			w.dirs = w.dirs[:len(w.dirs)-1]
 		}

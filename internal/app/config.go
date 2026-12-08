@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -40,6 +41,7 @@ type Config struct {
 	RetentionDays   int            `yaml:"retention_days"`
 	LegacyRetention map[string]int `yaml:"legacy_retention"`
 	Compression     string         `yaml:"compression"`
+	SourceSnapshots string         `yaml:"source_snapshots"`
 	Jobs            []model.Job    `yaml:"backups"`
 }
 
@@ -183,6 +185,16 @@ func readConfig(path string) (Config, error) {
 	if c.Compression != "auto" && c.Compression != "off" {
 		return c, errors.New("compression must be auto or off")
 	}
+	if c.SourceSnapshots == "" {
+		if runtime.GOOS == "windows" {
+			c.SourceSnapshots = "auto"
+		} else {
+			c.SourceSnapshots = "off"
+		}
+	}
+	if c.SourceSnapshots != "auto" && c.SourceSnapshots != "required" && c.SourceSnapshots != "off" {
+		return c, errors.New("source_snapshots must be auto, required or off")
+	}
 	if c.SecretMode == "" {
 		c.SecretMode = "file"
 	}
@@ -305,5 +317,5 @@ func (c Config) options(configPath string) model.Options {
 			paths = append(paths, abs)
 		}
 	}
-	return model.Options{Host: c.Host, CacheDir: c.CacheDir, Compression: c.Compression, ExcludePaths: paths}
+	return model.Options{Host: c.Host, CacheDir: c.CacheDir, Compression: c.Compression, SourceSnapshots: c.SourceSnapshots, ExcludePaths: paths}
 }

@@ -67,7 +67,9 @@ jobs:
         run: go test -mod=readonly -count=1 ./...
       - name: Test Windows backup and restore
         if: matrix.platform == 'windows'
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestSetupStateDetectsIncompleteVault|TestPrivateACL' ./...
+        env:
+          SOVREL_TEST_VSS: ${{ matrix.arch == 'amd64' && '1' || '0' }}
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestSetupStateDetectsIncompleteVault|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
       - name: Build Windows CLI and GUI
         if: matrix.platform == 'windows'
         shell: pwsh

@@ -463,6 +463,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	journal.debugf("Command %s; loaded configuration %q", cmd, *file)
 	journal.debugf("Configuration ready: host=%q, jobs=%d", c.Host, len(c.Jobs))
 	opt := c.options(*file)
+	opt.Warning = func(message string) { journal.warn("%s", message) }
 	if parallelCommand {
 		opt.Workers = workers
 		journal.debugf("Using %d repository workers", workers)
@@ -625,7 +626,6 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		release = func() error { return nil }
 
 		for _, snap := range snaps {
-
 			fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", snap.ID, snap.Created.UTC().Format(time.RFC3339), snap.Host, snap.Job)
 		}
 		return nil
