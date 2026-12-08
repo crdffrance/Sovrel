@@ -88,6 +88,10 @@ jobs:
         env:
           SOVREL_TEST_VSS: ${{ matrix.arch == 'amd64' && '1' || '0' }}
         run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestSetupStateDetectsIncompleteVault|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
+      - name: Test Windows SMB backup and restore
+        if: matrix.platform == 'windows' && matrix.arch == 'amd64'
+        shell: pwsh
+        run: ./scripts/test-windows-smb.ps1
       - name: Build Windows CLI and GUI
         if: matrix.platform == 'windows'
         shell: pwsh
