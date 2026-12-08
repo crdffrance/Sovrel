@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -64,30 +65,31 @@ func TestWorkerLimitAppliesToRepositoryCommands(t *testing.T) {
 func TestConfigGetReadsValidatedSetupValues(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "config.yaml")
-	config := `host: test
-repository: {local_path: /tmp/sovrel-repository}
-cache_dir: /tmp/sovrel-cache
-local_vault: /tmp/sovrel-vault
-secret_file: /tmp/sovrel-secret
-recovery_public_key: /tmp/sovrel-public
-backups: []
-`
+	repo := filepath.Join(dir, "repository")
+	cache := filepath.Join(dir, "cache")
+	vault := filepath.Join(dir, "vault")
+	secret := filepath.Join(dir, "secret")
+	public := filepath.Join(dir, "public")
+	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackups: []\n", repo, cache, vault, secret, public)
 	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := privatefile.Restrict(file, 0600); err != nil {
+		t.Fatal(err)
+	}
 	for field, want := range map[string]string{
-		"cache_dir":                  "/tmp/sovrel-cache\n",
-		"local_vault":                "/tmp/sovrel-vault\n",
-		"secret_file":                "/tmp/sovrel-secret\n",
+		"cache_dir":                  cache + "\n",
+		"local_vault":                vault + "\n",
+		"secret_file":                secret + "\n",
 		"secret_mode":                "file\n",
 		"backup_time":                "02:15\n",
 		"backup_interval":            "daily\n",
 		"verify_interval":            "off\n",
 		"prune_interval":             "off\n",
 		"encryption":                 "on\n",
-		"recovery_public_key":        "/tmp/sovrel-public\n",
+		"recovery_public_key":        public + "\n",
 		"repository_bucket":          "\n",
-		"repository_local_path":      "/tmp/sovrel-repository\n",
+		"repository_local_path":      repo + "\n",
 		"repository_has_credentials": "false\n",
 	} {
 		var out bytes.Buffer
