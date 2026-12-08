@@ -3,6 +3,14 @@ name: Desktop preview
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      source_ref:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -31,6 +39,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_ref || github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'
@@ -56,41 +65,49 @@ jobs:
         run: go test -mod=readonly -count=1 ./...
       - name: Test Windows backup and restore
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestPrivateACL' ./...
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestPrivateACL' ./...
       - name: Build Windows CLI and GUI
         if: matrix.platform == 'windows'
         shell: pwsh
         env:
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: '0'
+          SOVREL_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path dist, stage -Force | Out-Null
-          go build -mod=readonly -trimpath -o stage/sovrel.exe ./cmd/sovrel
+          $versionFlag = if ($env:SOVREL_VERSION) { "-X sovrel.local/sovrel/internal/app.Version=$env:SOVREL_VERSION" } else { '' }
+          go build -mod=readonly -trimpath -ldflags $versionFlag -o stage/sovrel.exe ./cmd/sovrel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -mod=readonly -tags production -trimpath -ldflags '-H=windowsgui' -o stage/sovrel-gui.exe ./cmd/sovrel-gui
+          go build -mod=readonly -tags production -trimpath -ldflags "-H=windowsgui $versionFlag" -o stage/sovrel-gui.exe ./cmd/sovrel-gui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item packaging/install-windows.ps1 stage/install.ps1
           Copy-Item packaging/uninstall-windows.ps1 stage/uninstall.ps1
           Copy-Item README.md,LICENSE stage/
-          Compress-Archive -Path stage/* -DestinationPath "dist/sovrel-desktop-windows-$env:GOARCH.zip"
+          $name = if ($env:SOVREL_VERSION) { "sovrel-$env:SOVREL_VERSION-desktop-windows-$env:GOARCH.zip" } else { "sovrel-desktop-windows-$env:GOARCH.zip" }
+          Compress-Archive -Path stage/* -DestinationPath "dist/$name"
       - name: Build macOS CLI and GUI
         if: matrix.platform == 'macos'
         shell: bash
         env:
           GOARCH: ${{ matrix.arch }}
           MACOSX_DEPLOYMENT_TARGET: '13.0'
+          SOVREL_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           mkdir -p dist stage
-          go build -mod=readonly -trimpath -o stage/sovrel ./cmd/sovrel
-          go build -mod=readonly -tags production -trimpath -o stage/sovrel-gui ./cmd/sovrel-gui
+          ldflags=()
+          if [[ -n "$SOVREL_VERSION" ]]; then ldflags=(-ldflags "-X sovrel.local/sovrel/internal/app.Version=$SOVREL_VERSION"); fi
+          go build -mod=readonly -trimpath "${ldflags[@]}" -o stage/sovrel ./cmd/sovrel
+          go build -mod=readonly -tags production -trimpath "${ldflags[@]}" -o stage/sovrel-gui ./cmd/sovrel-gui
           cp packaging/install-macos.sh stage/install.sh
           cp packaging/uninstall-macos.sh stage/uninstall.sh
           cp packaging/Info.plist stage/Info.plist
           cp README.md LICENSE stage/
           chmod 0755 stage/install.sh stage/uninstall.sh stage/sovrel stage/sovrel-gui
-          tar -czf "dist/sovrel-desktop-macos-$GOARCH.tar.gz" -C stage .
+          name="sovrel-desktop-macos-$GOARCH.tar.gz"
+          if [[ -n "$SOVREL_VERSION" ]]; then name="sovrel-$SOVREL_VERSION-desktop-macos-$GOARCH.tar.gz"; fi
+          tar -czf "dist/$name" -C stage .
       - name: Upload unsigned test package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -75,4 +75,29 @@ func TestDesktopSetupLocalBackupRestore(t *testing.T) {
 	if err != nil || len(config.Jobs) != 1 {
 		t.Fatalf("database removal: %v, %+v", err, config.Jobs)
 	}
+	for _, name := range []string{layout.config, layout.secret, layout.public} {
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovery := DesktopSetup{Host: "desktop-test", Source: source, RepositoryType: "local", LocalPath: config.Repository.LocalPath, Prefix: config.Repository.Prefix, Recover: true, Phrase: "A different readable phrase for the recovered vault", RetentionDays: 30}
+	wrong := recovery
+	wrong.Prefix += "-wrong"
+	if _, err := setupDesktopWithLayout(context.Background(), wrong, layout); err == nil {
+		t.Fatal("accepted a different repository during desktop recovery")
+	}
+	if _, err := os.Stat(layout.secret); !os.IsNotExist(err) {
+		t.Fatalf("failed recovery changed the secret: %v", err)
+	}
+	message, err = setupDesktopWithLayout(context.Background(), recovery, layout)
+	if err != nil || !strings.Contains(message, "Existing repository recovered") {
+		t.Fatalf("desktop recovery: %s, %v", message, err)
+	}
+	var out, log bytes.Buffer
+	if err := Run(context.Background(), []string{"--config", layout.config, "restore", "latest", "--to", filepath.Join(root, "recovered")}, &out, &log); err != nil {
+		t.Fatalf("restore after desktop recovery: %v\n%s", err, log.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "recovered", "source", "sample.txt")); err != nil || string(got) != "Sovrel desktop backup test\n" {
+		t.Fatalf("recovered desktop file: %q, %v", got, err)
+	}
 }

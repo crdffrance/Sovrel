@@ -42,6 +42,9 @@ type DesktopSetup struct {
 	VerifyInterval  string `json:"verifyInterval"`
 	PruneInterval   string `json:"pruneInterval"`
 	RetentionDays   int    `json:"retentionDays"`
+	Recover         bool   `json:"recover"`
+	RecoveryKit     string `json:"recoveryKit"`
+	Prefix          string `json:"prefix"`
 }
 
 func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
@@ -102,24 +105,51 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	if _, err := time.Parse("15:04", request.BackupTime); err != nil {
 		return "", errors.New("backup time must be HH:MM")
 	}
-	if request.Encryption == "" {
-		request.Encryption = vault.EncryptionAES
-	}
-	cipher, err := vault.NormalizeEncryption(request.Encryption)
-	if err != nil {
+	if request.Recover {
+		if request.RecoveryKit != "" {
+			if !filepath.IsAbs(request.RecoveryKit) {
+				return "", errors.New("recovery kit path must be absolute")
+			}
+			layout.kit = filepath.Clean(request.RecoveryKit)
+		}
+		for _, name := range []string{layout.vault, filepath.Join(layout.kit, "private.json"), filepath.Join(layout.kit, "public.json"), filepath.Join(layout.kit, "fingerprint.txt")} {
+			if err := checkRegular(name); err != nil {
+				return "", fmt.Errorf("recovery kit or existing vault is incomplete: %w", err)
+			}
+		}
+		if err := vault.CheckPublicKey(layout.vault, filepath.Join(layout.kit, "public.json")); err != nil {
+			return "", err
+		}
+	} else if _, err := os.Lstat(layout.vault); err == nil {
+		return "", errors.New("repository is already initialized; choose recovery to reconnect it")
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
+	}
+	var cipher string
+	if request.Recover {
+		cipher, err = vault.LocalEncryption(layout.vault)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		if request.Encryption == "" {
+			request.Encryption = vault.EncryptionAES
+		}
+		cipher, err = vault.NormalizeEncryption(request.Encryption)
+		if err != nil {
+			return "", err
+		}
 	}
 	phrase := []byte(request.Phrase)
 	defer clear(phrase)
 	if len(phrase) < 24 || len(phrase) > 4096 || strings.ContainsAny(request.Phrase, "\x00\r\n") {
 		return "", errors.New("secret phrase must contain 24 to 4096 characters on one line")
 	}
-	if _, err := os.Lstat(layout.vault); err == nil {
-		return "", errors.New("repository is already initialized")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+	required := []string{filepath.Join(layout.kit, "private.json"), filepath.Join(layout.kit, "public.json")}
+	if !request.Recover {
+		required = append(required, layout.public)
 	}
-	for _, name := range []string{layout.public, filepath.Join(layout.kit, "private.json"), filepath.Join(layout.kit, "public.json")} {
+	for _, name := range required {
 		if err := checkRegular(name); err != nil {
 			return "", fmt.Errorf("install Sovrel and its recovery kit first: %w", err)
 		}
@@ -130,12 +160,19 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	if err := privatefile.Restrict(layout.admin, 0700); err != nil {
 		return "", err
 	}
-	prefix := "sovrel/" + request.Host
-	var suffix [6]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return "", err
+	prefix := request.Prefix
+	if request.Recover {
+		if prefix == "" {
+			return "", errors.New("enter the original repository prefix for recovery")
+		}
+	} else {
+		prefix = "sovrel/" + request.Host
+		var suffix [6]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return "", err
+		}
+		prefix += "/" + time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(suffix[:])
 	}
-	prefix += "/" + time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(suffix[:])
 	repository := store.Config{Prefix: prefix}
 	switch request.RepositoryType {
 	case "s3":
@@ -184,6 +221,33 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	if err != nil {
 		return "", err
 	}
+	s, err := store.New(ctx, repository)
+	if err != nil {
+		return "", err
+	}
+	if closer, ok := s.(io.Closer); ok {
+		defer closer.Close()
+	}
+	if request.Recover {
+		fingerprintData, err := os.ReadFile(filepath.Join(layout.kit, "fingerprint.txt"))
+		if err != nil {
+			return "", err
+		}
+		fingerprint := strings.TrimSpace(string(fingerprintData))
+		if err := vault.CheckRecoverySource(ctx, s, layout.vault, filepath.Join(layout.kit, "public.json"), fingerprint); err != nil {
+			return "", fmt.Errorf("existing local and remote repositories do not match: %w", err)
+		}
+		if _, err := vault.Recover(ctx, s, filepath.Join(layout.kit, "private.json"), fingerprint); err != nil {
+			return "", fmt.Errorf("existing remote repository could not be verified: %w", err)
+		}
+		publicData, err := os.ReadFile(filepath.Join(layout.kit, "public.json"))
+		if err != nil {
+			return "", err
+		}
+		if err := writeSetupFile(layout.public, publicData, 0600, uid, gid); err != nil {
+			return "", err
+		}
+	}
 	if err := writeSetupFile(layout.secret, append(append([]byte(nil), phrase...), '\n'), 0600, uid, gid); err != nil {
 		return "", err
 	}
@@ -193,12 +257,16 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	if _, err := readConfig(layout.config); err != nil {
 		return "", err
 	}
-	s, err := store.New(ctx, repository)
-	if err != nil {
-		return "", err
-	}
-	if closer, ok := s.(io.Closer); ok {
-		defer closer.Close()
+	if request.Recover {
+		fingerprintData, err := os.ReadFile(filepath.Join(layout.kit, "fingerprint.txt"))
+		if err != nil {
+			return "", err
+		}
+		rebound, err := vault.RebindLocal(ctx, s, layout.vault, layout.secret, filepath.Join(layout.kit, "private.json"), layout.public, strings.TrimSpace(string(fingerprintData)))
+		if err != nil {
+			return "", fmt.Errorf("local vault recovery failed: %w", err)
+		}
+		return fmt.Sprintf("Existing repository recovered. Fingerprint: %s.", rebound.Fingerprint()), nil
 	}
 	v, err := vault.InitWithCipher(ctx, s, layout.vault, layout.secret, layout.public, true, cipher)
 	if err != nil {

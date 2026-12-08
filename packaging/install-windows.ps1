@@ -27,9 +27,11 @@ function Set-PrivateFileAcl([string]$Path) {
     & icacls.exe $Path /inheritance:r /grant:r $current $system $admins | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not protect $Path" }
 }
-if (Test-Path -LiteralPath (Join-Path $admin 'vault.json')) {
+$existingVault = Test-Path -LiteralPath (Join-Path $admin 'vault.json')
+$recover = $false
+if ($existingVault) {
     foreach ($required in @('config.yaml', 'secret', 'recovery-public.json')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $admin $required) -PathType Leaf)) { throw 'Existing vault is incomplete; recover it before reinstalling.' }
+        if (-not (Test-Path -LiteralPath (Join-Path $admin $required) -PathType Leaf)) { $recover = $true }
     }
 }
 foreach ($directory in @($install, $admin, $kit)) {
@@ -41,26 +43,42 @@ Copy-Item -LiteralPath $gui -Destination (Join-Path $install 'Sovrel-GUI.exe') -
 Copy-Item -LiteralPath (Join-Path $package 'uninstall.ps1') -Destination (Join-Path $install 'uninstall.ps1') -Force
 $privateKey = Join-Path $kit 'private.json'
 $publicKey = Join-Path $kit 'public.json'
-if (-not (Test-Path -LiteralPath $privateKey) -and -not (Test-Path -LiteralPath $publicKey)) {
+if (-not $existingVault -and -not (Test-Path -LiteralPath $privateKey) -and -not (Test-Path -LiteralPath $publicKey)) {
     & (Join-Path $install 'sovrel.exe') keygen --private $privateKey --public $publicKey
     if ($LASTEXITCODE -ne 0) { throw 'Recovery key generation failed.' }
 }
-if (-not (Test-Path -LiteralPath $privateKey -PathType Leaf) -or -not (Test-Path -LiteralPath $publicKey -PathType Leaf)) { throw 'Recovery kit is incomplete.' }
-Set-PrivateFileAcl $privateKey
-Set-PrivateFileAcl $publicKey
+if (-not $existingVault) {
+    if (-not (Test-Path -LiteralPath $privateKey -PathType Leaf) -or -not (Test-Path -LiteralPath $publicKey -PathType Leaf)) { throw 'Recovery kit is incomplete.' }
+    Set-PrivateFileAcl $privateKey
+    Set-PrivateFileAcl $publicKey
+}
 $installedPublic = Join-Path $admin 'recovery-public.json'
-if (-not (Test-Path -LiteralPath $installedPublic)) { Copy-Item -LiteralPath $publicKey -Destination $installedPublic }
-Set-PrivateFileAcl $installedPublic
+if (-not $existingVault) {
+    if (-not (Test-Path -LiteralPath $installedPublic)) { Copy-Item -LiteralPath $publicKey -Destination $installedPublic }
+    Set-PrivateFileAcl $installedPublic
+}
 $secret = Join-Path $admin 'secret'
-if (-not (Test-Path -LiteralPath $secret)) {
+if (-not $existingVault -and -not (Test-Path -LiteralPath $secret)) {
     $bytes = [byte[]]::new(32)
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
     [IO.File]::WriteAllBytes($secret, $bytes)
     [Array]::Clear($bytes, 0, $bytes.Length)
 }
-Set-PrivateFileAcl $secret
-Write-Host "Installed Sovrel. Copy $kit off this computer and keep it private."
+if (-not $existingVault) { Set-PrivateFileAcl $secret }
+Write-Host "Installed Sovrel. The recovery kit path is $kit."
+if ($recover) {
+    Write-Host 'Existing vault detected with missing local setup. Open Sovrel and choose Recover, or run sovrel setup --recover with the original kit.'
+    return
+}
+if ($existingVault) {
+    Write-Host 'Existing repository retained; no new recovery key was generated.'
+    if (-not (Test-Path -LiteralPath $privateKey -PathType Leaf) -or -not (Test-Path -LiteralPath $publicKey -PathType Leaf)) {
+        Write-Warning 'The original recovery kit is missing at this path; keep your external copy safe.'
+    }
+    return
+}
+Write-Host "Copy $kit off this computer and keep it private."
 if (-not $NoSetup) {
     & (Join-Path $install 'sovrel.exe') setup
     if ($LASTEXITCODE -ne 0) { throw 'Setup did not finish. Run Sovrel setup after correcting the issue.' }

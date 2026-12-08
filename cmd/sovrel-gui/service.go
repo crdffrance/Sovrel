@@ -17,15 +17,16 @@ import (
 )
 
 type Overview struct {
-	Version    string `json:"version"`
-	Config     string `json:"config"`
-	NeedsSetup bool   `json:"needsSetup"`
-	Status     string `json:"status"`
-	Agent      string `json:"agent"`
-	Sources    string `json:"sources"`
-	Databases  string `json:"databases"`
-	Snapshots  string `json:"snapshots"`
-	Error      string `json:"error,omitempty"`
+	Version       string `json:"version"`
+	Config        string `json:"config"`
+	NeedsSetup    bool   `json:"needsSetup"`
+	NeedsRecovery bool   `json:"needsRecovery"`
+	Status        string `json:"status"`
+	Agent         string `json:"agent"`
+	Sources       string `json:"sources"`
+	Databases     string `json:"databases"`
+	Snapshots     string `json:"snapshots"`
+	Error         string `json:"error,omitempty"`
 }
 
 type Service struct{ mu sync.Mutex }
@@ -47,6 +48,8 @@ func (s *Service) Overview() Overview {
 	result := Overview{Version: app.Version, Config: app.DefaultConfigPath()}
 	if _, err := os.Stat(result.Config); errors.Is(err, os.ErrNotExist) {
 		result.NeedsSetup = true
+		_, err = os.Stat(filepath.Join(filepath.Dir(result.Config), "vault.json"))
+		result.NeedsRecovery = err == nil
 		return result
 	}
 	ctx := context.Background()

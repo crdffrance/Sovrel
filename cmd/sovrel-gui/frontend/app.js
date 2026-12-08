@@ -87,8 +87,10 @@ async function refresh() {
   $('version').textContent = `Version ${data.version}`;
   $('setup-nav').hidden = !data.needsSetup;
   if (data.needsSetup) {
+    $('setup-recover').checked = Boolean(data.needsRecovery);
+    showRecovery();
     $('setup-nav').click();
-    $('status-text').textContent = 'Repository not configured.';
+    $('status-text').textContent = data.needsRecovery ? 'Existing vault found. Reconnect it with the original repository prefix and recovery kit.' : 'Repository not configured.';
     return;
   }
   $('status-text').textContent = data.status || data.error || 'Repository not configured.';
@@ -103,6 +105,16 @@ async function refresh() {
 $('setup-host').value = 'backup-host';
 function showBackend() { document.querySelectorAll('.setup-backend').forEach(section => { section.hidden = section.dataset.backend !== $('setup-type').value; }); }
 $('setup-type').onchange = showBackend;
+function showRecovery() {
+  const recovering = $('setup-recover').checked;
+  $('setup-recovery-fields').hidden = !recovering;
+  $('setup-encryption').disabled = recovering;
+  $('setup-heading').textContent = recovering ? 'Reconnect your existing repository' : 'Set up your first backup';
+  $('setup-start').textContent = recovering ? 'Verify and recover repository' : 'Initialize repository';
+}
+$('setup-recover').onchange = showRecovery;
+$('recover-nav').addEventListener('click', () => { $('setup-recover').checked = true; showRecovery(); });
+$('setup-nav').addEventListener('click', () => { $('setup-recover').checked = Boolean(state.overview?.needsRecovery); showRecovery(); });
 $('setup-choose-source').onclick = async () => { try { const directory = await call('ChooseDirectory'); if (directory) $('setup-source').value = directory; } catch (error) { showNotice(String(error), true); } };
 $('setup-start').onclick = async () => {
   if (state.busy) return;
@@ -115,9 +127,10 @@ $('setup-start').onclick = async () => {
     localPath: $('setup-local').value.trim(), smbShare: $('setup-share').value.trim(), smbUser: $('setup-user').value.trim(),
     smbPassword: $('setup-password').value, smbDomain: $('setup-domain').value.trim(), encryption: $('setup-encryption').value,
     phrase, backupInterval: 'daily', backupTime: '02:15', verifyInterval: '7d', pruneInterval: '7d',
-    retentionDays: Number($('setup-retention').value)
+    retentionDays: Number($('setup-retention').value), recover: $('setup-recover').checked,
+    recoveryKit: $('setup-kit').value.trim(), prefix: $('setup-prefix').value.trim()
   };
-  setBusy(true); showNotice('Initializing repository…');
+  setBusy(true); showNotice(request.recover ? 'Verifying existing repository…' : 'Initializing repository…');
   try {
     const result = await call('Setup', request);
     appendActivity('Repository setup', result);
