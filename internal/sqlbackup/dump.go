@@ -37,7 +37,11 @@ func Dump(ctx context.Context, job model.Job, consume func(io.Reader) error) err
 		}
 		info, err := file.Stat()
 		if err == nil {
-			err = privatefile.CheckOpen(file, info)
+			if !info.Mode().IsRegular() {
+				err = fmt.Errorf("database defaults_file must be a regular file")
+			} else {
+				err = privatefile.CheckOpen(file, info)
+			}
 		}
 		file.Close()
 		if err != nil {

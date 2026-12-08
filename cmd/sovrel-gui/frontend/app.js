@@ -154,7 +154,5 @@ $('verify-full').onclick = () => action('Full verification', 'Verify', true);
 $('prune-preview').onclick = () => action('Retention preview', 'Prune', false);
 $('prune-apply').onclick = () => { if (confirm('Permanently delete snapshots outside retention?')) action('Retention cleanup', 'Prune', true); };
 $('replica-sync').onclick = () => action('Replica synchronization', 'ReplicaSync');
-$('update-check').onclick = () => action('Update check', 'UpdateCheck');
-$('update-install').onclick = () => { if (confirm('Install the verified newer version?')) action('Install update', 'UpdateInstall'); };
 $('clear-activity').onclick = () => { $('activity-log').textContent = 'Ready.'; };
 refresh().catch(error => showNotice(String(error), true));

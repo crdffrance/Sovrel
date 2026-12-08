@@ -166,12 +166,6 @@ func (s *Service) AgentDisable() (string, error) {
 func (s *Service) ReplicaSync() (string, error) {
 	return s.run(context.Background(), "replica", "sync")
 }
-func (s *Service) UpdateCheck() (string, error) {
-	return s.run(context.Background(), "update", "--check")
-}
-func (s *Service) UpdateInstall() (string, error) {
-	return s.run(context.Background(), "update", "--yes")
-}
 func (s *Service) Unlock(token string) (string, error) {
 	if len(token) < 16 || len(token) > 128 {
 		return "", fmt.Errorf("invalid lock token")
