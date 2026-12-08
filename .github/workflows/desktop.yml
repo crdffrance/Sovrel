@@ -118,6 +118,16 @@ jobs:
           Copy-Item packaging/assets/Sovrel.png stage/packaging/assets/
           $name = if ($env:SOVREL_VERSION) { "sovrel-$env:SOVREL_VERSION-desktop-windows-$env:GOARCH.zip" } else { "sovrel-desktop-windows-$env:GOARCH.zip" }
           Compress-Archive -Path stage/* -DestinationPath "dist/$name"
+      - name: Smoke test native Windows window
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath (Resolve-Path stage/sovrel-gui.exe) -ArgumentList '--smoke-test' -PassThru
+          if (-not $process.WaitForExit(30000)) {
+            $process.Kill()
+            throw 'Native desktop window did not close after its smoke test'
+          }
+          if ($process.ExitCode -ne 0) { throw "Native desktop smoke test failed: $($process.ExitCode)" }
       - name: Smoke test Windows installation and removal
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -163,6 +173,10 @@ jobs:
           name="sovrel-desktop-macos-$GOARCH.tar.gz"
           if [[ -n "$SOVREL_VERSION" ]]; then name="sovrel-$SOVREL_VERSION-desktop-macos-$GOARCH.tar.gz"; fi
           tar -czf "dist/$name" -C stage .
+      - name: Smoke test native macOS window
+        if: matrix.platform == 'macos' && matrix.arch == 'amd64'
+        shell: bash
+        run: stage/sovrel-gui --smoke-test
       - name: Smoke test macOS installation and removal
         if: matrix.platform == 'macos' && matrix.arch == 'amd64'
         shell: bash

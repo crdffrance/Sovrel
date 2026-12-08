@@ -130,6 +130,7 @@ jobs:
           test -x "$linux_gui"
           test -f "$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-$ARCH/desktop/sovrel.desktop"
           test "$("$linux_gui" --version)" = "$VERSION_TAG"
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 "$linux_gui" --smoke-test
           dsm_binary="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-dsm-$ARCH/sovrel"
           cmp "$linux_binary" "$dsm_binary"
           readelf -h "$linux_binary" | grep -q 'Class:.*ELF64'

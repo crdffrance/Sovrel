@@ -13,6 +13,9 @@ func privilegedAgent(action string) (string, error) {
 	if action != "enable" && action != "disable" {
 		return "", errors.New("invalid agent action")
 	}
+	if output, err := exec.Command("systemctl", "--user", "show-environment").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("a running systemd user manager is required: %s: %w", strings.TrimSpace(string(output)), err)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -35,6 +38,11 @@ func privilegedAgent(action string) (string, error) {
 			return "", err
 		}
 		content := []byte(fmt.Sprintf("# Managed by Sovrel.\n[Unit]\nDescription=Sovrel user backup agent\nAfter=network-online.target\n[Service]\nType=simple\nExecStart=\"%s\" --agent\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=default.target\n", binary))
+		if info, err := os.Lstat(unit); err == nil && !info.Mode().IsRegular() {
+			return "", errors.New("refusing a non-regular user service")
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 		if existing, err := os.ReadFile(unit); err == nil && !strings.HasPrefix(string(existing), "# Managed by Sovrel.\n") {
 			return "", errors.New("refusing to replace an unmanaged user service")
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {

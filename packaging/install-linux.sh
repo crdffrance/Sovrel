@@ -229,9 +229,9 @@ fi
 mv -f "$binary_dest.new.$$" "$binary_dest"
 install -m 0755 "$gui_binary" "$gui_dest.new.$$"
 mv -f "$gui_dest.new.$$" "$gui_dest"
-install -d -m 0755 /usr/local/share/applications /usr/local/share/icons/hicolor/256x256/apps
+install -d -m 0755 /usr/local/share/applications /usr/local/share/icons/hicolor/1024x1024/apps
 install -m 0644 "$package_dir/desktop/sovrel.desktop" /usr/local/share/applications/sovrel.desktop
-install -m 0644 "$package_dir/desktop/sovrel.png" /usr/local/share/icons/hicolor/256x256/apps/sovrel.png
+install -m 0644 "$package_dir/desktop/sovrel.png" /usr/local/share/icons/hicolor/1024x1024/apps/sovrel.png
 install -m 0755 "$package_dir/uninstall.sh" "$uninstall_dest"
 install -m 0644 "$package_dir/systemd/sovrel-backup.service" /etc/systemd/system/sovrel-backup.service
 install -m 0644 "$package_dir/systemd/sovrel-backup.timer" /etc/systemd/system/sovrel-backup.timer
