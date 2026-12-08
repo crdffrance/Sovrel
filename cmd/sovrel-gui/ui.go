@@ -20,45 +20,53 @@ import (
 
 var percentLine = regexp.MustCompile(`(?i)(?:backup|restore|verify|verification|prune)[^\n]*?\b(\d{1,3})%`)
 
+const emptyActivity = "No activity yet. Backup and verification details will appear here."
+
 type desktopUI struct {
-	app            fyne.App
-	window         fyne.Window
-	service        *Service
-	planSelect     *widget.Select
-	planRows       *fyne.Container
-	newPlanName    *widget.Entry
-	tabs           *container.AppTabs
-	status         *widget.Label
-	progress       *widget.ProgressBar
-	indeterminate  *widget.ProgressBarInfinite
-	progressText   *widget.Label
-	operationPanel fyne.CanvasObject
-	lastBackup     *widget.Label
-	nextBackup     *widget.Label
-	integrity      *widget.Label
-	sourceCount    *widget.Label
-	activity       *widget.Label
-	busy           bool
-	sources        *widget.Label
-	folderRows     *fyne.Container
-	folderPath     *widget.Entry
-	databases      *widget.Label
-	snapshots      *widget.Select
-	snapshotIDs    map[string]string
-	statusText     *widget.Label
-	agentText      *widget.Label
-	cancelButton   *widget.Button
-	updateInfo     UpdateInfo
-	updateText     *widget.Label
-	updateInstall  *widget.Button
-	updateRollback *widget.Button
-	scheduleBackup *widget.SelectEntry
-	scheduleVerify *widget.SelectEntry
-	schedulePrune  *widget.SelectEntry
-	scheduleTime   *widget.Entry
-	scheduleLoaded bool
-	operationID    uint64
-	lastProgress   int
+	app                fyne.App
+	window             fyne.Window
+	service            *Service
+	planSelect         *widget.Select
+	planRows           *fyne.Container
+	newPlanName        *widget.Entry
+	setupAccordion     *widget.Accordion
+	tabs               *container.AppTabs
+	status             *widget.Label
+	progress           *widget.ProgressBar
+	indeterminate      *widget.ProgressBarInfinite
+	progressText       *widget.Label
+	operationPanel     fyne.CanvasObject
+	lastBackup         *widget.Label
+	nextBackup         *widget.Label
+	integrity          *widget.Label
+	sourceCount        *widget.Label
+	protectionCard     *widget.Card
+	protectionDetail   *widget.Label
+	backupButton       *widget.Button
+	activity           *widget.Label
+	busy               bool
+	sources            *widget.Label
+	folderRows         *fyne.Container
+	folderPath         *widget.Entry
+	databases          *widget.Label
+	snapshots          *widget.Select
+	snapshotIDs        map[string]string
+	restoreButton      *widget.Button
+	restoreDestination *widget.Entry
+	statusText         *widget.Label
+	agentText          *widget.Label
+	cancelButton       *widget.Button
+	updateInfo         UpdateInfo
+	updateText         *widget.Label
+	updateInstall      *widget.Button
+	updateRollback     *widget.Button
+	scheduleBackup     *widget.SelectEntry
+	scheduleVerify     *widget.SelectEntry
+	schedulePrune      *widget.SelectEntry
+	scheduleTime       *widget.Entry
+	scheduleLoaded     bool
+	operationID        uint64
+	lastProgress       int
 }
 
 func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
@@ -93,6 +101,7 @@ func (u *desktopUI) content() fyne.CanvasObject {
 	u.integrity.SetText("Not verified yet")
 	u.sourceCount.SetText("No folders added")
 	u.activity = readout()
+	u.activity.SetText(emptyActivity)
 	u.statusText, u.agentText, u.sources, u.databases = readout(), readout(), readout(), readout()
 	u.folderRows = container.NewVBox(widget.NewLabel("No folders added yet. Choose a folder below to protect it."))
 	u.snapshots = widget.NewSelect(nil, nil)
@@ -101,13 +110,12 @@ func (u *desktopUI) content() fyne.CanvasObject {
 	u.updateText.Wrapping = fyne.TextWrapWord
 
 	u.tabs = container.NewAppTabs(
-		container.NewTabItem("Overview", u.overviewPage()),
-		container.NewTabItem("Sources", u.sourcesPage()),
-		container.NewTabItem("Restore", u.restorePage()),
-		container.NewTabItem("Schedule", u.schedulePage()),
-		container.NewTabItem("Maintenance", u.maintenancePage()),
-		container.NewTabItem("Setup", u.setupPage()),
-		container.NewTabItem("Activity", u.activityPage()),
+		container.NewTabItemWithIcon("Home", theme.HomeIcon(), u.overviewPage()),
+		container.NewTabItemWithIcon("Folders", theme.FolderIcon(), u.sourcesPage()),
+		container.NewTabItemWithIcon("Restore", theme.HistoryIcon(), u.restorePage()),
+		container.NewTabItemWithIcon("Schedule", theme.SettingsIcon(), u.schedulePage()),
+		container.NewTabItemWithIcon("Settings", theme.SettingsIcon(), u.settingsPage()),
+		container.NewTabItemWithIcon("Activity", theme.ListIcon(), u.activityPage()),
 	)
 	u.tabs.SetTabLocation(container.TabLocationLeading)
 	u.cancelButton = widget.NewButton("Cancel operation", func() {
@@ -123,11 +131,8 @@ func (u *desktopUI) content() fyne.CanvasObject {
 		u.progress, u.indeterminate,
 	))
 	u.operationPanel.Hide()
-	brand := container.NewHBox(widget.NewIcon(fyne.NewStaticResource("sovrel.png", appIcon())), container.NewVBox(
-		widget.NewLabelWithStyle("Sovrel", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		widget.NewLabel("Simple backups. Confident restores."),
-	))
-	version := widget.NewLabel(sovrelapp.Version + "  ·  www.crdf.fr")
+	brand := container.NewHBox(widget.NewIcon(fyne.NewStaticResource("sovrel.png", appIcon())),
+		widget.NewLabelWithStyle("Sovrel", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
 	u.planSelect = widget.NewSelect([]string{"default"}, u.selectPlan)
 	u.planSelect.SetSelected("default")
 	newPlan := widget.NewButtonWithIcon("New plan", theme.ContentAddIcon(), func() {
@@ -144,36 +149,55 @@ func (u *desktopUI) content() fyne.CanvasObject {
 				break
 			}
 		}
-		u.tabs.SelectIndex(5)
+		u.showSetup()
 		u.window.Canvas().Focus(u.newPlanName)
 	})
-	header := container.NewBorder(nil, nil, brand, container.NewHBox(widget.NewLabel("Plan"), u.planSelect, newPlan, version, widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), u.refresh), widget.NewButton("About", u.about)))
+	header := container.NewBorder(nil, nil, brand, container.NewHBox(widget.NewLabel("Plan"), u.planSelect, newPlan, widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), u.refresh), widget.NewButton("About", u.about)))
 	top := container.NewVBox(header, widget.NewSeparator(), u.operationPanel)
 	footer := container.NewVBox(widget.NewSeparator(), container.NewPadded(u.status))
 	return container.NewBorder(top, footer, nil, nil, u.tabs)
 }
 
+func (u *desktopUI) showSetup() {
+	u.tabs.SelectIndex(4)
+	u.setupAccordion.Open(0)
+}
+
+func (u *desktopUI) settingsPage() fyne.CanvasObject {
+	u.setupAccordion = widget.NewAccordion(widget.NewAccordionItem("Create or reconnect a backup plan", u.setupPage()))
+	details := widget.NewAccordion(widget.NewAccordionItem("Current plan details", container.NewVBox(u.statusText, u.agentText)))
+	return container.NewVScroll(container.NewVBox(
+		widget.NewCard("Settings", "Manage backup plans and maintenance.", nil),
+		u.setupAccordion,
+		u.maintenancePage(),
+		details,
+	))
+}
+
 func (u *desktopUI) activityPage() fyne.CanvasObject {
-	return container.NewBorder(container.NewHBox(widget.NewLabelWithStyle("Recent activity", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), widget.NewButton("Clear", func() { u.activity.SetText("") })), nil, nil, nil, container.NewVScroll(u.activity))
+	return container.NewBorder(container.NewHBox(widget.NewLabelWithStyle("Recent activity", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), widget.NewButton("Clear", func() { u.activity.SetText(emptyActivity) })), nil, nil, nil, container.NewVScroll(u.activity))
 }
 
 func (u *desktopUI) overviewPage() fyne.CanvasObject {
-	u.planRows = container.NewVBox(widget.NewLabel("Add your first backup plan in Setup."))
-	backup := widget.NewButton("Back up now", u.backupNow)
-	backup.Importance = widget.HighImportance
+	u.planRows = container.NewVBox(widget.NewLabel("Create your first backup plan to get started."))
+	u.protectionDetail = readout()
+	u.protectionDetail.SetText("Your backup status will appear here.")
+	u.backupButton = widget.NewButtonWithIcon("Back up now", theme.MediaPlayIcon(), u.backupNow)
+	u.backupButton.Importance = widget.HighImportance
 	add := widget.NewButton("Add a folder", func() { u.tabs.SelectIndex(1) })
 	restore := widget.NewButton("Restore files", func() { u.tabs.SelectIndex(2) })
+	u.protectionCard = widget.NewCard("Checking protection…", "", container.NewVBox(
+		u.protectionDetail,
+		container.NewHBox(u.backupButton, add, restore),
+	))
 	return container.NewVScroll(container.NewVBox(
-		widget.NewCard("Your backups", "Keep your important files safe and ready to restore.",
-			container.NewHBox(backup, add, restore)),
-		section("Backup plans", u.planRows),
-		container.NewGridWithColumns(2,
+		u.protectionCard,
+		container.NewGridWithColumns(3,
 			section("Latest backup", u.lastBackup),
 			section("Next backup", u.nextBackup),
 			section("Integrity", u.integrity),
-			section("Protected sources", u.sourceCount),
 		),
-		section("Details", container.NewVBox(widget.NewLabel("Repository"), u.statusText, widget.NewSeparator(), widget.NewLabel("Automatic agent"), u.agentText)),
+		section("Backup plans", u.planRows),
 	))
 }
 
@@ -198,7 +222,7 @@ func (u *desktopUI) selectPlan(name string) {
 func (u *desktopUI) renderPlans(plans []sovrelapp.PlanInfo) {
 	u.planRows.RemoveAll()
 	if len(plans) == 0 {
-		u.planRows.Add(widget.NewLabel("No backup plans yet. Open Setup to protect your first folder."))
+		u.planRows.Add(widget.NewButton("Create a backup plan", u.showSetup))
 	}
 	for _, plan := range plans {
 		name := plan.Name
@@ -213,25 +237,28 @@ func (u *desktopUI) renderPlans(plans []sovrelapp.PlanInfo) {
 		case plan.Running:
 			state = "Scheduled"
 		}
-		last := "No scheduled backup yet"
+		last := "Not run yet"
 		if !plan.LastSuccess.IsZero() {
-			last = "Last scheduled backup " + plan.LastSuccess.Local().Format("2 Jan 2006 at 15:04")
+			last = "Last run " + plan.LastSuccess.Local().Format("2 Jan, 15:04")
 		}
-		details := fmt.Sprintf("%s · %d source%s · %s · %s", state, plan.Sources, plural(plan.Sources), plan.Schedule, last)
-		var action fyne.CanvasObject = widget.NewButton("Open", func() { u.selectPlan(name) })
+		details := fmt.Sprintf("%s  ·  %d source%s  ·  %s  ·  %s", state, plan.Sources, plural(plan.Sources), plan.Schedule, last)
+		var action fyne.CanvasObject = widget.NewButton("View", func() { u.selectPlan(name) })
 		if name == u.service.selectedPlan() {
-			action = widget.NewLabelWithStyle("Current plan", fyne.TextAlignTrailing, fyne.TextStyle{Bold: true})
+			action = widget.NewLabel("Selected")
 		}
-		label := widget.NewLabel(details)
-		label.Wrapping = fyne.TextWrapWord
-		u.planRows.Add(widget.NewCard(name, plan.Destination, container.NewBorder(nil, nil, nil, action, label)))
+		info := widget.NewLabel(details)
+		info.Wrapping = fyne.TextWrapWord
+		title := widget.NewLabelWithStyle(name+"  ·  "+plan.Destination, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+		title.Wrapping = fyne.TextWrapWord
+		u.planRows.Add(widget.NewCard("", "", container.NewBorder(nil, nil, nil, container.NewCenter(action),
+			container.NewVBox(title, info))))
 	}
 	u.planRows.Refresh()
 }
 
 func (u *desktopUI) sourcesPage() fyne.CanvasObject {
 	path := field("")
-	path.SetPlaceHolder("/path/to/folder")
+	path.SetPlaceHolder("Choose a folder to back up")
 	u.folderPath = path
 	choose := widget.NewButton("Choose folder…", func() { u.chooseFolder(func(selected string) { path.SetText(selected) }) })
 	add := widget.NewButton("Add folder", func() {
@@ -265,10 +292,15 @@ func (u *desktopUI) sourcesPage() fyne.CanvasObject {
 			}
 		}, u.window)
 	})
+	databaseOptions := widget.NewAccordion(widget.NewAccordionItem("Database backups", container.NewVBox(
+		u.databases,
+		widget.NewForm(formItem("Backup name", job), formItem("Engine", engine), formItem("Database", database), formItem("Host", host), formItem("User", user), formItem("Password", secret)),
+		container.NewHBox(addDatabase, removeDatabase),
+	)))
 	return container.NewVScroll(container.NewVBox(
 		widget.NewCard("Folders", "Choose a folder to include in future backups. Select a saved folder to remove it.",
 			container.NewVBox(u.folderRows, widget.NewSeparator(), container.NewBorder(nil, nil, nil, choose, path), container.NewHBox(add, remove))),
-		section("MariaDB / MySQL", container.NewVBox(u.databases, widget.NewForm(formItem("Backup name", job), formItem("Engine", engine), formItem("Database", database), formItem("Host", host), formItem("User", user), formItem("Password", secret)), container.NewHBox(addDatabase, removeDatabase))),
+		databaseOptions,
 	))
 }
 
@@ -277,6 +309,7 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	selectedPath.SetPlaceHolder("Optional path within the snapshot")
 	destination := field("")
 	destination.SetPlaceHolder("Choose a new, empty destination")
+	u.restoreDestination = destination
 	choose := widget.NewButton("Choose destination…", func() { u.chooseFolder(func(path string) { destination.SetText(path) }) })
 	restore := widget.NewButton("Restore selected snapshot", func() {
 		id := u.snapshotIDs[u.snapshots.Selected]
@@ -292,12 +325,27 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 		}, u.window)
 	})
 	restore.Importance = widget.HighImportance
+	u.restoreButton = restore
+	destination.OnChanged = func(string) { u.updateRestoreButton() }
+	u.snapshots.OnChanged = func(string) { u.updateRestoreButton() }
+	u.updateRestoreButton()
 	return container.NewVScroll(container.NewVBox(
-		widget.NewCard("1. Choose a backup", "Each restore point shows the folder name and date.",
+		widget.NewCard("Restore point", "Choose the date and files you want to recover.",
 			container.NewVBox(u.snapshots, widget.NewForm(formItem("Only this path (optional)", selectedPath)))),
-		widget.NewCard("2. Choose where to restore", "Sovrel restores into a new folder. Your existing files are left untouched.",
+		widget.NewCard("Destination", "Files are restored into a new folder. Existing files are left untouched.",
 			container.NewVBox(container.NewBorder(nil, nil, nil, choose, destination), restore)),
 	))
+}
+
+func (u *desktopUI) updateRestoreButton() {
+	if u.restoreButton == nil || u.restoreDestination == nil {
+		return
+	}
+	if u.snapshotIDs[u.snapshots.Selected] == "" || strings.TrimSpace(u.restoreDestination.Text) == "" {
+		u.restoreButton.Disable()
+	} else {
+		u.restoreButton.Enable()
+	}
 }
 
 func (u *desktopUI) schedulePage() fyne.CanvasObject {
@@ -349,7 +397,7 @@ func (u *desktopUI) maintenancePage() fyne.CanvasObject {
 	if enabled, err := u.service.StartupStatus(); err == nil {
 		startup.SetChecked(enabled)
 	}
-	return container.NewVScroll(container.NewVBox(
+	return container.NewVBox(
 		section("Repository integrity", container.NewVBox(widget.NewLabel("Read and authenticate repository data."), widget.NewButton("Full verification", func() { u.action("Full verification", func() (string, error) { return u.service.Verify(true) }) }))),
 		section("Retention", container.NewHBox(widget.NewButton("Preview", func() { u.action("Retention preview", func() (string, error) { return u.service.Prune(false) }) }), widget.NewButton("Apply retention", func() {
 			dialog.ShowConfirm("Delete expired snapshots?", "This permanently removes snapshots outside retention.", func(yes bool) {
@@ -361,7 +409,7 @@ func (u *desktopUI) maintenancePage() fyne.CanvasObject {
 		section("Replica", widget.NewButton("Sync replica", func() { u.action("Replica sync", u.service.ReplicaSync) })),
 		section("Updates", container.NewVBox(u.updateText, container.NewHBox(widget.NewButton("Check for updates", u.checkUpdate), u.updateInstall, u.updateRollback))),
 		section("Desktop integration", container.NewVBox(startup, widget.NewButton("Test notification", func() { u.action("Test notification", u.service.EnableNotifications) }))),
-	))
+	)
 }
 
 func (u *desktopUI) setupPage() fyne.CanvasObject {
@@ -377,7 +425,7 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 		backendOptions = []string{"s3", "smb", "local"}
 	}
 	typeField := widget.NewSelect(backendOptions, nil)
-	typeField.SetSelected("s3")
+	typeField.SetSelected("local")
 	bucket, region, endpoint, access, accessSecret := field(""), field("eu-central-1"), field(""), field(""), password()
 	localPath, share, user, smbPassword, domain := field(""), field(""), field(""), password(), field("")
 	encryption := widget.NewSelect([]string{"aes-256-gcm", "xchacha20-poly1305", "none"}, nil)
@@ -455,7 +503,10 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 		})
 	})
 	submit.Importance = widget.HighImportance
-	return container.NewVScroll(container.NewVBox(
+	recoveryOptions := widget.NewAccordion(widget.NewAccordionItem("Reconnect an existing repository", container.NewVBox(
+		recover, widget.NewForm(formItem("Repository prefix", prefix), formItem("Recovery kit", kit)), selectKit,
+	)))
+	return container.NewVBox(
 		widget.NewCard("1. What to protect", "Create a separate plan for each destination and schedule. Existing backups stay in the default plan.",
 			container.NewVBox(widget.NewForm(formItem("Plan name", u.newPlanName), formItem("Computer name", hostField), formItem("Source folder", source)), selectSource)),
 		widget.NewCard("2. Where to store it", "Choose S3, a local folder, or an SMB share on Windows and macOS.",
@@ -464,10 +515,9 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 			widget.NewForm(formItem("Encryption", encryption), formItem("Secret phrase", phrase), formItem("Confirm phrase", confirm), formItem("Retention days", retention))),
 		widget.NewCard("4. Choose when to back up", "Each plan has its own backup, verification and retention schedule.",
 			widget.NewForm(formItem("Back up files", backupCadence), formItem("Daily time", backupClock), formItem("Check integrity", verifyCadence), formItem("Clean old backups", pruneCadence))),
-		widget.NewCard("Existing repository", "Use your recovery kit to reconnect to a repository you already own.",
-			container.NewVBox(recover, widget.NewForm(formItem("Repository prefix", prefix), formItem("Recovery kit", kit)), selectKit)),
+		recoveryOptions,
 		submit,
-	))
+	)
 }
 
 func (u *desktopUI) chooseFolder(selected func(string)) {
@@ -485,6 +535,9 @@ func (u *desktopUI) log(line string) {
 		return
 	}
 	old := u.activity.Text
+	if old == emptyActivity {
+		old = ""
+	}
 	if len(old) > 32<<10 {
 		old = old[:32<<10]
 	}
@@ -528,6 +581,7 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 		return
 	}
 	u.busy = true
+	u.backupButton.Disable()
 	u.operationID++
 	operationID := u.operationID
 	u.lastProgress = -1
@@ -548,6 +602,7 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 		result, err := operation()
 		fyne.Do(func() {
 			u.busy = false
+			u.backupButton.Enable()
 			u.cancelButton.Disable()
 			u.indeterminate.Stop()
 			u.indeterminate.Hide()
@@ -604,7 +659,8 @@ func (u *desktopUI) refresh() {
 				u.renderPlans(plans)
 			}
 			if data.NeedsSetup {
-				u.tabs.SelectIndex(5)
+				u.backupButton.Disable()
+				u.showSetup()
 				if !u.busy {
 					u.status.SetText("Complete setup to start backing up")
 				}
@@ -632,6 +688,7 @@ func (u *desktopUI) refresh() {
 			if len(options) > 0 && u.snapshots.Selected == "" {
 				u.snapshots.SetSelected(options[0])
 			}
+			u.updateRestoreButton()
 			if data.Error != "" && !u.busy {
 				u.status.SetText(data.Error)
 			}

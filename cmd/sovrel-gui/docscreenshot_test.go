@@ -3,6 +3,7 @@
 package main
 
 import (
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -14,6 +15,15 @@ import (
 	"fyne.io/fyne/v2/theme"
 	sovrelapp "sovrel.local/sovrel/internal/app"
 )
+
+type screenshotTheme struct {
+	fyne.Theme
+	variant fyne.ThemeVariant
+}
+
+func (s screenshotTheme) Color(name fyne.ThemeColorName, _ fyne.ThemeVariant) color.Color {
+	return s.Theme.Color(name, s.variant)
+}
 
 // TestDocumentationScreenshots renders the actual native Fyne interface with sample data.
 func TestDocumentationScreenshots(t *testing.T) {
@@ -28,7 +38,11 @@ func TestDocumentationScreenshots(t *testing.T) {
 	previousVersion := sovrelapp.Version
 	sovrelapp.Version = "v0.1.26"
 	t.Cleanup(func() { sovrelapp.Version = previousVersion })
-	a.Settings().SetTheme(theme.DarkTheme())
+	previewVariant := theme.VariantLight
+	if os.Getenv("SOVREL_SCREENSHOT_DARK") == "1" {
+		previewVariant = theme.VariantDark
+	}
+	a.Settings().SetTheme(screenshotTheme{Theme: sovrelTheme{}, variant: previewVariant})
 	defer a.Quit()
 	window := a.NewWindow("Sovrel")
 	u := newDesktopUI(a, window)
@@ -57,7 +71,12 @@ func TestDocumentationScreenshots(t *testing.T) {
 	for _, item := range []struct {
 		name  string
 		index int
-	}{{"overview.png", 0}, {"sources.png", 1}, {"restore.png", 2}, {"schedule.png", 3}, {"maintenance.png", 4}, {"setup.png", 5}} {
+	}{{"overview.png", 0}, {"sources.png", 1}, {"restore.png", 2}, {"schedule.png", 3}, {"maintenance.png", 4}, {"setup.png", 4}} {
+		if item.name == "setup.png" {
+			u.setupAccordion.Open(0)
+		} else {
+			u.setupAccordion.Close(0)
+		}
 		u.tabs.SelectIndex(item.index)
 		window.Canvas().Content().Refresh()
 		img := window.Canvas().Capture()

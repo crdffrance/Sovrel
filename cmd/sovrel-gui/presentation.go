@@ -182,6 +182,29 @@ func (u *desktopUI) renderOverview(data Overview) {
 	}
 	dbCount := databaseCount(data.Databases)
 	u.sourceCount.SetText(fmt.Sprintf("%d folder%s · %d database%s", len(rows), plural(len(rows)), dbCount, plural(dbCount)))
+	if u.busy || len(rows)+dbCount == 0 {
+		u.backupButton.Disable()
+	} else {
+		u.backupButton.Enable()
+	}
+	scheduled := strings.HasPrefix(agent["daemon"], "running") && agent["backup_interval"] != "off"
+	switch {
+	case data.Error != "" || status["integrity_failure"] == "true" || agent["last_error"] != "":
+		u.protectionCard.SetTitle("Protection needs attention")
+		u.protectionDetail.SetText("Review the issue in Activity before relying on the next backup.")
+	case len(rows)+dbCount == 0:
+		u.protectionCard.SetTitle("Choose what to protect")
+		u.protectionDetail.SetText("Add a folder to create your first backup.")
+	case latestBackup(data.Snapshots) == "No backups yet":
+		u.protectionCard.SetTitle("Ready for the first backup")
+		u.protectionDetail.SetText(u.sourceCount.Text + " · Run a backup now to create a restore point.")
+	case scheduled:
+		u.protectionCard.SetTitle("Automatic backups are running")
+		u.protectionDetail.SetText(u.sourceCount.Text + " · Next backup " + displayTime(agent["next_backup"]))
+	default:
+		u.protectionCard.SetTitle("Restore points are available")
+		u.protectionDetail.SetText(u.sourceCount.Text + " · Automatic backups are off for this plan.")
+	}
 	u.statusText.SetText(fmt.Sprintf("Plan: %s\nDestination: %s\nLast complete verification: %s\nRepository integrity: %s", data.Plan, data.Destination, verification, map[bool]string{true: "Needs attention", false: "Healthy"}[status["integrity_failure"] == "true"]))
 	if data.Error != "" {
 		u.statusText.SetText("Needs attention: " + data.Error)

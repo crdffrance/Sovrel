@@ -23,6 +23,28 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
+  linux-gui:
+    name: linux / amd64 GUI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source_ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Install native GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
+      - name: Test and build Linux desktop UI
+        run: |
+          go test -mod=readonly -count=1 ./cmd/sovrel-gui
+          SOVREL_SCREENSHOT_DIR="$RUNNER_TEMP/sovrel-screens" go test -mod=readonly -tags docscreenshot ./cmd/sovrel-gui -run '^TestDocumentationScreenshots$' -count=1
+          go build -mod=readonly -trimpath -o "$RUNNER_TEMP/sovrel-gui" ./cmd/sovrel-gui
   desktop:
     name: ${{ matrix.platform }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
@@ -87,7 +109,7 @@ jobs:
         if: matrix.platform == 'windows'
         env:
           SOVREL_TEST_VSS: ${{ matrix.arch == 'amd64' && '1' || '0' }}
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestSetupStateDetectsIncompleteVault|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestPlanSetupAndRestoreNavigation|TestBackupProgressPresentation|TestSetupStateDetectsIncompleteVault|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
       - name: Test Windows SMB backup and restore
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh

@@ -40,6 +40,7 @@ func main() {
 		appID = ""
 	}
 	a := fyneapp.NewWithID(appID)
+	a.Settings().SetTheme(sovrelTheme{})
 	icon := fyne.NewStaticResource("sovrel.png", appIcon())
 	a.SetIcon(icon)
 	window := a.NewWindow("Sovrel")
