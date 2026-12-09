@@ -53,15 +53,25 @@ public static class SovrelInstallerSession {
     }
 }
 function Set-PrivateAcl([string]$Path, [string]$DesktopSid, [switch]$Directory) {
-    $acl = Get-Acl -LiteralPath $Path
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($rule) }
-    $inheritance = if ($Directory) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+    $inheritance = if ($Directory) { 'OICI' } else { '' }
+    $descriptor = 'D:P'
     foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', $DesktopSid) | Select-Object -Unique) {
-        $account = [Security.Principal.SecurityIdentifier]::new($sid)
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', $inheritance, 'None', 'Allow'))
+        $descriptor += "(A;$inheritance;FA;;;$sid)"
     }
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    if ($Directory) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $item = [IO.DirectoryInfo]::new($Path)
+    } else {
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $item = [IO.FileInfo]::new($Path)
+    }
+    $acl.SetSecurityDescriptorSddlForm($descriptor, [Security.AccessControl.AccessControlSections]::Access)
+    # Windows PowerShell runs under Setup and exposes ACL methods on the file-system objects.
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        $item.SetAccessControl($acl)
+    } else {
+        [IO.FileSystemAclExtensions]::SetAccessControl($item, $acl)
+    }
 }
 function Set-InstallAcl([string]$Path) {
     & icacls.exe $Path /reset /T | Out-Null
