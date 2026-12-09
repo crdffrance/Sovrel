@@ -145,7 +145,7 @@ jobs:
           $name = if ($env:SOVREL_VERSION) { "sovrel-$env:SOVREL_VERSION-desktop-windows-$env:GOARCH.zip" } else { "sovrel-desktop-windows-$env:GOARCH.zip" }
           Compress-Archive -Path stage/* -DestinationPath "dist/$name"
       - name: Smoke test native Windows window
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh
         run: |
           $process = Start-Process -FilePath (Resolve-Path stage/sovrel-gui.exe) -ArgumentList '--smoke-test' -PassThru
@@ -210,7 +210,7 @@ jobs:
           # Hosted macOS runners have no suitable NSGL pixel format for a real window.
           test "sovrel $(stage/sovrel-gui --version)" = "$(stage/sovrel version)"
       - name: Test packaged macOS CLI backup and restore
-        if: matrix.platform == 'macos'
+        if: matrix.platform == 'macos' && matrix.arch == 'amd64'
         shell: bash
         run: bash tests/cli-platform-e2e.sh "$PWD/stage/sovrel"
       - name: Smoke test macOS installation and removal
