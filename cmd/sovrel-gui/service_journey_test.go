@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
 
@@ -35,11 +36,17 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 	if err := os.WriteFile(path("secret"), secret, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := privatefile.Restrict(path("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := vault.Keygen(path("private.json"), path("recovery-public.json")); err != nil {
 		t.Fatal(err)
 	}
 	contents := fmt.Sprintf("host: journey-test\nrepository: {local_path: %q}\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\ncache_dir: %q\nbackups: []\n", path("repository"), path("vault.json"), path("secret"), path("recovery-public.json"), path("cache"))
 	if err := os.WriteFile(config, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(config, 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SOVREL_CONFIG", config)
