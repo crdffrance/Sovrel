@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -37,7 +38,13 @@ func main() {
 	noTray := len(os.Args) == 2 && os.Args[1] == "--no-tray"
 	appID := "fr.crdf.sovrel"
 	if smoke {
-		appID = "fr.crdf.sovrel.smoke"
+		// Hosted Windows runners do not provide a normal desktop profile for
+		// Fyne preferences. Keep the smoke window free of persistent settings.
+		if runtime.GOOS == "windows" {
+			appID = ""
+		} else {
+			appID = "fr.crdf.sovrel.smoke"
+		}
 	}
 	a := fyneapp.NewWithID(appID)
 	a.Settings().SetTheme(sovrelTheme{})
