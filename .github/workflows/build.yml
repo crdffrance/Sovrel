@@ -105,7 +105,19 @@ jobs:
         env:
           VERSION_TAG: ${{ inputs.version }}
           ARCH: ${{ matrix.arch }}
-        run: bash packaging/build-release.sh "$VERSION_TAG" "$ARCH" "$RUNNER_TEMP/release-assets"
+        run: |
+          # Build the CGO desktop executable against Debian 12's glibc. A GUI
+          # linked on the newer runner cannot start on supported Debian 12 hosts.
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          docker run --rm --platform "linux/$ARCH" \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/release-assets:/out" \
+            -w /src golang:1.27.4-bookworm \
+            bash -euc '
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
+              bash packaging/build-release.sh "$1" "$2" /out
+            ' _ "$VERSION_TAG" "$ARCH"
       - name: Check archive contents and executable format
         shell: bash
         env:
@@ -128,6 +140,11 @@ jobs:
           linux_binary="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-$ARCH/sovrel"
           linux_gui="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-$ARCH/sovrel-gui"
           test -x "$linux_gui"
+          max_glibc=$(readelf --version-info "$linux_gui" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1)
+          if [[ $(printf '%s\n' GLIBC_2.36 "$max_glibc" | sort -V | tail -1) != GLIBC_2.36 ]]; then
+            echo "The Linux GUI requires $max_glibc; Debian 12 supports up to GLIBC_2.36." >&2
+            exit 1
+          fi
           test -f "$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-$ARCH/desktop/sovrel.desktop"
           test "$("$linux_gui" --version)" = "$VERSION_TAG"
           xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 "$linux_gui" --smoke-test

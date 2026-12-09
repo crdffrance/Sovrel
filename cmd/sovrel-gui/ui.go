@@ -46,7 +46,7 @@ type desktopUI struct {
 	progress           *widget.ProgressBar
 	indeterminate      *widget.ProgressBarInfinite
 	progressText       *widget.Label
-	operationPanel     fyne.CanvasObject
+	operationPanel     *widget.Card
 	lastBackup         *widget.Label
 	nextBackup         *widget.Label
 	integrity          *widget.Label
@@ -800,6 +800,7 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 	u.lastProgress = -1
 	u.status.SetText(label + "…")
 	u.progressText.SetText(label + ": preparing…")
+	u.operationPanel.SetTitle("Operation in progress")
 	u.operationPanel.Show()
 	switch label {
 	case "Backup", "Restore", "Full verification", "Retention preview", "Retention cleanup", "Replica sync":
@@ -819,6 +820,7 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 			u.indeterminate.Stop()
 			u.indeterminate.Hide()
 			if err != nil {
+				u.operationPanel.SetTitle("Operation failed")
 				u.status.SetText(label + " failed")
 				u.progressText.SetText(label + " failed. See Activity for details.")
 				u.message(label, err)
@@ -827,6 +829,7 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 					_ = u.service.notifyFor("update", "Sovrel update failed", "Open Sovrel to review the update error.")
 				}
 			} else {
+				u.operationPanel.SetTitle("Operation complete")
 				u.status.SetText(label + " complete")
 				u.progress.SetValue(1)
 				u.progress.Show()
@@ -834,6 +837,10 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 				u.log(label + ": " + friendlyOperationResult(result))
 				if label == "Backup" {
 					_ = u.service.notifyFor("backup-success", "Backup completed", "A new restore point is available.")
+				}
+				if label == "Repository setup" {
+					u.setupAccordion.Close(0)
+					u.tabs.SelectIndex(0)
 				}
 			}
 			u.refresh()
