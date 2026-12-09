@@ -18,16 +18,16 @@ Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or 
 
 ## Download
 
-Download **v0.1.26** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.26). Windows and macOS archives contain the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
+Download **v0.1.27** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.27). Windows and macOS archives contain the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
 
 | Platform | Intel / AMD 64-bit | ARM 64-bit | Install |
 | --- | --- | --- | --- |
-| Windows 11 | [Windows x64 ZIP](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-desktop-windows-amd64.zip) | Use the Windows x64 ZIP through Windows emulation | Run `install.ps1` in an elevated PowerShell terminal |
-| macOS 13+ | [macOS Intel archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-desktop-macos-amd64.tar.gz) | [macOS Apple silicon archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-desktop-macos-arm64.tar.gz) | Run `sudo ./install.sh` in Terminal |
-| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
-| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.26/sovrel-v0.1.26-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
+| Windows 11 | [Windows x64 ZIP](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-desktop-windows-amd64.zip) | Use the Windows x64 ZIP through Windows emulation | Run `install.ps1` in an elevated PowerShell terminal |
+| macOS 13+ | [macOS Intel archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-desktop-macos-amd64.tar.gz) | [macOS Apple silicon archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-desktop-macos-arm64.tar.gz) | Run `sudo ./install.sh` in Terminal |
+| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
+| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
 
-Release archives are covered by [signed checksums](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.26) and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The application binaries are not signed with Windows Authenticode or Apple Developer ID.
+Release archives are covered by [signed checksums](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.27) and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The application binaries are not signed with Windows Authenticode or Apple Developer ID.
 
 ## Native desktop app
 
@@ -72,7 +72,7 @@ These images come from Sovrel's Fyne interface with disposable documentation dat
 
 **Linux:** Use the [Debian quick installer](#quick-start-on-debian) or extract the matching Linux archive and run `sudo ./install.sh`. Open Sovrel from the application menu or run `sovrel-gui`. The CLI setup assistant remains the default during installation; the graphical app can also create a personal repository after installation.
 
-If an older Linux CLI updated itself to v0.1.26, rerun the signed Debian installer once to add the new desktop binary and application menu entry. Existing configuration and backups are preserved.
+If a Linux CLI installed before v0.1.26 updated itself, rerun the signed Debian installer once to add the desktop binary and application menu entry. Existing configuration and backups are preserved.
 
 **DSM:** Extract the matching DSM archive and follow the [DSM installation steps](#automatic-installation-and-removal). DSM archives are CLI packages, not SPK files.
 
