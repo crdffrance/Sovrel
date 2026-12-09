@@ -29,8 +29,12 @@ type desktopUI struct {
 	service            *Service
 	planSelect         *widget.Select
 	planRows           *fyne.Container
+	newPlanButton      *widget.Button
 	newPlanName        *widget.Entry
+	setupPlanHint      *widget.Label
 	setupAccordion     *widget.Accordion
+	setupRecover       *widget.Check
+	recoveryOptions    *widget.Accordion
 	tabs               *container.AppTabs
 	status             *widget.Label
 	progress           *widget.ProgressBar
@@ -108,6 +112,35 @@ func encryptionMode(label string) string {
 	}
 }
 
+func nextPlanName(plans []sovrelapp.Plan, defaultReady bool) (string, bool) {
+	existing := make(map[string]bool, len(plans))
+	for _, plan := range plans {
+		existing[plan.Name] = true
+	}
+	if !existing["default"] || !defaultReady {
+		return "", false
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("plan-%d", i)
+		if !existing[candidate] {
+			return candidate, true
+		}
+	}
+}
+
+func (u *desktopUI) setSetupPlanName(name string, editable bool) {
+	u.newPlanName.SetText(name)
+	if editable {
+		u.newPlanName.SetPlaceHolder("e.g. Documents")
+		u.newPlanName.Enable()
+		u.setupPlanHint.SetText("This plan will have its own destination, schedule and restore points.")
+	} else {
+		u.newPlanName.SetPlaceHolder("First plan is created automatically")
+		u.newPlanName.Disable()
+		u.setupPlanHint.SetText("Your first backup plan is created automatically. Choose a folder and destination to continue.")
+	}
+}
+
 func (u *desktopUI) content() fyne.CanvasObject {
 	u.status = widget.NewLabel("Ready")
 	u.progress = widget.NewProgressBar()
@@ -157,24 +190,25 @@ func (u *desktopUI) content() fyne.CanvasObject {
 		widget.NewLabelWithStyle("Sovrel", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
 	u.planSelect = widget.NewSelect([]string{"default"}, u.selectPlan)
 	u.planSelect.SetSelected("default")
-	newPlan := widget.NewButtonWithIcon("New plan", theme.ContentAddIcon(), func() {
-		existing := make(map[string]bool)
-		if plans, err := u.service.Plans(); err == nil {
-			for _, plan := range plans {
-				existing[plan.Name] = true
-			}
+	u.newPlanButton = widget.NewButtonWithIcon("New plan", theme.ContentAddIcon(), func() {
+		plans, err := u.service.Plans()
+		if err != nil {
+			u.message("New plan", err)
+			return
 		}
-		for i := 2; ; i++ {
-			candidate := fmt.Sprintf("plan-%d", i)
-			if !existing[candidate] {
-				u.newPlanName.SetText(candidate)
-				break
-			}
+		needsSetup, needsRecovery := setupState(sovrelapp.DefaultConfigPath())
+		name, editable := nextPlanName(plans, !needsSetup)
+		u.setSetupPlanName(name, editable)
+		u.setupRecover.SetChecked(needsRecovery)
+		if needsRecovery {
+			u.recoveryOptions.Open(0)
 		}
 		u.showSetup()
-		u.window.Canvas().Focus(u.newPlanName)
+		if editable {
+			u.window.Canvas().Focus(u.newPlanName)
+		}
 	})
-	header := container.NewBorder(nil, nil, brand, container.NewHBox(widget.NewLabel("Plan"), u.planSelect, newPlan, widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), u.refresh), widget.NewButton("About", u.about)))
+	header := container.NewBorder(nil, nil, brand, container.NewHBox(widget.NewLabel("Plan"), u.planSelect, u.newPlanButton, widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), u.refresh), widget.NewButton("About", u.about)))
 	top := container.NewVBox(header, widget.NewSeparator(), u.operationPanel)
 	footer := container.NewVBox(widget.NewSeparator(), container.NewPadded(u.status))
 	return container.NewBorder(top, footer, nil, nil, u.tabs)
@@ -188,6 +222,11 @@ func (u *desktopUI) showSetup() {
 func (u *desktopUI) showSetupForPlan(name string) {
 	if u.setupPromptedPlan != name {
 		u.setupPromptedPlan = name
+		if name == "default" {
+			u.setSetupPlanName("", false)
+		} else {
+			u.setSetupPlanName(name, true)
+		}
 		u.showSetup()
 	}
 }
@@ -558,7 +597,10 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 	}
 	hostField, source := field(host), field("")
 	u.newPlanName = field("")
-	u.newPlanName.SetPlaceHolder("e.g. Documents; blank creates the default plan")
+	u.newPlanName.SetPlaceHolder("First plan is created automatically")
+	u.newPlanName.Disable()
+	u.setupPlanHint = readout()
+	u.setupPlanHint.SetText("Your first backup plan is created automatically. Choose a folder and destination to continue.")
 	backendOptions := []string{"s3", "local"}
 	if runtime.GOOS != "linux" {
 		backendOptions = []string{"s3", "smb", "local"}
@@ -579,6 +621,7 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 	pruneCadence := widget.NewSelectEntry([]string{"24h", "7d", "30d", "off"})
 	pruneCadence.SetText("7d")
 	recover := widget.NewCheck("Reconnect an existing repository", nil)
+	u.setupRecover = recover
 	kit, prefix := field(""), field("")
 	selectSource := widget.NewButton("Choose source folder…", func() { u.chooseFolder(func(path string) { source.SetText(path) }) })
 	selectLocal := widget.NewButton("Choose local repository…", func() { u.chooseFolder(func(path string) { localPath.SetText(path) }) })
@@ -631,30 +674,34 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 			return
 		}
 		request := sovrelapp.DesktopSetup{PlanName: strings.TrimSpace(u.newPlanName.Text), Host: hostField.Text, Source: source.Text, RepositoryType: typeField.Selected, Bucket: bucket.Text, Region: region.Text, Endpoint: endpoint.Text, AccessKeyID: access.Text, SecretAccessKey: accessSecret.Text, LocalPath: localPath.Text, SMBShare: share.Text, SMBUser: user.Text, SMBPassword: smbPassword.Text, SMBDomain: domain.Text, Encryption: encryptionMode(encryption.Selected), Phrase: phrase.Text, BackupInterval: backupCadence.Text, BackupTime: backupClock.Text, VerifyInterval: verifyCadence.Text, PruneInterval: pruneCadence.Text, RetentionDays: days, Recover: recover.Checked, RecoveryKit: kit.Text, Prefix: prefix.Text}
-		phrase.SetText("")
-		confirm.SetText("")
-		accessSecret.SetText("")
-		smbPassword.SetText("")
 		u.action("Repository setup", func() (string, error) {
 			result, err := u.service.Setup(request)
 			request.Phrase, request.SecretAccessKey, request.SMBPassword = "", "", ""
+			if err == nil {
+				fyne.Do(func() {
+					phrase.SetText("")
+					confirm.SetText("")
+					accessSecret.SetText("")
+					smbPassword.SetText("")
+				})
+			}
 			return result, err
 		})
 	})
 	submit.Importance = widget.HighImportance
-	recoveryOptions := widget.NewAccordion(widget.NewAccordionItem("Reconnect an existing repository", container.NewVBox(
+	u.recoveryOptions = widget.NewAccordion(widget.NewAccordionItem("Reconnect an existing repository", container.NewVBox(
 		recover, widget.NewForm(formItem("Repository prefix", prefix), formItem("Recovery kit", kit)), selectKit,
 	)))
 	return container.NewVBox(
-		widget.NewCard("1. What to protect", "Create a separate plan for each destination and schedule. Existing backups stay in the default plan.",
-			container.NewVBox(widget.NewForm(formItem("Plan name", u.newPlanName), formItem("Computer name", hostField), formItem("Source folder", source)), selectSource)),
+		widget.NewCard("1. What to protect", "Choose a folder now. You can add more folders later.",
+			container.NewVBox(u.setupPlanHint, widget.NewForm(formItem("Plan name", u.newPlanName), formItem("Computer name", hostField), formItem("Source folder", source)), selectSource)),
 		widget.NewCard("2. Where to store it", "Choose S3, a local folder, or an SMB share on Windows and macOS.",
 			container.NewVBox(widget.NewForm(formItem("Storage destination", typeField)), backend, discover)),
 		widget.NewCard("3. Protect your backup", "Keep your secret phrase and offline recovery kit in a safe place. The phrase is required even when file encryption is off.",
 			widget.NewForm(formItem("Encryption", encryption), formItem("Secret phrase", phrase), formItem("Confirm phrase", confirm), formItem("Retention days", retention))),
 		widget.NewCard("4. Choose when to back up", "Each plan has its own backup, verification and retention schedule.",
 			widget.NewForm(formItem("Back up files", backupCadence), formItem("Daily time", backupClock), formItem("Check integrity", verifyCadence), formItem("Clean old backups", pruneCadence))),
-		recoveryOptions,
+		u.recoveryOptions,
 		submit,
 	)
 }
@@ -807,6 +854,11 @@ func (u *desktopUI) refresh() {
 			}
 			if data.NeedsSetup {
 				u.renderSetupRequired(data.Plan)
+				if data.NeedsRecovery {
+					u.protectionDetail.SetText("An existing repository was found. Reconnect it with the original recovery kit and repository prefix.")
+					u.setupRecover.SetChecked(true)
+					u.recoveryOptions.Open(0)
+				}
 				u.snapshotIDs = make(map[string]string)
 				u.snapshots.Options = nil
 				u.snapshots.ClearSelected()

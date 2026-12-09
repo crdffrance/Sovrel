@@ -1,12 +1,52 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
 	"fyne.io/fyne/v2/test"
+	sovrelapp "sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/vault"
 )
+
+func TestFirstPlanButtonUsesDefaultWithoutConfiguration(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("SOVREL_CONFIG", config)
+	a := test.NewApp()
+	defer a.Quit()
+	window := a.NewWindow("Sovrel")
+	u := newDesktopUI(a, window)
+	window.SetContent(u.content())
+	test.Tap(u.newPlanButton)
+	if u.newPlanName.Text != "" || !u.newPlanName.Disabled() || u.tabs.SelectedIndex() != 4 {
+		t.Fatalf("first plan must use the default configuration, got name %q disabled=%v tab=%d", u.newPlanName.Text, u.newPlanName.Disabled(), u.tabs.SelectedIndex())
+	}
+	if name, editable := nextPlanName([]sovrelapp.Plan{{Name: "default"}, {Name: "plan-2"}}, true); name != "plan-3" || !editable {
+		t.Fatalf("next plan: %q, editable=%v", name, editable)
+	}
+	if name, editable := nextPlanName([]sovrelapp.Plan{{Name: "default"}}, false); name != "" || editable {
+		t.Fatal("an incomplete first plan allowed a second plan")
+	}
+}
+
+func TestFirstPlanButtonOffersRecoveryForExistingVault(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "config.yaml")
+	t.Setenv("SOVREL_CONFIG", config)
+	if err := os.WriteFile(filepath.Join(root, "vault.json"), []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := test.NewApp()
+	defer a.Quit()
+	window := a.NewWindow("Sovrel")
+	u := newDesktopUI(a, window)
+	window.SetContent(u.content())
+	test.Tap(u.newPlanButton)
+	if u.newPlanName.Text != "" || !u.newPlanName.Disabled() || !u.setupRecover.Checked || !u.recoveryOptions.Items[0].Open {
+		t.Fatal("existing vault did not open the first plan recovery path")
+	}
+}
 
 func TestPlanSetupAndRestoreNavigation(t *testing.T) {
 	a := test.NewApp()
@@ -51,7 +91,7 @@ func TestSetupPromptDoesNotReopenAfterUserNavigatesAway(t *testing.T) {
 	u := newDesktopUI(a, window)
 	window.SetContent(u.content())
 	u.showSetupForPlan("default")
-	if u.tabs.SelectedIndex() != 4 {
+	if u.tabs.SelectedIndex() != 4 || u.newPlanName.Text != "" || !u.newPlanName.Disabled() {
 		t.Fatal("first-time setup did not open")
 	}
 	u.tabs.SelectIndex(0)
@@ -60,7 +100,7 @@ func TestSetupPromptDoesNotReopenAfterUserNavigatesAway(t *testing.T) {
 		t.Fatal("refresh interrupted navigation by reopening setup")
 	}
 	u.showSetupForPlan("photos")
-	if u.tabs.SelectedIndex() != 4 {
+	if u.tabs.SelectedIndex() != 4 || u.newPlanName.Text != "photos" || u.newPlanName.Disabled() {
 		t.Fatal("setup for a different plan did not open")
 	}
 }
