@@ -7,8 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 	sovrelapp "sovrel.local/sovrel/internal/app"
 )
 
@@ -46,14 +49,45 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if err := os.WriteFile(file, []byte("first version"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	request := sovrelapp.DesktopSetup{
-		Host: "mac-first-run", Source: source, RepositoryType: "local",
-		LocalPath: filepath.Join(root, "repository"), Encryption: "aes-256-gcm",
-		Phrase:         "A long disposable test phrase for the Mac runner",
-		BackupInterval: "off", VerifyInterval: "off", PruneInterval: "off", RetentionDays: 30,
+	controls := findSetupControls(u.setupAccordion.Items[0].Detail)
+	entry := func(label string) *widget.Entry {
+		t.Helper()
+		field, ok := controls.fields[label].(*widget.Entry)
+		if !ok {
+			t.Fatalf("setup field %q is missing", label)
+		}
+		return field
 	}
-	if _, err := u.service.Setup(request); err != nil {
-		t.Fatalf("installed desktop setup: %v", err)
+	entry("Computer name").SetText("mac-first-run")
+	entry("Source folder").SetText(source)
+	entry("Repository directory").SetText(filepath.Join(root, "repository"))
+	entry("Secret phrase").SetText("A long disposable test phrase for the Mac runner")
+	entry("Confirm phrase").SetText("A long disposable test phrase for the Mac runner")
+	for _, label := range []string{"Back up files", "Check integrity", "Clean old backups"} {
+		cadence, ok := controls.fields[label].(*widget.SelectEntry)
+		if !ok {
+			t.Fatalf("setup cadence %q is missing", label)
+		}
+		cadence.SetText("off")
+	}
+	if controls.submit == nil {
+		t.Fatal("initialize button is missing")
+	}
+	test.Tap(controls.submit)
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err == nil {
+			u.service.mu.Lock()
+			u.service.mu.Unlock()
+			break
+		}
+		if strings.Contains(u.status.Text, "failed") {
+			t.Fatalf("installed desktop setup failed: %s", u.activity.Text)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err != nil {
+		t.Fatalf("installed desktop setup did not initialize a vault: %v; %s", err, u.activity.Text)
 	}
 	if _, err := os.Stat(config); err != nil {
 		t.Fatalf("setup did not write the default config: %v", err)
@@ -97,6 +131,42 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if content, err := os.ReadFile(filepath.Join(cliRestore, "source", "sample.txt")); err != nil || string(content) != "second version" {
 		t.Fatalf("installed CLI restored %q: %v", content, err)
 	}
+}
+
+type setupControls struct {
+	fields map[string]fyne.CanvasObject
+	submit *widget.Button
+}
+
+func findSetupControls(root fyne.CanvasObject) setupControls {
+	result := setupControls{fields: make(map[string]fyne.CanvasObject)}
+	var visit func(fyne.CanvasObject)
+	visit = func(object fyne.CanvasObject) {
+		switch item := object.(type) {
+		case *fyne.Container:
+			for _, child := range item.Objects {
+				visit(child)
+			}
+		case *widget.Card:
+			if item.Content != nil {
+				visit(item.Content)
+			}
+		case *widget.Form:
+			for _, field := range item.Items {
+				result.fields[field.Text] = field.Widget
+			}
+		case *widget.Accordion:
+			for _, child := range item.Items {
+				visit(child.Detail)
+			}
+		case *widget.Button:
+			if item.Text == "Initialize repository" {
+				result.submit = item
+			}
+		}
+	}
+	visit(root)
+	return result
 }
 
 func firstSnapshotID(t *testing.T, listing string) string {
