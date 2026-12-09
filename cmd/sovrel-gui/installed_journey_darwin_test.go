@@ -40,7 +40,10 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 		t.Fatalf("named plan before first setup returned an unclear error: %v", err)
 	}
 
-	root := t.TempDir()
+	root := os.Getenv("SOVREL_INSTALLED_FIXTURE")
+	if root == "" {
+		root = t.TempDir()
+	}
 	source := filepath.Join(root, "source")
 	if err := os.Mkdir(source, 0700); err != nil {
 		t.Fatal(err)
@@ -132,6 +135,14 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	}
 	if content, err := os.ReadFile(filepath.Join(cliRestore, "source", "sample.txt")); err != nil || string(content) != "second version" {
 		t.Fatalf("installed CLI restored %q: %v", content, err)
+	}
+	if _, err := sovrelapp.SetupDesktop(t.Context(), sovrelapp.DesktopSetup{
+		PlanName: "secondary", Host: "mac-first-run", Source: source,
+		RepositoryType: "local", LocalPath: filepath.Join(root, "secondary-repository"),
+		Phrase:         "A distinct disposable phrase for the secondary plan",
+		BackupInterval: "off", VerifyInterval: "7d", PruneInterval: "off",
+	}); err != nil {
+		t.Fatalf("create a second installed plan: %v", err)
 	}
 }
 

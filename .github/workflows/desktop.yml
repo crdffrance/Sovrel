@@ -313,29 +313,39 @@ jobs:
           test "$(/usr/local/bin/sovrel version)" = "sovrel ${SOVREL_VERSION:-$version}"
           test "$(/Applications/Sovrel.app/Contents/MacOS/Sovrel --version)" = "${SOVREL_VERSION:-$version}"
           test -f "$HOME/Sovrel-Recovery-Kit/private.json"
-          SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
+          fixture=$(mktemp -d "$RUNNER_TEMP/sovrel-installed.XXXXXX")
+          SOVREL_INSTALLED_FIXTURE="$fixture" SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
           fingerprint=$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')
           vault=$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')
-          sudo /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent schedule --backup off --verify 7d --prune off
-          sudo /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent enable
-          agent_status=''
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            agent_status=$(/usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent status 2>&1) || true
-            case "$agent_status" in *'daemon=running'*) break ;; esac
-            sleep 1
-          done
-          case "$agent_status" in *'daemon=running'*) ;; *) printf 'Agent never became readable: %s\n' "$agent_status" >&2; exit 1 ;; esac
-          before=$(printf '%s\n' "$agent_status" | sed -n 's/^daemon=running pid=\([0-9]*\)$/\1/p')
+          cli=/usr/local/bin/sovrel
+          config='/Library/Application Support/Sovrel/config.yaml'
+          wait_for_agent() {
+            local plan=$1 previous_pid=$2 required_state=$3 agent_status pid
+            for ((attempt=0; attempt<45; attempt++)); do
+              agent_status=$("$cli" --config "$config" --plan "$plan" agent status 2>&1) || true
+              pid=$(printf '%s\n' "$agent_status" | sed -n 's/^daemon=running pid=\([0-9]*\)$/\1/p')
+              if [[ -n "$pid" && "$pid" != "$previous_pid" && "$agent_status" == *"$required_state"* ]]; then
+                printf '%s\n' "$pid"
+                return
+              fi
+              sleep 1
+            done
+            printf 'Agent for %s did not reach the expected state: %s\n' "$plan" "$agent_status" >&2
+            tail -40 /Library/Logs/Sovrel/desktop-agent-error.log >&2 || true
+            return 1
+          }
+          printf 'scheduled version' > "$fixture/source/sample.txt"
+          "$cli" --config "$config" agent schedule --backup 1h --verify 7d --prune off
+          sudo "$cli" --config "$config" agent enable
+          before=$(wait_for_agent default '' 'last_success=')
+          test "$(wait_for_agent secondary '' '')" = "$before"
+          test "$(ps -o user= -p "$before" | awk '{print $1}')" = "$(id -un)"
+          "$cli" --config "$config" verify --full
+          "$cli" --config "$config" restore latest --to "$fixture/restore-scheduled"
+          cmp "$fixture/source/sample.txt" "$fixture/restore-scheduled/source/sample.txt"
           sudo installer -pkg "$package" -target /
-          agent_status=''
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            agent_status=$(/usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent status 2>&1) || true
-            case "$agent_status" in *'daemon=running'*) break ;; esac
-            sleep 1
-          done
-          case "$agent_status" in *'daemon=running'*) ;; *) printf 'Updated agent did not restart: %s\n' "$agent_status" >&2; exit 1 ;; esac
-          after=$(printf '%s\n' "$agent_status" | sed -n 's/^daemon=running pid=\([0-9]*\)$/\1/p')
-          test -n "$before" && test -n "$after" && test "$before" != "$after"
+          after=$(wait_for_agent default "$before" 'last_success=')
+          test "$(wait_for_agent secondary "$before" '')" = "$after"
           test "$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')" = "$fingerprint"
           test "$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')" = "$vault"
           sudo /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent disable
