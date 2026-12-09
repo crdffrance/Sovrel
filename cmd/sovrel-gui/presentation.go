@@ -211,8 +211,13 @@ func (u *desktopUI) renderOverview(data Overview) {
 	}
 	agentDetail := "Stopped. Enable the agent to run backups automatically."
 	if strings.HasPrefix(agent["daemon"], "running") {
-		agentDetail = "Running · next backup " + displayTime(agent["next_backup"])
+		if agent["backup_interval"] == "off" {
+			agentDetail = "Running · file backups paused; checks and cleanup follow their schedule."
+		} else {
+			agentDetail = "Running · next backup " + displayTime(agent["next_backup"])
+		}
 	}
+	u.agentStatus.SetText(agentDetail)
 	if agent["last_success"] != "" {
 		agentDetail += "\nLast successful run: " + displayTime(agent["last_success"])
 	}

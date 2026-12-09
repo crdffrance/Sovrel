@@ -36,8 +36,8 @@ The graphical app uses [Fyne](https://fyne.io/), a Go desktop toolkit. It render
 - **Home:** see the current protection state, latest restore point, next backup and integrity check; back up or restore in one click. Plans stay visible without opening configuration files.
 - **Folders:** add or remove a folder without editing YAML. Database options are available when needed.
 - **Restore:** select a dated snapshot, optional path and fresh destination.
-- **Schedule:** set backup, verification and retention intervals; enable or disable the agent.
-- **Settings:** use **New plan** to give another set of folders its own S3, local or SMB destination and schedule; the original configuration is shown as `default`. Verification, retention, replica sync, signed updates and rollback live here too.
+- **Schedule:** turn automatic file backups on or off, set backup, verification and retention intervals, and enable or pause the background agent for the selected plan.
+- **Settings:** use **New plan** to give another set of folders its own S3, local or SMB destination and schedule; the original configuration is shown as `default`. Set launch at sign-in, failure notifications, update checks at startup or every 6 hours/daily/weekly, and the stable or preview release channel. Signed updates can be installed automatically when enabled; operating-system administrator approval may still be required. Verification, retention, replica sync and rollback are under Advanced maintenance.
 - **Desktop integration:** system tray or menu bar, launch at sign-in, notifications and About with the version and [www.crdf.fr](https://www.crdf.fr/).
 
 During a backup, restore or repository check, a progress panel stays visible above every page. It shows the current step, files and bytes processed, a percentage when a size estimate is available, and a cancellation button for long operations. The first backup has a moving bar and live counts until Sovrel has a baseline for percentage estimates. Results remain in Activity after the panel closes.
@@ -45,6 +45,8 @@ During a backup, restore or repository check, a progress panel stays visible abo
 On Linux the desktop app creates a user-owned repository under `~/.local/share/sovrel`; the installed CLI automatically selects that configuration for the same user. Its automatic agent runs as a `systemd --user` service. The existing server CLI installation under `/etc/sovrel` and its system service remain available for headless machines. The graphical app needs a Linux desktop with OpenGL support; server-only installations can continue using the CLI. Run `sudo sovrel uninstall` from the desktop user's account to remove that user's local repository and recovery kit as well as the system installation. On a shared computer, each other desktop user can first run `sovrel-gui --remove-personal-data` to remove their own data.
 
 On Windows, backups attempt a VSS source snapshot for local drives. `source_snapshots: auto` warns and uses live reads if VSS is unavailable; `required` aborts; `off` always uses live reads. SMB sources and macOS sources use live reads. A changing file is detected, but macOS does not create an APFS point-in-time snapshot.
+
+Desktop and update preferences are saved per operating-system user. Regular update checks run while Sovrel is open or in the system tray; launch at sign-in keeps them active after login. Backup schedules remain in each plan's configuration and continue running when the window is closed if the background agent is enabled. The CLI accepts `sovrel update --check --channel preview` for a signed preview release; the default channel is stable.
 
 ## Screenshots
 

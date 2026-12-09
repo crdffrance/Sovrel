@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"fyne.io/fyne/v2"
+)
+
+const (
+	prefUpdateStartup   = "updates.checkAtStartup"
+	prefUpdateCadence   = "updates.checkInterval"
+	prefUpdateChannel   = "updates.channel"
+	prefUpdateInstall   = "updates.installAutomatically"
+	prefNotifications   = "desktop.notifications"
+	prefLastUpdateCheck = "updates.lastCheck"
+)
+
+type desktopPreferences struct {
+	CheckAtStartup bool
+	CheckInterval  time.Duration
+	Channel        string
+	AutoInstall    bool
+	Notifications  bool
+}
+
+func loadDesktopPreferences(p fyne.Preferences) desktopPreferences {
+	interval := p.StringWithFallback(prefUpdateCadence, "24h")
+	if interval != "off" && interval != "6h" && interval != "24h" && interval != "168h" {
+		interval = "24h"
+	}
+	var duration time.Duration
+	if interval != "off" {
+		duration, _ = time.ParseDuration(interval)
+	}
+	channel := p.StringWithFallback(prefUpdateChannel, "stable")
+	if channel != "stable" && channel != "preview" {
+		channel = "stable"
+	}
+	return desktopPreferences{
+		CheckAtStartup: p.BoolWithFallback(prefUpdateStartup, true),
+		CheckInterval:  duration,
+		Channel:        channel,
+		AutoInstall:    p.BoolWithFallback(prefUpdateInstall, false),
+		Notifications:  p.BoolWithFallback(prefNotifications, true),
+	}
+}
+
+func updateIntervalLabel(value time.Duration) string {
+	switch value {
+	case 6 * time.Hour:
+		return "Every 6 hours"
+	case 7 * 24 * time.Hour:
+		return "Weekly"
+	case 0:
+		return "Never"
+	default:
+		return "Daily"
+	}
+}
+
+func updateIntervalValue(label string) string {
+	switch label {
+	case "Every 6 hours":
+		return "6h"
+	case "Weekly":
+		return "168h"
+	case "Never":
+		return "off"
+	default:
+		return "24h"
+	}
+}
+
+func (u *desktopUI) monitorUpdates(ctx context.Context) {
+	startupDelay := time.NewTimer(5 * time.Second)
+	defer startupDelay.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-startupDelay.C:
+	}
+	prefs := loadDesktopPreferences(u.app.Preferences())
+	if prefs.CheckAtStartup {
+		u.checkUpdate()
+	}
+	timer := time.NewTicker(time.Minute)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			prefs = loadDesktopPreferences(u.app.Preferences())
+			if prefs.CheckInterval == 0 {
+				continue
+			}
+			last, err := time.Parse(time.RFC3339, u.app.Preferences().String(prefLastUpdateCheck))
+			if err != nil || time.Since(last) >= prefs.CheckInterval {
+				u.checkUpdate()
+			}
+		}
+	}
+}
+
+func updateChannelLabel(channel string) string {
+	if strings.EqualFold(channel, "preview") {
+		return "Preview"
+	}
+	return "Stable"
+}

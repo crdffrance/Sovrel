@@ -294,12 +294,12 @@ func (c *Client) ApplyDesktopPair(ctx context.Context, candidate *Candidate, tar
 	if err != nil {
 		return err
 	}
-	oldVersion, oldPreview, err := parseInstalledVersion(current)
+	oldVersion, err := orderRelease(current)
 	if err != nil {
 		return err
 	}
-	newVersion, err := parseVersion(candidate.Tag)
-	if err != nil || (!newVersion.newerThan(oldVersion) && !(oldPreview && newVersion == oldVersion)) {
+	newVersion, err := orderRelease(candidate.Tag)
+	if err != nil || !newVersion.newerThan(oldVersion) {
 		return errors.New("refusing a desktop update that is not newer")
 	}
 	dir, err := os.MkdirTemp("", "sovrel-desktop-update-")

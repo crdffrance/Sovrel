@@ -20,12 +20,13 @@ import (
 const (
 	repositoryURL = "https://github.com/crdffrance/Sovrel"
 	latestURL     = "https://api.github.com/repos/crdffrance/Sovrel/releases/latest"
+	previewURL    = "https://api.github.com/repos/crdffrance/Sovrel/releases?per_page=30"
 	maxMetadata   = 1 << 20
 	maxArchive    = 512 << 20
 )
 
 var stableVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-var previewVersion = regexp.MustCompile(`^(v?[0-9]+\.[0-9]+\.[0-9]+)-(?:alpha|beta)\.[1-9][0-9]*$`)
+var previewVersion = regexp.MustCompile(`^(v?[0-9]+\.[0-9]+\.[0-9]+)-(alpha|beta|rc)\.([1-9][0-9]*)$`)
 
 type version [3]uint64
 
@@ -66,6 +67,7 @@ func (v version) newerThan(other version) bool {
 type Client struct {
 	HTTP       *http.Client
 	LatestURL  string
+	PreviewURL string
 	ReleaseURL string
 }
 
@@ -77,7 +79,7 @@ func NewClient() *Client {
 			}
 			return nil
 		}},
-		LatestURL: latestURL, ReleaseURL: repositoryURL + "/releases/download",
+		LatestURL: latestURL, PreviewURL: previewURL, ReleaseURL: repositoryURL + "/releases/download",
 	}
 }
 
@@ -175,38 +177,115 @@ func desktopArchive(tag, platform, arch string) (string, error) {
 
 // CheckForPlatform authenticates a newer stable release for one operating system.
 func (c *Client) CheckForPlatform(ctx context.Context, current, platform, arch string) (*Candidate, error) {
+	return c.CheckForPlatformChannel(ctx, current, platform, arch, "stable")
+}
+
+type releaseMetadata struct {
+	Tag        string `json:"tag_name"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+}
+
+type releaseOrder struct {
+	core   version
+	stage  int
+	number uint64
+}
+
+func orderRelease(tag string) (releaseOrder, error) {
+	if stableVersion.MatchString(tag) {
+		core, err := parseVersion(tag)
+		return releaseOrder{core: core, stage: 3}, err
+	}
+	match := previewVersion.FindStringSubmatch(tag)
+	if match == nil {
+		return releaseOrder{}, fmt.Errorf("unsupported version %q", tag)
+	}
+	core, err := parseVersion(match[1])
+	if err != nil {
+		return releaseOrder{}, err
+	}
+	number, err := strconv.ParseUint(match[3], 10, 64)
+	if err != nil {
+		return releaseOrder{}, err
+	}
+	stage := map[string]int{"alpha": 0, "beta": 1, "rc": 2}[match[2]]
+	return releaseOrder{core: core, stage: stage, number: number}, nil
+}
+
+func (v releaseOrder) newerThan(other releaseOrder) bool {
+	if v.core != other.core {
+		return v.core.newerThan(other.core)
+	}
+	if v.stage != other.stage {
+		return v.stage > other.stage
+	}
+	return v.number > other.number
+}
+
+func chooseRelease(releases []releaseMetadata, installed releaseOrder, channel string) releaseMetadata {
+	var selected releaseMetadata
+	var newest releaseOrder
+	for _, release := range releases {
+		if release.Draft || !strings.HasPrefix(release.Tag, "v") {
+			continue
+		}
+		order, err := orderRelease(release.Tag)
+		if err != nil || release.Prerelease != (order.stage != 3) || channel == "stable" && order.stage != 3 {
+			continue
+		}
+		if order.newerThan(installed) && (selected.Tag == "" || order.newerThan(newest)) {
+			selected, newest = release, order
+		}
+	}
+	return selected
+}
+
+// CheckForPlatformChannel authenticates a newer stable or preview release.
+// A preview channel can advance to stable, but a stable channel never offers a preview.
+func (c *Client) CheckForPlatformChannel(ctx context.Context, current, platform, arch, channel string) (*Candidate, error) {
 	if arch != "amd64" && arch != "arm64" {
 		return nil, errors.New("unsupported processor")
 	}
-	installed, preview, err := parseInstalledVersion(current)
+	if channel != "stable" && channel != "preview" {
+		return nil, errors.New("update channel must be stable or preview")
+	}
+	installed, err := orderRelease(current)
 	if err != nil {
 		return nil, err
 	}
-	data, err := c.fetch(ctx, c.LatestURL, maxMetadata)
+	address := c.LatestURL
+	if channel == "preview" {
+		address = c.PreviewURL
+	}
+	data, err := c.fetch(ctx, address, maxMetadata)
 	if err != nil {
 		return nil, err
 	}
-	var release struct {
-		Tag        string `json:"tag_name"`
-		Draft      bool   `json:"draft"`
-		Prerelease bool   `json:"prerelease"`
-	}
-	if err := json.Unmarshal(data, &release); err != nil {
+	var releases []releaseMetadata
+	if channel == "stable" {
+		var release releaseMetadata
+		if err := json.Unmarshal(data, &release); err != nil {
+			return nil, err
+		}
+		order, err := orderRelease(release.Tag)
+		if err != nil || !strings.HasPrefix(release.Tag, "v") || release.Draft || release.Prerelease || order.stage != 3 {
+			return nil, errors.New("latest GitHub release is not a stable version")
+		}
+		releases = []releaseMetadata{release}
+	} else if err := json.Unmarshal(data, &releases); err != nil {
 		return nil, err
 	}
-	latest, err := parseVersion(release.Tag)
-	if err != nil || !strings.HasPrefix(release.Tag, "v") || release.Draft || release.Prerelease {
-		return nil, errors.New("latest GitHub release is not a stable version")
-	}
-	if !latest.newerThan(installed) && !(preview && latest == installed) {
+	selected := chooseRelease(releases, installed, channel)
+	if selected.Tag == "" {
 		return nil, nil
 	}
-	archive, err := desktopArchive(release.Tag, platform, arch)
+	archive, err := desktopArchive(selected.Tag, platform, arch)
 	if err != nil {
 		return nil, err
 	}
 	candidate := &Candidate{
-		Tag: release.Tag, Arch: arch,
+		Tag: selected.Tag, Arch: arch,
 		Archive:    archive,
 		releaseURL: c.ReleaseURL,
 	}

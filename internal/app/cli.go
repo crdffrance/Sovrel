@@ -92,7 +92,8 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   replica sync [--workers N]             verify and copy history to a second store
   status                                 report verification state, latest snapshots
   unlock --token OWNER                   release a confirmed abandoned operation
-  update [--check | --yes | --rollback]  install a signed newer release
+  update [--check | --yes | --rollback] [--channel stable|preview]
+                                          install a signed newer release
   uninstall [--keep-data]               remove the application and local keys
   version                                display the binary version
 

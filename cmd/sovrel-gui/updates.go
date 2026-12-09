@@ -22,7 +22,7 @@ type UpdateInfo struct {
 	Error     string                     `json:"error,omitempty"`
 }
 
-func (s *Service) CheckUpdate() (UpdateInfo, error) {
+func (s *Service) CheckUpdate(channel string) (UpdateInfo, error) {
 	result := UpdateInfo{Current: app.Version}
 	if targets, err := update.InstalledDesktopTargets(); err == nil {
 		result.Status, _ = update.ReadDesktopUpdateStatus(targets.CLI)
@@ -30,7 +30,7 @@ func (s *Service) CheckUpdate() (UpdateInfo, error) {
 		_, guiErr := os.Stat(targets.GUI + ".previous")
 		result.Previous = cliErr == nil && guiErr == nil
 	}
-	candidate, err := update.NewClient().CheckForPlatform(context.Background(), app.Version, runtime.GOOS, runtime.GOARCH)
+	candidate, err := update.NewClient().CheckForPlatformChannel(context.Background(), app.Version, runtime.GOOS, runtime.GOARCH, channel)
 	if err != nil {
 		result.Error = err.Error()
 		return result, nil
@@ -41,7 +41,10 @@ func (s *Service) CheckUpdate() (UpdateInfo, error) {
 	return result, nil
 }
 
-func (s *Service) InstallUpdate(rollback bool) (string, error) {
+func (s *Service) InstallUpdate(rollback bool, channel string) (string, error) {
+	if channel != "stable" && channel != "preview" {
+		return "", errors.New("update channel must be stable or preview")
+	}
 	targets, err := update.InstalledDesktopTargets()
 	if err != nil {
 		return "", err
@@ -49,7 +52,7 @@ func (s *Service) InstallUpdate(rollback bool) (string, error) {
 	if _, err := os.Stat(targets.CLI); err != nil {
 		return "", err
 	}
-	if err := launchElevatedDesktopUpdate(targets.CLI, rollback, os.Getpid()); err != nil {
+	if err := launchElevatedDesktopUpdate(targets.CLI, rollback, os.Getpid(), channel); err != nil {
 		return "", err
 	}
 	if s.onQuit != nil {

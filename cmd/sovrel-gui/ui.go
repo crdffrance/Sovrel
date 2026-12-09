@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -55,11 +56,13 @@ type desktopUI struct {
 	restoreDestination *widget.Entry
 	statusText         *widget.Label
 	agentText          *widget.Label
+	agentStatus        *widget.Label
 	cancelButton       *widget.Button
 	updateInfo         UpdateInfo
 	updateText         *widget.Label
 	updateInstall      *widget.Button
 	updateRollback     *widget.Button
+	checkingUpdate     atomic.Bool
 	scheduleBackup     *widget.SelectEntry
 	scheduleVerify     *widget.SelectEntry
 	schedulePrune      *widget.SelectEntry
@@ -70,7 +73,9 @@ type desktopUI struct {
 }
 
 func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
-	return &desktopUI{app: a, window: window, service: &Service{}, snapshotIDs: make(map[string]string)}
+	u := &desktopUI{app: a, window: window, service: &Service{}, snapshotIDs: make(map[string]string)}
+	u.service.notificationsEnabled.Store(loadDesktopPreferences(a.Preferences()).Notifications)
+	return u
 }
 
 func field(value string) *widget.Entry { e := widget.NewEntry(); e.SetText(value); return e }
@@ -102,7 +107,8 @@ func (u *desktopUI) content() fyne.CanvasObject {
 	u.sourceCount.SetText("No folders added")
 	u.activity = readout()
 	u.activity.SetText(emptyActivity)
-	u.statusText, u.agentText, u.sources, u.databases = readout(), readout(), readout(), readout()
+	u.statusText, u.agentText, u.agentStatus, u.sources, u.databases = readout(), readout(), readout(), readout(), readout()
+	u.agentStatus.SetText("Background agent status will appear here.")
 	u.folderRows = container.NewVBox(widget.NewLabel("No folders added yet. Choose a folder below to protect it."))
 	u.snapshots = widget.NewSelect(nil, nil)
 	u.snapshots.PlaceHolder = "Select a restore point"
@@ -167,7 +173,7 @@ func (u *desktopUI) settingsPage() fyne.CanvasObject {
 	u.setupAccordion = widget.NewAccordion(widget.NewAccordionItem("Create or reconnect a backup plan", u.setupPage()))
 	details := widget.NewAccordion(widget.NewAccordionItem("Current plan details", container.NewVBox(u.statusText, u.agentText)))
 	return container.NewVScroll(container.NewVBox(
-		widget.NewCard("Settings", "Manage backup plans and maintenance.", nil),
+		widget.NewCard("Settings", "Desktop and update preferences apply to this computer. Maintenance uses the selected plan.", nil),
 		u.setupAccordion,
 		u.maintenancePage(),
 		details,
@@ -354,6 +360,16 @@ func (u *desktopUI) schedulePage() fyne.CanvasObject {
 	prune := widget.NewSelectEntry([]string{"24h", "7d", "30d", "off"})
 	clock := field("02:15")
 	backup.SetText("daily")
+	backupEnabled := widget.NewCheck("Back up this plan automatically", nil)
+	backupEnabled.SetChecked(true)
+	backupEnabled.OnChanged = func(enabled bool) {
+		if !enabled {
+			backup.SetText("off")
+		} else if backup.Text == "off" {
+			backup.SetText("daily")
+		}
+	}
+	backup.OnChanged = func(value string) { backupEnabled.SetChecked(value != "off") }
 	verify.SetText("7d")
 	prune.SetText("7d")
 	u.scheduleBackup, u.scheduleVerify, u.schedulePrune, u.scheduleTime = backup, verify, prune, clock
@@ -363,29 +379,31 @@ func (u *desktopUI) schedulePage() fyne.CanvasObject {
 	save.Importance = widget.HighImportance
 	return container.NewVScroll(container.NewVBox(
 		widget.NewCard("Automatic protection", "Set how often Sovrel runs each task. Choose a preset or type an interval such as 3h or 14d.",
-			container.NewVBox(widget.NewForm(
+			container.NewVBox(backupEnabled, widget.NewForm(
 				formItem("Back up files", backup),
 				formItem("Daily time", clock),
 				formItem("Check integrity", verify),
 				formItem("Clean old backups", prune),
 			), save)),
 		widget.NewCard("Background agent", "Runs your schedule even when this window is closed.",
-			container.NewHBox(widget.NewButton("Turn on", func() { u.action("Enable agent", u.service.AgentEnable) }), widget.NewButton("Turn off", func() { u.action("Disable agent", u.service.AgentDisable) }))),
+			container.NewVBox(u.agentStatus, container.NewHBox(widget.NewButton("Enable agent", func() { u.action("Enable agent", u.service.AgentEnable) }), widget.NewButton("Pause agent", func() { u.action("Disable agent", u.service.AgentDisable) })))),
 	))
 }
 
 func (u *desktopUI) maintenancePage() fyne.CanvasObject {
+	prefs := loadDesktopPreferences(u.app.Preferences())
 	u.updateInstall = widget.NewButton("Install update", func() {
 		dialog.ShowConfirm("Install update?", "Sovrel will close and ask for administrator approval.", func(yes bool) {
 			if yes {
-				u.action("Install update", func() (string, error) { return u.service.InstallUpdate(false) })
+				channel := loadDesktopPreferences(u.app.Preferences()).Channel
+				u.action("Install update", func() (string, error) { return u.service.InstallUpdate(false, channel) })
 			}
 		}, u.window)
 	})
 	u.updateRollback = widget.NewButton("Restore previous version", func() {
 		dialog.ShowConfirm("Restore previous version?", "Sovrel will close and ask for administrator approval.", func(yes bool) {
 			if yes {
-				u.action("Restore previous version", func() (string, error) { return u.service.InstallUpdate(true) })
+				u.action("Restore previous version", func() (string, error) { return u.service.InstallUpdate(true, "stable") })
 			}
 		}, u.window)
 	})
@@ -397,18 +415,49 @@ func (u *desktopUI) maintenancePage() fyne.CanvasObject {
 	if enabled, err := u.service.StartupStatus(); err == nil {
 		startup.SetChecked(enabled)
 	}
+	notifications := widget.NewCheck("Notify me when a backup plan needs attention", func(enabled bool) {
+		u.app.Preferences().SetBool(prefNotifications, enabled)
+		u.service.notificationsEnabled.Store(enabled)
+	})
+	notifications.SetChecked(prefs.Notifications)
+	checkAtStartup := widget.NewCheck("Check for updates when Sovrel opens", func(enabled bool) {
+		u.app.Preferences().SetBool(prefUpdateStartup, enabled)
+	})
+	checkAtStartup.SetChecked(prefs.CheckAtStartup)
+	autoInstall := widget.NewCheck("Install signed updates automatically (administrator approval may be requested)", func(enabled bool) {
+		u.app.Preferences().SetBool(prefUpdateInstall, enabled)
+	})
+	autoInstall.SetChecked(prefs.AutoInstall)
+	interval := widget.NewSelect([]string{"Never", "Every 6 hours", "Daily", "Weekly"}, func(value string) {
+		u.app.Preferences().SetString(prefUpdateCadence, updateIntervalValue(value))
+	})
+	interval.SetSelected(updateIntervalLabel(prefs.CheckInterval))
+	channel := widget.NewSelect([]string{"Stable", "Preview"}, nil)
+	channel.SetSelected(updateChannelLabel(prefs.Channel))
+	channel.OnChanged = func(value string) {
+		u.app.Preferences().SetString(prefUpdateChannel, strings.ToLower(value))
+		u.updateInstall.Disable()
+		u.updateText.SetText("Checking the " + strings.ToLower(value) + " channel…")
+		u.checkUpdate()
+	}
 	return container.NewVBox(
-		section("Repository integrity", container.NewVBox(widget.NewLabel("Read and authenticate repository data."), widget.NewButton("Full verification", func() { u.action("Full verification", func() (string, error) { return u.service.Verify(true) }) }))),
-		section("Retention", container.NewHBox(widget.NewButton("Preview", func() { u.action("Retention preview", func() (string, error) { return u.service.Prune(false) }) }), widget.NewButton("Apply retention", func() {
-			dialog.ShowConfirm("Delete expired snapshots?", "This permanently removes snapshots outside retention.", func(yes bool) {
-				if yes {
-					u.action("Retention cleanup", func() (string, error) { return u.service.Prune(true) })
-				}
-			}, u.window)
-		}))),
-		section("Replica", widget.NewButton("Sync replica", func() { u.action("Replica sync", u.service.ReplicaSync) })),
-		section("Updates", container.NewVBox(u.updateText, container.NewHBox(widget.NewButton("Check for updates", u.checkUpdate), u.updateInstall, u.updateRollback))),
-		section("Desktop integration", container.NewVBox(startup, widget.NewButton("Test notification", func() { u.action("Test notification", u.service.EnableNotifications) }))),
+		section("Desktop integration", container.NewVBox(startup, notifications, widget.NewButton("Test notification", func() { u.action("Test notification", u.service.EnableNotifications) }))),
+		section("Updates", container.NewVBox(
+			widget.NewForm(formItem("Release channel", channel), formItem("Check regularly", interval)),
+			checkAtStartup, autoInstall,
+			widget.NewLabel("Regular checks run while Sovrel is open or in the system tray."), u.updateText,
+			container.NewHBox(widget.NewButton("Check now", u.checkUpdate), u.updateInstall, u.updateRollback))),
+		widget.NewAccordion(widget.NewAccordionItem("Advanced maintenance", container.NewVBox(
+			section("Repository integrity", container.NewVBox(widget.NewLabel("Read and authenticate repository data."), widget.NewButton("Full verification", func() { u.action("Full verification", func() (string, error) { return u.service.Verify(true) }) }))),
+			section("Retention", container.NewHBox(widget.NewButton("Preview", func() { u.action("Retention preview", func() (string, error) { return u.service.Prune(false) }) }), widget.NewButton("Apply retention", func() {
+				dialog.ShowConfirm("Delete expired snapshots?", "This permanently removes snapshots outside retention.", func(yes bool) {
+					if yes {
+						u.action("Retention cleanup", func() (string, error) { return u.service.Prune(true) })
+					}
+				}, u.window)
+			}))),
+			section("Replica", widget.NewButton("Sync replica", func() { u.action("Replica sync", u.service.ReplicaSync) })),
+		))),
 	)
 }
 
@@ -696,9 +745,19 @@ func (u *desktopUI) refresh() {
 	}()
 }
 func (u *desktopUI) checkUpdate() {
+	if !u.checkingUpdate.CompareAndSwap(false, true) {
+		return
+	}
+	channel := loadDesktopPreferences(u.app.Preferences()).Channel
 	go func() {
-		info, err := u.service.CheckUpdate()
+		info, err := u.service.CheckUpdate(channel)
 		fyne.Do(func() {
+			u.checkingUpdate.Store(false)
+			u.app.Preferences().SetString(prefLastUpdateCheck, time.Now().UTC().Format(time.RFC3339))
+			if channel != loadDesktopPreferences(u.app.Preferences()).Channel {
+				u.checkUpdate()
+				return
+			}
 			if err != nil {
 				u.message("Update check", err)
 				return
@@ -720,6 +779,9 @@ func (u *desktopUI) checkUpdate() {
 				u.updateRollback.Enable()
 			} else {
 				u.updateRollback.Disable()
+			}
+			if info.Available && loadDesktopPreferences(u.app.Preferences()).AutoInstall && !u.busy {
+				u.action("Install update", func() (string, error) { return u.service.InstallUpdate(false, channel) })
 			}
 		})
 	}()

@@ -288,11 +288,11 @@ func (c *Client) Apply(ctx context.Context, candidate *Candidate, target string)
 	if err != nil {
 		return err
 	}
-	oldVersion, err := parseVersion(current)
+	oldVersion, err := orderRelease(current)
 	if err != nil {
 		return err
 	}
-	newVersion, err := parseVersion(candidate.Tag)
+	newVersion, err := orderRelease(candidate.Tag)
 	if err != nil || !newVersion.newerThan(oldVersion) {
 		return errors.New("refusing an update that is not newer than the installed version")
 	}

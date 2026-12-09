@@ -69,9 +69,10 @@ func main() {
 	defer cancel()
 	if !smoke {
 		go ui.service.monitorAgent(ctx)
+		go ui.monitorUpdates(ctx)
 		ui.refresh()
-		time.AfterFunc(5*time.Second, ui.checkUpdate)
 	} else {
+		// Keep the smoke test independent of network and user preferences.
 		time.AfterFunc(time.Second, func() { fyne.Do(a.Quit) })
 	}
 	if background {

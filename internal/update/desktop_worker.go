@@ -120,7 +120,7 @@ func desktopWorkerPath(target string) (string, error) {
 
 // StartDesktopWorker runs a protected copy of the installed CLI after this
 // process exits, so Windows can replace both original executables.
-func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int) error {
+func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int, channel string) error {
 	if err := requireDesktopElevation(); err != nil {
 		return err
 	}
@@ -145,7 +145,7 @@ func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"update", "--desktop-worker", "--wait-pid", fmt.Sprint(guiPID)}
+	args := []string{"update", "--desktop-worker", "--wait-pid", fmt.Sprint(guiPID), "--channel", channel}
 	if rollback {
 		args = append(args, "--rollback")
 	}
@@ -171,7 +171,7 @@ func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int) error {
 }
 
 // RunDesktopWorker is invoked only by the protected helper copy.
-func RunDesktopWorker(ctx context.Context, rollback bool, guiPID int, currentVersion string, out io.Writer) (err error) {
+func RunDesktopWorker(ctx context.Context, rollback bool, guiPID int, currentVersion, channel string, out io.Writer) (err error) {
 	if err := requireDesktopElevation(); err != nil {
 		return err
 	}
@@ -215,12 +215,12 @@ func RunDesktopWorker(ctx context.Context, rollback bool, guiPID int, currentVer
 		return nil
 	}
 	client := NewClient()
-	candidate, err := client.CheckForPlatform(ctx, currentVersion, runtime.GOOS, runtime.GOARCH)
+	candidate, err := client.CheckForPlatformChannel(ctx, currentVersion, runtime.GOOS, runtime.GOARCH, channel)
 	if err != nil {
 		return err
 	}
 	if candidate == nil {
-		return errors.New("no newer stable desktop release is available")
+		return errors.New("no newer desktop release is available on the selected channel")
 	}
 	if err := client.ApplyDesktopPair(ctx, candidate, targets); err != nil {
 		return err

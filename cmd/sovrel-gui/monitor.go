@@ -26,7 +26,9 @@ func (s *Service) monitorAgent(ctx context.Context) {
 				if err == nil {
 					problems := agentErrors(output.String())
 					if problems != "" && problems != last[plan.Name] {
-						_ = s.notify("Backup plan needs attention", plan.Name+": open Sovrel to review the agent error.")
+						if s.notificationsEnabled.Load() {
+							_ = s.notify("Backup plan needs attention", plan.Name+": open Sovrel to review the agent error.")
+						}
 						if s.onLine != nil {
 							s.onLine("Scheduled plan " + plan.Name + ": " + problems)
 						}
