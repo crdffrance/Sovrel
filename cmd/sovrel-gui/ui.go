@@ -632,6 +632,14 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 	bucket, region, endpoint, access, accessSecret := field(""), field("eu-central-1"), field(""), field(""), password()
 	localPath, share, user, smbPassword, domain := field(""), field(""), field(""), password(), field("")
 	encryption := widget.NewSelect([]string{"AES-256-GCM", "XChaCha20-Poly1305", "Off (no file encryption)"}, nil)
+	protectionHint := readout()
+	encryption.OnChanged = func(value string) {
+		if encryptionMode(value) == "off" {
+			protectionHint.SetText("Backup contents are readable at the destination. The phrase is still required to verify integrity and restore this repository. Keep it and the recovery kit safe.")
+		} else {
+			protectionHint.SetText("Keep your phrase and recovery kit outside this computer so you can restore after a failure.")
+		}
+	}
 	encryption.SetSelected("AES-256-GCM")
 	phrase, confirm := password(), password()
 	retention := field("30")
@@ -726,7 +734,7 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 		widget.NewCard("2. Destination", "",
 			container.NewVBox(widget.NewForm(formItem("Storage destination", typeField)), backend, discover)),
 		widget.NewCard("3. Protection", "",
-			container.NewVBox(widget.NewForm(formItem("Encryption", encryption), formItem("Secret phrase (24+ characters)", phrase), formItem("Confirm phrase", confirm)), widget.NewLabel("Keep your recovery kit outside this computer."))),
+			container.NewVBox(widget.NewForm(formItem("Encryption", encryption), formItem("Secret phrase (24+ characters)", phrase), formItem("Confirm phrase", confirm)), protectionHint)),
 	}
 	u.setupContent = container.NewVBox(append(append([]fyne.CanvasObject(nil), u.setupCards...), submit, u.setupAdvanced, u.recoveryOptions)...)
 	recover.OnChanged = u.configureRecovery
