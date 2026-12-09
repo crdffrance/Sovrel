@@ -81,7 +81,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   backup list | backup add DIR | backup remove DIR  manage backup paths
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
                                           back up without repository maintenance
-  agent run | status | schedule | enable [--user sovrel|root] | disable
+  agent run [--all] | status | schedule | enable [--user sovrel|root] | disable
                                           schedule backup, verification and retention
   daemon ...                            alias for agent
   snapshots                              list committed snapshots

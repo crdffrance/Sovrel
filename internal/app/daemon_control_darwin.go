@@ -70,7 +70,7 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>` + macAgentLabel + `</string>
-<key>ProgramArguments</key><array><string>` + xmlValue(layout.bin) + `</string><string>--config</string><string>` + xmlValue(configPath) + `</string><string>agent</string><string>run</string></array>
+<key>ProgramArguments</key><array><string>` + xmlValue(layout.bin) + `</string><string>--config</string><string>` + xmlValue(configPath) + `</string><string>agent</string><string>run</string><string>--all</string></array>
 <key>UserName</key><string>root</string><key>RunAtLoad</key><true/>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 <key>StandardOutPath</key><string>` + logDir + `/agent.log</string>

@@ -316,9 +316,29 @@ jobs:
           SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
           fingerprint=$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')
           vault=$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')
+          sudo /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent schedule --backup off --verify 7d --prune off
+          sudo /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent enable
+          agent_status=''
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            agent_status=$(/usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent status 2>&1) || true
+            case "$agent_status" in *'daemon=running'*) break ;; esac
+            sleep 1
+          done
+          case "$agent_status" in *'daemon=running'*) ;; *) printf 'Agent never became readable: %s\n' "$agent_status" >&2; exit 1 ;; esac
+          before=$(printf '%s\n' "$agent_status" | sed -n 's/^daemon=running pid=\([0-9]*\)$/\1/p')
           sudo installer -pkg "$package" -target /
+          agent_status=''
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            agent_status=$(/usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent status 2>&1) || true
+            case "$agent_status" in *'daemon=running'*) break ;; esac
+            sleep 1
+          done
+          case "$agent_status" in *'daemon=running'*) ;; *) printf 'Updated agent did not restart: %s\n' "$agent_status" >&2; exit 1 ;; esac
+          after=$(printf '%s\n' "$agent_status" | sed -n 's/^daemon=running pid=\([0-9]*\)$/\1/p')
+          test -n "$before" && test -n "$after" && test "$before" != "$after"
           test "$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')" = "$fingerprint"
           test "$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')" = "$vault"
+          sudo /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent disable
           sudo env SUDO_USER="$(id -un)" /bin/sh /usr/local/sbin/sovrel-uninstall
           test ! -e /Applications/Sovrel.app
           test ! -e /usr/local/bin/sovrel

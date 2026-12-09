@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sovrel.local/sovrel/internal/filelock"
 	"sovrel.local/sovrel/internal/privatefile"
 	"time"
@@ -457,15 +458,19 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 	if len(args) > 0 && args[0] == "schedule" {
 		return runDaemonSchedule(configPath, args[1:], out, log)
 	}
+	if len(args) == 2 && args[0] == "run" && args[1] == "--all" {
+		return runPlanSupervisor(ctx, configPath, out, log)
+	}
 	if len(args) == 3 && args[0] == "enable" && args[1] == "--user" {
 		return enableDaemon(ctx, configPath, args[2], out)
 	}
 	if len(args) != 1 {
-		return errors.New("use agent run, status, schedule, enable [--user sovrel|root], or disable")
+		return errors.New("use agent run [--all], status, schedule, enable [--user sovrel|root], or disable")
 	}
 	switch args[0] {
 	case "run":
-		if filepath.Clean(configPath) == filepath.Clean(DefaultConfigPath()) {
+		if filepath.Clean(configPath) == filepath.Clean(DefaultConfigPath()) ||
+			runtime.GOOS == "darwin" && filepath.Clean(configPath) == "/Library/Application Support/Sovrel/config.yaml" {
 			return runPlanSupervisor(ctx, configPath, out, log)
 		}
 		return runDaemon(ctx, configPath, out, log)

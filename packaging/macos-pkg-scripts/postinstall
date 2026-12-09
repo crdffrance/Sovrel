@@ -15,6 +15,16 @@ SUDO_USER="$account" /bin/sh /usr/local/sbin/sovrel-install --already-installed 
 # enable/disable choice and start the newly installed agent when enabled.
 agent_plist=/Library/LaunchDaemons/com.sovrel.agent.plist
 if [ -f "$agent_plist" ] && grep -q '<string>com.sovrel.agent</string>' "$agent_plist"; then
-  launchctl bootout system/com.sovrel.agent >/dev/null 2>&1 || true
-  launchctl bootstrap system "$agent_plist"
+  if launchctl print system/com.sovrel.agent >/dev/null 2>&1; then
+    # kickstart restarts the running service in place. bootout followed by an
+    # immediate bootstrap can race launchd and fail with error 5.
+    launchctl kickstart -k system/com.sovrel.agent
+  else
+    attempt=0
+    until launchctl bootstrap system "$agent_plist"; do
+      attempt=$((attempt + 1))
+      [ "$attempt" -lt 5 ] || exit 1
+      sleep 1
+    done
+  fi
 fi
