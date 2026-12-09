@@ -1,4 +1,4 @@
-param([switch]$KeepData, [int]$ParentPid = 0)
+param([switch]$KeepData, [switch]$ExternalInstaller, [int]$ParentPid = 0)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -37,6 +37,6 @@ if (-not $KeepData) {
     Remove-SovrelTree (Join-Path $env:ProgramData 'Sovrel')
     Remove-SovrelTree (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')
 }
-Remove-SovrelTree $install
+if (-not $ExternalInstaller) { Remove-SovrelTree $install }
 Write-Host 'Sovrel removed. Remote backups remain.'
 if ($MyInvocation.MyCommand.Path -like "*$env:TEMP*sovrel-uninstall-*.ps1") { Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue }

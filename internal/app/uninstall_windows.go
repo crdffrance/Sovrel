@@ -31,6 +31,24 @@ func uninstallWindows(args []string, keepData bool, out io.Writer) error {
 	if !strings.EqualFold(executable, installed) {
 		return errors.New("uninstall requires the installed Sovrel executable")
 	}
+	installer := filepath.Join(filepath.Dir(installed), "unins000.exe")
+	if info, err := os.Stat(installer); err == nil && info.Mode().IsRegular() {
+		arguments := []string{"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"}
+		if keepData {
+			arguments = append(arguments, "/KEEPDATA")
+		}
+		command := exec.Command(installer, arguments...)
+		if err := command.Start(); err != nil {
+			return err
+		}
+		if err := command.Process.Release(); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Uninstallation started. Local configuration and keys will be removed unless --keep-data was used.")
+		return nil
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	helper := filepath.Join(filepath.Dir(installed), "uninstall.ps1")
 	data, err := os.ReadFile(helper)
 	if err != nil {
