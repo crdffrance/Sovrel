@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+account=${SOVREL_INSTALL_USER:-${SUDO_USER:-$(stat -f '%Su' /dev/console)}}
+case "$account" in
+  ''|root|loginwindow)
+    printf 'Sovrel needs an active desktop account to create its recovery kit. Log in and reinstall the package.\n' >&2
+    exit 1 ;;
+esac
+id "$account" >/dev/null 2>&1 || { printf 'Sovrel cannot find account %s.\n' "$account" >&2; exit 1; }
+SUDO_USER="$account" /bin/sh /usr/local/sbin/sovrel-install --already-installed --no-setup

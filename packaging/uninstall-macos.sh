@@ -31,7 +31,8 @@ fi
 launchctl bootout system/com.sovrel.agent >/dev/null 2>&1 || true
 rm -f /Library/LaunchDaemons/com.sovrel.agent.plist
 rm -rf /Applications/Sovrel.app
-rm -f /usr/local/bin/sovrel /usr/local/sbin/sovrel-uninstall
+rm -f /usr/local/bin/sovrel /usr/local/sbin/sovrel-install /usr/local/sbin/sovrel-uninstall
+pkgutil --forget fr.crdf.sovrel >/dev/null 2>&1 || true
 if [ "$keep" -eq 0 ]; then
   rm -rf '/Library/Application Support/Sovrel' "$home/Sovrel-Recovery-Kit"
   printf 'Removed application, local configuration, cache and keys. Remote backups remain.\n'

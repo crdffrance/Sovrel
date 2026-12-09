@@ -4,9 +4,11 @@ umask 077
 
 fail() { printf 'sovrel install: %s\n' "$*" >&2; exit 1; }
 no_setup=0
+already_installed=0
 for arg in "$@"; do
   case "$arg" in
     --no-setup) no_setup=1 ;;
+    --already-installed) already_installed=1 ;;
     *) fail "Unknown option: $arg" ;;
   esac
 done
@@ -17,7 +19,9 @@ id "$account" >/dev/null 2>&1 || fail 'The invoking account does not exist.'
 home=$(dscl . -read "/Users/$account" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
 [ -n "$home" ] && [ -d "$home" ] || fail 'Cannot find the invoking account home directory.'
 package_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-[ -f "$package_dir/sovrel" ] && [ -f "$package_dir/sovrel-gui" ] || fail 'The package must contain sovrel and sovrel-gui.'
+if [ "$already_installed" -eq 0 ]; then
+  [ -f "$package_dir/sovrel" ] && [ -f "$package_dir/sovrel-gui" ] || fail 'The package must contain sovrel and sovrel-gui.'
+fi
 admin='/Library/Application Support/Sovrel'
 kit="$home/Sovrel-Recovery-Kit"
 app='/Applications/Sovrel.app'
@@ -30,14 +34,19 @@ fi
 install -d -m 0700 -o "$account" "$admin" "$kit"
 install -d -m 0755 "$app" "$app/Contents" "$app/Contents/MacOS"
 install -d -m 0755 /usr/local/bin /usr/local/sbin
-install -m 0755 "$package_dir/sovrel" /usr/local/bin/sovrel
-install -m 0755 "$package_dir/sovrel-gui" "$app/Contents/MacOS/Sovrel"
-install -m 0644 "$package_dir/Info.plist" "$app/Contents/Info.plist"
-if [ -f "$package_dir/Sovrel.icns" ]; then
-  install -d -m 0755 "$app/Contents/Resources"
-  install -m 0644 "$package_dir/Sovrel.icns" "$app/Contents/Resources/Sovrel.icns"
+if [ "$already_installed" -eq 0 ]; then
+  install -m 0755 "$package_dir/sovrel" /usr/local/bin/sovrel
+  install -m 0755 "$package_dir/sovrel-gui" "$app/Contents/MacOS/Sovrel"
+  install -m 0644 "$package_dir/Info.plist" "$app/Contents/Info.plist"
+  if [ -f "$package_dir/Sovrel.icns" ]; then
+    install -d -m 0755 "$app/Contents/Resources"
+    install -m 0644 "$package_dir/Sovrel.icns" "$app/Contents/Resources/Sovrel.icns"
+  fi
+  install -m 0755 "$package_dir/uninstall.sh" /usr/local/sbin/sovrel-uninstall
+else
+  [ -x /usr/local/bin/sovrel ] && [ -x "$app/Contents/MacOS/Sovrel" ] &&
+    [ -x /usr/local/sbin/sovrel-uninstall ] || fail 'The installed package is incomplete.'
 fi
-install -m 0755 "$package_dir/uninstall.sh" /usr/local/sbin/sovrel-uninstall
 if [ "$existing_vault" -eq 0 ] && [ ! -e "$kit/private.json" ] && [ ! -e "$kit/public.json" ]; then
   /usr/local/bin/sovrel keygen --private "$kit/private.json" --public "$kit/public.json"
   chown "$account" "$kit/private.json" "$kit/public.json"

@@ -18,16 +18,16 @@ Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or 
 
 ## Download
 
-Download **v0.1.27** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.27). Windows and macOS archives contain the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
+Download **v0.1.28** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.28). Windows and macOS each have one installer that includes the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
 
 | Platform | Intel / AMD 64-bit | ARM 64-bit | Install |
 | --- | --- | --- | --- |
-| Windows 11 | [Windows x64 ZIP](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-desktop-windows-amd64.zip) | Use the Windows x64 ZIP through Windows emulation | Run `install.ps1` in an elevated PowerShell terminal |
-| macOS 13+ | [macOS Intel archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-desktop-macos-amd64.tar.gz) | [macOS Apple silicon archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-desktop-macos-arm64.tar.gz) | Run `sudo ./install.sh` in Terminal |
-| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
-| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.27/sovrel-v0.1.27-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
+| Windows 11 | [One-file Windows installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.28/sovrel-v0.1.28-setup-windows-amd64.exe) | Run the x64 installer through Windows emulation | Double-click the installer |
+| macOS 13+ | [Universal macOS installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.28/sovrel-v0.1.28-setup-macos-universal.pkg) | The same package runs on Apple silicon | Double-click the package |
+| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.28/sovrel-v0.1.28-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.28/sovrel-v0.1.28-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
+| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.28/sovrel-v0.1.28-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.28/sovrel-v0.1.28-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
 
-Release archives are covered by [signed checksums](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.27) and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The application binaries are not signed with Windows Authenticode or Apple Developer ID.
+The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.28) remain available for the updater and manual installations. All release files are covered by signed checksums and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The Windows and macOS installers and applications are not signed with Authenticode or Apple Developer ID.
 
 ## Native desktop app
 
@@ -66,9 +66,9 @@ These images come from Sovrel's Fyne interface with disposable documentation dat
 
 ## Desktop installation
 
-**Windows:** Extract the ZIP, run `./install.ps1` from an elevated PowerShell terminal and open Sovrel from the Start menu. On Windows ARM64, use the x64 ZIP through Windows emulation; it was tested on a Windows 11 ARM64 VM. The native ARM64 GUI package is withheld because it did not open a window on that VM. The installer preserves an existing vault and recovery identity on reinstall. The setup assistant can create a new repository or reconnect an existing one from its offline kit.
+**Windows:** Download and run the `.exe` installer, approve the administrator prompt, then open Sovrel from the Start menu. It also installs the `sovrel` CLI and registers an uninstaller in Windows Settings. On Windows ARM64, run the x64 installer through Windows emulation; the native ARM64 GUI package is withheld because it did not open a window on the test VM. Reinstalling preserves the existing vault and recovery identity. The setup assistant can create a new repository or reconnect an existing one from its offline kit.
 
-**macOS:** Extract the archive, run `sudo ./install.sh` in Terminal and open Sovrel from Applications. The CLI is installed as `sovrel`. Because the application is unsigned, macOS may require an explicit first-open approval in Privacy & Security.
+**macOS:** Download and open the universal `.pkg` installer, then launch Sovrel from Applications. It installs the CLI as `sovrel` and creates the recovery kit for the signed-in desktop account. To remove the app, configuration and keys, run `sudo sovrel uninstall`; `--keep-data` preserves local data. Because the package and application are unsigned, macOS may require explicit approval in Privacy & Security.
 
 **Linux:** Use the [Debian quick installer](#quick-start-on-debian) or extract the matching Linux archive and run `sudo ./install.sh`. Open Sovrel from the application menu or run `sovrel-gui`. The CLI setup assistant remains the default during installation; the graphical app can also create a personal repository after installation.
 

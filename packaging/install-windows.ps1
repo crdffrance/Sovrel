@@ -1,4 +1,4 @@
-param([switch]$NoSetup)
+param([switch]$NoSetup, [switch]$AlreadyStaged)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -7,7 +7,8 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this installer from an elevated PowerShell terminal.' }
 $package = Split-Path -Parent $MyInvocation.MyCommand.Path
 $cli = Join-Path $package 'sovrel.exe'
-$gui = Join-Path $package 'sovrel-gui.exe'
+$guiName = if ($AlreadyStaged) { 'Sovrel-GUI.exe' } else { 'sovrel-gui.exe' }
+$gui = Join-Path $package $guiName
 if (-not (Test-Path -LiteralPath $cli -PathType Leaf) -or -not (Test-Path -LiteralPath $gui -PathType Leaf)) { throw 'The package must contain sovrel.exe and sovrel-gui.exe.' }
 $install = Join-Path $env:ProgramFiles 'Sovrel'
 $admin = Join-Path $env:ProgramData 'Sovrel'
@@ -44,10 +45,12 @@ foreach ($directory in @($install, $admin, $kit)) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     if ($directory -ne $install) { Set-PrivateAcl $directory }
 }
-Copy-Item -LiteralPath $cli -Destination (Join-Path $install 'sovrel.exe') -Force
-Copy-Item -LiteralPath $gui -Destination (Join-Path $install 'Sovrel-GUI.exe') -Force
-Copy-Item -LiteralPath (Join-Path $package 'Sovrel.ico') -Destination (Join-Path $install 'Sovrel.ico') -Force
-Copy-Item -LiteralPath (Join-Path $package 'uninstall.ps1') -Destination (Join-Path $install 'uninstall.ps1') -Force
+if (-not $AlreadyStaged) {
+    Copy-Item -LiteralPath $cli -Destination (Join-Path $install 'sovrel.exe') -Force
+    Copy-Item -LiteralPath $gui -Destination (Join-Path $install 'Sovrel-GUI.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $package 'Sovrel.ico') -Destination (Join-Path $install 'Sovrel.ico') -Force
+    Copy-Item -LiteralPath (Join-Path $package 'uninstall.ps1') -Destination (Join-Path $install 'uninstall.ps1') -Force
+}
 Set-InstallAcl $install
 $startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Sovrel.lnk'
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
