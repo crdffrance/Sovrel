@@ -68,35 +68,49 @@ func prepareMacAgentLogs(dir string, uid int) error {
 	if !info.IsDir() || !ok || stat.Uid != 0 || info.Mode().Perm()&0022 != 0 {
 		return fmt.Errorf("the agent log directory %s must be owned and writable only by root", dir)
 	}
-	// The agent must be able to open its own logs even when launchd opens the
-	// files using the service account. Keep directory entries root-controlled.
-	if err := os.Chmod(dir, 0711); err != nil {
+	// launchd may have created legacy logs readable only because this
+	// directory was private. Restrict those files before opening traversal.
+	if err := os.Chmod(dir, 0700); err != nil {
 		return err
 	}
-	for _, name := range []string{"desktop-agent.log", "desktop-agent-error.log"} {
-		path := filepath.Join(dir, name)
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
-		if err != nil {
+	for _, name := range []string{"agent.log", "agent-error.log"} {
+		if err := prepareMacAgentLog(filepath.Join(dir, name), 0, false); err != nil {
 			return err
-		}
-		info, err := file.Stat()
-		if err == nil {
-			stat, ok := info.Sys().(*syscall.Stat_t)
-			if !info.Mode().IsRegular() || !ok || stat.Nlink != 1 {
-				err = fmt.Errorf("refusing a non-regular or linked agent log: %s", path)
-			} else if err = file.Chmod(0600); err == nil {
-				err = file.Chown(uid, -1)
-			}
-		}
-		closeErr := file.Close()
-		if err != nil {
-			return err
-		}
-		if closeErr != nil {
-			return closeErr
 		}
 	}
-	return nil
+	for _, name := range []string{"desktop-agent.log", "desktop-agent-error.log"} {
+		if err := prepareMacAgentLog(filepath.Join(dir, name), uid, true); err != nil {
+			return err
+		}
+	}
+	return os.Chmod(dir, 0711)
+}
+
+func prepareMacAgentLog(path string, uid int, create bool) error {
+	flags := os.O_WRONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if create {
+		flags |= os.O_CREATE
+	}
+	file, err := os.OpenFile(path, flags, 0600)
+	if !create && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || !ok || stat.Nlink != 1 {
+		return fmt.Errorf("refusing a non-regular or linked agent log: %s", path)
+	}
+	if err := file.Chmod(0600); err != nil {
+		return err
+	}
+	return file.Chown(uid, -1)
 }
 
 func bootstrapMacAgent(ctx context.Context) error {

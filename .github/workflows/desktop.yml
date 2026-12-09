@@ -336,7 +336,11 @@ jobs:
           }
           printf 'scheduled version' > "$fixture/source/sample.txt"
           "$cli" --config "$config" agent schedule --backup 1h --verify 7d --prune off
+          sudo install -d -m 0700 /Library/Logs/Sovrel
+          printf 'legacy agent log fixture\n' > "$fixture/legacy-agent.log"
+          sudo install -m 0644 "$fixture/legacy-agent.log" /Library/Logs/Sovrel/agent.log
           sudo "$cli" --config "$config" agent enable
+          test ! -r /Library/Logs/Sovrel/agent.log
           before=$(wait_for_agent default '' 'last_success=')
           test "$(wait_for_agent secondary '' '')" = "$before"
           test "$(ps -o user= -p "$before" | awk '{print $1}')" = "$(id -un)"
