@@ -9,3 +9,12 @@ case "$account" in
 esac
 id "$account" >/dev/null 2>&1 || { printf 'Sovrel cannot find account %s.\n' "$account" >&2; exit 1; }
 SUDO_USER="$account" /bin/sh /usr/local/sbin/sovrel-install --already-installed --no-setup
+
+# An upgrade replaces the CLI executable, but launchd keeps the old daemon
+# process alive until it is explicitly restarted. Preserve the existing
+# enable/disable choice and start the newly installed agent when enabled.
+agent_plist=/Library/LaunchDaemons/com.sovrel.agent.plist
+if [ -f "$agent_plist" ] && grep -q '<string>com.sovrel.agent</string>' "$agent_plist"; then
+  launchctl bootout system/com.sovrel.agent >/dev/null 2>&1 || true
+  launchctl bootstrap system "$agent_plist"
+fi

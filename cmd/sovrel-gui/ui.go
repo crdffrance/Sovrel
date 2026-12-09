@@ -800,6 +800,9 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 	u.lastProgress = -1
 	u.status.SetText(label + "…")
 	u.progressText.SetText(label + ": preparing…")
+	if label == "Enable agent" && runtime.GOOS == "darwin" {
+		u.progressText.SetText("Waiting for macOS administrator approval…")
+	}
 	u.operationPanel.SetTitle("Operation in progress")
 	u.operationPanel.Show()
 	switch label {

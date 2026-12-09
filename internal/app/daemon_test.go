@@ -8,12 +8,74 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"sovrel.local/sovrel/internal/vault"
 )
+
+func TestDaemonStatusReadableAcrossPrivilegeBoundary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file permissions are tested here; Windows uses directory ACLs")
+	}
+	cache := t.TempDir()
+	if err := os.Chmod(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := daemonLock(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := saveDaemonState(cache, daemonState{PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{daemonLockPath(cache), daemonStatePath(cache)} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0044 != 0044 {
+			t.Fatalf("agent status file %s cannot be read by the desktop user: %s", path, info.Mode())
+		}
+	}
+	if err := os.Chmod(daemonLockPath(cache), 0444); err != nil {
+		t.Fatal(err)
+	}
+	running, err := daemonRunning(cache)
+	if err != nil || !running {
+		t.Fatalf("desktop status cannot probe an agent-owned read-only lock: running=%t err=%v", running, err)
+	}
+}
+
+func TestDaemonStatusStaysPrivateInPublicCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file permissions are tested here")
+	}
+	cache := t.TempDir()
+	if err := os.Chmod(cache, 0755); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := daemonLock(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := saveDaemonState(cache, daemonState{LastError: "private source path"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{daemonLockPath(cache), daemonStatePath(cache)} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Fatalf("agent status file %s is exposed through a public cache: %s", path, info.Mode())
+		}
+	}
+}
 
 func TestNextDaemonBackup(t *testing.T) {
 	zone, err := time.LoadLocation("Europe/Paris")
