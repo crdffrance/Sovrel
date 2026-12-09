@@ -154,6 +154,10 @@ jobs:
             throw 'Native desktop window did not close after its smoke test'
           }
           if ($process.ExitCode -ne 0) { throw "Native desktop smoke test failed: $($process.ExitCode)" }
+      - name: Test packaged Windows CLI backup and restore
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./tests/cli-windows-e2e.ps1 -Binary (Resolve-Path stage/sovrel.exe).Path
       - name: Smoke test Windows installation and removal
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -205,6 +209,10 @@ jobs:
         run: |
           # Hosted macOS runners have no suitable NSGL pixel format for a real window.
           test "sovrel $(stage/sovrel-gui --version)" = "$(stage/sovrel version)"
+      - name: Test packaged macOS CLI backup and restore
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: bash tests/cli-platform-e2e.sh "$PWD/stage/sovrel"
       - name: Smoke test macOS installation and removal
         if: matrix.platform == 'macos' && matrix.arch == 'amd64'
         shell: bash

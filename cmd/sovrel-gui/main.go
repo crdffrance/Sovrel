@@ -37,7 +37,7 @@ func main() {
 	noTray := len(os.Args) == 2 && os.Args[1] == "--no-tray"
 	appID := "fr.crdf.sovrel"
 	if smoke {
-		appID = ""
+		appID = "fr.crdf.sovrel.smoke"
 	}
 	a := fyneapp.NewWithID(appID)
 	a.Settings().SetTheme(sovrelTheme{})
