@@ -409,12 +409,29 @@ func (u *desktopUI) maintenancePage() fyne.CanvasObject {
 	})
 	u.updateInstall.Disable()
 	u.updateRollback.Disable()
-	startup := widget.NewCheck("Open Sovrel when I sign in", func(enabled bool) {
-		u.action("Startup setting", func() (string, error) { return u.service.SetStartup(enabled) })
-	})
+	startup := widget.NewCheck("Open Sovrel when I sign in", nil)
 	if enabled, err := u.service.StartupStatus(); err == nil {
 		startup.SetChecked(enabled)
 	}
+	var onStartupChanged func(bool)
+	onStartupChanged = func(enabled bool) {
+		startup.Disable()
+		go func() {
+			result, err := u.service.SetStartup(enabled)
+			fyne.Do(func() {
+				startup.Enable()
+				if err != nil {
+					startup.OnChanged = nil
+					startup.SetChecked(!enabled)
+					startup.OnChanged = onStartupChanged
+					u.message("Startup setting", err)
+					return
+				}
+				u.log(result)
+			})
+		}()
+	}
+	startup.OnChanged = onStartupChanged
 	notifications := widget.NewCheck("Notify me when a backup plan needs attention", func(enabled bool) {
 		u.app.Preferences().SetBool(prefNotifications, enabled)
 		u.service.notificationsEnabled.Store(enabled)
