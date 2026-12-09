@@ -35,6 +35,34 @@ func TestSetupStateDetectsIncompleteVault(t *testing.T) {
 	}
 }
 
+func TestSetupStateUsesConfiguredLocalFiles(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "config.yaml")
+	state := filepath.Join(root, "state")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{filepath.Join(state, "vault.json"), filepath.Join(state, "secret"), filepath.Join(state, "public.json")}
+	for _, path := range paths {
+		if err := os.WriteFile(path, []byte("test"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	contents := "local_vault: " + paths[0] + "\nsecret_file: " + paths[1] + "\nrecovery_public_key: " + paths[2] + "\n"
+	if err := os.WriteFile(config, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if setup, recover := setupState(config); setup || recover {
+		t.Fatalf("complete configured state: setup=%v recover=%v", setup, recover)
+	}
+	if err := os.Remove(paths[1]); err != nil {
+		t.Fatal(err)
+	}
+	if setup, recover := setupState(config); !setup || !recover {
+		t.Fatalf("missing configured secret: setup=%v recover=%v", setup, recover)
+	}
+}
+
 func TestCancelOperationSignalsActiveContext(t *testing.T) {
 	service := &Service{}
 	if _, err := service.CancelOperation(); err == nil {

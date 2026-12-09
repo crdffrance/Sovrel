@@ -47,7 +47,13 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 			continue
 		}
 		info.Destination = planDestination(config)
-		info.Sources = len(config.Jobs)
+		for _, job := range config.Jobs {
+			if job.Database != nil {
+				info.Sources++
+			} else {
+				info.Sources += len(job.Roots)
+			}
+		}
 		info.Schedule = backupScheduleLabel(config)
 		state, err := readDaemonState(config.CacheDir)
 		if err == nil {

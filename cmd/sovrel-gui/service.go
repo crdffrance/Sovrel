@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"gopkg.in/yaml.v3"
 	"sovrel.local/sovrel/internal/app"
 )
 
@@ -93,18 +94,38 @@ func longOperation(args []string) bool {
 
 func setupState(config string) (bool, bool) {
 	admin := filepath.Dir(config)
-	_, configErr := os.Stat(config)
-	_, vaultErr := os.Stat(filepath.Join(admin, "vault.json"))
-	recover := false
-	if vaultErr == nil {
-		for _, required := range []string{config, filepath.Join(admin, "secret"), filepath.Join(admin, "recovery-public.json")} {
-			if _, err := os.Stat(required); errors.Is(err, os.ErrNotExist) {
-				recover = true
-				break
+	vaultPath := filepath.Join(admin, "vault.json")
+	secretPath := filepath.Join(admin, "secret")
+	publicPath := filepath.Join(admin, "recovery-public.json")
+	data, configErr := os.ReadFile(config)
+	if configErr == nil {
+		var paths struct {
+			Vault  string `yaml:"local_vault"`
+			Secret string `yaml:"secret_file"`
+			Public string `yaml:"recovery_public_key"`
+		}
+		if yaml.Unmarshal(data, &paths) == nil {
+			if paths.Vault != "" {
+				vaultPath = paths.Vault
+			}
+			if paths.Secret != "" {
+				secretPath = paths.Secret
+			}
+			if paths.Public != "" {
+				publicPath = paths.Public
 			}
 		}
 	}
-	return errors.Is(configErr, os.ErrNotExist) || errors.Is(vaultErr, os.ErrNotExist) || recover, recover
+	_, vaultErr := os.Stat(vaultPath)
+	if !errors.Is(configErr, os.ErrNotExist) && !errors.Is(vaultErr, os.ErrNotExist) {
+		for _, required := range []string{secretPath, publicPath} {
+			if _, err := os.Stat(required); errors.Is(err, os.ErrNotExist) {
+				return true, true
+			}
+		}
+	}
+	recover := errors.Is(configErr, os.ErrNotExist) && vaultErr == nil
+	return errors.Is(configErr, os.ErrNotExist) || errors.Is(vaultErr, os.ErrNotExist), recover
 }
 
 func (s *Service) run(ctx context.Context, args ...string) (string, error) {
@@ -138,7 +159,14 @@ func (s *Service) runAt(ctx context.Context, config string, args ...string) (str
 	result := strings.TrimSpace(output.String() + "\n" + logs.String())
 	if err != nil {
 		if longOperation(args) && !errors.Is(err, context.Canceled) {
-			_ = s.notify("Sovrel operation failed", "Open Sovrel to review the error and retry.")
+			category, title := "maintenance-failure", "Backup maintenance failed"
+			switch args[0] {
+			case "backup":
+				category, title = "backup-failure", "Backup failed"
+			case "restore":
+				category, title = "backup-failure", "Restore failed"
+			}
+			_ = s.notifyFor(category, title, "Open Sovrel to review the error and retry.")
 		}
 		return result, err
 	}

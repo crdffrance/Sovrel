@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -55,6 +57,39 @@ func parseSources(output string) []sourceRow {
 		rows = append(rows, sourceRow{name: name, path: path})
 	}
 	return rows
+}
+
+func snapshotJobLabel(job, sources string) string {
+	rows := parseSources(sources)
+	var selected string
+	for _, row := range rows {
+		if row.name != job {
+			continue
+		}
+		if selected != "" {
+			return job // A legacy backup can contain several directories.
+		}
+		selected = row.path
+	}
+	if selected == "" {
+		// A removed folder keeps its restore points. Decode the generated
+		// backup name so those points remain recognizable in the picker.
+		if strings.HasPrefix(job, "fs-") {
+			if at := strings.LastIndexByte(job, '-'); at > 3 && len(job)-at-1 == 8 {
+				if _, err := hex.DecodeString(job[at+1:]); err == nil {
+					return job[3:at]
+				}
+			}
+		}
+		return job // Database backup or a custom name.
+	}
+	name := filepath.Base(selected)
+	for _, row := range rows {
+		if row.name != job && filepath.Base(row.path) == name {
+			return selected
+		}
+	}
+	return name
 }
 
 func databaseCount(output string) int {
@@ -129,20 +164,39 @@ func displayBytes(value int64) string {
 	return fmt.Sprintf("%d B", value)
 }
 
-func latestBackup(snapshots string) string {
+func latestBackup(snapshots, sources string) string {
 	for _, line := range strings.Split(snapshots, "\n") {
 		parts := strings.SplitN(line, "\t", 4)
 		if len(parts) == 4 {
-			return parts[3] + " · " + displayTime(parts[1])
+			return snapshotJobLabel(parts[3], sources) + " · " + displayTime(parts[1])
 		}
 	}
 	return "No backups yet"
 }
 
+func (u *desktopUI) renderSetupRequired(plan string) {
+	u.scheduleLoaded = false
+	u.backupButton.Disable()
+	u.protectionCard.SetTitle("Complete setup to protect this plan")
+	u.protectionDetail.SetText("Choose a folder and destination, then initialize the repository.")
+	u.lastBackup.SetText("No backups yet")
+	u.nextBackup.SetText("Schedule not active")
+	u.integrity.SetText("Not verified yet")
+	u.sourceCount.SetText("No folders added")
+	u.sources.SetText("")
+	u.databases.SetText("No databases added.")
+	u.agentStatus.SetText("Background agent status will appear after setup.")
+	u.agentText.SetText("")
+	u.statusText.SetText("Plan: " + plan + "\nSetup required")
+	u.folderRows.RemoveAll()
+	u.folderRows.Add(widget.NewLabel("No folders added yet. Choose a folder during setup."))
+	u.folderRows.Refresh()
+}
+
 func (u *desktopUI) renderOverview(data Overview) {
 	rows := parseSources(data.Sources)
 	u.sources.SetText(data.Sources)
-	u.lastBackup.SetText(latestBackup(data.Snapshots))
+	u.lastBackup.SetText(latestBackup(data.Snapshots, data.Sources))
 	agent := statusFields(data.Agent)
 	status := statusFields(data.Status)
 	if !u.scheduleLoaded && u.scheduleBackup != nil {
@@ -195,7 +249,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 	case len(rows)+dbCount == 0:
 		u.protectionCard.SetTitle("Choose what to protect")
 		u.protectionDetail.SetText("Add a folder to create your first backup.")
-	case latestBackup(data.Snapshots) == "No backups yet":
+	case latestBackup(data.Snapshots, data.Sources) == "No backups yet":
 		u.protectionCard.SetTitle("Ready for the first backup")
 		u.protectionDetail.SetText(u.sourceCount.Text + " · Run a backup now to create a restore point.")
 	case scheduled:
@@ -231,7 +285,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 	}
 	for _, row := range rows {
 		selected := row.path
-		button := widget.NewButton(row.name, func() { u.folderPath.SetText(selected) })
+		button := widget.NewButton(filepath.Base(row.path), func() { u.folderPath.SetText(selected) })
 		u.folderRows.Add(container.NewBorder(nil, nil, button, nil, widget.NewLabel(row.path)))
 	}
 	u.folderRows.Refresh()

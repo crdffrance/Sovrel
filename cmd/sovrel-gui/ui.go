@@ -70,6 +70,9 @@ type desktopUI struct {
 	scheduleLoaded     bool
 	operationID        uint64
 	lastProgress       int
+	refreshID          uint64
+	setupPromptedPlan  string
+	lastOverviewError  string
 }
 
 func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
@@ -90,6 +93,19 @@ func formItem(label string, object fyne.CanvasObject) *widget.FormItem {
 }
 func section(title string, body fyne.CanvasObject) fyne.CanvasObject {
 	return widget.NewCard(title, "", body)
+}
+
+func encryptionMode(label string) string {
+	switch label {
+	case "AES-256-GCM":
+		return "aes-256-gcm"
+	case "XChaCha20-Poly1305":
+		return "xchacha20-poly1305"
+	case "Off (no file encryption)":
+		return "off"
+	default:
+		return label
+	}
 }
 
 func (u *desktopUI) content() fyne.CanvasObject {
@@ -169,6 +185,13 @@ func (u *desktopUI) showSetup() {
 	u.setupAccordion.Open(0)
 }
 
+func (u *desktopUI) showSetupForPlan(name string) {
+	if u.setupPromptedPlan != name {
+		u.setupPromptedPlan = name
+		u.showSetup()
+	}
+}
+
 func (u *desktopUI) settingsPage() fyne.CanvasObject {
 	u.setupAccordion = widget.NewAccordion(widget.NewAccordionItem("Create or reconnect a backup plan", u.setupPage()))
 	details := widget.NewAccordion(widget.NewAccordionItem("Current plan details", container.NewVBox(u.statusText, u.agentText)))
@@ -208,7 +231,14 @@ func (u *desktopUI) overviewPage() fyne.CanvasObject {
 }
 
 func (u *desktopUI) selectPlan(name string) {
-	if u.busy || name == "" || name == u.service.selectedPlan() {
+	if u.busy {
+		current := u.service.selectedPlan()
+		if u.planSelect.Selected != current {
+			u.planSelect.SetSelected(current)
+		}
+		return
+	}
+	if name == "" || name == u.service.selectedPlan() {
 		return
 	}
 	if err := u.service.SelectPlan(name); err != nil {
@@ -443,7 +473,7 @@ func (u *desktopUI) maintenancePage() fyne.CanvasObject {
 		}
 		return check
 	}
-	backupFailures := notificationSetting("Backup failures", prefNotifyBackupFailures, prefs.NotifyBackupFailures)
+	backupFailures := notificationSetting("Backup or restore failures", prefNotifyBackupFailures, prefs.NotifyBackupFailures)
 	maintenanceFailures := notificationSetting("Verification or cleanup failures", prefNotifyMaintenanceFailures, prefs.NotifyMaintenanceFailures)
 	backupSuccess := notificationSetting("Successful backups", prefNotifyBackupSuccess, prefs.NotifyBackupSuccess)
 	updateAlerts := notificationSetting("New version available", prefNotifyUpdates, prefs.NotifyUpdates)
@@ -537,8 +567,8 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 	typeField.SetSelected("local")
 	bucket, region, endpoint, access, accessSecret := field(""), field("eu-central-1"), field(""), field(""), password()
 	localPath, share, user, smbPassword, domain := field(""), field(""), field(""), password(), field("")
-	encryption := widget.NewSelect([]string{"aes-256-gcm", "xchacha20-poly1305", "none"}, nil)
-	encryption.SetSelected("aes-256-gcm")
+	encryption := widget.NewSelect([]string{"AES-256-GCM", "XChaCha20-Poly1305", "Off (no file encryption)"}, nil)
+	encryption.SetSelected("AES-256-GCM")
 	phrase, confirm := password(), password()
 	retention := field("30")
 	backupCadence := widget.NewSelectEntry([]string{"daily", "6h", "12h", "24h", "7d", "off"})
@@ -600,7 +630,7 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 			u.message("Setup", fmt.Errorf("retention must be a number of days"))
 			return
 		}
-		request := sovrelapp.DesktopSetup{PlanName: strings.TrimSpace(u.newPlanName.Text), Host: hostField.Text, Source: source.Text, RepositoryType: typeField.Selected, Bucket: bucket.Text, Region: region.Text, Endpoint: endpoint.Text, AccessKeyID: access.Text, SecretAccessKey: accessSecret.Text, LocalPath: localPath.Text, SMBShare: share.Text, SMBUser: user.Text, SMBPassword: smbPassword.Text, SMBDomain: domain.Text, Encryption: encryption.Selected, Phrase: phrase.Text, BackupInterval: backupCadence.Text, BackupTime: backupClock.Text, VerifyInterval: verifyCadence.Text, PruneInterval: pruneCadence.Text, RetentionDays: days, Recover: recover.Checked, RecoveryKit: kit.Text, Prefix: prefix.Text}
+		request := sovrelapp.DesktopSetup{PlanName: strings.TrimSpace(u.newPlanName.Text), Host: hostField.Text, Source: source.Text, RepositoryType: typeField.Selected, Bucket: bucket.Text, Region: region.Text, Endpoint: endpoint.Text, AccessKeyID: access.Text, SecretAccessKey: accessSecret.Text, LocalPath: localPath.Text, SMBShare: share.Text, SMBUser: user.Text, SMBPassword: smbPassword.Text, SMBDomain: domain.Text, Encryption: encryptionMode(encryption.Selected), Phrase: phrase.Text, BackupInterval: backupCadence.Text, BackupTime: backupClock.Text, VerifyInterval: verifyCadence.Text, PruneInterval: pruneCadence.Text, RetentionDays: days, Recover: recover.Checked, RecoveryKit: kit.Text, Prefix: prefix.Text}
 		phrase.SetText("")
 		confirm.SetText("")
 		accessSecret.SetText("")
@@ -620,7 +650,7 @@ func (u *desktopUI) setupPage() fyne.CanvasObject {
 			container.NewVBox(widget.NewForm(formItem("Plan name", u.newPlanName), formItem("Computer name", hostField), formItem("Source folder", source)), selectSource)),
 		widget.NewCard("2. Where to store it", "Choose S3, a local folder, or an SMB share on Windows and macOS.",
 			container.NewVBox(widget.NewForm(formItem("Storage destination", typeField)), backend, discover)),
-		widget.NewCard("3. Protect your backup", "Keep your secret phrase and offline recovery kit in a safe place.",
+		widget.NewCard("3. Protect your backup", "Keep your secret phrase and offline recovery kit in a safe place. The phrase is required even when file encryption is off.",
 			widget.NewForm(formItem("Encryption", encryption), formItem("Secret phrase", phrase), formItem("Confirm phrase", confirm), formItem("Retention days", retention))),
 		widget.NewCard("4. Choose when to back up", "Each plan has its own backup, verification and retention schedule.",
 			widget.NewForm(formItem("Back up files", backupCadence), formItem("Daily time", backupClock), formItem("Check integrity", verifyCadence), formItem("Clean old backups", pruneCadence))),
@@ -711,7 +741,6 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 		result, err := operation()
 		fyne.Do(func() {
 			u.busy = false
-			u.backupButton.Enable()
 			u.cancelButton.Disable()
 			u.indeterminate.Stop()
 			u.indeterminate.Hide()
@@ -720,10 +749,6 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 				u.progressText.SetText(label + " failed. See Activity for details.")
 				u.message(label, err)
 				switch label {
-				case "Backup":
-					_ = u.service.notifyFor("backup-failure", "Backup failed", "Open Sovrel to review the backup error.")
-				case "Full verification", "Retention cleanup", "Replica sync":
-					_ = u.service.notifyFor("maintenance-failure", "Backup maintenance failed", "Open Sovrel to review the repository error.")
 				case "Install update":
 					_ = u.service.notifyFor("update", "Sovrel update failed", "Open Sovrel to review the update error.")
 				}
@@ -751,10 +776,15 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 }
 func (u *desktopUI) backupNow() { u.action("Backup", u.service.BackupNow) }
 func (u *desktopUI) refresh() {
+	u.refreshID++
+	refreshID := u.refreshID
 	go func() {
 		plans, planErr := u.service.PlanInfo()
 		data := u.service.Overview()
 		fyne.Do(func() {
+			if refreshID != u.refreshID || data.Plan != u.service.selectedPlan() {
+				return
+			}
 			if planErr == nil {
 				options := []string{}
 				for _, plan := range plans {
@@ -772,20 +802,23 @@ func (u *desktopUI) refresh() {
 					u.planSelect.SetSelected(data.Plan)
 				}
 			}
-			if data.Plan != u.service.selectedPlan() {
-				return
-			}
 			if planErr == nil {
 				u.renderPlans(plans)
 			}
 			if data.NeedsSetup {
-				u.backupButton.Disable()
-				u.showSetup()
+				u.renderSetupRequired(data.Plan)
+				u.snapshotIDs = make(map[string]string)
+				u.snapshots.Options = nil
+				u.snapshots.ClearSelected()
+				u.snapshots.Refresh()
+				u.updateRestoreButton()
+				u.showSetupForPlan(data.Plan)
 				if !u.busy {
 					u.status.SetText("Complete setup to start backing up")
 				}
 				return
 			}
+			u.setupPromptedPlan = ""
 			u.renderOverview(data)
 			u.databases.SetText(databaseSummary(data.Databases))
 			options := []string{}
@@ -799,16 +832,26 @@ func (u *desktopUI) refresh() {
 				if parsed, err := time.Parse(time.RFC3339, timestamp); err == nil {
 					timestamp = parsed.Local().Format("2 Jan 2006, 15:04")
 				}
-				label := parts[3] + " · " + timestamp + " · " + parts[2] + " · " + parts[0][:min(12, len(parts[0]))]
+				label := snapshotJobLabel(parts[3], data.Sources) + " · " + timestamp + " · " + parts[2] + " · " + parts[0][:min(12, len(parts[0]))]
 				options = append(options, label)
 				u.snapshotIDs[label] = parts[0]
 			}
 			u.snapshots.Options = options
 			u.snapshots.Refresh()
-			if len(options) > 0 && u.snapshots.Selected == "" {
+			if len(options) > 0 && u.snapshotIDs[u.snapshots.Selected] == "" {
 				u.snapshots.SetSelected(options[0])
 			}
 			u.updateRestoreButton()
+			errorKey := ""
+			if data.Error != "" {
+				errorKey = data.Plan + ": " + data.Error
+			}
+			if errorKey != u.lastOverviewError {
+				if data.Error != "" {
+					u.log("Plan " + errorKey)
+				}
+				u.lastOverviewError = errorKey
+			}
 			if data.Error != "" && !u.busy {
 				u.status.SetText(data.Error)
 			}
