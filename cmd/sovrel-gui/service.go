@@ -31,14 +31,14 @@ type Overview struct {
 }
 
 type Service struct {
-	mu                   sync.Mutex
-	planName             string
-	operationMu          sync.Mutex
-	operationStop        context.CancelFunc
-	onLine               func(string)
-	onNotify             func(string, string) error
-	onQuit               func()
-	notificationsEnabled atomic.Bool
+	mu                  sync.Mutex
+	planName            string
+	operationMu         sync.Mutex
+	operationStop       context.CancelFunc
+	onLine              func(string)
+	onNotify            func(string, string) error
+	onQuit              func()
+	notificationOptions atomic.Pointer[notificationOptions]
 }
 
 func (s *Service) selectedPlan() string {

@@ -9,20 +9,45 @@ import (
 )
 
 const (
-	prefUpdateStartup   = "updates.checkAtStartup"
-	prefUpdateCadence   = "updates.checkInterval"
-	prefUpdateChannel   = "updates.channel"
-	prefUpdateInstall   = "updates.installAutomatically"
-	prefNotifications   = "desktop.notifications"
-	prefLastUpdateCheck = "updates.lastCheck"
+	prefUpdateStartup             = "updates.checkAtStartup"
+	prefUpdateCadence             = "updates.checkInterval"
+	prefUpdateChannel             = "updates.channel"
+	prefUpdateInstall             = "updates.installAutomatically"
+	prefNotifications             = "desktop.notifications"
+	prefNotifyBackupFailures      = "desktop.notifyBackupFailures"
+	prefNotifyMaintenanceFailures = "desktop.notifyMaintenanceFailures"
+	prefNotifyBackupSuccess       = "desktop.notifyBackupSuccess"
+	prefNotifyUpdates             = "desktop.notifyUpdates"
+	prefLastNotifiedUpdate        = "updates.lastNotifiedVersion"
+	prefLastUpdateCheck           = "updates.lastCheck"
 )
 
 type desktopPreferences struct {
-	CheckAtStartup bool
-	CheckInterval  time.Duration
-	Channel        string
-	AutoInstall    bool
-	Notifications  bool
+	CheckAtStartup            bool
+	CheckInterval             time.Duration
+	Channel                   string
+	AutoInstall               bool
+	Notifications             bool
+	NotifyBackupFailures      bool
+	NotifyMaintenanceFailures bool
+	NotifyBackupSuccess       bool
+	NotifyUpdates             bool
+}
+
+type notificationOptions struct {
+	Enabled             bool
+	BackupFailures      bool
+	MaintenanceFailures bool
+	BackupSuccess       bool
+	Updates             bool
+}
+
+func (p desktopPreferences) notificationOptions() notificationOptions {
+	return notificationOptions{
+		Enabled: p.Notifications, BackupFailures: p.NotifyBackupFailures,
+		MaintenanceFailures: p.NotifyMaintenanceFailures, BackupSuccess: p.NotifyBackupSuccess,
+		Updates: p.NotifyUpdates,
+	}
 }
 
 func loadDesktopPreferences(p fyne.Preferences) desktopPreferences {
@@ -39,11 +64,15 @@ func loadDesktopPreferences(p fyne.Preferences) desktopPreferences {
 		channel = "stable"
 	}
 	return desktopPreferences{
-		CheckAtStartup: p.BoolWithFallback(prefUpdateStartup, true),
-		CheckInterval:  duration,
-		Channel:        channel,
-		AutoInstall:    p.BoolWithFallback(prefUpdateInstall, false),
-		Notifications:  p.BoolWithFallback(prefNotifications, true),
+		CheckAtStartup:            p.BoolWithFallback(prefUpdateStartup, true),
+		CheckInterval:             duration,
+		Channel:                   channel,
+		AutoInstall:               p.BoolWithFallback(prefUpdateInstall, false),
+		Notifications:             p.BoolWithFallback(prefNotifications, true),
+		NotifyBackupFailures:      p.BoolWithFallback(prefNotifyBackupFailures, true),
+		NotifyMaintenanceFailures: p.BoolWithFallback(prefNotifyMaintenanceFailures, true),
+		NotifyBackupSuccess:       p.BoolWithFallback(prefNotifyBackupSuccess, false),
+		NotifyUpdates:             p.BoolWithFallback(prefNotifyUpdates, true),
 	}
 }
 

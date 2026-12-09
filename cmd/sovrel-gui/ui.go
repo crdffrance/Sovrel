@@ -74,7 +74,7 @@ type desktopUI struct {
 
 func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
 	u := &desktopUI{app: a, window: window, service: &Service{}, snapshotIDs: make(map[string]string)}
-	u.service.notificationsEnabled.Store(loadDesktopPreferences(a.Preferences()).Notifications)
+	u.service.setNotificationOptions(loadDesktopPreferences(a.Preferences()).notificationOptions())
 	return u
 }
 
@@ -432,11 +432,51 @@ func (u *desktopUI) maintenancePage() fyne.CanvasObject {
 		}()
 	}
 	startup.OnChanged = onStartupChanged
-	notifications := widget.NewCheck("Notify me when a backup plan needs attention", func(enabled bool) {
-		u.app.Preferences().SetBool(prefNotifications, enabled)
-		u.service.notificationsEnabled.Store(enabled)
-	})
+	notifications := widget.NewCheck("Enable system notifications", nil)
 	notifications.SetChecked(prefs.Notifications)
+	notificationSetting := func(label, key string, enabled bool) *widget.Check {
+		check := widget.NewCheck(label, nil)
+		check.SetChecked(enabled)
+		check.OnChanged = func(value bool) {
+			u.app.Preferences().SetBool(key, value)
+			u.service.setNotificationOptions(loadDesktopPreferences(u.app.Preferences()).notificationOptions())
+		}
+		return check
+	}
+	backupFailures := notificationSetting("Backup failures", prefNotifyBackupFailures, prefs.NotifyBackupFailures)
+	maintenanceFailures := notificationSetting("Verification or cleanup failures", prefNotifyMaintenanceFailures, prefs.NotifyMaintenanceFailures)
+	backupSuccess := notificationSetting("Successful backups", prefNotifyBackupSuccess, prefs.NotifyBackupSuccess)
+	updateAlerts := notificationSetting("New version available", prefNotifyUpdates, prefs.NotifyUpdates)
+	notificationTest := widget.NewButton("Send test notification", func() {
+		result, err := u.service.EnableNotifications()
+		if err != nil {
+			u.message("Test notification", err)
+			return
+		}
+		u.log(result)
+		u.status.SetText("Test notification sent")
+	})
+	notificationControls := []*widget.Check{backupFailures, maintenanceFailures, backupSuccess, updateAlerts}
+	setNotificationControls := func(enabled bool) {
+		for _, check := range notificationControls {
+			if enabled {
+				check.Enable()
+			} else {
+				check.Disable()
+			}
+		}
+		if enabled {
+			notificationTest.Enable()
+		} else {
+			notificationTest.Disable()
+		}
+	}
+	setNotificationControls(prefs.Notifications)
+	notifications.OnChanged = func(enabled bool) {
+		u.app.Preferences().SetBool(prefNotifications, enabled)
+		u.service.setNotificationOptions(loadDesktopPreferences(u.app.Preferences()).notificationOptions())
+		setNotificationControls(enabled)
+	}
 	checkAtStartup := widget.NewCheck("Check for updates when Sovrel opens", func(enabled bool) {
 		u.app.Preferences().SetBool(prefUpdateStartup, enabled)
 	})
@@ -458,7 +498,10 @@ func (u *desktopUI) maintenancePage() fyne.CanvasObject {
 		u.checkUpdate()
 	}
 	return container.NewVBox(
-		section("Desktop integration", container.NewVBox(startup, notifications, widget.NewButton("Test notification", func() { u.action("Test notification", u.service.EnableNotifications) }))),
+		section("Desktop integration", startup),
+		section("Notifications", container.NewVBox(notifications,
+			container.NewGridWithColumns(2, backupFailures, maintenanceFailures, backupSuccess, updateAlerts),
+			notificationTest)),
 		section("Updates", container.NewVBox(
 			widget.NewForm(formItem("Release channel", channel), formItem("Check regularly", interval)),
 			checkAtStartup, autoInstall,
@@ -676,12 +719,23 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 				u.status.SetText(label + " failed")
 				u.progressText.SetText(label + " failed. See Activity for details.")
 				u.message(label, err)
+				switch label {
+				case "Backup":
+					_ = u.service.notifyFor("backup-failure", "Backup failed", "Open Sovrel to review the backup error.")
+				case "Full verification", "Retention cleanup", "Replica sync":
+					_ = u.service.notifyFor("maintenance-failure", "Backup maintenance failed", "Open Sovrel to review the repository error.")
+				case "Install update":
+					_ = u.service.notifyFor("update", "Sovrel update failed", "Open Sovrel to review the update error.")
+				}
 			} else {
 				u.status.SetText(label + " complete")
 				u.progress.SetValue(1)
 				u.progress.Show()
 				u.progressText.SetText(label + " complete. Your result is in Activity.")
 				u.log(label + ": " + friendlyOperationResult(result))
+				if label == "Backup" {
+					_ = u.service.notifyFor("backup-success", "Backup completed", "A new restore point is available.")
+				}
 			}
 			u.refresh()
 			time.AfterFunc(12*time.Second, func() {
@@ -797,11 +851,26 @@ func (u *desktopUI) checkUpdate() {
 			} else {
 				u.updateRollback.Disable()
 			}
+			u.notifyAvailableUpdate(info, channel)
 			if info.Available && loadDesktopPreferences(u.app.Preferences()).AutoInstall && !u.busy {
 				u.action("Install update", func() (string, error) { return u.service.InstallUpdate(false, channel) })
 			}
 		})
 	}()
+}
+
+func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {
+	prefs := loadDesktopPreferences(u.app.Preferences())
+	if !info.Available || prefs.AutoInstall || !prefs.Notifications || !prefs.NotifyUpdates {
+		return
+	}
+	key := channel + ":" + info.Tag
+	if u.app.Preferences().String(prefLastNotifiedUpdate) == key {
+		return
+	}
+	if u.service.notifyFor("update", "Sovrel update available", "Sovrel "+info.Tag+" is ready to install from Settings.") == nil {
+		u.app.Preferences().SetString(prefLastNotifiedUpdate, key)
+	}
 }
 func (u *desktopUI) about() {
 	website, _ := url.Parse("https://www.crdf.fr/")

@@ -13,7 +13,7 @@ import (
 func (s *Service) monitorAgent(ctx context.Context) {
 	timer := time.NewTicker(45 * time.Second)
 	defer timer.Stop()
-	last := make(map[string]string)
+	last := make(map[string]*agentNoticeState)
 	for {
 		plans, err := s.Plans()
 		if err == nil {
@@ -24,16 +24,7 @@ func (s *Service) monitorAgent(ctx context.Context) {
 				var output, logs bytes.Buffer
 				err := app.Run(ctx, []string{"--config", plan.Config, "agent", "status"}, &output, &logs)
 				if err == nil {
-					problems := agentErrors(output.String())
-					if problems != "" && problems != last[plan.Name] {
-						if s.notificationsEnabled.Load() {
-							_ = s.notify("Backup plan needs attention", plan.Name+": open Sovrel to review the agent error.")
-						}
-						if s.onLine != nil {
-							s.onLine("Scheduled plan " + plan.Name + ": " + problems)
-						}
-					}
-					last[plan.Name] = problems
+					s.handleAgentStatus(plan.Name, output.String(), last)
 				}
 			}
 		}
@@ -43,6 +34,91 @@ func (s *Service) monitorAgent(ctx context.Context) {
 		case <-timer.C:
 		}
 	}
+}
+
+type agentNoticeState struct {
+	seen              bool
+	lastSuccess       string
+	lastLogged        string
+	backupNotice      string
+	maintenanceNotice string
+}
+
+func (s *Service) handleAgentStatus(plan, status string, last map[string]*agentNoticeState) {
+	state := last[plan]
+	if state == nil {
+		state = &agentNoticeState{}
+		last[plan] = state
+	}
+	fields := statusFields(status)
+	opts := s.currentNotificationOptions()
+	problems := agentErrors(status)
+	if problems != state.lastLogged {
+		if problems != "" && s.onLine != nil {
+			s.onLine("Scheduled plan " + plan + ": " + problems)
+		}
+		state.lastLogged = problems
+	}
+	backupError := fields["last_error"]
+	if backupError == "" {
+		state.backupNotice = ""
+	} else if backupError != state.backupNotice && opts.Enabled && opts.BackupFailures {
+		if s.notify("Backup failed", plan+": the scheduled backup failed. Open Sovrel for details.") == nil {
+			state.backupNotice = backupError
+		}
+	}
+	maintenanceError := fields["last_verify_error"] + "\n" + fields["last_prune_error"]
+	if strings.TrimSpace(maintenanceError) == "" {
+		state.maintenanceNotice = ""
+	} else if maintenanceError != state.maintenanceNotice && opts.Enabled && opts.MaintenanceFailures {
+		if s.notify("Backup maintenance failed", plan+": verification or retention failed. Open Sovrel for details.") == nil {
+			state.maintenanceNotice = maintenanceError
+		}
+	}
+	success := fields["last_success"]
+	if state.seen && success != "" && success != state.lastSuccess && opts.Enabled && opts.BackupSuccess {
+		_ = s.notify("Backup completed", plan+": a new restore point is available.")
+	}
+	state.lastSuccess, state.seen = success, true
+}
+
+func (s *Service) setNotificationOptions(options notificationOptions) {
+	s.notificationOptions.Store(&options)
+}
+
+func (s *Service) currentNotificationOptions() notificationOptions {
+	if options := s.notificationOptions.Load(); options != nil {
+		return *options
+	}
+	return notificationOptions{Enabled: true, BackupFailures: true, MaintenanceFailures: true, Updates: true}
+}
+
+func (s *Service) notifyFor(kind, title, body string) error {
+	options := s.currentNotificationOptions()
+	if !options.Enabled {
+		return nil
+	}
+	switch kind {
+	case "backup-failure":
+		if !options.BackupFailures {
+			return nil
+		}
+	case "maintenance-failure":
+		if !options.MaintenanceFailures {
+			return nil
+		}
+	case "backup-success":
+		if !options.BackupSuccess {
+			return nil
+		}
+	case "update":
+		if !options.Updates {
+			return nil
+		}
+	default:
+		return fmt.Errorf("unsupported notification category")
+	}
+	return s.notify(title, body)
 }
 
 func agentErrors(status string) string {
@@ -63,7 +139,7 @@ func (s *Service) notify(title, body string) error {
 }
 
 func (s *Service) EnableNotifications() (string, error) {
-	if err := s.notify("Sovrel alerts enabled", "Backup failures will appear here while Sovrel is running in the tray."); err != nil {
+	if err := s.notify("Sovrel notifications are working", "Alerts selected in Settings will appear while Sovrel is running."); err != nil {
 		return "", fmt.Errorf("could not deliver a test notification: %w", err)
 	}
 	return "Test notification submitted. Check the operating system's notification settings if it does not appear.", nil
