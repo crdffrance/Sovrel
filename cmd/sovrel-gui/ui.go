@@ -928,7 +928,7 @@ func (u *desktopUI) refresh() {
 				}
 				timestamp := parts[1]
 				if parsed, err := time.Parse(time.RFC3339, timestamp); err == nil {
-					timestamp = parsed.Local().Format("2 Jan 2006, 15:04")
+					timestamp = parsed.Local().Format("2 Jan 2006, 15:04:05")
 				}
 				label := snapshotJobLabel(parts[3], data.Sources) + " · " + timestamp + " · " + parts[2] + " · " + parts[0][:min(12, len(parts[0]))]
 				options = append(options, label)
