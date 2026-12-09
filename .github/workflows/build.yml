@@ -113,6 +113,7 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/release-assets:/out" \
             -w /src golang:1.27.4-bookworm \
             bash -euc '
+              export GOFLAGS=-buildvcs=false
               apt-get update -qq
               DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
                 gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
