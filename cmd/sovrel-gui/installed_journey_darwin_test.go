@@ -76,18 +76,20 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	test.Tap(controls.submit)
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err == nil {
-			u.service.mu.Lock()
-			u.service.mu.Unlock()
-			break
-		}
 		if strings.Contains(u.status.Text, "failed") {
 			t.Fatalf("installed desktop setup failed: %s", u.activity.Text)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err == nil &&
+			!u.busy && u.tabs.SelectedIndex() == 0 && u.protectionCard.Title == "Ready for the first backup" {
+			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err != nil {
 		t.Fatalf("installed desktop setup did not initialize a vault: %v; %s", err, u.activity.Text)
+	}
+	if u.busy || u.tabs.SelectedIndex() != 0 || u.protectionCard.Title != "Ready for the first backup" {
+		t.Fatalf("installed desktop setup did not finish in Home: busy=%v tab=%d title=%q; %s", u.busy, u.tabs.SelectedIndex(), u.protectionCard.Title, u.activity.Text)
 	}
 	if _, err := os.Stat(config); err != nil {
 		t.Fatalf("setup did not write the default config: %v", err)
