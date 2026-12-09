@@ -54,6 +54,7 @@ procedure RunPowerShell(const Arguments, ErrorText: String);
 var
   ExitCode: Integer;
 begin
+  ExitCode := -1;
   if not Exec(PowerShellPath(), Arguments, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or
      (ExitCode <> 0) then
     RaiseException(ErrorText + ' (exit code ' + IntToStr(ExitCode) + ').');

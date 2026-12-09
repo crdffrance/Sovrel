@@ -192,8 +192,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Get-ChildItem dist/sovrel-*-setup-windows-amd64.exe | Select-Object -First 1).FullName
-          & $setup /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
-          if ($LASTEXITCODE -ne 0) { throw "Installer failed: $LASTEXITCODE" }
+          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=$env:RUNNER_TEMP\sovrel-setup.log") -PassThru -Wait
+          if ($setupResult.ExitCode -ne 0) {
+            Get-Content "$env:RUNNER_TEMP\sovrel-setup.log" -Tail 80 -ErrorAction SilentlyContinue
+            throw "Installer failed: $($setupResult.ExitCode)"
+          }
           $installed = Join-Path $env:ProgramFiles 'Sovrel'
           foreach ($item in @('sovrel.exe', 'Sovrel-GUI.exe', 'unins000.exe')) {
             if (-not (Test-Path (Join-Path $installed $item))) { throw "Missing installed $item" }
@@ -203,14 +206,14 @@ jobs:
           $privateKey = Join-Path $env:ProgramData 'Sovrel-Recovery-Kit\private.json'
           if (-not (Test-Path $privateKey)) { throw 'Recovery kit was not initialized' }
           $fingerprint = (Get-FileHash $privateKey -Algorithm SHA256).Hash
-          & (Join-Path $installed 'unins000.exe') /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /KEEPDATA
-          if ($LASTEXITCODE -ne 0) { throw "Keep-data uninstaller failed: $LASTEXITCODE" }
+          $removeResult = Start-Process -FilePath (Join-Path $installed 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA') -PassThru -Wait
+          if ($removeResult.ExitCode -ne 0) { throw "Keep-data uninstaller failed: $($removeResult.ExitCode)" }
           if (-not (Test-Path $privateKey)) { throw 'Keep-data uninstall removed the recovery kit' }
-          & $setup /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
-          if ($LASTEXITCODE -ne 0) { throw "Reinstall failed: $LASTEXITCODE" }
+          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -PassThru -Wait
+          if ($setupResult.ExitCode -ne 0) { throw "Reinstall failed: $($setupResult.ExitCode)" }
           if ((Get-FileHash $privateKey -Algorithm SHA256).Hash -ne $fingerprint) { throw 'Reinstall changed the recovery identity' }
-          & (Join-Path $installed 'unins000.exe') /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-          if ($LASTEXITCODE -ne 0) { throw "Uninstaller failed: $LASTEXITCODE" }
+          $removeResult = Start-Process -FilePath (Join-Path $installed 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru -Wait
+          if ($removeResult.ExitCode -ne 0) { throw "Uninstaller failed: $($removeResult.ExitCode)" }
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')) { throw 'Recovery kit remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel')) { throw 'Local state remains after uninstall' }
