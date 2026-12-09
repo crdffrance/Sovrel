@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"time"
 )
 
@@ -21,6 +22,8 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	}
 	workers := make(map[string]worker)
 	journal := newRunLog(log)
+	executable, _ := os.Executable()
+	initialBinary, _ := os.Stat(executable)
 	defer func() {
 		for _, w := range workers {
 			w.cancel()
@@ -77,6 +80,12 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			if executable == "/usr/local/bin/sovrel" && initialBinary != nil {
+				if current, err := os.Stat(executable); err == nil && !os.SameFile(initialBinary, current) {
+					journal.info("Installed binary changed; restarting the agent.")
+					return nil
+				}
+			}
 			if err := refresh(); err != nil {
 				journal.warn("Could not refresh backup plans: %v", err)
 			}

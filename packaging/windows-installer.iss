@@ -45,6 +45,9 @@ Source: "{#SourceRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Filename: "{app}\Sovrel-GUI.exe"; Description: "Open Sovrel"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
+var
+  PostInstallFailed: Boolean;
+
 function PowerShellPath(): String;
 begin
   Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
@@ -55,7 +58,7 @@ var
   ExitCode: Integer;
 begin
   ExitCode := -1;
-  if not Exec(PowerShellPath(), Arguments, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or
+  if not ExecAndLogOutput(PowerShellPath(), Arguments, '', SW_HIDE, ewWaitUntilTerminated, ExitCode, nil) or
      (ExitCode <> 0) then
     RaiseException(ErrorText + ' (exit code ' + IntToStr(ExitCode) + ').');
 end;
@@ -63,9 +66,21 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
+    PostInstallFailed := True;
     RunPowerShell('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
       ExpandConstant('{app}\install.ps1') + '" -NoSetup -AlreadyStaged',
       'Sovrel could not finish installation');
+    PostInstallFailed := False;
+  end;
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  if PostInstallFailed then
+    Result := 1
+  else
+    Result := 0;
 end;
 
 function KeepDataRequested(): Boolean;

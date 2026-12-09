@@ -10,7 +10,7 @@ User=sovrel
 Group=sovrel
 UMask=0077
 Environment=AWS_SHARED_CREDENTIALS_FILE=/etc/sovrel/aws-credentials
-ExecStart=/usr/local/bin/sovrel --config /etc/sovrel/config.yaml daemon run
+ExecStart=/usr/local/bin/sovrel --config /etc/sovrel/config.yaml daemon run --all
 Restart=always
 RestartSec=15s
 TimeoutStopSec=180s

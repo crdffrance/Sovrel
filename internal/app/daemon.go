@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sovrel.local/sovrel/internal/filelock"
 	"sovrel.local/sovrel/internal/privatefile"
 	"time"
@@ -38,6 +39,19 @@ type taskState struct {
 func daemonStatePath(cacheDir string) string { return filepath.Join(cacheDir, "daemon-state.json") }
 func daemonLockPath(cacheDir string) string  { return filepath.Join(cacheDir, "daemon.lock") }
 
+func daemonStatusMode(cacheDir string) (os.FileMode, error) {
+	info, err := os.Stat(cacheDir)
+	if err != nil {
+		return 0, err
+	}
+	// Error messages in state can contain source paths. Share them with the
+	// desktop user only when the parent directory is already private.
+	if info.Mode().Perm()&0077 != 0 {
+		return 0600, nil
+	}
+	return 0644, nil
+}
+
 func readDaemonState(cacheDir string) (daemonState, error) {
 	var state daemonState
 	data, err := os.ReadFile(daemonStatePath(cacheDir))
@@ -54,6 +68,10 @@ func readDaemonState(cacheDir string) (daemonState, error) {
 }
 
 func saveDaemonState(cacheDir string, state daemonState) error {
+	mode, err := daemonStatusMode(cacheDir)
+	if err != nil {
+		return err
+	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -64,6 +82,12 @@ func saveDaemonState(cacheDir string, state daemonState) error {
 	}
 	defer os.Remove(tmp.Name())
 	if err = privatefile.ApplyDirectoryACL(tmp.Name(), cacheDir); err != nil {
+		tmp.Close()
+		return err
+	}
+	// The desktop app and the privileged agent use the same private cache
+	// directory on macOS. Its owner must be able to read agent status.
+	if err = tmp.Chmod(mode); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -85,11 +109,19 @@ func daemonLock(cacheDir string) (*os.File, error) {
 	if err := os.MkdirAll(cacheDir, 0700); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(daemonLockPath(cacheDir), os.O_CREATE|os.O_RDWR, 0600)
+	mode, err := daemonStatusMode(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(daemonLockPath(cacheDir), os.O_CREATE|os.O_RDWR, mode)
 	if err != nil {
 		return nil, err
 	}
 	if err := privatefile.ApplyDirectoryACL(file.Name(), cacheDir); err != nil {
+		file.Close()
+		return nil, err
+	}
+	if err := file.Chmod(mode); err != nil {
 		file.Close()
 		return nil, err
 	}
@@ -104,7 +136,7 @@ func daemonLock(cacheDir string) (*os.File, error) {
 }
 
 func daemonRunning(cacheDir string) (bool, error) {
-	file, err := os.OpenFile(daemonLockPath(cacheDir), os.O_RDWR, 0)
+	file, err := os.Open(daemonLockPath(cacheDir))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -112,7 +144,7 @@ func daemonRunning(cacheDir string) (bool, error) {
 		return false, err
 	}
 	defer file.Close()
-	if err := filelock.Lock(file); err != nil {
+	if err := filelock.ProbeShared(file); err != nil {
 		if errors.Is(err, filelock.ErrBusy) {
 			return true, nil
 		}
@@ -426,15 +458,19 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 	if len(args) > 0 && args[0] == "schedule" {
 		return runDaemonSchedule(configPath, args[1:], out, log)
 	}
+	if len(args) == 2 && args[0] == "run" && args[1] == "--all" {
+		return runPlanSupervisor(ctx, configPath, out, log)
+	}
 	if len(args) == 3 && args[0] == "enable" && args[1] == "--user" {
 		return enableDaemon(ctx, configPath, args[2], out)
 	}
 	if len(args) != 1 {
-		return errors.New("use agent run, status, schedule, enable [--user sovrel|root], or disable")
+		return errors.New("use agent run [--all], status, schedule, enable [--user sovrel|root], or disable")
 	}
 	switch args[0] {
 	case "run":
-		if filepath.Clean(configPath) == filepath.Clean(DefaultConfigPath()) {
+		if filepath.Clean(configPath) == filepath.Clean(DefaultConfigPath()) ||
+			runtime.GOOS == "darwin" && filepath.Clean(configPath) == "/Library/Application Support/Sovrel/config.yaml" {
 			return runPlanSupervisor(ctx, configPath, out, log)
 		}
 		return runDaemon(ctx, configPath, out, log)

@@ -192,9 +192,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Get-ChildItem dist/sovrel-*-setup-windows-amd64.exe | Select-Object -First 1).FullName
-          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=$env:RUNNER_TEMP\sovrel-setup.log") -PassThru -Wait
+          $setupLog = Join-Path $env:RUNNER_TEMP 'sovrel-setup.log'
+          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $setupLog + '"')) -PassThru -Wait
           if ($setupResult.ExitCode -ne 0) {
-            Get-Content "$env:RUNNER_TEMP\sovrel-setup.log" -Tail 80 -ErrorAction SilentlyContinue
+            Get-Content -LiteralPath $setupLog -Tail 100 -ErrorAction SilentlyContinue
             throw "Installer failed: $($setupResult.ExitCode)"
           }
           $installed = Join-Path $env:ProgramFiles 'Sovrel'
@@ -204,7 +205,10 @@ jobs:
           & (Join-Path $installed 'sovrel.exe') version
           & (Join-Path $installed 'Sovrel-GUI.exe') --version
           $privateKey = Join-Path $env:ProgramData 'Sovrel-Recovery-Kit\private.json'
-          if (-not (Test-Path $privateKey)) { throw 'Recovery kit was not initialized' }
+          if (-not (Test-Path -LiteralPath $privateKey)) {
+            Get-Content -LiteralPath $setupLog -Tail 100 -ErrorAction SilentlyContinue
+            throw 'The installed recovery kit is missing or unreadable'
+          }
           $fingerprint = (Get-FileHash $privateKey -Algorithm SHA256).Hash
           $removeResult = Start-Process -FilePath (Join-Path $installed 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA') -PassThru -Wait
           if ($removeResult.ExitCode -ne 0) { throw "Keep-data uninstaller failed: $($removeResult.ExitCode)" }
@@ -313,12 +317,46 @@ jobs:
           test "$(/usr/local/bin/sovrel version)" = "sovrel ${SOVREL_VERSION:-$version}"
           test "$(/Applications/Sovrel.app/Contents/MacOS/Sovrel --version)" = "${SOVREL_VERSION:-$version}"
           test -f "$HOME/Sovrel-Recovery-Kit/private.json"
-          SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
+          fixture=$(mktemp -d "$RUNNER_TEMP/sovrel-installed.XXXXXX")
+          SOVREL_INSTALLED_FIXTURE="$fixture" SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
           fingerprint=$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')
           vault=$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')
+          cli=/usr/local/bin/sovrel
+          config='/Library/Application Support/Sovrel/config.yaml'
+          wait_for_agent() {
+            local plan=$1 previous_pid=$2 required_state=$3 agent_status pid
+            for ((attempt=0; attempt<45; attempt++)); do
+              agent_status=$("$cli" --config "$config" --plan "$plan" agent status 2>&1) || true
+              pid=$(printf '%s\n' "$agent_status" | sed -n 's/^daemon=running pid=\([0-9]*\)$/\1/p')
+              if [[ -n "$pid" && "$pid" != "$previous_pid" && "$agent_status" == *"$required_state"* ]]; then
+                printf '%s\n' "$pid"
+                return
+              fi
+              sleep 1
+            done
+            printf 'Agent for %s did not reach the expected state: %s\n' "$plan" "$agent_status" >&2
+            tail -40 /Library/Logs/Sovrel/desktop-agent-error.log >&2 || true
+            return 1
+          }
+          printf 'scheduled version' > "$fixture/source/sample.txt"
+          "$cli" --config "$config" agent schedule --backup 1h --verify 7d --prune off
+          sudo install -d -m 0700 /Library/Logs/Sovrel
+          printf 'legacy agent log fixture\n' > "$fixture/legacy-agent.log"
+          sudo install -m 0644 "$fixture/legacy-agent.log" /Library/Logs/Sovrel/agent.log
+          sudo "$cli" --config "$config" agent enable
+          test ! -r /Library/Logs/Sovrel/agent.log
+          before=$(wait_for_agent default '' 'last_success=')
+          test "$(wait_for_agent secondary '' '')" = "$before"
+          test "$(ps -o user= -p "$before" | awk '{print $1}')" = "$(id -un)"
+          "$cli" --config "$config" verify --full
+          "$cli" --config "$config" restore latest --to "$fixture/restore-scheduled"
+          cmp "$fixture/source/sample.txt" "$fixture/restore-scheduled/source/sample.txt"
           sudo installer -pkg "$package" -target /
+          after=$(wait_for_agent default "$before" 'last_success=')
+          test "$(wait_for_agent secondary "$before" '')" = "$after"
           test "$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')" = "$fingerprint"
           test "$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')" = "$vault"
+          sudo /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent disable
           sudo env SUDO_USER="$(id -un)" /bin/sh /usr/local/sbin/sovrel-uninstall
           test ! -e /Applications/Sovrel.app
           test ! -e /usr/local/bin/sovrel

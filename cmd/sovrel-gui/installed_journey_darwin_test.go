@@ -40,7 +40,10 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 		t.Fatalf("named plan before first setup returned an unclear error: %v", err)
 	}
 
-	root := t.TempDir()
+	root := os.Getenv("SOVREL_INSTALLED_FIXTURE")
+	if root == "" {
+		root = t.TempDir()
+	}
 	source := filepath.Join(root, "source")
 	if err := os.Mkdir(source, 0700); err != nil {
 		t.Fatal(err)
@@ -76,18 +79,20 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	test.Tap(controls.submit)
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err == nil {
-			u.service.mu.Lock()
-			u.service.mu.Unlock()
-			break
-		}
 		if strings.Contains(u.status.Text, "failed") {
 			t.Fatalf("installed desktop setup failed: %s", u.activity.Text)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err == nil &&
+			!u.busy && u.tabs.SelectedIndex() == 0 && u.protectionCard.Title == "Ready for the first backup" {
+			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err != nil {
 		t.Fatalf("installed desktop setup did not initialize a vault: %v; %s", err, u.activity.Text)
+	}
+	if u.busy || u.tabs.SelectedIndex() != 0 || u.protectionCard.Title != "Ready for the first backup" {
+		t.Fatalf("installed desktop setup did not finish in Home: busy=%v tab=%d title=%q; %s", u.busy, u.tabs.SelectedIndex(), u.protectionCard.Title, u.activity.Text)
 	}
 	if _, err := os.Stat(config); err != nil {
 		t.Fatalf("setup did not write the default config: %v", err)
@@ -130,6 +135,14 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	}
 	if content, err := os.ReadFile(filepath.Join(cliRestore, "source", "sample.txt")); err != nil || string(content) != "second version" {
 		t.Fatalf("installed CLI restored %q: %v", content, err)
+	}
+	if _, err := sovrelapp.SetupDesktop(t.Context(), sovrelapp.DesktopSetup{
+		PlanName: "secondary", Host: "mac-first-run", Source: source,
+		RepositoryType: "local", LocalPath: filepath.Join(root, "secondary-repository"),
+		Phrase:         "A distinct disposable phrase for the secondary plan",
+		BackupInterval: "off", VerifyInterval: "7d", PruneInterval: "off",
+	}); err != nil {
+		t.Fatalf("create a second installed plan: %v", err)
 	}
 }
 
