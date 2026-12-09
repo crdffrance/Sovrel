@@ -33,7 +33,7 @@ The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/release
 
 The graphical app uses [Fyne](https://fyne.io/), a Go desktop toolkit. It renders a local desktop window and contains no HTML frontend, WebView or web server. The interface follows the system's light or dark appearance. The CLI remains available as `sovrel` on all four platforms.
 
-On first launch, choose **Create a backup plan**, select a source folder and a destination, then enter a secret phrase of at least 24 characters. Sovrel creates the first plan automatically; there is no configuration file to prepare. Keep the recovery kit that the installer places in your home folder somewhere safe. Use **New plan** only after this first plan is ready.
+On first launch, choose **Create a backup plan**, select a source folder and a destination, then enter a secret phrase of at least 24 characters. Sovrel creates the first plan automatically; there is no configuration file to prepare. Copy the recovery kit created during installation or setup to a safe place. Use **New plan** only after this first plan is ready.
 
 - **Home:** see the current protection state, latest restore point, next backup and integrity check; back up or restore in one click. Plans stay visible without opening configuration files.
 - **Folders:** add or remove a folder without editing YAML. Database options are available when needed.

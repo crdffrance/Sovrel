@@ -61,7 +61,7 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	entry("Computer name").SetText("mac-first-run")
 	entry("Source folder").SetText(source)
 	entry("Repository directory").SetText(filepath.Join(root, "repository"))
-	entry("Secret phrase").SetText("A long disposable test phrase for the Mac runner")
+	entry("Secret phrase (24+ characters)").SetText("A long disposable test phrase for the Mac runner")
 	entry("Confirm phrase").SetText("A long disposable test phrase for the Mac runner")
 	for _, label := range []string{"Back up files", "Check integrity", "Clean old backups"} {
 		cadence, ok := controls.fields[label].(*widget.SelectEntry)

@@ -43,7 +43,7 @@ func TestFirstPlanButtonOffersRecoveryForExistingVault(t *testing.T) {
 	u := newDesktopUI(a, window)
 	window.SetContent(u.content())
 	test.Tap(u.newPlanButton)
-	if u.newPlanName.Text != "" || !u.newPlanName.Disabled() || !u.setupRecover.Checked || !u.recoveryOptions.Items[0].Open {
+	if u.newPlanName.Text != "" || !u.newPlanName.Disabled() || !u.setupRecover.Checked || !u.recoveryOptions.Items[0].Open || u.setupContent.Objects[3] != u.recoveryOptions {
 		t.Fatal("existing vault did not open the first plan recovery path")
 	}
 }

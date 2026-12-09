@@ -73,8 +73,10 @@ func TestDocumentationScreenshots(t *testing.T) {
 		index int
 	}{{"overview.png", 0}, {"sources.png", 1}, {"restore.png", 2}, {"schedule.png", 3}, {"maintenance.png", 4}, {"setup.png", 4}} {
 		if item.name == "setup.png" {
+			u.settingsIntro.Hide()
 			u.setupAccordion.Open(0)
 		} else {
+			u.settingsIntro.Show()
 			u.setupAccordion.Close(0)
 		}
 		u.tabs.SelectIndex(item.index)
