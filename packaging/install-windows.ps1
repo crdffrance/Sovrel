@@ -14,19 +14,44 @@ $install = Join-Path $env:ProgramFiles 'Sovrel'
 $admin = Join-Path $env:ProgramData 'Sovrel'
 $kit = Join-Path $env:ProgramData 'Sovrel-Recovery-Kit'
 
-function Set-PrivateAcl([string]$Path) {
-    $current = '*' + $identity.User.Value + ':(OI)(CI)F'
-    $system = '*S-1-5-18:(OI)(CI)F'
-    $admins = '*S-1-5-32-544:(OI)(CI)F'
-    & icacls.exe $Path /inheritance:r /grant:r $current $system $admins | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not protect $Path" }
+function Get-DesktopUserSid {
+    # An elevated installer can run as SYSTEM or as a different admin. Find
+    # the logged-on user of this Windows session before preparing first use.
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class SovrelInstallerSession {
+    [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int field, out IntPtr buffer, out uint size);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr buffer);
+    public static string Query(uint session, int field) {
+        IntPtr buffer;
+        uint size;
+        if (!WTSQuerySessionInformation(IntPtr.Zero, session, field, out buffer, out size)) return "";
+        try { return Marshal.PtrToStringUni(buffer); }
+        finally { WTSFreeMemory(buffer); }
+    }
 }
-function Set-PrivateFileAcl([string]$Path) {
-    $current = '*' + $identity.User.Value + ':F'
-    $system = '*S-1-5-18:F'
-    $admins = '*S-1-5-32-544:F'
-    & icacls.exe $Path /inheritance:r /grant:r $current $system $admins | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not protect $Path" }
+'@
+    $session = [uint32](Get-Process -Id $PID).SessionId
+    if ($session -eq 0) { $session = [SovrelInstallerSession]::WTSGetActiveConsoleSessionId() }
+    $name = [SovrelInstallerSession]::Query($session, 5) # WTSUserName
+    if (-not $name) { return $identity.User.Value }
+    $domain = [SovrelInstallerSession]::Query($session, 7) # WTSDomainName
+    $account = if ($domain) { [Security.Principal.NTAccount]::new($domain, $name) } else { [Security.Principal.NTAccount]::new($name) }
+    return $account.Translate([Security.Principal.SecurityIdentifier]).Value
+}
+function Set-PrivateAcl([string]$Path, [string]$DesktopSid, [switch]$Directory) {
+    $acl = Get-Acl -LiteralPath $Path
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($rule) }
+    $inheritance = if ($Directory) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', $DesktopSid) | Select-Object -Unique) {
+        $account = [Security.Principal.SecurityIdentifier]::new($sid)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account, 'FullControl', $inheritance, 'None', 'Allow'))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
 }
 function Set-InstallAcl([string]$Path) {
     & icacls.exe $Path /reset /T | Out-Null
@@ -35,6 +60,8 @@ function Set-InstallAcl([string]$Path) {
     if ($LASTEXITCODE -ne 0) { throw "Could not protect installation directory $Path" }
 }
 $existingVault = Test-Path -LiteralPath (Join-Path $admin 'vault.json')
+$existingSetup = $existingVault -or (Test-Path -LiteralPath (Join-Path $admin 'config.yaml'))
+$desktopSid = if (-not $existingSetup) { Get-DesktopUserSid } else { '' }
 $recover = $false
 if ($existingVault) {
     foreach ($required in @('config.yaml', 'secret', 'recovery-public.json')) {
@@ -43,7 +70,7 @@ if ($existingVault) {
 }
 foreach ($directory in @($install, $admin, $kit)) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    if ($directory -ne $install) { Set-PrivateAcl $directory }
+    if ($directory -ne $install -and -not $existingSetup) { Set-PrivateAcl $directory $desktopSid -Directory }
 }
 if (-not $AlreadyStaged) {
     Copy-Item -LiteralPath $cli -Destination (Join-Path $install 'sovrel.exe') -Force
@@ -61,29 +88,29 @@ $shortcut.Description = 'Sovrel backups'
 $shortcut.Save()
 $privateKey = Join-Path $kit 'private.json'
 $publicKey = Join-Path $kit 'public.json'
-if (-not $existingVault -and -not (Test-Path -LiteralPath $privateKey) -and -not (Test-Path -LiteralPath $publicKey)) {
+if (-not $existingSetup -and -not (Test-Path -LiteralPath $privateKey) -and -not (Test-Path -LiteralPath $publicKey)) {
     & (Join-Path $install 'sovrel.exe') keygen --private $privateKey --public $publicKey
     if ($LASTEXITCODE -ne 0) { throw 'Recovery key generation failed.' }
 }
-if (-not $existingVault) {
+if (-not $existingSetup) {
     if (-not (Test-Path -LiteralPath $privateKey -PathType Leaf) -or -not (Test-Path -LiteralPath $publicKey -PathType Leaf)) { throw 'Recovery kit is incomplete.' }
-    Set-PrivateFileAcl $privateKey
-    Set-PrivateFileAcl $publicKey
+    Set-PrivateAcl $privateKey $desktopSid
+    Set-PrivateAcl $publicKey $desktopSid
 }
 $installedPublic = Join-Path $admin 'recovery-public.json'
-if (-not $existingVault) {
+if (-not $existingSetup) {
     if (-not (Test-Path -LiteralPath $installedPublic)) { Copy-Item -LiteralPath $publicKey -Destination $installedPublic }
-    Set-PrivateFileAcl $installedPublic
+    Set-PrivateAcl $installedPublic $desktopSid
 }
 $secret = Join-Path $admin 'secret'
-if (-not $existingVault -and -not (Test-Path -LiteralPath $secret)) {
+if (-not $existingSetup -and -not (Test-Path -LiteralPath $secret)) {
     $bytes = [byte[]]::new(32)
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
     [IO.File]::WriteAllBytes($secret, $bytes)
     [Array]::Clear($bytes, 0, $bytes.Length)
 }
-if (-not $existingVault) { Set-PrivateFileAcl $secret }
+if (-not $existingSetup) { Set-PrivateAcl $secret $desktopSid }
 Write-Host "Installed Sovrel. The recovery kit path is $kit."
 if ($recover) {
     Write-Host 'Existing vault detected with missing local setup. Open Sovrel and choose Recover, or run sovrel setup --recover with the original kit.'
