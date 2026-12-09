@@ -58,7 +58,10 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 	}
 	if request.PlanName != "" && request.PlanName != "default" {
 		if _, err := readConfig(layout.config); err != nil {
-			return "", fmt.Errorf("initialize the default plan first: %w", err)
+			if errors.Is(err, os.ErrNotExist) {
+				return "", errors.New("create the first backup plan before adding another plan")
+			}
+			return "", fmt.Errorf("cannot read the first backup plan: %w", err)
 		}
 		layout, err = planLayout(layout, request.PlanName)
 		if err != nil {

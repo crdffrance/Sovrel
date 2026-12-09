@@ -36,7 +36,7 @@ func TestDocumentationScreenshots(t *testing.T) {
 	}
 	a := test.NewApp()
 	previousVersion := sovrelapp.Version
-	sovrelapp.Version = "v0.1.28"
+	sovrelapp.Version = "v0.1.29"
 	t.Cleanup(func() { sovrelapp.Version = previousVersion })
 	previewVariant := theme.VariantLight
 	if os.Getenv("SOVREL_SCREENSHOT_DARK") == "1" {
@@ -66,15 +66,17 @@ func TestDocumentationScreenshots(t *testing.T) {
 	u.snapshots.Options = []string{"Documents · 8 Dec 2026, 10:42 · workstation-01 · 2cb84fa23b81", "Photos · 8 Dec 2026, 10:38 · workstation-01 · 7d031930e5cb"}
 	u.snapshots.Refresh()
 	u.snapshots.SetSelected(u.snapshots.Options[0])
-	u.updateText.SetText("Sovrel v0.1.28 is up to date. Signed release checksums verified during updates.")
+	u.updateText.SetText("Sovrel v0.1.29 is up to date. Signed release checksums verified during updates.")
 	window.Show()
 	for _, item := range []struct {
 		name  string
 		index int
 	}{{"overview.png", 0}, {"sources.png", 1}, {"restore.png", 2}, {"schedule.png", 3}, {"maintenance.png", 4}, {"setup.png", 4}} {
 		if item.name == "setup.png" {
+			u.settingsIntro.Hide()
 			u.setupAccordion.Open(0)
 		} else {
+			u.settingsIntro.Show()
 			u.setupAccordion.Close(0)
 		}
 		u.tabs.SelectIndex(item.index)
