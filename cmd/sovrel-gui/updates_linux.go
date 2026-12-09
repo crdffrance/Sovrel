@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-func launchElevatedDesktopUpdate(cli string, rollback bool, pid int) error {
-	args := []string{"update", "--desktop", "--wait-pid", strconv.Itoa(pid)}
+func launchElevatedDesktopUpdate(cli string, rollback bool, pid int, channel string) error {
+	args := []string{"update", "--desktop", "--wait-pid", strconv.Itoa(pid), "--channel", channel}
 	if rollback {
 		args = append(args, "--rollback")
 	} else {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -37,9 +38,16 @@ func main() {
 	noTray := len(os.Args) == 2 && os.Args[1] == "--no-tray"
 	appID := "fr.crdf.sovrel"
 	if smoke {
-		appID = ""
+		// Hosted Windows runners do not provide a normal desktop profile for
+		// Fyne preferences. Keep the smoke window free of persistent settings.
+		if runtime.GOOS == "windows" {
+			appID = ""
+		} else {
+			appID = "fr.crdf.sovrel.smoke"
+		}
 	}
 	a := fyneapp.NewWithID(appID)
+	a.Settings().SetTheme(sovrelTheme{})
 	icon := fyne.NewStaticResource("sovrel.png", appIcon())
 	a.SetIcon(icon)
 	window := a.NewWindow("Sovrel")
@@ -68,9 +76,10 @@ func main() {
 	defer cancel()
 	if !smoke {
 		go ui.service.monitorAgent(ctx)
+		go ui.monitorUpdates(ctx)
 		ui.refresh()
-		time.AfterFunc(5*time.Second, ui.checkUpdate)
 	} else {
+		// Keep the smoke test independent of network and user preferences.
 		time.AfterFunc(time.Second, func() { fyne.Do(a.Quit) })
 	}
 	if background {

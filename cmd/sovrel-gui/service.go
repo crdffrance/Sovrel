@@ -9,14 +9,18 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
+	"gopkg.in/yaml.v3"
 	"sovrel.local/sovrel/internal/app"
 )
 
 type Overview struct {
+	Plan          string `json:"plan"`
 	Version       string `json:"version"`
 	Host          string `json:"host"`
 	Config        string `json:"config"`
+	Destination   string `json:"destination"`
 	NeedsSetup    bool   `json:"needsSetup"`
 	NeedsRecovery bool   `json:"needsRecovery"`
 	Status        string `json:"status"`
@@ -28,12 +32,53 @@ type Overview struct {
 }
 
 type Service struct {
-	mu            sync.Mutex
-	operationMu   sync.Mutex
-	operationStop context.CancelFunc
-	onLine        func(string)
-	onNotify      func(string, string) error
-	onQuit        func()
+	mu                  sync.Mutex
+	planName            string
+	operationMu         sync.Mutex
+	operationStop       context.CancelFunc
+	onLine              func(string)
+	onNotify            func(string, string) error
+	onQuit              func()
+	notificationOptions atomic.Pointer[notificationOptions]
+}
+
+func (s *Service) selectedPlan() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.planName == "" {
+		return "default"
+	}
+	return s.planName
+}
+
+func (s *Service) configPath() string {
+	name := s.selectedPlan()
+	path, _ := app.PlanConfigPath(app.DefaultConfigPath(), name)
+	return path
+}
+
+func (s *Service) Plans() ([]app.Plan, error) {
+	return app.ListPlans(app.DefaultConfigPath())
+}
+
+func (s *Service) PlanInfo() ([]app.PlanInfo, error) {
+	return app.ListPlanInfo(app.DefaultConfigPath())
+}
+
+func (s *Service) SelectPlan(name string) error {
+	plans, err := s.Plans()
+	if err != nil {
+		return err
+	}
+	for _, plan := range plans {
+		if plan.Name == name {
+			s.mu.Lock()
+			s.planName = name
+			s.mu.Unlock()
+			return nil
+		}
+	}
+	return fmt.Errorf("backup plan %q does not exist", name)
 }
 
 func longOperation(args []string) bool {
@@ -49,21 +94,49 @@ func longOperation(args []string) bool {
 
 func setupState(config string) (bool, bool) {
 	admin := filepath.Dir(config)
-	_, configErr := os.Stat(config)
-	_, vaultErr := os.Stat(filepath.Join(admin, "vault.json"))
-	recover := false
-	if vaultErr == nil {
-		for _, required := range []string{config, filepath.Join(admin, "secret"), filepath.Join(admin, "recovery-public.json")} {
-			if _, err := os.Stat(required); errors.Is(err, os.ErrNotExist) {
-				recover = true
-				break
+	vaultPath := filepath.Join(admin, "vault.json")
+	secretPath := filepath.Join(admin, "secret")
+	publicPath := filepath.Join(admin, "recovery-public.json")
+	data, configErr := os.ReadFile(config)
+	if configErr == nil {
+		var paths struct {
+			Vault  string `yaml:"local_vault"`
+			Secret string `yaml:"secret_file"`
+			Public string `yaml:"recovery_public_key"`
+		}
+		if yaml.Unmarshal(data, &paths) == nil {
+			if paths.Vault != "" {
+				vaultPath = paths.Vault
+			}
+			if paths.Secret != "" {
+				secretPath = paths.Secret
+			}
+			if paths.Public != "" {
+				publicPath = paths.Public
 			}
 		}
 	}
-	return errors.Is(configErr, os.ErrNotExist) || errors.Is(vaultErr, os.ErrNotExist) || recover, recover
+	_, vaultErr := os.Stat(vaultPath)
+	if !errors.Is(configErr, os.ErrNotExist) && !errors.Is(vaultErr, os.ErrNotExist) {
+		for _, required := range []string{secretPath, publicPath} {
+			if _, err := os.Stat(required); errors.Is(err, os.ErrNotExist) {
+				return true, true
+			}
+		}
+	}
+	recover := errors.Is(configErr, os.ErrNotExist) && vaultErr == nil
+	return errors.Is(configErr, os.ErrNotExist) || errors.Is(vaultErr, os.ErrNotExist), recover
 }
 
 func (s *Service) run(ctx context.Context, args ...string) (string, error) {
+	config, err := app.PlanConfigPath(app.DefaultConfigPath(), s.selectedPlan())
+	if err != nil {
+		return "", err
+	}
+	return s.runAt(ctx, config, args...)
+}
+
+func (s *Service) runAt(ctx context.Context, config string, args ...string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if longOperation(args) {
@@ -81,12 +154,19 @@ func (s *Service) run(ctx context.Context, args ...string) (string, error) {
 	}
 	var output bytes.Buffer
 	logs := &activityWriter{emit: s.onLine}
-	command := append([]string{"--config", app.DefaultConfigPath()}, args...)
+	command := append([]string{"--config", config}, args...)
 	err := app.Run(ctx, command, &output, logs)
 	result := strings.TrimSpace(output.String() + "\n" + logs.String())
 	if err != nil {
 		if longOperation(args) && !errors.Is(err, context.Canceled) {
-			_ = s.notify("Sovrel operation failed", "Open Sovrel to review the error and retry.")
+			category, title := "maintenance-failure", "Backup maintenance failed"
+			switch args[0] {
+			case "backup":
+				category, title = "backup-failure", "Backup failed"
+			case "restore":
+				category, title = "backup-failure", "Restore failed"
+			}
+			_ = s.notifyFor(category, title, "Open Sovrel to review the error and retry.")
 		}
 		return result, err
 	}
@@ -104,7 +184,14 @@ func (s *Service) CancelOperation() (string, error) {
 }
 
 func (s *Service) Overview() Overview {
-	result := Overview{Version: app.Version, Config: app.DefaultConfigPath()}
+	name := s.selectedPlan()
+	config, err := app.PlanConfigPath(app.DefaultConfigPath(), name)
+	result := Overview{Version: app.Version, Plan: name, Config: config}
+	if err != nil {
+		result.NeedsSetup, result.Error = true, err.Error()
+		return result
+	}
+	result.Destination, _ = app.PlanDestination(result.Config)
 	result.Host, _ = os.Hostname()
 	if result.Host == "" {
 		result.Host = "backup-host"
@@ -124,7 +211,7 @@ func (s *Service) Overview() Overview {
 		{[]string{"database", "list"}, &result.Databases},
 		{[]string{"snapshots"}, &result.Snapshots},
 	} {
-		value, err := s.run(ctx, item.args...)
+		value, err := s.runAt(ctx, result.Config, item.args...)
 		*item.dest = value
 		if err != nil && result.Error == "" {
 			result.Error = err.Error()
@@ -136,18 +223,22 @@ func (s *Service) Overview() Overview {
 func (s *Service) AddDatabase(request app.DesktopDatabase) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return app.AddDesktopDatabase(request)
+	return app.AddDesktopDatabaseAt(request, s.planName)
 }
 func (s *Service) RemoveDatabase(job string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return app.RemoveDesktopDatabase(job)
+	return app.RemoveDesktopDatabaseAt(job, s.planName)
 }
 
 func (s *Service) Setup(request app.DesktopSetup) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return app.SetupDesktop(context.Background(), request)
+	result, err := app.SetupDesktop(context.Background(), request)
+	if err == nil && request.PlanName != "" {
+		s.planName = request.PlanName
+	}
+	return result, err
 }
 
 func (s *Service) AddDirectory(name string) (string, error) {

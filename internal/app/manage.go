@@ -35,6 +35,7 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 	desktop := flags.Bool("desktop", false, "update the desktop CLI and GUI together")
 	worker := flags.Bool("desktop-worker", false, "internal desktop update worker")
 	waitPID := flags.Int("wait-pid", 0, "wait for the desktop process to exit")
+	channel := flags.String("channel", "stable", "update channel: stable or preview")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -44,6 +45,9 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 	if flags.NArg() != 0 || (*rollback && (*check || *yes)) || (*check && *yes) || *waitPID < 0 || (*waitPID > 0 && !*desktop && !*worker) {
 		return errors.New("use update, update --check, update --yes, or update --rollback")
 	}
+	if *channel != "stable" && *channel != "preview" {
+		return errors.New("update channel must be stable or preview")
+	}
 	linuxDesktop := runtime.GOOS == "linux" && pathIsRegular("/usr/local/bin/sovrel-gui")
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || (linuxDesktop && updateTargetIsInstalledCLI()) || *desktop || *worker {
 		if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
@@ -51,7 +55,7 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 		}
 		if *worker {
 			if !*desktop && !*check && !*yes {
-				return update.RunDesktopWorker(ctx, *rollback, *waitPID, Version, out)
+				return update.RunDesktopWorker(ctx, *rollback, *waitPID, Version, *channel, out)
 			}
 			return errors.New("invalid desktop worker options")
 		}
@@ -60,14 +64,14 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 			return err
 		}
 		if *rollback {
-			if err := update.StartDesktopWorker(ctx, true, *waitPID); err != nil {
+			if err := update.StartDesktopWorker(ctx, true, *waitPID, *channel); err != nil {
 				return err
 			}
 			fmt.Fprintln(out, "Sovrel rollback started. Close the desktop app; reopen it after completion.")
 			return nil
 		}
 		client := update.NewClient()
-		candidate, err := client.CheckForPlatform(ctx, Version, runtime.GOOS, runtime.GOARCH)
+		candidate, err := client.CheckForPlatformChannel(ctx, Version, runtime.GOOS, runtime.GOARCH, *channel)
 		if err != nil {
 			return err
 		}
@@ -90,7 +94,7 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 				return nil
 			}
 		}
-		if err := update.StartDesktopWorker(ctx, false, *waitPID); err != nil {
+		if err := update.StartDesktopWorker(ctx, false, *waitPID, *channel); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Installing verified Sovrel %s in the background. Close the desktop app; reopen it after completion. Status: %s\n", candidate.Tag, targets.CLI+".update-status.json")
@@ -109,7 +113,7 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 		return nil
 	}
 	client := update.NewClient()
-	candidate, err := client.Check(ctx, Version, runtime.GOARCH)
+	candidate, err := client.CheckForPlatformChannel(ctx, Version, "linux", runtime.GOARCH, *channel)
 	if err != nil {
 		return err
 	}

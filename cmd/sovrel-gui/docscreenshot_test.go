@@ -3,16 +3,27 @@
 package main
 
 import (
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 	sovrelapp "sovrel.local/sovrel/internal/app"
 )
+
+type screenshotTheme struct {
+	fyne.Theme
+	variant fyne.ThemeVariant
+}
+
+func (s screenshotTheme) Color(name fyne.ThemeColorName, _ fyne.ThemeVariant) color.Color {
+	return s.Theme.Color(name, s.variant)
+}
 
 // TestDocumentationScreenshots renders the actual native Fyne interface with sample data.
 func TestDocumentationScreenshots(t *testing.T) {
@@ -27,7 +38,11 @@ func TestDocumentationScreenshots(t *testing.T) {
 	previousVersion := sovrelapp.Version
 	sovrelapp.Version = "v0.1.26"
 	t.Cleanup(func() { sovrelapp.Version = previousVersion })
-	a.Settings().SetTheme(theme.DarkTheme())
+	previewVariant := theme.VariantLight
+	if os.Getenv("SOVREL_SCREENSHOT_DARK") == "1" {
+		previewVariant = theme.VariantDark
+	}
+	a.Settings().SetTheme(screenshotTheme{Theme: sovrelTheme{}, variant: previewVariant})
 	defer a.Quit()
 	window := a.NewWindow("Sovrel")
 	u := newDesktopUI(a, window)
@@ -35,11 +50,17 @@ func TestDocumentationScreenshots(t *testing.T) {
 	window.Resize(fyne.NewSize(1100, 760))
 	u.status.SetText("Ready to back up")
 	u.renderOverview(Overview{
-		Status:    "last_complete_verification=2026-12-07T10:42:00Z integrity_failure=false cycle_overdue=false cycle_verified_packs=42",
-		Agent:     "daemon=running pid=42\nnext_backup=2026-12-09T02:15:00Z\nlast_success=2026-12-08T10:42:00Z",
-		Sources:   "BACKUP NAME\tPATH\nDocuments\t/Users/alex/Documents\nPhotos\t/Users/alex/Pictures",
-		Databases: "BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject",
-		Snapshots: "2cb84fa23b81\t2026-12-08T10:42:00Z\tworkstation-01\tDocuments\n7d031930e5cb\t2026-12-08T10:38:00Z\tworkstation-01\tPhotos",
+		Plan:        "default",
+		Destination: "s3://sovrel-backups/workstation-01",
+		Status:      "last_complete_verification=2026-12-07T10:42:00Z integrity_failure=false cycle_overdue=false cycle_verified_packs=42",
+		Agent:       "daemon=running pid=42\nnext_backup=2026-12-09T02:15:00Z\nlast_success=2026-12-08T10:42:00Z",
+		Sources:     "BACKUP NAME\tPATH\nDocuments\t/Users/alex/Documents\nPhotos\t/Users/alex/Pictures",
+		Databases:   "BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject",
+		Snapshots:   "2cb84fa23b81\t2026-12-08T10:42:00Z\tworkstation-01\tDocuments\n7d031930e5cb\t2026-12-08T10:38:00Z\tworkstation-01\tPhotos",
+	})
+	u.renderPlans([]sovrelapp.PlanInfo{
+		{Name: "default", Destination: "s3://sovrel-backups/workstation-01", Sources: 2, Schedule: "daily", Running: true, LastSuccess: time.Date(2026, 12, 8, 10, 42, 0, 0, time.UTC)},
+		{Name: "Photos", Destination: "//nas.local/photos/sovrel", Sources: 1, Schedule: "6h", Running: true, LastSuccess: time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)},
 	})
 	u.databases.SetText(databaseSummary("BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject"))
 	u.snapshots.Options = []string{"Documents · 8 Dec 2026, 10:42 · workstation-01 · 2cb84fa23b81", "Photos · 8 Dec 2026, 10:38 · workstation-01 · 7d031930e5cb"}
@@ -50,7 +71,12 @@ func TestDocumentationScreenshots(t *testing.T) {
 	for _, item := range []struct {
 		name  string
 		index int
-	}{{"overview.png", 0}, {"sources.png", 1}, {"restore.png", 2}, {"schedule.png", 3}, {"maintenance.png", 4}, {"setup.png", 5}} {
+	}{{"overview.png", 0}, {"sources.png", 1}, {"restore.png", 2}, {"schedule.png", 3}, {"maintenance.png", 4}, {"setup.png", 4}} {
+		if item.name == "setup.png" {
+			u.setupAccordion.Open(0)
+		} else {
+			u.setupAccordion.Close(0)
+		}
 		u.tabs.SelectIndex(item.index)
 		window.Canvas().Content().Refresh()
 		img := window.Canvas().Capture()

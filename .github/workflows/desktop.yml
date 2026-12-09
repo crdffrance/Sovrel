@@ -23,6 +23,28 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
+  linux-gui:
+    name: linux / amd64 GUI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source_ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Install native GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
+      - name: Test and build Linux desktop UI
+        run: |
+          go test -mod=readonly -count=1 ./cmd/sovrel-gui
+          SOVREL_SCREENSHOT_DIR="$RUNNER_TEMP/sovrel-screens" go test -mod=readonly -tags docscreenshot ./cmd/sovrel-gui -run '^TestDocumentationScreenshots$' -count=1
+          go build -mod=readonly -trimpath -o "$RUNNER_TEMP/sovrel-gui" ./cmd/sovrel-gui
   desktop:
     name: ${{ matrix.platform }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
@@ -87,7 +109,11 @@ jobs:
         if: matrix.platform == 'windows'
         env:
           SOVREL_TEST_VSS: ${{ matrix.arch == 'amd64' && '1' || '0' }}
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestSetupStateDetectsIncompleteVault|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestPlanSetupAndRestoreNavigation|TestSetupPromptDoesNotReopenAfterUserNavigatesAway|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
+      - name: Test Windows SMB backup and restore
+        if: matrix.platform == 'windows' && matrix.arch == 'amd64'
+        shell: pwsh
+        run: ./scripts/test-windows-smb.ps1
       - name: Build Windows CLI and GUI
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -119,7 +145,7 @@ jobs:
           $name = if ($env:SOVREL_VERSION) { "sovrel-$env:SOVREL_VERSION-desktop-windows-$env:GOARCH.zip" } else { "sovrel-desktop-windows-$env:GOARCH.zip" }
           Compress-Archive -Path stage/* -DestinationPath "dist/$name"
       - name: Smoke test native Windows window
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh
         run: |
           $process = Start-Process -FilePath (Resolve-Path stage/sovrel-gui.exe) -ArgumentList '--smoke-test' -PassThru
@@ -128,6 +154,10 @@ jobs:
             throw 'Native desktop window did not close after its smoke test'
           }
           if ($process.ExitCode -ne 0) { throw "Native desktop smoke test failed: $($process.ExitCode)" }
+      - name: Test packaged Windows CLI backup and restore
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./tests/cli-windows-e2e.ps1 -Binary (Resolve-Path stage/sovrel.exe).Path
       - name: Smoke test Windows installation and removal
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -179,6 +209,10 @@ jobs:
         run: |
           # Hosted macOS runners have no suitable NSGL pixel format for a real window.
           test "sovrel $(stage/sovrel-gui --version)" = "$(stage/sovrel version)"
+      - name: Test packaged macOS CLI backup and restore
+        if: matrix.platform == 'macos' && matrix.arch == 'amd64'
+        shell: bash
+        run: bash tests/cli-platform-e2e.sh "$PWD/stage/sovrel"
       - name: Smoke test macOS installation and removal
         if: matrix.platform == 'macos' && matrix.arch == 'amd64'
         shell: bash

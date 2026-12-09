@@ -9,12 +9,12 @@ import (
 	"strings"
 )
 
-func launchElevatedDesktopUpdate(cli string, rollback bool, pid int) error {
+func launchElevatedDesktopUpdate(cli string, rollback bool, pid int, channel string) error {
 	flag := "--yes"
 	if rollback {
 		flag = "--rollback"
 	}
-	script := fmt.Sprintf("$ErrorActionPreference='Stop'; $p=Start-Process -FilePath $env:SOVREL_UPDATE_CLI -ArgumentList @('update','--desktop','--wait-pid','%d','%s') -Verb RunAs -Wait -PassThru; if ($p.ExitCode -ne 0) { exit $p.ExitCode }", pid, flag)
+	script := fmt.Sprintf("$ErrorActionPreference='Stop'; $p=Start-Process -FilePath $env:SOVREL_UPDATE_CLI -ArgumentList @('update','--desktop','--wait-pid','%d','--channel','%s','%s') -Verb RunAs -Wait -PassThru; if ($p.ExitCode -ne 0) { exit $p.ExitCode }", pid, channel, flag)
 	command := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 	command.Env = append(os.Environ(), "SOVREL_UPDATE_CLI="+cli)
 	output, err := command.CombinedOutput()

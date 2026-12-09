@@ -55,3 +55,22 @@ func TestOverviewSummaries(t *testing.T) {
 		t.Fatalf("backup result: %q", got)
 	}
 }
+
+func TestSnapshotNamesUseFolderNames(t *testing.T) {
+	sources := "BACKUP NAME\tPATH\nfs-documents-a1b2c3d4\t/home/alex/Documents\nfs-documents-12345678\t/mnt/archive/Documents\nfs-photos-87654321\t/home/alex/Photos\n"
+	if got := snapshotJobLabel("fs-photos-87654321", sources); got != "Photos" {
+		t.Fatalf("simple folder label: %q", got)
+	}
+	if got := snapshotJobLabel("fs-documents-a1b2c3d4", sources); got != "/home/alex/Documents" {
+		t.Fatalf("ambiguous folder label: %q", got)
+	}
+	if got := snapshotJobLabel("database", sources); got != "database" {
+		t.Fatalf("database label: %q", got)
+	}
+	if got := snapshotJobLabel("fs-photos-87654321", ""); got != "photos" {
+		t.Fatalf("removed folder restore point: %q", got)
+	}
+	if got := latestBackup("id\t2026-12-09T12:00:00Z\thost\tfs-photos-87654321\n", sources); !strings.HasPrefix(got, "Photos · ") {
+		t.Fatalf("latest backup label: %q", got)
+	}
+}

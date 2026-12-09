@@ -1,0 +1,3 @@
+# Preserve the exact bytes covered by the detached release signature on Windows.
+internal/update/testdata/SHA256SUMS -text
+internal/update/testdata/SHA256SUMS.sig -text

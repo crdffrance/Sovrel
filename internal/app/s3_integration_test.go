@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 )
 
@@ -80,6 +81,9 @@ func TestS3Recovery(t *testing.T) {
 	if err = os.WriteFile(secret, key, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err = privatefile.Restrict(secret, 0600); err != nil {
+		t.Fatal(err)
+	}
 	writeConfig := func(file string, cfg map[string]any) {
 		t.Helper()
 		data, e := json.Marshal(cfg)
@@ -87,6 +91,9 @@ func TestS3Recovery(t *testing.T) {
 			t.Fatal(e)
 		}
 		if e = os.WriteFile(file, data, 0600); e != nil {
+			t.Fatal(e)
+		}
+		if e = privatefile.Restrict(file, 0600); e != nil {
 			t.Fatal(e)
 		}
 	}

@@ -26,6 +26,9 @@ import (
 )
 
 type setupLayout struct {
+	plan        bool
+	planName    string
+	protected   []string
 	admin       string
 	config      string
 	credentials string
@@ -38,6 +41,19 @@ type setupLayout struct {
 	user        string
 	bin         string
 	task        string
+}
+
+func setupProtectedPaths(layout setupLayout) []string {
+	paths := make([]string, 0, 3+len(layout.protected))
+	seen := make(map[string]bool)
+	for _, path := range append([]string{layout.admin, layout.kit, filepath.Dir(layout.vault)}, layout.protected...) {
+		path = filepath.Clean(path)
+		if path != "." && !seen[path] {
+			paths = append(paths, path)
+			seen[path] = true
+		}
+	}
+	return paths
 }
 
 func installedSetupLayout() (setupLayout, error) {
@@ -385,13 +401,19 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 			return err
 		}
 	} else {
-		for _, path := range []string{layout.public, layout.secret} {
+		required := []string{layout.public}
+		if !layout.plan {
+			required = append(required, layout.secret)
+		}
+		for _, path := range required {
 			if err := checkRegular(path); err != nil {
 				return fmt.Errorf("installation is incomplete: %w", err)
 			}
 		}
-		if info, err := os.Stat(layout.secret); err != nil || privatefile.Check(layout.secret, info) != nil {
-			return errors.New("setup requires a private installed secret file")
+		if !layout.plan {
+			if info, err := os.Stat(layout.secret); err != nil || privatefile.Check(layout.secret, info) != nil {
+				return errors.New("setup requires a private installed secret file")
+			}
 		}
 		if _, err := os.Lstat(layout.vault); err == nil {
 			return errors.New("repository is already initialized; use setup --recover only when restoring lost local files")
@@ -532,7 +554,15 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		if err != nil {
 			return err
 		}
-		prefix, err := prompt.ask("Repository prefix", "sovrel/"+host)
+		defaultPrefix := "sovrel/" + host
+		if !recoverExisting {
+			var suffix [6]byte
+			if _, err := rand.Read(suffix[:]); err != nil {
+				return err
+			}
+			defaultPrefix += "/" + time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(suffix[:])
+		}
+		prefix, err := prompt.ask("Repository prefix", defaultPrefix)
 		if err != nil || prefix == "" || strings.HasPrefix(prefix, "/") || strings.Contains(prefix, "..") {
 			return errors.New("enter a relative repository prefix without '..'")
 		}
@@ -554,8 +584,11 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	if err != nil || !info.IsDir() {
 		return errors.New("source directory does not exist")
 	}
-	if source == layout.admin || strings.HasPrefix(source, layout.admin+string(filepath.Separator)) {
-		return errors.New("source directory cannot be inside Sovrel administration data")
+	protected := setupProtectedPaths(layout)
+	for _, path := range protected {
+		if source == path || strings.HasPrefix(source, path+string(filepath.Separator)) {
+			return errors.New("source directory cannot be inside Sovrel administration, state or recovery data")
+		}
 	}
 	if kind == "local" {
 		path := repository["local_path"].(string)
@@ -678,10 +711,13 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	if job != "" {
 		fileBackup["name"] = job
 	}
+	if kind == "local" {
+		protected = append(protected, repository["local_path"].(string))
+	}
 	config := map[string]any{
 		"host": host, "repository": repository, "cache_dir": layout.cache,
 		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": secretMode,
-		"recovery_public_key": layout.public, "protected_paths": []string{layout.admin, layout.kit},
+		"recovery_public_key": layout.public, "protected_paths": protected,
 		"verify_days": verifyDays, "backup_time": backupTime, "backup_interval": backupInterval,
 		"verify_interval": verifyInterval, "prune_interval": pruneInterval,
 		"compression": compression, "retention_days": days,
@@ -812,28 +848,38 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	}
 	if layout.user != "" {
 		if _, err := os.Stat("/run/systemd/system"); err == nil {
-			enable, err := prompt.yes("Enable the agent with the configured schedule now?")
-			if errors.Is(err, errInputExhausted) {
-				enable = false
-			} else if err != nil {
-				return err
-			}
-			if enable {
-				if err := enableDaemon(ctx, layout.config, agentAccount, out); err != nil {
+			if !layout.plan {
+				enable, err := prompt.yes("Enable the agent with the configured schedule now?")
+				if errors.Is(err, errInputExhausted) {
+					enable = false
+				} else if err != nil {
 					return err
+				}
+				if enable {
+					if err := enableDaemon(ctx, layout.config, agentAccount, out); err != nil {
+						return err
+					}
 				}
 			}
 		}
+		planFlag := ""
+		if layout.plan {
+			planFlag = " --plan " + layout.planName
+		}
 		if agentAccount == "root" {
-			fmt.Fprintln(out, "Run a manual backup: sudo /usr/local/bin/sovrel backup --all")
+			fmt.Fprintf(out, "Run a manual backup: sudo /usr/local/bin/sovrel%s backup --all\n", planFlag)
 			fmt.Fprintln(out, "To enable the agent later: sudo sovrel agent enable --user root")
 		} else {
-			fmt.Fprintln(out, "Run a manual backup: sudo -u sovrel /usr/local/bin/sovrel backup --all")
+			fmt.Fprintf(out, "Run a manual backup: sudo -u sovrel /usr/local/bin/sovrel%s backup --all\n", planFlag)
 		}
 	} else if runtime.GOOS == "linux" {
 		fmt.Fprintln(out, "In DSM Task Scheduler, run /volume1/sovrel-admin/daemon-task.sh at boot as this account.")
 	} else {
-		fmt.Fprintf(out, "Run a manual backup: %s backup --all\n", layout.bin)
+		planFlag := ""
+		if layout.plan {
+			planFlag = " --plan " + layout.planName
+		}
+		fmt.Fprintf(out, "Run a manual backup: %s%s backup --all\n", layout.bin, planFlag)
 		fmt.Fprintln(out, "Enable scheduled backups with: sovrel agent enable")
 	}
 	return nil

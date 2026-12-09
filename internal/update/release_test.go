@@ -84,3 +84,71 @@ func TestPreviewVersionCanMoveToSameStableVersion(t *testing.T) {
 		t.Fatal("accepted invalid preview version")
 	}
 }
+
+func TestReleaseChannelSelectsNewestEligibleVersion(t *testing.T) {
+	installed, err := orderRelease("v0.1.25-beta.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases := []releaseMetadata{
+		{Tag: "v0.1.27-beta.1", Prerelease: true, Draft: true},
+		{Tag: "v0.1.26-beta.1", Prerelease: true},
+		{Tag: "v0.1.25", Prerelease: false},
+		{Tag: "v0.1.26-rc.2", Prerelease: true},
+		{Tag: "v0.1.28-beta.1", Prerelease: false},
+	}
+	if got := chooseRelease(releases, installed, "stable"); got.Tag != "v0.1.25" {
+		t.Fatalf("stable channel chose %q", got.Tag)
+	}
+	if got := chooseRelease(releases, installed, "preview"); got.Tag != "v0.1.26-rc.2" {
+		t.Fatalf("preview channel chose %q", got.Tag)
+	}
+	stable, err := orderRelease("v0.1.26")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := chooseRelease(releases, stable, "preview"); got.Tag != "" {
+		t.Fatalf("preview channel offered rollback to %q", got.Tag)
+	}
+	for _, pair := range [][2]string{
+		{"v0.1.26-beta.2", "v0.1.26-rc.1"},
+		{"v0.1.26-rc.1", "v0.1.26"},
+		{"v0.1.26", "v0.1.27-alpha.1"},
+	} {
+		old, oldErr := orderRelease(pair[0])
+		newer, newErr := orderRelease(pair[1])
+		if oldErr != nil || newErr != nil || !newer.newerThan(old) || old.newerThan(newer) {
+			t.Fatalf("invalid update ordering %s -> %s: %v, %v", pair[0], pair[1], oldErr, newErr)
+		}
+	}
+}
+
+func TestPreviewChannelAuthenticatesSelectedRelease(t *testing.T) {
+	checksums, err := os.ReadFile(filepath.Join("testdata", "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature, err := os.ReadFile(filepath.Join("testdata", "SHA256SUMS.sig"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		var data []byte
+		switch request.URL.Path {
+		case "/releases":
+			data = []byte(`[{"tag_name":"v0.1.2","draft":false,"prerelease":false}]`)
+		case "/download/v0.1.2/SHA256SUMS":
+			data = checksums
+		case "/download/v0.1.2/SHA256SUMS.sig":
+			data = signature
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), ContentLength: 0}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(data))), ContentLength: int64(len(data))}, nil
+	})
+	client := &Client{HTTP: &http.Client{Transport: transport}, PreviewURL: "https://example.test/releases", ReleaseURL: "https://example.test/download"}
+	candidate, err := client.CheckForPlatformChannel(context.Background(), "v0.1.1", "linux", "arm64", "preview")
+	if err != nil || candidate == nil || candidate.Tag != "v0.1.2" || candidate.SHA256 == "" {
+		t.Fatalf("preview candidate: %+v, %v", candidate, err)
+	}
+}

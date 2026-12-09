@@ -9,3 +9,5 @@ SOVREL_SCREENSHOT_DIR="$PWD/docs/screenshots" go test -tags docscreenshot ./cmd/
 ```
 
 The tagged [screenshot test](../../cmd/sovrel-gui/docscreenshot_test.go) uses Fyne's software test renderer, so it does not need a display server. Review all images after changing the GUI. A screenshot cannot replace an interactive install, backup, restore or notification test on each operating system.
+
+Set `SOVREL_SCREENSHOT_DARK=1` and use a separate output directory to preview the dark appearance without replacing the light documentation images.

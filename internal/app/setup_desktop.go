@@ -22,6 +22,7 @@ import (
 // DesktopSetup is the same one-repository setup exposed by the interactive CLI.
 // The phrase is passed in memory and saved only in the protected secret file.
 type DesktopSetup struct {
+	PlanName        string `json:"planName"`
 	Host            string `json:"host"`
 	Source          string `json:"source"`
 	RepositoryType  string `json:"repositoryType"`
@@ -55,7 +56,20 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if runtime.GOOS == "linux" && !request.Recover {
+	if request.PlanName != "" && request.PlanName != "default" {
+		if _, err := readConfig(layout.config); err != nil {
+			return "", fmt.Errorf("initialize the default plan first: %w", err)
+		}
+		layout, err = planLayout(layout, request.PlanName)
+		if err != nil {
+			return "", err
+		}
+		if !request.Recover {
+			if err := preparePlanIdentity(layout); err != nil {
+				return "", err
+			}
+		}
+	} else if runtime.GOOS == "linux" && !request.Recover {
 		if err := prepareLinuxDesktopIdentity(layout); err != nil {
 			return "", err
 		}
@@ -122,8 +136,11 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	if !info.IsDir() {
 		return "", errors.New("source must be a directory")
 	}
-	if request.Source == layout.admin || strings.HasPrefix(request.Source, layout.admin+string(filepath.Separator)) {
-		return "", errors.New("source cannot be inside Sovrel administration data")
+	protectedPaths := setupProtectedPaths(layout)
+	for _, protected := range protectedPaths {
+		if request.Source == protected || strings.HasPrefix(request.Source, protected+string(filepath.Separator)) {
+			return "", errors.New("source cannot be inside Sovrel administration or recovery data")
+		}
 	}
 	if request.RetentionDays == 0 {
 		request.RetentionDays = 30
@@ -250,17 +267,18 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	default:
 		return "", errors.New("choose S3, local, or SMB repository")
 	}
+	protected := protectedPaths
 	config := map[string]any{
 		"host": request.Host, "repository": repository, "cache_dir": layout.cache,
 		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": "phrase",
-		"recovery_public_key": layout.public, "protected_paths": []string{layout.admin, layout.kit},
+		"recovery_public_key": layout.public, "protected_paths": protected,
 		"backup_interval": request.BackupInterval, "backup_time": request.BackupTime,
 		"verify_interval": request.VerifyInterval, "prune_interval": request.PruneInterval,
 		"verify_days": 30, "retention_days": request.RetentionDays, "compression": "auto", "encryption": cipher,
 		"backups": []map[string]any{{"path": request.Source}},
 	}
 	if repository.LocalPath != "" {
-		config["protected_paths"] = []string{layout.admin, layout.kit, repository.LocalPath}
+		config["protected_paths"] = append(protected, repository.LocalPath)
 	}
 	encoded, err := yaml.Marshal(config)
 	if err != nil {
