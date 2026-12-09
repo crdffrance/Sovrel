@@ -35,12 +35,22 @@ public static class SovrelInstallerSession {
 }
 '@
     $session = [uint32](Get-Process -Id $PID).SessionId
-    if ($session -eq 0) { $session = [SovrelInstallerSession]::WTSGetActiveConsoleSessionId() }
+    if ($session -eq 0) {
+        # A non-SYSTEM service is already installing for an explicit account.
+        if (-not $identity.IsSystem) { return $identity.User.Value }
+        $session = [SovrelInstallerSession]::WTSGetActiveConsoleSessionId()
+        if ($session -eq [uint32]::MaxValue) { return $identity.User.Value }
+    }
     $name = [SovrelInstallerSession]::Query($session, 5) # WTSUserName
     if (-not $name) { return $identity.User.Value }
     $domain = [SovrelInstallerSession]::Query($session, 7) # WTSDomainName
     $account = if ($domain) { [Security.Principal.NTAccount]::new($domain, $name) } else { [Security.Principal.NTAccount]::new($name) }
-    return $account.Translate([Security.Principal.SecurityIdentifier]).Value
+    try {
+        return $account.Translate([Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        Write-Warning 'Windows could not resolve the desktop account. The installer will prepare Sovrel for the installing account.'
+        return $identity.User.Value
+    }
 }
 function Set-PrivateAcl([string]$Path, [string]$DesktopSid, [switch]$Directory) {
     $acl = Get-Acl -LiteralPath $Path

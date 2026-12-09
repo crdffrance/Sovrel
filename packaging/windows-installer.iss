@@ -55,7 +55,7 @@ var
   ExitCode: Integer;
 begin
   ExitCode := -1;
-  if not Exec(PowerShellPath(), Arguments, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or
+  if not ExecAndLogOutput(PowerShellPath(), Arguments, '', SW_HIDE, ewWaitUntilTerminated, ExitCode, nil) or
      (ExitCode <> 0) then
     RaiseException(ErrorText + ' (exit code ' + IntToStr(ExitCode) + ').');
 end;

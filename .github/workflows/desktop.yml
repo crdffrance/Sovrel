@@ -192,9 +192,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Get-ChildItem dist/sovrel-*-setup-windows-amd64.exe | Select-Object -First 1).FullName
-          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=$env:RUNNER_TEMP\sovrel-setup.log") -PassThru -Wait
+          $setupLog = Join-Path $env:RUNNER_TEMP 'sovrel-setup.log'
+          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $setupLog + '"')) -PassThru -Wait
           if ($setupResult.ExitCode -ne 0) {
-            Get-Content "$env:RUNNER_TEMP\sovrel-setup.log" -Tail 80 -ErrorAction SilentlyContinue
+            Get-Content -LiteralPath $setupLog -Tail 100 -ErrorAction SilentlyContinue
             throw "Installer failed: $($setupResult.ExitCode)"
           }
           $installed = Join-Path $env:ProgramFiles 'Sovrel'
@@ -204,7 +205,10 @@ jobs:
           & (Join-Path $installed 'sovrel.exe') version
           & (Join-Path $installed 'Sovrel-GUI.exe') --version
           $privateKey = Join-Path $env:ProgramData 'Sovrel-Recovery-Kit\private.json'
-          if (-not (Test-Path $privateKey)) { throw 'Recovery kit was not initialized' }
+          if (-not (Test-Path -LiteralPath $privateKey)) {
+            Get-Content -LiteralPath $setupLog -Tail 100 -ErrorAction SilentlyContinue
+            throw 'The installed recovery kit is missing or unreadable'
+          }
           $fingerprint = (Get-FileHash $privateKey -Algorithm SHA256).Hash
           $removeResult = Start-Process -FilePath (Join-Path $installed 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA') -PassThru -Wait
           if ($removeResult.ExitCode -ne 0) { throw "Keep-data uninstaller failed: $($removeResult.ExitCode)" }
