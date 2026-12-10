@@ -26,6 +26,7 @@ type desktopUI struct {
 	app                           fyne.App
 	window                        fyne.Window
 	service                       *Service
+	dispatch                      func(func())
 	shell                         *fyne.Container
 	tabs                          *container.AppTabs
 	preferences                   fyne.CanvasObject
@@ -61,9 +62,12 @@ type desktopUI struct {
 	operationPanel                 *fyne.Container
 	operationTitle                 *widget.Label
 	cancelButton, operationDetails *widget.Button
+	dismissOperation               *widget.Button
 	busy, cancelRequested          bool
 	savedPoints                    int
 	operationPlan                  string
+	operationPlanID                string
+	operationConfig                string
 	activityLog, activityDetail    *widget.Label
 	activityList                   *widget.List
 	results                        []activityResult
@@ -71,7 +75,7 @@ type desktopUI struct {
 
 func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
 	ui := &desktopUI{
-		app: a, window: window, service: &Service{}, latest: make(map[string]model.Snapshot),
+		app: a, window: window, service: &Service{}, dispatch: fyne.Do, latest: make(map[string]model.Snapshot),
 		latestObserved: make(map[string]bool),
 	}
 	ui.service.setNotificationOptions(loadDesktopPreferences(a.Preferences()).notificationOptions())
@@ -184,7 +188,7 @@ func (u *desktopUI) refresh() {
 	go func() {
 		plans, planErr := u.service.PlanInfo()
 		data := u.service.Overview()
-		fyne.Do(func() {
+		u.dispatch(func() {
 			if requestID != u.refreshID || u.busy {
 				return
 			}
@@ -203,21 +207,23 @@ func (u *desktopUI) refresh() {
 			return
 		}
 		health, err := u.service.Health(ctx, data.Config)
-		fyne.Do(func() {
+		u.dispatch(func() {
 			if requestID != u.refreshID || u.busy {
 				return
 			}
 			u.health, u.healthKnown = health, err == nil
 			u.healthError = ""
 			if err != nil {
-				u.healthError = app.DesktopErrorMessage(data.Config, err)
+				detail := app.DesktopErrorMessage(data.Config, err)
+				u.healthError = actionFailureHint("Connect", err)
+				u.log("Destination · " + detail)
 			}
 			u.renderOverview(data)
 		})
 		if err == nil && data.LastSuccess.IsZero() {
 			// Legacy or manual runs may have no local activity record. Load
 			// their metadata in the background without delaying the overview.
-			fyne.Do(func() {
+			u.dispatch(func() {
 				if requestID == u.refreshID && !u.latestObserved[data.Config] && !u.busy {
 					u.lookupLatest(data)
 				}
@@ -232,7 +238,7 @@ func (u *desktopUI) lookupLatest(data Overview) {
 	go func() {
 		defer cancel()
 		points, err := (app.DesktopHistory{ConfigPath: data.Config}).Snapshots(ctx)
-		fyne.Do(func() {
+		u.dispatch(func() {
 			if err != nil {
 				// A failed read is retried when the user requests a refresh.
 				delete(u.latestObserved, data.Config)

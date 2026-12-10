@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,17 +21,25 @@ func testDesktop(t *testing.T) *desktopUI {
 	t.Cleanup(a.Quit)
 	window := a.NewWindow("Sovrel")
 	ui := newDesktopUI(a, window)
+	// The Fyne test driver invokes Do inline on the caller's goroutine.
+	// Serialize callbacks and test observations as the desktop event loop does.
+	var uiLock sync.Mutex
+	ui.dispatch = func(callback func()) {
+		uiLock.Lock()
+		defer uiLock.Unlock()
+		callback()
+	}
 	window.SetContent(ui.content())
 	window.Resize(fyne.NewSize(1100, 760))
 	return ui
 }
 
-func waitDesktop(t *testing.T, predicate func() bool) {
+func waitDesktop(t *testing.T, ui *desktopUI, predicate func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		var ready bool
-		fyne.DoAndWait(func() { ready = predicate() })
+		ui.dispatch(func() { ready = predicate() })
 		if ready {
 			return
 		}
@@ -67,13 +76,13 @@ func TestFirstPlanButtonUsesDefaultWithoutConfiguration(t *testing.T) {
 	test.Tap(w.next)
 	w.destination.local.SetText(source)
 	test.Tap(w.next)
-	waitDesktop(t, func() bool { return !w.working })
+	waitDesktop(t, u, func() bool { return !w.working })
 	if w.step != 1 || !strings.Contains(w.message.Text, "outside") {
 		t.Fatal("wizard accepted the source itself as a destination")
 	}
 	w.destination.local.SetText(destination)
 	test.Tap(w.next)
-	waitDesktop(t, func() bool { return w.step == 2 })
+	waitDesktop(t, u, func() bool { return w.step == 2 })
 	if _, err := os.Stat(app.DefaultConfigPath()); !os.IsNotExist(err) {
 		t.Fatal("checking a destination configured a repository")
 	}

@@ -68,12 +68,15 @@ func checkDesktopSourceDestination(repository store.Config, sources map[string]b
 	return nil
 }
 
+// DesktopDestinationInputError describes invalid local form values.
+type DesktopDestinationInputError struct{ error }
+
 // TestDesktopDestination checks the destination before any configuration or
 // recovery keys are written. Repository creation separately verifies writes.
 func TestDesktopDestination(ctx context.Context, request DesktopSetup) error {
 	repository, err := request.destination(request.Prefix)
 	if err != nil {
-		return err
+		return DesktopDestinationInputError{err}
 	}
 	sources := make(map[string]bool, len(request.Sources)+1)
 	for _, source := range request.Sources {
@@ -83,7 +86,7 @@ func TestDesktopDestination(ctx context.Context, request DesktopSetup) error {
 		sources[request.Source] = true
 	}
 	if err := checkDesktopSourceDestination(repository, sources); err != nil {
-		return err
+		return DesktopDestinationInputError{err}
 	}
 	return store.CheckAccess(ctx, repository)
 }

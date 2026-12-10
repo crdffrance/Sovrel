@@ -56,7 +56,7 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 		discover.Disable()
 		go func() {
 			shares, err := u.service.DiscoverShares()
-			fyne.Do(func() {
+			u.dispatch(func() {
 				discover.Enable()
 				if err != nil {
 					u.message("Find shares", err)
@@ -373,7 +373,7 @@ func (w *setupWizard) checkDestination() {
 	go func() {
 		defer cancel()
 		err := app.TestDesktopDestination(ctx, request)
-		fyne.Do(func() {
+		w.ui.dispatch(func() {
 			if w.ui.wizard != w {
 				return
 			}
@@ -383,12 +383,38 @@ func (w *setupWizard) checkDestination() {
 			if revision != w.destination.revision {
 				w.message.SetText("Destination changed. Continue to check the new settings.")
 			} else if err != nil {
-				w.message.SetText("Could not access the destination. Check the folder, connection or credentials.\n" + destinationError(request, err))
+				w.ui.log("Destination test · " + destinationError(request, err))
+				w.message.SetText(destinationHelp(err))
 			} else {
 				w.render(2)
 			}
 		})
 	}()
+}
+
+func destinationHelp(err error) string {
+	var invalid app.DesktopDestinationInputError
+	if errors.As(err, &invalid) {
+		return invalid.Error()
+	}
+	var apiError interface{ ErrorCode() string }
+	if errors.As(err, &apiError) {
+		switch apiError.ErrorCode() {
+		case "SignatureDoesNotMatch", "InvalidAccessKeyId", "AccessDenied", "ExpiredToken", "InvalidToken", "InvalidTokenId":
+			return "S3 refused access. Check the access keys, region and bucket permissions."
+		case "NoSuchBucket", "NotFound":
+			return "S3 could not find this bucket. Check the bucket name and endpoint."
+		case "AuthorizationHeaderMalformed", "PermanentRedirect", "IncorrectEndpoint":
+			return "This bucket uses a different region or endpoint. Check the destination settings."
+		}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return "The destination folder does not exist. Choose an existing folder."
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "The destination did not respond. Check the connection and try again."
+	}
+	return "Could not access the destination. Check the settings and see Activity for details."
 }
 
 func destinationError(request app.DesktopSetup, err error) string {
@@ -444,13 +470,13 @@ func (w *setupWizard) submit() {
 			if pathErr != nil {
 				scheduleError = pathErr
 			} else {
-				fyne.Do(func() {
+				w.ui.dispatch(func() {
 					w.message.SetText("Waiting for the background agent. Approve the system prompt if it appears.")
 				})
 				scheduleError = w.ui.ensureAgent(config)
 			}
 		}
-		fyne.Do(func() {
+		w.ui.dispatch(func() {
 			w.working = false
 			if err != nil {
 				if w.ui.wizard == w {

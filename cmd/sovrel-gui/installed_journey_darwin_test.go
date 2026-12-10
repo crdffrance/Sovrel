@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	sovrelapp "sovrel.local/sovrel/internal/app"
 )
@@ -55,13 +56,13 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	test.Tap(w.next)
 	w.destination.local.SetText(repository)
 	test.Tap(w.next)
-	waitDesktop(t, func() bool { return w.step == 2 })
+	waitDesktop(t, u, func() bool { return w.step == 2 })
 	w.phrase.SetText("A long disposable test phrase for the Mac runner")
 	w.confirm.SetText("A long disposable test phrase for the Mac runner")
 	w.verify.SetText("off")
 	w.prune.SetText("off")
 	test.Tap(w.next)
-	waitDesktop(t, func() bool { return u.wizard == nil && !u.planSummary.Hidden && !u.backupButton.Disabled() })
+	waitDesktop(t, u, func() bool { return u.wizard == nil && !u.planSummary.Hidden && !u.backupButton.Disabled() })
 	if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err != nil {
 		t.Fatalf("desktop did not initialize a vault: %v", err)
 	}
@@ -71,16 +72,25 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if output, err := exec.Command("/usr/local/bin/sovrel", "--config", config, "status").CombinedOutput(); err != nil {
 		t.Fatalf("installed CLI cannot read desktop configuration: %v\n%s", err, output)
 	}
-	if _, err := u.service.BackupNow(); err != nil {
-		t.Fatalf("first backup: %v", err)
+	canvas := u.window.Canvas()
+	u.dispatch(func() {
+		if popup := canvas.Overlays().Top(); popup != nil {
+			canvas.Overlays().Remove(popup)
+		}
+	})
+	backup := func(count int) {
+		t.Helper()
+		u.dispatch(func() { test.Tap(u.backupButton) })
+		waitDesktop(t, u, func() bool {
+			return !u.busy && len(u.results) == count && u.results[0].Operation == "Backup" && u.results[0].Outcome == "Completed"
+		})
 	}
+	backup(1)
 	first := firstSnapshotID(t, config)
 	if err := os.WriteFile(file, []byte("second version"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := u.service.BackupNow(); err != nil {
-		t.Fatalf("second backup: %v", err)
-	}
+	backup(2)
 	if _, err := u.service.Verify(true); err != nil {
 		t.Fatalf("full verification: %v", err)
 	}
@@ -88,13 +98,29 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if second == first {
 		t.Fatal("second backup did not create a new restore point")
 	}
-	for _, item := range []struct{ snapshot, destination, want string }{
+	u.dispatch(func() { u.tabs.SelectIndex(restoreView) })
+	waitDesktop(t, u, func() bool { return u.restore.loaded && len(u.restore.filtered) == 2 })
+	for index, item := range []struct{ snapshot, destination, want string }{
 		{first, filepath.Join(root, "restore-first"), "first version"},
 		{second, filepath.Join(root, "restore-second"), "second version"},
 	} {
-		if _, err := u.service.Restore(item.snapshot, "", item.destination); err != nil {
-			t.Fatalf("restore %s: %v", item.snapshot, err)
-		}
+		u.dispatch(func() {
+			for i, point := range u.restore.filtered {
+				if point.ID == item.snapshot {
+					u.restore.timeline.Select(i)
+					break
+				}
+			}
+		})
+		waitDesktop(t, u, func() bool { return u.restore.selected.ID == item.snapshot && u.restore.entriesReady })
+		u.dispatch(func() {
+			u.restore.destination.SetText(item.destination)
+			test.Tap(u.restore.restore)
+			test.TapCanvas(canvas, fyne.NewPos(600, 464))
+		})
+		waitDesktop(t, u, func() bool {
+			return !u.busy && len(u.results) == index+3 && u.results[0].Operation == "Restore" && u.results[0].Outcome == "Completed"
+		})
 		content, err := os.ReadFile(filepath.Join(item.destination, "source", "sample.txt"))
 		if err != nil || string(content) != item.want {
 			t.Fatalf("restored %s: %q, %v", item.snapshot, content, err)

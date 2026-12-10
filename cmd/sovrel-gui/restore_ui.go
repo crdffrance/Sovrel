@@ -38,11 +38,11 @@ type restoreViewState struct {
 	selectedPath             string
 	entriesReady             bool
 
-	heading, message, contents, selection                     *widget.Label
-	timeline                                                  *widget.List
-	tree                                                      *widget.Tree
-	dateFilter, fileFilter, destination                       *widget.Entry
-	restore, clearSelection, endRecovery, refresh, openResult *widget.Button
+	heading, message, contents, selection                                   *widget.Label
+	timeline                                                                *widget.List
+	tree                                                                    *widget.Tree
+	dateFilter, fileFilter, destination                                     *widget.Entry
+	restore, clearSelection, endRecovery, editRecovery, refresh, openResult *widget.Button
 }
 
 func (u *desktopUI) restorePage() fyne.CanvasObject {
@@ -100,9 +100,11 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 		})
 	})
 	r.refresh = widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() { r.loadHistory() })
-	r.endRecovery = widget.NewButton("Close recovery session", r.resetPlan)
+	r.endRecovery = widget.NewButton("Close recovery", func() { r.resetPlan(); r.ensureHistory() })
+	r.editRecovery = widget.NewButton("Edit connection", u.startOfflineRecovery)
 	r.endRecovery.Hide()
-	heading := container.NewBorder(nil, nil, r.heading, container.NewHBox(r.refresh, r.endRecovery))
+	r.editRecovery.Hide()
+	heading := container.NewBorder(nil, nil, r.heading, container.NewHBox(r.refresh, r.editRecovery, r.endRecovery))
 	points := container.NewBorder(container.NewVBox(title("Restore points"), r.dateFilter), nil, nil, nil, r.timeline)
 	files := container.NewBorder(container.NewVBox(title("Files in this backup"), r.fileFilter, r.contents), container.NewBorder(nil, nil, nil, r.clearSelection, r.selection), nil, nil, r.tree)
 	panels := container.NewHSplit(container.NewPadded(points), container.NewPadded(files))
@@ -137,11 +139,9 @@ func (r *restoreViewState) resetPlan() {
 	r.recovery = nil
 	r.history = app.DesktopHistory{}
 	r.endRecovery.Hide()
+	r.editRecovery.Hide()
 	r.heading.SetText("Restore files")
 	r.clearHistory()
-	if r.ui.tabs != nil && r.ui.tabs.SelectedIndex() == restoreView {
-		r.ensureHistory()
-	}
 }
 
 func (r *restoreViewState) clearHistory() {
@@ -206,7 +206,7 @@ func (r *restoreViewState) loadHistory() {
 	go func() {
 		defer cancel()
 		points, err := history.Snapshots(ctx)
-		fyne.Do(func() {
+		r.ui.dispatch(func() {
 			if requestID != r.requestID {
 				return
 			}
@@ -305,7 +305,7 @@ func (r *restoreViewState) loadEntries() {
 	go func() {
 		defer cancel()
 		entries, err := history.Entries(ctx, id)
-		fyne.Do(func() {
+		r.ui.dispatch(func() {
 			if entryID != r.entryID {
 				return
 			}
@@ -472,6 +472,27 @@ func (u *desktopUI) startOfflineRecovery() {
 	form := u.destinationForm(true)
 	kit := field("")
 	kit.SetPlaceHolder("Folder containing private.json and fingerprint.txt")
+	if prior := u.restore.recovery; prior != nil {
+		kit.SetText(prior.RecoveryKit)
+		form.prefix.SetText(prior.Prefix)
+		switch prior.RepositoryType {
+		case "s3":
+			form.kind.SetSelected(s3Destination)
+			form.bucket.SetText(prior.Bucket)
+			form.region.SetText(prior.Region)
+			form.endpoint.SetText(prior.Endpoint)
+			form.access.SetText(prior.AccessKeyID)
+			form.secret.SetText(prior.SecretAccessKey)
+		case "smb":
+			form.kind.SetSelected(smbDestination)
+			form.share.SetText(prior.SMBShare)
+			form.user.SetText(prior.SMBUser)
+			form.smbPassword.SetText(prior.SMBPassword)
+			form.domain.SetText(prior.SMBDomain)
+		default:
+			form.local.SetText(prior.LocalPath)
+		}
+	}
 	help := readout()
 	help.SetText("Choose the original backup destination and recovery kit. Sovrel opens the repository in read-only mode.")
 	kitField := container.NewBorder(nil, nil, nil, widget.NewButton("Choose kit…", func() { u.chooseFolder(kit.SetText) }), kit)
@@ -488,6 +509,7 @@ func (u *desktopUI) startOfflineRecovery() {
 		r.recovery = &request
 		r.heading.SetText("Recover from an existing backup")
 		r.endRecovery.Show()
+		r.editRecovery.Show()
 		u.tabs.SelectIndex(restoreView)
 		r.ensureHistory()
 	}, u.window)

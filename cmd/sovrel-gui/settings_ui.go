@@ -40,7 +40,7 @@ func (u *desktopUI) preferencesPage() fyne.CanvasObject {
 		startup.Disable()
 		go func() {
 			result, err := u.service.SetStartup(enabled)
-			fyne.Do(func() {
+			u.dispatch(func() {
 				startup.Enable()
 				if err != nil {
 					startup.OnChanged = nil
@@ -139,7 +139,7 @@ func (u *desktopUI) checkUpdate() {
 	channel := loadDesktopPreferences(u.app.Preferences()).Channel
 	go func() {
 		info, err := u.service.CheckUpdate(channel)
-		fyne.Do(func() {
+		u.dispatch(func() {
 			u.checkingUpdate.Store(false)
 			u.app.Preferences().SetString(prefLastUpdateCheck, time.Now().UTC().Format(time.RFC3339))
 			if channel != loadDesktopPreferences(u.app.Preferences()).Channel {

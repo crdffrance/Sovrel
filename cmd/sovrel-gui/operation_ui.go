@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -53,12 +55,36 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 		u.shell.Refresh()
 	})
 	u.operationDetails = widget.NewButton("Activity", func() { u.tabs.SelectIndex(activityView) })
+	u.dismissOperation = widget.NewButton("Dismiss", func() {
+		u.operationPanel.Hide()
+		u.shell.Refresh()
+	})
+	u.dismissOperation.Hide()
 	u.operationPanel = container.NewVBox(
-		container.NewBorder(nil, nil, nil, container.NewHBox(u.cancelButton, u.operationDetails), container.NewVBox(u.operationTitle, u.progressText)),
+		container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(u.cancelButton, u.operationDetails, u.dismissOperation)), container.NewVBox(u.operationTitle, u.progressText)),
 		u.progress, u.indeterminate, widget.NewSeparator(),
 	)
 	u.operationPanel.Hide()
 	return u.operationPanel
+}
+
+func actionFailureHint(label string, err error) string {
+	var networkError net.Error
+	var apiError interface{ ErrorCode() string }
+	switch {
+	case errors.As(err, &networkError), errors.Is(err, context.DeadlineExceeded):
+		return "The destination could not be reached. Check the connection and try again."
+	case errors.As(err, &apiError):
+		return destinationHelp(err)
+	case errors.Is(err, os.ErrPermission):
+		return "Access was denied. Check the folder or destination permissions."
+	case errors.Is(err, os.ErrNotExist):
+		return "A required file or folder is missing. Check the source and destination."
+	case label == "Restore":
+		return "The restore could not finish. Open Activity for details."
+	default:
+		return "Open Activity for the error and try again after fixing it."
+	}
 }
 
 func (u *desktopUI) activityPage() fyne.CanvasObject {
@@ -105,7 +131,7 @@ func (u *desktopUI) recordActivity(event activityResult) {
 }
 
 func (u *desktopUI) onAgentStatus(plan app.Plan, data app.DesktopPlanState) {
-	fyne.Do(func() {
+	u.dispatch(func() {
 		for _, task := range []struct {
 			label, id, problem string
 			attempt, success   time.Time
@@ -152,17 +178,17 @@ func (u *desktopUI) log(line string) {
 }
 
 func (u *desktopUI) onOperationLine(line string) {
-	fyne.Do(func() { u.log(cleanOperationLine(line)) })
+	u.dispatch(func() { u.log(cleanOperationLine(line)) })
 }
 
 func (u *desktopUI) onOperationProgress(progress app.OperationProgress) {
-	fyne.Do(func() {
+	u.dispatch(func() {
 		if !u.busy {
 			return
 		}
 		if progress.Snapshot.ID != "" {
 			u.savedPoints++
-			config := u.overview.Config
+			config := u.operationConfig
 			if progress.Snapshot.Created.After(u.latest[config].Created) {
 				u.latest[config] = progress.Snapshot
 				u.latestObserved[config] = true
@@ -228,9 +254,15 @@ func (u *desktopUI) actionWithCompletion(label string, operation func() (string,
 	}
 	u.busy, u.cancelRequested = true, false
 	u.savedPoints = 0
-	u.operationPlan = displayPlan(u.overview.Plan, u.overview.DisplayName)
+	u.operationPlanID = u.service.selectedPlan()
+	u.operationConfig = u.service.configPath()
+	u.operationPlan = displayPlan(u.operationPlanID, "")
+	if u.operationPlanID == u.overview.Plan {
+		u.operationPlan = displayPlan(u.operationPlanID, u.overview.DisplayName)
+	}
 	if label == "Restore" && u.restore.recovery != nil {
 		u.operationPlan = "Recovery kit"
+		u.operationPlanID, u.operationConfig = "", ""
 	}
 	u.refreshID++
 	if u.healthCancel != nil {
@@ -241,6 +273,7 @@ func (u *desktopUI) actionWithCompletion(label string, operation func() (string,
 	u.renderOverview(u.overview)
 	u.restore.updateButtons()
 	u.operationTitle.SetText(label + " · " + u.operationPlan)
+	u.dismissOperation.Hide()
 	u.progressText.SetText("Preparing…")
 	u.progress.Hide()
 	u.indeterminate.Show()
@@ -257,7 +290,7 @@ func (u *desktopUI) actionWithCompletion(label string, operation func() (string,
 	u.shell.Refresh()
 	go func() {
 		result, err := operation()
-		fyne.Do(func() { u.finishAction(label, result, err, success) })
+		u.dispatch(func() { u.finishAction(label, result, err, success) })
 	}()
 }
 
@@ -269,7 +302,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	u.progress.Hide()
 	u.newPlanButton.Enable()
 	u.offlineButton.Enable()
-	entry := activityResult{When: time.Now(), Plan: u.operationPlan, Operation: label, Outcome: "Completed"}
+	entry := activityResult{When: time.Now(), Plan: u.operationPlan, PlanID: u.operationPlanID, Operation: label, Outcome: "Completed"}
 	switch {
 	case err == nil:
 		entry.Detail = friendlyOperationResult(result)
@@ -289,7 +322,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		entry.Detail = "Sovrel stopped the operation."
 	default:
 		entry.Outcome = "Needs attention"
-		entry.Detail = app.DesktopErrorMessage(u.overview.Config, err)
+		entry.Detail = app.DesktopErrorMessage(u.operationConfig, err)
 		if label == "Install update" {
 			_ = u.service.notifyFor("update", "Sovrel update failed", "Open Sovrel to review the update error.")
 		}
@@ -298,7 +331,15 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		if u.savedPoints != 0 {
 			entry.Detail = countLabel(int64(u.savedPoints), "restore point") + " saved before the operation stopped.\n" + entry.Detail
 		}
-		u.progressText.SetText(entry.Outcome + " · " + entry.Detail)
+		body := actionFailureHint(label, err)
+		if entry.Outcome == "Cancelled" {
+			body = "Sovrel stopped the operation."
+		}
+		if u.savedPoints != 0 {
+			body = countLabel(int64(u.savedPoints), "restore point") + " saved. " + body
+		}
+		u.progressText.SetText(entry.Outcome + " · " + body)
+		u.dismissOperation.Show()
 		u.status.SetText(label + " · " + entry.Outcome)
 	}
 	u.shell.Refresh()
