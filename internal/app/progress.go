@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mattn/go-isatty"
+	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 )
 
@@ -32,13 +33,15 @@ const (
 
 // OperationProgress accompanies, but does not change, the CLI's logs and JSON.
 // Counts refer to the current phase and job. A zero total is indeterminate.
+// Restore additionally reports bytes to track progress within each file.
 type OperationProgress struct {
-	Phase       OperationPhase
-	Job         string
-	Stats       model.Stats
-	Done, Total int64
-	Estimated   bool
-	Snapshot    model.Snapshot
+	Phase                 OperationPhase
+	Job                   string
+	Stats                 model.Stats
+	Done, Total           int64
+	BytesDone, BytesTotal int64
+	Estimated             bool
+	Snapshot              model.Snapshot
 }
 
 type progressObserverKey struct{}
@@ -239,6 +242,12 @@ func (p *backupProgress) finish(success bool, st model.Stats) {
 }
 
 func fileProgressLog(ctx context.Context, journal *runLog, phase OperationPhase, label, unit string) func(done, total int) {
+	return logFileProgress(journal, label, unit, func(done, total int) {
+		reportOperation(ctx, OperationProgress{Phase: phase, Done: int64(done), Total: int64(total)})
+	})
+}
+
+func logFileProgress(journal *runLog, label, unit string, notify func(done, total int)) func(int, int) {
 	last := time.Time{}
 	previous := -1
 	interval := 5 * time.Second
@@ -258,9 +267,26 @@ func fileProgressLog(ctx context.Context, journal *runLog, phase OperationPhase,
 		}
 		last = time.Now()
 		previous = percent
-		reportOperation(ctx, OperationProgress{Phase: phase, Done: int64(done), Total: int64(total)})
+		if notify != nil {
+			notify(done, total)
+		}
 		if label != "" {
 			journal.info("%s: %d%% (%d/%d %s)", label, percent, done, total, unit)
+		}
+	}
+}
+
+func observeRestore(ctx context.Context, journal *runLog) func(maint.RestoreProgress) {
+	var log func(int, int)
+	if journal != nil {
+		log = logFileProgress(journal, "Restore", "files", nil)
+	}
+	lastFiles := 0
+	return func(p maint.RestoreProgress) {
+		reportOperation(ctx, OperationProgress{Phase: PhaseRestore, Done: int64(p.FilesDone), Total: int64(p.FilesTotal), BytesDone: p.BytesDone, BytesTotal: p.BytesTotal})
+		if log != nil && (p.FilesDone > lastFiles || p.FilesTotal == 0) {
+			lastFiles = p.FilesDone
+			log(p.FilesDone, p.FilesTotal)
 		}
 	}
 }

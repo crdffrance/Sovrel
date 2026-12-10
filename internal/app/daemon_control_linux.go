@@ -155,21 +155,23 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if executable != "/usr/local/bin/sovrel" || filepath.Clean(configPath) != "/etc/sovrel/config.yaml" {
 		return errors.New("daemon enable requires the standard Debian installation and /etc/sovrel/config.yaml")
 	}
-	c, err := readConfig(configPath)
+	c, activeConfig, err := agentEnableConfig(configPath)
 	if err != nil {
 		return err
 	}
-	if err := validateAgentTasks(c); err != nil {
-		return err
-	}
-	if c.LocalVault == "" {
-		return errors.New("initialize the repository before enabling the daemon")
-	}
-	if _, err := os.Stat(c.LocalVault); err != nil {
-		return fmt.Errorf("initialize the repository before enabling the daemon: %w", err)
-	}
-	if err := checkAgentAccountAccess(ctx, c, configPath, account); err != nil {
-		return err
+	if activeConfig != "" {
+		if err := validateAgentTasks(c); err != nil {
+			return err
+		}
+		if c.LocalVault == "" {
+			return errors.New("initialize the repository before enabling the daemon")
+		}
+		if _, err := os.Stat(c.LocalVault); err != nil {
+			return fmt.Errorf("initialize the repository before enabling the daemon: %w", err)
+		}
+		if err := checkAgentAccountAccess(ctx, c, activeConfig, account); err != nil {
+			return err
+		}
 	}
 	wasActive := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "sovrel-daemon.service").Run() == nil
 	changed, err := installDaemonUnit(account)
@@ -192,7 +194,11 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 			return err
 		}
 	}
-	fmt.Fprintf(out, "Sovrel agent enabled as %s: backup=%s, verify=%s, prune=%s.\n", account, backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
+	if activeConfig == "" {
+		fmt.Fprintf(out, "Sovrel agent enabled as %s. Waiting for a backup plan.\n", account)
+	} else {
+		fmt.Fprintf(out, "Sovrel agent enabled as %s: backup=%s, verify=%s, prune=%s.\n", account, backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
+	}
 	return nil
 }
 

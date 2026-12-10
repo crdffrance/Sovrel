@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
 
@@ -36,6 +37,11 @@ func TestUnencryptedBackupRestoreAndModePin(t *testing.T) {
 	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nencryption: off\nbackups:\n  - path: %q\n", path("repo"), path("cache"), path("vault"), path("secret"), path("public"), path("source"))
 	if err := os.WriteFile(path("config.yaml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range []string{"config.yaml", "secret"} {
+		if err := privatefile.Restrict(path(name), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	run := func(args ...string) error {
 		return Run(ctx, append([]string{"--config", path("config.yaml")}, args...), io.Discard, io.Discard)
@@ -65,6 +71,7 @@ func TestUnencryptedBackupRestoreAndModePin(t *testing.T) {
 	if err != nil || string(got) != "plain repository backup" {
 		t.Fatalf("restore: %v", err)
 	}
+	checkOfflineCipherRecovery(t, dir, "plain repository backup")
 	if err := run("config", "encryption", "on"); err == nil {
 		t.Fatal("initialized repository accepted a mode change")
 	}
@@ -100,6 +107,11 @@ func TestXChaChaBackupRestoreVerifyAndPrune(t *testing.T) {
 	if err := os.WriteFile(path("config.yaml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"config.yaml", "secret"} {
+		if err := privatefile.Restrict(path(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := func(args ...string) error {
 		return Run(ctx, append([]string{"--config", path("config.yaml")}, args...), io.Discard, io.Discard)
 	}
@@ -115,6 +127,7 @@ func TestXChaChaBackupRestoreVerifyAndPrune(t *testing.T) {
 	if err != nil || string(got) != "XChaCha repository backup" {
 		t.Fatalf("restored file: %q, %v", got, err)
 	}
+	checkOfflineCipherRecovery(t, dir, "XChaCha repository backup")
 	if err := run("config", "encryption", "aes-256-gcm"); err == nil {
 		t.Fatal("initialized repository accepted a cipher change")
 	}
@@ -123,5 +136,41 @@ func TestXChaChaBackupRestoreVerifyAndPrune(t *testing.T) {
 	}
 	if err := run("snapshots"); err == nil || !strings.Contains(err.Error(), "differs from initialized repository") {
 		t.Fatalf("cipher mismatch was accepted: %v", err)
+	}
+}
+
+func checkOfflineCipherRecovery(t *testing.T, dir, want string) {
+	t.Helper()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	v, err := vault.Load(path("vault"), path("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("host: rescue\nrepository: {local_path: %q}\ncache_dir: %q\n", path("repo"), path("rescue-cache"))
+	configPath := path("rescue.yaml")
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(fingerprint string, args ...string) error {
+		flags := []string{"--config", configPath, "--identity", path("private"), "--fingerprint", fingerprint}
+		return Run(t.Context(), append(flags, args...), io.Discard, io.Discard)
+	}
+	if err := run(strings.Repeat("0", 64), "snapshots"); err == nil || !strings.Contains(err.Error(), "fingerprint mismatch") {
+		t.Fatalf("wrong recovery fingerprint: %v", err)
+	}
+	if err := run(v.Fingerprint(), "verify", "--full"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(v.Fingerprint(), "restore", "latest", "--to", path("rescue")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path("rescue/source/message.txt")); err != nil || string(got) != want {
+		t.Fatalf("offline restored %q: %v", got, err)
+	}
+	if err := os.WriteFile(configPath, []byte(config+"encryption: aes-256-gcm\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(v.Fingerprint(), "snapshots"); err == nil || !strings.Contains(err.Error(), "differs from initialized repository") {
+		t.Fatalf("wrong explicitly configured cipher: %v", err)
 	}
 }

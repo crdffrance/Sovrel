@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"sovrel.local/sovrel/internal/app"
@@ -37,6 +38,91 @@ func TestProgressPanelFollowsBackupAndVerification(t *testing.T) {
 		t.Fatal("verification stage not reflected in panel")
 	}
 	u.indeterminate.Stop()
+}
+
+func TestProgressPanelShowsThroughputAndRemainingTime(t *testing.T) {
+	u := testDesktop(t)
+	start := time.Now()
+	const MiB = 1 << 20
+	u.dispatch(func() {
+		backup := app.OperationProgress{Phase: app.PhaseBackup, Job: "documents", Total: 100 * MiB}
+		u.presentProgress(backup, start)
+		if !u.transferText.Hidden {
+			t.Error("transfer speed shown before the first measurement")
+		}
+		backup.Done = 20 * MiB
+		u.presentProgress(backup, start.Add(2*time.Second))
+		if u.transferText.Hidden || u.transferText.Text != "10.0 MiB/s processed · About 8s left in this step" {
+			t.Errorf("backup transfer details: %q", u.transferText.Text)
+		}
+		backup.Done = 110 * MiB
+		u.presentProgress(backup, start.Add(3*time.Second))
+		if u.transferText.Hidden || strings.Contains(u.transferText.Text, "left") {
+			t.Errorf("old estimate should expire when the file set grows: %q", u.transferText.Text)
+		}
+		u.presentProgress(app.OperationProgress{Phase: app.PhaseCommit}, start.Add(4*time.Second))
+		if !u.transferText.Hidden {
+			t.Error("previous speed shown while saving the restore point")
+		}
+
+		restore := app.OperationProgress{Phase: app.PhaseRestore, Total: 1, BytesTotal: 120 * MiB}
+		u.presentProgress(restore, start.Add(5*time.Second))
+		restore.BytesDone = 30 * MiB
+		u.presentProgress(restore, start.Add(7*time.Second))
+		if u.transferText.Hidden || u.transferText.Text != "15.0 MiB/s written · About 6s left in this step" {
+			t.Errorf("restore transfer details: %q", u.transferText.Text)
+		}
+		if u.progress.Hidden || u.progress.Value != .25 || !strings.Contains(u.progressText.Text, "0 / 1 files · 30.0 MiB / 120.0 MiB") {
+			t.Errorf("progress inside the file: %v, %q", u.progress.Value, u.progressText.Text)
+		}
+		u.presentProgress(restore, start.Add(13*time.Second))
+		if !u.transferText.Hidden {
+			t.Error("stalled restore still showing old speed or ETA")
+		}
+	})
+}
+
+func TestScheduledBackupProgressFollowsSelectedPlan(t *testing.T) {
+	u := testDesktop(t)
+	plan := app.Plan{Name: "work", Config: "work.yaml"}
+	other := app.Plan{Name: "photos", Config: "photos.yaml"}
+	state := app.DesktopPlanState{
+		AgentRunning: true, ActiveTask: "backup", LastAttempt: time.Now(),
+		Sources: []app.DesktopSource{{Job: "documents", Path: "Documents"}},
+	}
+	u.renderOverview(Overview{Plan: plan.Name, Config: plan.Config, DesktopPlanState: state})
+	if u.scheduledPanel.Hidden || u.scheduledWaiting.Hidden || !u.backupButton.Disabled() {
+		t.Fatal("an active scheduled backup should show indeterminate progress until it has a total")
+	}
+	const MiB = 1 << 20
+	sample := app.AgentBackupProgress{
+		Phase: app.PhaseBackup, Job: "documents", Done: 20 * MiB, Total: 100 * MiB, Estimated: true,
+		Speed: app.TransferSpeed{BytesPerSecond: 10 * MiB, LastAdvance: time.Now()},
+	}
+	state.BackupProgress = &sample
+	u.onAgentStatus(other, state)
+	if !u.scheduledProgress.Hidden {
+		t.Fatal("activity for a different plan changed the selected plan's progress")
+	}
+	u.busy = true // The user can restore while the agent is writing the backup.
+	u.onAgentStatus(plan, state)
+	if u.scheduledProgress.Hidden || !u.scheduledWaiting.Hidden || u.scheduledProgress.Value != .2 || u.scheduledSpeed.Hidden ||
+		u.scheduledSpeed.Text != "10.0 MiB/s processed · About 8s left in this step" {
+		t.Fatalf("scheduled progress: %v, %q", u.scheduledProgress.Value, u.scheduledSpeed.Text)
+	}
+	stale := sample
+	stale.Speed.LastAdvance = time.Now().Add(-time.Minute)
+	state.BackupProgress = &stale
+	u.onAgentStatus(plan, state)
+	if !u.scheduledSpeed.Hidden || u.scheduledProgress.Hidden {
+		t.Fatal("old throughput should expire while progress stays visible")
+	}
+	u.busy = false
+	state.ActiveTask, state.BackupProgress, state.LastSuccess = "", nil, time.Now()
+	u.onAgentStatus(plan, state)
+	if !u.scheduledPanel.Hidden || u.backupButton.Disabled() || len(u.results) != 1 || u.results[0].Outcome != "Completed" {
+		t.Fatal("completed scheduled backup should clear live progress and appear in Activity")
+	}
 }
 
 func TestOverviewSummaries(t *testing.T) {

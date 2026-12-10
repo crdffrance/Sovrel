@@ -10,12 +10,13 @@ Usage: sudo ./install.sh [--config FILE] [--public-key FILE]
                          [--aws-credentials FILE] [--init] [--enable-daemon]
                          [--enable-timer]
                          [--recover]
-                         [--no-setup]
+                         [--no-setup] [--desktop]
 
 Existing configuration and secrets are kept. Without a supplied public key,
 a root-only recovery kit is created at /root/sovrel-recovery-kit. Copy it
 off this server. --init initializes the repository; --enable-daemon starts
 automatic backups. --enable-timer keeps the older systemd timer available.
+--desktop installs the graphics libraries on Debian and Ubuntu.
 EOF
 }
 regular() { [ -f "$1" ] && [ ! -L "$1" ] || fail "Expected a regular file: $1"; }
@@ -41,6 +42,7 @@ enable_daemon=0
 auto_setup=1
 explicit_config=0
 recover_mode=0
+install_desktop_deps=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --config|--public-key|--recovery-kit|--secret|--aws-credentials)
@@ -58,6 +60,7 @@ while [ "$#" -gt 0 ]; do
     --enable-timer) enable_timer=1; shift ;;
     --enable-daemon) enable_daemon=1; shift ;;
     --no-setup) auto_setup=0; shift ;;
+    --desktop) install_desktop_deps=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "Unknown option: $1" ;;
   esac
@@ -157,6 +160,12 @@ fi
 check_match "$public_source" "$public_dest"
 check_match "$secret_source" "$secret_dest"
 check_match "$credentials_source" "$credentials_dest"
+
+if [ "$install_desktop_deps" -eq 1 ]; then
+  command -v apt-get >/dev/null 2>&1 || fail "--desktop requires apt-get. Install the OpenGL and Wayland runtime libraries for your distribution."
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libgl1 libgl1-mesa-dri libwayland-client0
+fi
 
 if ! getent passwd sovrel >/dev/null; then
   useradd --system --user-group --home-dir /var/lib/sovrel --shell /usr/sbin/nologin sovrel

@@ -281,11 +281,11 @@ func TestExclusiveRepositoryAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := acquire(ctx, s, v, "one", "backup")
+	release, err := acquire(ctx, s, v, "one", "backup", store.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = acquire(ctx, s, v, "two", "prune"); err == nil {
+	if _, err = acquire(ctx, s, v, "two", "prune", store.Config{}); err == nil {
 		t.Fatal("concurrent prune acquired lock")
 	}
 	if err = unlock(ctx, s, v, "wrong"); err == nil {
@@ -298,7 +298,7 @@ func TestExclusiveRepositoryAccess(t *testing.T) {
 	if err = unlock(ctx, s, v, l.Token); err != nil {
 		t.Fatal(err)
 	}
-	next, err := acquire(ctx, s, v, "two", "restore")
+	next, err := acquire(ctx, s, v, "two", "restore", store.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

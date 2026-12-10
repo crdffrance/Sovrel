@@ -3,10 +3,12 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -71,6 +73,49 @@ func TestLocal(t *testing.T) {
 	}
 	defer s.(*localStore).Close()
 	testStore(t, s)
+}
+
+func TestCheckLocalAccessUsesRepositoryPrefix(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "existing"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckAccess(t.Context(), Config{LocalPath: root, Prefix: "existing/"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckAccess(t.Context(), Config{LocalPath: root, Prefix: "missing"}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a missing prefix passed the access test: %v", err)
+	}
+	if err := CheckAccess(t.Context(), Config{LocalPath: root, Prefix: "../escape"}); err == nil {
+		t.Fatal("an unsafe prefix passed the access test")
+	}
+}
+
+func TestS3CustomCABundle(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/sovrel-test" || req.URL.Query().Get("list-type") != "2" {
+			http.Error(w, "unexpected S3 request", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`)
+	}))
+	t.Cleanup(server.Close)
+	cfg := Config{Endpoint: server.URL, Bucket: "sovrel-test", PathStyle: true, AccessKeyID: "test", SecretAccessKey: "test"}
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "no-config"))
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	t.Setenv("AWS_CA_BUNDLE", "")
+	if err := CheckAccess(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "unknown authority") {
+		t.Fatalf("untrusted TLS certificate: %v", err)
+	}
+	bundle := filepath.Join(t.TempDir(), "s3-ca.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(bundle, cert, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CA_BUNDLE", bundle)
+	if err := CheckAccess(t.Context(), cfg); err != nil {
+		t.Fatalf("explicitly trusted S3 certificate: %v", err)
+	}
 }
 
 type cacheCountStore struct {

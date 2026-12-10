@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/vault"
@@ -77,17 +79,20 @@ func TestFirstPlanButtonUsesDefaultWithoutConfiguration(t *testing.T) {
 	w.destination.local.SetText(source)
 	test.Tap(w.next)
 	waitDesktop(t, u, func() bool { return !w.working })
-	if w.step != 1 || !strings.Contains(w.message.Text, "outside") {
+	if w.step != 1 || !strings.Contains(w.destination.checkStatus.Text, "outside") {
 		t.Fatal("wizard accepted the source itself as a destination")
 	}
 	w.destination.local.SetText(destination)
+	if w.destination.checkStatus.Text != "" {
+		t.Fatal("editing destination settings kept the old result")
+	}
 	test.Tap(w.next)
 	waitDesktop(t, u, func() bool { return w.step == 2 })
 	if _, err := os.Stat(app.DefaultConfigPath()); !os.IsNotExist(err) {
 		t.Fatal("checking a destination configured a repository")
 	}
 	w.dialog.Hide()
-	if candidate := availablePlanName("Mes Photos", []app.Plan{{Name: "default"}, {Name: "MES-PHOTOS"}}); candidate != "mes-photos-2" {
+	if candidate := availablePlanName("Mes Photos", []app.Plan{{Name: "default"}, {Name: "MES-PHOTOS"}}, app.DefaultConfigPath()); candidate != "mes-photos-2" {
 		t.Fatalf("unexpected next plan name %q", candidate)
 	}
 }
@@ -104,6 +109,114 @@ func TestFirstPlanButtonOffersRecoveryForExistingVault(t *testing.T) {
 		t.Fatal("existing vault did not open the first plan recovery path")
 	}
 	u.wizard.dialog.Hide()
+}
+
+func TestDestinationCheckDiscardsResultAfterEdit(t *testing.T) {
+	u := testDesktop(t)
+	callbacks := make(chan func(), 1)
+	u.dispatch = func(callback func()) { callbacks <- callback }
+	form := u.destinationForm(false)
+	form.local.SetText(t.TempDir())
+	form.test.OnTapped()
+	form.local.SetText(filepath.Join(t.TempDir(), "missing"))
+	select {
+	case finish := <-callbacks:
+		finish()
+	case <-time.After(5 * time.Second):
+		t.Fatal("destination check did not finish")
+	}
+	if form.test.Disabled() || !strings.Contains(form.checkStatus.Text, "settings changed") {
+		t.Fatalf("stale destination test result was shown: %q", form.checkStatus.Text)
+	}
+}
+
+func TestPlanContextMenuRemovesPlanAndKeepsBackups(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "config.yaml")
+	t.Setenv("SOVREL_CONFIG", config)
+	source := filepath.Join(root, "source")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "sample.txt"), []byte("Keep this backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	setup := app.DesktopSetup{Host: "test", Source: source, RepositoryType: "local", Encryption: vault.EncryptionOff}
+	for _, name := range []string{"default", "photos"} {
+		setup.PlanName, setup.LocalPath = name, filepath.Join(root, "repo-"+name)
+		if _, err := app.SetupDesktop(t.Context(), setup); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := app.Run(t.Context(), []string{"--plan", "photos", "backup", "--all"}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	u := testDesktop(t)
+	plans, err := u.service.PlanInfo()
+	if err != nil || len(plans) != 2 {
+		t.Fatalf("expected two plans: %+v, %v", plans, err)
+	}
+	u.lastPlans = plans
+	u.renderOverview(u.service.Overview())
+	choose := func(index int, button string) {
+		t.Helper()
+		u.dispatch(func() {
+			test.TapSecondary(u.planRows.Objects[index].(*planRow))
+			menu, ok := u.window.Canvas().Focused().(*widget.PopUpMenu)
+			if !ok {
+				t.Error("right-click did not open a plan menu")
+				return
+			}
+			menu.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDown})
+			menu.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+			if confirm := journeyDialogButton(u.window.Canvas(), button); confirm != nil {
+				test.Tap(confirm)
+			} else {
+				t.Errorf("missing confirmation button %q", button)
+			}
+		})
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+	choose(0, "Cancel")
+	if _, err := os.Stat(config); err != nil {
+		t.Fatalf("cancelling removed the default plan: %v", err)
+	}
+	choose(1, "Remove plan")
+	waitDesktop(t, u, func() bool { return !u.busy && len(u.lastPlans) == 1 })
+	u.dispatch(func() {
+		if u.service.selectedPlan() != "default" || len(u.results) == 0 || u.results[0].PlanID != "photos" {
+			t.Error("the removed plan changed the selection or was recorded against a different plan")
+		}
+	})
+	photos, err := app.PlanConfigPath(config, "photos")
+	if err != nil || !app.PlanRemoved(photos) {
+		t.Fatalf("the named plan was not removed: %v", err)
+	}
+	restored := filepath.Join(root, "restored")
+	if err := app.Run(t.Context(), []string{"--config", photos + ".removed", "restore", "latest", "--to", restored}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("restore from removed plan: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(restored, "source", "sample.txt")); err != nil || string(data) != "Keep this backup" {
+		t.Fatalf("restored file differs: %q, %v", data, err)
+	}
+	choose(0, "Remove plan")
+	waitDesktop(t, u, func() bool { return !u.busy && len(u.lastPlans) == 0 })
+	u.dispatch(func() {
+		test.Tap(u.newPlanButton)
+		if u.wizard == nil || u.wizard.replacement || u.wizard.planName != "" {
+			t.Error("removing the last plan prevented creating a new one")
+		}
+	})
+	setup.PlanName = availablePlanName("Photos", nil, config)
+	if setup.PlanName != "photos-2" {
+		t.Fatalf("name of removed plan was reused: %s", setup.PlanName)
+	}
+	setup.LocalPath = filepath.Join(root, "replacement")
+	if _, err := app.SetupDesktop(t.Context(), setup); err != nil {
+		t.Fatalf("create a plan after removing the default: %v", err)
+	}
 }
 
 func TestPlanSetupAndRestoreNavigation(t *testing.T) {

@@ -26,6 +26,7 @@ type desktopUI struct {
 	app                           fyne.App
 	window                        fyne.Window
 	service                       *Service
+	setDockIcon                   func(bool) error
 	dispatch                      func(func())
 	shell                         *fyne.Container
 	tabs                          *container.AppTabs
@@ -51,6 +52,11 @@ type desktopUI struct {
 	lastBackup, nextBackup, integrity                              *widget.Label
 	protectionDetail                                               *widget.Label
 	backupButton, restorePlanButton, editPlanButton, fixPlanButton *widget.Button
+	quickVerifyButton, fullVerifyButton                            *widget.Button
+	scheduledPanel                                                 *fyne.Container
+	scheduledPhase, scheduledSpeed                                 *widget.Label
+	scheduledProgress                                              *widget.ProgressBar
+	scheduledWaiting                                               *widget.ProgressBarInfinite
 	offline, firstPlan, planSummary                                *fyne.Container
 	wizard                                                         *setupWizard
 	restore                                                        *restoreViewState
@@ -59,6 +65,8 @@ type desktopUI struct {
 	progress                       *widget.ProgressBar
 	indeterminate                  *widget.ProgressBarInfinite
 	progressText                   *widget.Label
+	transferText                   *widget.Label
+	transfer                       app.TransferRate
 	operationPanel                 *fyne.Container
 	operationTitle                 *widget.Label
 	cancelButton, operationDetails *widget.Button
@@ -218,7 +226,7 @@ func (u *desktopUI) refresh() {
 				u.healthError = actionFailureHint("Connect", err)
 				u.log("Destination · " + detail)
 			}
-			u.renderOverview(data)
+			u.renderOverview(u.overview)
 		})
 		if err == nil && data.LastSuccess.IsZero() {
 			// Legacy or manual runs may have no local activity record. Load
@@ -272,6 +280,10 @@ func (u *desktopUI) selectPlan(name string) {
 func (u *desktopUI) backupNow() {
 	if u.overview.Config == "" || u.overview.NeedsSetup || len(u.overview.Sources)+len(u.overview.Databases) == 0 {
 		u.status.SetText("Create a plan and add a source to back up.")
+		return
+	}
+	if u.overview.ActiveTask == "backup" {
+		u.status.SetText("The background agent is already backing up this plan.")
 		return
 	}
 	u.action("Backup", u.service.BackupNow)

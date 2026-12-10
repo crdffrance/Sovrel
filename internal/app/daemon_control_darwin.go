@@ -147,15 +147,17 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if account != "sovrel" && account != desktopAccount {
 		return fmt.Errorf("the macOS agent runs as the Sovrel desktop account (%s)", desktopAccount)
 	}
-	c, err := readConfig(configPath)
+	c, activeConfig, err := agentEnableConfig(configPath)
 	if err != nil {
 		return err
 	}
-	if err := validateAgentTasks(c); err != nil {
-		return err
-	}
-	if _, err := os.Stat(c.LocalVault); err != nil {
-		return fmt.Errorf("initialize the repository first: %w", err)
+	if activeConfig != "" {
+		if err := validateAgentTasks(c); err != nil {
+			return err
+		}
+		if _, err := os.Stat(c.LocalVault); err != nil {
+			return fmt.Errorf("initialize the repository first: %w", err)
+		}
 	}
 	logDir := "/Library/Logs/Sovrel"
 	if err := prepareMacAgentLogs(logDir, uid); err != nil {

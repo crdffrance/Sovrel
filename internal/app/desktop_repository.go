@@ -194,6 +194,16 @@ func ReadDesktopHealth(ctx context.Context, configPath string) (maint.Verificati
 	return maint.ReadVerificationStatus(ctx, s, v, filepath.Join(c.CacheDir, v.Fingerprint()))
 }
 
+// TestDesktopPlanDestination authenticates the configured repository header.
+func TestDesktopPlanDestination(ctx context.Context, configPath string) error {
+	_, _, _, close, err := (DesktopHistory{ConfigPath: configPath}).open(ctx)
+	if err != nil {
+		return err
+	}
+	close()
+	return nil
+}
+
 type recoveryReader struct{ store.Store }
 
 func (recoveryReader) PutNew(context.Context, string, []byte) error { return os.ErrPermission }
@@ -201,7 +211,7 @@ func (recoveryReader) Delete(context.Context, string) error         { return os.
 
 // RestoreOffline recovers without local Sovrel state or writes to the original
 // repository. The restore still verifies every object it reads.
-func (h DesktopHistory) RestoreOffline(ctx context.Context, id, selection, destination string, progress func(done, total int)) error {
+func (h DesktopHistory) RestoreOffline(ctx context.Context, id, selection, destination string) error {
 	if h.Recovery == nil || !filepath.IsAbs(destination) {
 		return errors.New("choose a recovery kit and an absolute restore destination")
 	}
@@ -213,5 +223,6 @@ func (h DesktopHistory) RestoreOffline(ctx context.Context, id, selection, desti
 	if c.Repository.LocalPath != "" && desktopPathInside(destination, filepath.Join(c.Repository.LocalPath, filepath.FromSlash(c.Repository.Prefix))) {
 		return errors.New("restore to a folder outside the backup repository")
 	}
-	return maint.RestoreWithProgress(ctx, recoveryReader{s}, v, id, selection, destination, "", progress)
+	reportOperation(ctx, OperationProgress{Phase: PhaseRestore})
+	return maint.RestoreWithProgress(ctx, recoveryReader{s}, v, id, selection, destination, "", observeRestore(ctx, nil))
 }

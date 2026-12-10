@@ -26,7 +26,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.32"
+var Version = "0.1.33"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -36,7 +36,7 @@ func DefaultConfigPath() string {
 	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 		if home, err := os.UserHomeDir(); err == nil {
 			personal := filepath.Join(home, ".local", "share", "sovrel", "config.yaml")
-			if info, err := os.Lstat(personal); err == nil && info.Mode().IsRegular() {
+			if info, err := os.Lstat(personal); (err == nil && info.Mode().IsRegular()) || PlanRemoved(personal) {
 				return personal
 			}
 		}
@@ -210,12 +210,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			if filepath.Clean(baseConfig) != filepath.Clean(layout.config) {
 				return errors.New("plan create requires the installed configuration")
 			}
-			if _, err := readConfig(baseConfig); err != nil {
+			if _, err := readConfig(baseConfig); err != nil && !PlanRemoved(baseConfig) {
 				return fmt.Errorf("initialize the default plan first: %w", err)
 			}
 			layout, err = planLayout(layout, args[1])
 			if err != nil {
 				return err
+			}
+			if PlanRemoved(layout.config) {
+				return errors.New("this plan was removed; choose a different plan name")
 			}
 			if err := preparePlanIdentity(layout); err != nil {
 				return err
@@ -641,7 +644,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return err
 	}
 	configuredCipher, _ := vault.NormalizeEncryption(c.Encryption) // validated by readConfig
-	if configuredCipher != v.Encryption() {
+	// An offline recovery kit authenticates the cipher in the original repository.
+	// A minimal recovery config may omit it, while an explicit value still pins it.
+	if configuredCipher != v.Encryption() && (*identity == "" || !c.encryptionDefaulted) {
 		return fmt.Errorf("configuration encryption=%s differs from initialized repository encryption=%s; use a new empty repository prefix to choose another mode", c.Encryption, v.Encryption())
 	}
 	if err = vault.Validate(ctx, s, v); err != nil {
@@ -658,7 +663,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	// A single CAS-protected lock also prevents prune racing a reader on another host.
 	journal.debugf("Acquiring repository lock...")
-	release, err := acquire(ctx, s, v, c.Host, cmd)
+	release, err := acquire(ctx, s, v, c.Host, cmd, c.Repository)
 	if err != nil {
 		return err
 	}
@@ -702,7 +707,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		journal.info("Restoring into %s...", dest)
 		reportOperation(ctx, OperationProgress{Phase: PhaseRestore})
-		return maint.RestoreWithProgress(ctx, s, v, pos, selection, dest, cache, fileProgressLog(ctx, journal, PhaseRestore, "Restore", "files"), workers)
+		return maint.RestoreWithProgress(ctx, s, v, pos, selection, dest, cache, observeRestore(ctx, journal), workers)
 	}
 	if cmd == "status" {
 		return maint.Status(ctx, s, v, cache, out, workers)
@@ -747,16 +752,22 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return maint.Prune(ctx, s, v, c.Host, retention, false, out, workers)
 	}
 	var failures []error
+	observer, _ := ctx.Value(progressObserverKey{}).(func(OperationProgress))
 	for _, j := range jobs {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		var count, total int64
+		var cachedEstimate bool
 		reportOperation(ctx, OperationProgress{Phase: PhasePrepare, Job: j.Name})
 		if j.Database != nil {
 			journal.info("Preparing database backup %s...", j.Name)
 		} else {
-			if estimate {
+			if !estimate {
+				count, total = loadProgressEstimate(cache, j.Name)
+				cachedEstimate = count > 0 || total > 0
+			}
+			if estimate || observer != nil && !cachedEstimate {
 				journal.info("Indexing sources for %s...", j.Name)
 				var estimateErr error
 				count, total, estimateErr = engine.Estimate(ctx, opt, j)
@@ -765,16 +776,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				} else {
 					journal.info("Index complete: %d file%s, about %s.", count, pluralSuffix(count), readableBytes(total))
 				}
-			} else {
-				count, total = loadProgressEstimate(cache, j.Name)
 			}
 		}
 		journal.info("Preparing cache and backing up %s...", j.Name)
 		progress := newBackupProgress(log, j.Name, count, total)
-		progress.approx = !estimate && j.Database == nil && (count > 0 || total > 0)
+		progress.approx = cachedEstimate
 		progress.redact = journal.redact
 		progress.logLine = journal.info
 		journal.progress = progress
+		lastSample := time.Now()
+		if observer != nil {
+			observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Total: total, Estimated: total > 0})
+		}
 		committing := false
 		opt.BeforeCommit = func() {
 			committing = true
@@ -782,8 +795,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		opt.Progress = func(stats model.Stats) {
 			progress.update(stats)
-			if !committing {
-				reportOperation(ctx, OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: progress.approx})
+			if observer != nil && !committing && time.Since(lastSample) >= 500*time.Millisecond {
+				lastSample = time.Now()
+				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
 			}
 		}
 		snap, stats, e := engine.Backup(ctx, s, v, opt, j)

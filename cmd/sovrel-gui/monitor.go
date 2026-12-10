@@ -10,23 +10,34 @@ import (
 )
 
 func (s *Service) monitorAgent(ctx context.Context) {
-	timer := time.NewTicker(45 * time.Second)
+	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
 	last := make(map[string]*agentNoticeState)
-	for {
-		plans, err := s.Plans()
+	var nextAll time.Time
+	poll := func(plan app.Plan) {
+		if setup, _ := setupState(plan.Config); setup {
+			return
+		}
+		data, err := app.ReadDesktopPlan(plan.Config)
 		if err == nil {
-			for _, plan := range plans {
-				if setup, _ := setupState(plan.Config); setup {
-					continue
+			s.handleAgentStatus(plan.Name, data, last)
+			if s.onAgentStatus != nil {
+				s.onAgentStatus(plan, data)
+			}
+		}
+	}
+	for {
+		if now := time.Now(); !now.Before(nextAll) {
+			nextAll = now.Add(45 * time.Second)
+			if plans, err := s.Plans(); err == nil {
+				for _, plan := range plans {
+					poll(plan)
 				}
-				data, err := app.ReadDesktopPlan(plan.Config)
-				if err == nil {
-					s.handleAgentStatus(plan.Name, data, last)
-					if s.onAgentStatus != nil {
-						s.onAgentStatus(plan, data)
-					}
-				}
+			}
+		} else {
+			name := s.selectedPlan()
+			if config, err := app.PlanConfigPath(app.DefaultConfigPath(), name); err == nil {
+				poll(app.Plan{Name: name, Config: config})
 			}
 		}
 		select {
@@ -52,6 +63,7 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 		last[plan] = state
 	}
 	opts := s.currentNotificationOptions()
+	planLabel := displayPlan(plan, status.DisplayName)
 	problems := strings.Join(nonEmpty(status.BackupError, status.VerifyError, status.PruneError), "\n")
 	if problems != state.lastLogged {
 		if problems != "" && s.onLine != nil {
@@ -63,7 +75,7 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 	if backupError == "" {
 		state.backupNotice = ""
 	} else if backupError != state.backupNotice && opts.Enabled && opts.BackupFailures {
-		if s.notify("Backup failed", plan+": the scheduled backup failed. Open Sovrel for details.") == nil {
+		if s.notify("Backup failed", planLabel+" · See Activity for details.") == nil {
 			state.backupNotice = backupError
 		}
 	}
@@ -71,13 +83,13 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 	if strings.TrimSpace(maintenanceError) == "" {
 		state.maintenanceNotice = ""
 	} else if maintenanceError != state.maintenanceNotice && opts.Enabled && opts.MaintenanceFailures {
-		if s.notify("Backup maintenance failed", plan+": verification or retention failed. Open Sovrel for details.") == nil {
+		if s.notify("Maintenance failed", planLabel+" · See Activity for details.") == nil {
 			state.maintenanceNotice = maintenanceError
 		}
 	}
 	success := status.LastSuccess
 	if state.seen && success.After(state.lastSuccess) && opts.Enabled && opts.BackupSuccess {
-		_ = s.notify("Backup completed", plan+": a new restore point is available.")
+		_ = s.notify("Backup completed", planLabel+" · New restore point saved.")
 	}
 	state.lastSuccess, state.seen = success, true
 }
@@ -129,7 +141,7 @@ func (s *Service) notify(title, body string) error {
 }
 
 func (s *Service) EnableNotifications() (string, error) {
-	if err := s.notify("Sovrel notifications are working", "Alerts selected in Settings will appear while Sovrel is running."); err != nil {
+	if err := s.notify("Test notification", "Backup and maintenance alerts will appear here."); err != nil {
 		return "", fmt.Errorf("could not deliver a test notification: %w", err)
 	}
 	return "Test notification submitted. Check the operating system's notification settings if it does not appear.", nil

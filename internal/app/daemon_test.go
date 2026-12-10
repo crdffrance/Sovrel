@@ -159,7 +159,36 @@ func TestDaemonRunsBackupAndStopsCleanly(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
+	transferring := make(chan struct{})
+	resume := make(chan struct{})
+	ctx = WithOperationProgress(ctx, func(p OperationProgress) {
+		if p.Phase == PhaseBackup && p.Done == 0 && p.Total > 0 {
+			select {
+			case <-transferring:
+				return
+			default:
+				close(transferring)
+			}
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+		}
+	})
 	go func() { done <- run(ctx, "daemon", "run") }()
+	select {
+	case <-transferring:
+	case err := <-done:
+		t.Fatalf("daemon exited before reporting progress: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("daemon did not report progress for its initial backup")
+	}
+	plan, err := ReadDesktopPlan(configFile)
+	if err != nil || !plan.AgentRunning || plan.ActiveTask != "backup" || plan.BackupProgress == nil ||
+		plan.BackupProgress.Phase != PhaseBackup || plan.BackupProgress.Total != int64(len("scheduled content")) {
+		t.Fatalf("desktop did not read the running backup: %+v, %v", plan, err)
+	}
+	close(resume)
 	deadline := time.After(10 * time.Second)
 	for {
 		state, err := readDaemonState(cacheDir)
@@ -167,6 +196,9 @@ func TestDaemonRunsBackupAndStopsCleanly(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !state.LastSuccess.IsZero() {
+			if state.Running != "" || state.BackupProgress != nil {
+				t.Fatalf("completed backup left progress in state: %+v", state)
+			}
 			break
 		}
 		select {

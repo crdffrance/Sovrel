@@ -380,13 +380,16 @@ func TestRestoreAndVerificationReportAuthenticatedProgress(t *testing.T) {
 	r.chunks(t, "first")
 	r.chunks(t, "second")
 	id := r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("a", "first"), r.file("b", "second")})
-	var restored, verified [][2]int
-	if err := RestoreWithProgress(t.Context(), r.s, r.v, id, "", t.TempDir(), "", func(done, total int) {
-		restored = append(restored, [2]int{done, total})
+	var restored []RestoreProgress
+	var verified [][2]int
+	totalBytes := int64(len("firstsecond"))
+	if err := RestoreWithProgress(t.Context(), r.s, r.v, id, "", t.TempDir(), "", func(p RestoreProgress) {
+		restored = append(restored, p)
 	}, 2); err != nil {
 		t.Fatal(err)
 	}
-	if len(restored) < 2 || restored[0] != [2]int{1, 2} || restored[len(restored)-1] != [2]int{2, 2} {
+	if len(restored) < 3 || restored[0] != (RestoreProgress{FilesTotal: 2, BytesTotal: totalBytes}) ||
+		restored[len(restored)-1] != (RestoreProgress{FilesDone: 2, FilesTotal: 2, BytesDone: totalBytes, BytesTotal: totalBytes}) {
 		t.Fatalf("restore progress: %v", restored)
 	}
 	if err := VerifyWithProgress(t.Context(), r.s, r.v, filepath.Join(r.dir, "verify-progress"), 30, true, func(done, total int) {
@@ -411,8 +414,16 @@ func TestRestorePrefetchesPacksOfOneFile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	dest := t.TempDir()
-	if err := Restore(ctx, s, r.v, id, "", dest, 2); err != nil {
+	var sawPartialFile bool
+	if err := RestoreWithProgress(ctx, s, r.v, id, entry.Path, dest, "", func(p RestoreProgress) {
+		if p.FilesDone == 0 && p.FilesTotal == 1 && p.BytesDone == int64(len("first")) && p.BytesTotal == entry.Size {
+			sawPartialFile = true
+		}
+	}, 2); err != nil {
 		t.Fatal(err)
+	}
+	if !sawPartialFile {
+		t.Fatal("restore progress did not advance inside the selected file")
 	}
 	got, err := os.ReadFile(filepath.Join(dest, "combined"))
 	if err != nil || string(got) != "firstsecond" || s.max.Load() != 2 {

@@ -47,15 +47,17 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if !strings.EqualFold(filepath.Clean(configPath), layout.config) {
 		return errors.New("agent enable requires the installed configuration")
 	}
-	c, err := readConfig(configPath)
+	c, activeConfig, err := agentEnableConfig(configPath)
 	if err != nil {
 		return err
 	}
-	if err := validateAgentTasks(c); err != nil {
-		return err
-	}
-	if _, err := os.Stat(c.LocalVault); err != nil {
-		return fmt.Errorf("initialize the repository first: %w", err)
+	if activeConfig != "" {
+		if err := validateAgentTasks(c); err != nil {
+			return err
+		}
+		if _, err := os.Stat(c.LocalVault); err != nil {
+			return fmt.Errorf("initialize the repository first: %w", err)
+		}
 	}
 	if strings.ContainsAny(layout.bin+configPath, `"`) {
 		return errors.New("installed paths cannot contain quotes")

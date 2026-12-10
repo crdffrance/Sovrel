@@ -28,7 +28,7 @@ type Overview struct {
 
 type Service struct {
 	mu                  sync.Mutex
-	planName            string
+	planName            atomic.Pointer[string]
 	operationMu         sync.Mutex
 	operationStop       context.CancelFunc
 	onLine              func(string)
@@ -40,12 +40,10 @@ type Service struct {
 }
 
 func (s *Service) selectedPlan() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.planName == "" {
-		return "default"
+	if name := s.planName.Load(); name != nil {
+		return *name
 	}
-	return s.planName
+	return "default"
 }
 
 func (s *Service) configPath() string {
@@ -70,12 +68,36 @@ func (s *Service) SelectPlan(name string) error {
 	for _, plan := range plans {
 		if plan.Name == name {
 			s.mu.Lock()
-			s.planName = name
+			s.planName.Store(&name)
 			s.mu.Unlock()
 			return nil
 		}
 	}
 	return fmt.Errorf("backup plan %q does not exist", name)
+}
+
+func (s *Service) RemovePlan(name string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	plans, err := s.Plans()
+	if err != nil {
+		return "", err
+	}
+	saved, err := app.RemovePlan(app.DefaultConfigPath(), name)
+	if err != nil {
+		return "", err
+	}
+	if s.selectedPlan() == name {
+		next := "default"
+		for _, plan := range plans {
+			if plan.Name != name {
+				next = plan.Name
+				break
+			}
+		}
+		s.planName.Store(&next)
+	}
+	return fmt.Sprintf("Backups and recovery kit kept. Plan settings saved in %s.", saved), nil
 }
 
 func longOperation(args []string) bool {
@@ -90,6 +112,9 @@ func longOperation(args []string) bool {
 }
 
 func setupState(config string) (bool, bool) {
+	if app.PlanRemoved(config) {
+		return true, false
+	}
 	if app.DesktopSetupPending(config) {
 		return true, false
 	}
@@ -155,7 +180,7 @@ func (s *Service) runAt(ctx context.Context, config string, args ...string) (str
 			case "restore":
 				category, title = "backup-failure", "Restore failed"
 			}
-			_ = s.notifyFor(category, title, "Open Sovrel to review the error and retry.")
+			_ = s.notifyFor(category, title, "See Activity for details.")
 		}
 		return result, err
 	}
@@ -215,12 +240,12 @@ func (s *Service) Health(ctx context.Context, config string) (maint.Verification
 func (s *Service) AddDatabase(request app.DesktopDatabase) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return app.AddDesktopDatabaseAt(request, s.planName)
+	return app.AddDesktopDatabaseAt(request, s.selectedPlan())
 }
 func (s *Service) RemoveDatabase(job string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return app.RemoveDesktopDatabaseAt(job, s.planName)
+	return app.RemoveDesktopDatabaseAt(job, s.selectedPlan())
 }
 
 func (s *Service) Setup(request app.DesktopSetup) (string, error) {
@@ -228,7 +253,7 @@ func (s *Service) Setup(request app.DesktopSetup) (string, error) {
 	defer s.mu.Unlock()
 	result, err := app.SetupDesktop(context.Background(), request)
 	if err == nil && request.PlanName != "" {
-		s.planName = request.PlanName
+		s.planName.Store(&request.PlanName)
 	}
 	return result, err
 }
@@ -238,7 +263,7 @@ func (s *Service) ResumeSetup(plan string) (string, error) {
 	defer s.mu.Unlock()
 	result, err := app.ResumeDesktopSetup(context.Background(), plan)
 	if err == nil {
-		s.planName = plan
+		s.planName.Store(&plan)
 	}
 	return result, err
 }
@@ -299,11 +324,7 @@ func (s *Service) RestoreOffline(history app.DesktopHistory, snapshot, selection
 	if s.onProgress != nil {
 		s.onProgress(app.OperationProgress{Phase: app.PhaseConnect})
 	}
-	err := history.RestoreOffline(ctx, snapshot, selection, destination, func(done, total int) {
-		if s.onProgress != nil && (done == 1 || done == total || done%16 == 0) {
-			s.onProgress(app.OperationProgress{Phase: app.PhaseRestore, Done: int64(done), Total: int64(total)})
-		}
-	})
+	err := history.RestoreOffline(ctx, snapshot, selection, destination)
 	if err != nil {
 		return "", err
 	}

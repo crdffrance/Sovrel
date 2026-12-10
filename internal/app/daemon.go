@@ -17,15 +17,16 @@ import (
 const daemonRetry = 15 * time.Minute
 
 type daemonState struct {
-	PID         int       `json:"pid"`
-	Started     time.Time `json:"started,omitempty"`
-	Next        time.Time `json:"next_backup,omitempty"`
-	LastAttempt time.Time `json:"last_attempt,omitempty"`
-	LastSuccess time.Time `json:"last_success,omitempty"`
-	LastError   string    `json:"last_error,omitempty"`
-	Running     string    `json:"running,omitempty"`
-	Verify      taskState `json:"verify,omitempty"`
-	Prune       taskState `json:"prune,omitempty"`
+	PID            int                  `json:"pid"`
+	Started        time.Time            `json:"started,omitempty"`
+	Next           time.Time            `json:"next_backup,omitempty"`
+	LastAttempt    time.Time            `json:"last_attempt,omitempty"`
+	LastSuccess    time.Time            `json:"last_success,omitempty"`
+	LastError      string               `json:"last_error,omitempty"`
+	Running        string               `json:"running,omitempty"`
+	BackupProgress *AgentBackupProgress `json:"backup_progress,omitempty"`
+	Verify         taskState            `json:"verify,omitempty"`
+	Prune          taskState            `json:"prune,omitempty"`
 }
 
 type taskState struct {
@@ -274,6 +275,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 		return err
 	}
 	state.PID, state.Started = os.Getpid(), time.Now()
+	state.Running, state.BackupProgress = "", nil
 	journal := newRunLog(log)
 	journal.protect(c)
 	executable, _ := os.Executable()
@@ -281,7 +283,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 	defer func() {
 		state.PID = 0
 		state.Next = time.Time{}
-		state.Running = ""
+		state.Running, state.BackupProgress = "", nil
 		if err := saveDaemonState(c.CacheDir, state); err != nil {
 			journal.warn("Could not save final daemon state: %v", err)
 		}
@@ -299,6 +301,9 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 			}
 		}
 		updated, err := readConfig(configPath)
+		if errors.Is(err, os.ErrNotExist) && PlanRemoved(configPath) {
+			return nil
+		}
 		configUnavailable := err != nil
 		if err != nil {
 			journal.warn("Configuration unavailable: %v", err)
@@ -342,10 +347,12 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 				return err
 			}
 			var command []string
+			taskCtx := ctx
 			switch task {
 			case "backup":
 				journal.info("Starting scheduled backup of all configured jobs...")
 				command = []string{"--config", configPath, "backup", "--all"}
+				taskCtx = observeDaemonBackup(ctx, c.CacheDir, &state, journal)
 			case "verify":
 				journal.info("Starting scheduled repository verification...")
 				command = []string{"--config", configPath, "verify"}
@@ -353,11 +360,11 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 				journal.info("Starting scheduled retention cleanup...")
 				command = []string{"--config", configPath, "prune", "--apply"}
 			}
-			runErr := Run(ctx, command, out, log)
+			runErr := Run(taskCtx, command, out, log)
 			if ctx.Err() != nil {
 				return nil
 			}
-			state.Running = ""
+			state.Running, state.BackupProgress = "", nil
 			finished := time.Now()
 			if runErr == nil {
 				switch task {

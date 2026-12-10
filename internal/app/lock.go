@@ -1,15 +1,18 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"time"
+
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
-	"time"
 )
 
 const lockKey = "control/lock-v1"
@@ -43,7 +46,7 @@ func readLock(ctx context.Context, s store.Store, v *vault.Vault) (lockInfo, []b
 	return l, b, err
 }
 
-func acquire(ctx context.Context, s store.Store, v *vault.Vault, host, command string) (func() error, error) {
+func acquire(ctx context.Context, s store.Store, v *vault.Vault, host, command string, repository store.Config) (func() error, error) {
 	cas, ok := s.(store.CASStore)
 	if !ok {
 		return nil, errors.New("backend does not support conditional repository locking")
@@ -77,9 +80,42 @@ func acquire(ctx context.Context, s store.Store, v *vault.Vault, host, command s
 	}
 	return func() error {
 		clean, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		return cas.Replace(clean, lockKey, busy, free)
+		err := cas.Replace(clean, lockKey, busy, free)
+		cancel()
+		if err != nil && repository.SMB != nil && !errors.Is(err, store.ErrConflict) {
+			// A disconnected SMB session cannot release the lock even after the
+			// share is reachable again. Reopen only for this exact CAS operation.
+			if reconnectErr := releaseSMBLock(repository, v, busy, free); reconnectErr != nil {
+				return errors.Join(err, fmt.Errorf("reconnect to release SMB lock: %w", reconnectErr))
+			}
+			return nil
+		}
+		return err
 	}, nil
+}
+
+func releaseSMBLock(repository store.Config, v *vault.Vault, busy, free []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s, err := store.OpenExisting(ctx, repository)
+	if err != nil {
+		return err
+	}
+	if closer, ok := s.(io.Closer); ok {
+		defer closer.Close()
+	}
+	if err := vault.Validate(ctx, s, v); err != nil {
+		return err
+	}
+	current, err := s.Get(ctx, lockKey)
+	if err != nil || bytes.Equal(current, free) {
+		return err // The server may have applied the release before the disconnect.
+	}
+	cas, ok := s.(store.CASStore)
+	if !ok {
+		return errors.New("backend does not support conditional repository locking")
+	}
+	return cas.Replace(ctx, lockKey, busy, free)
 }
 
 func unlock(ctx context.Context, s store.Store, v *vault.Vault, token string) error {

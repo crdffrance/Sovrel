@@ -282,6 +282,7 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 type fileStamp struct {
 	Device, Inode      uint64
 	Size, Mtime, Ctime int64
+	Birthtime          int64 `json:",omitempty"`
 }
 type cachedFile struct {
 	Stat   fileStamp

@@ -128,6 +128,7 @@ type sourceItem struct {
 	Rel      string
 	Abs      string
 	Cautious bool
+	Frozen   bool
 }
 type walker struct {
 	protected protectedPaths
@@ -261,7 +262,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		if !utf8.ValidString(entry.Path) || !utf8.ValidString(entry.Target) {
 			return fmt.Errorf("unsupported non-UTF-8 pathname or link target: %q", entry.Path)
 		}
-		item := sourceItem{entry, info, root, rel, abs, r.Cautious}
+		item := sourceItem{Entry: entry, Info: info, Root: root, Rel: rel, Abs: abs, Cautious: r.Cautious, Frozen: r.OriginalPath != ""}
 		if !selected && rel != "." {
 			w.dirs = append(w.dirs, item)
 			return nil

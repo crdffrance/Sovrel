@@ -66,7 +66,19 @@ func CheckAccess(ctx context.Context, c Config) error {
 		if !filepath.IsAbs(c.LocalPath) {
 			return errors.New("choose an absolute destination folder")
 		}
-		dir, err := os.Open(c.LocalPath)
+		prefix := strings.TrimSuffix(c.Prefix, "/")
+		if c.Prefix != "" && !validKey(prefix) {
+			return errors.New("invalid repository prefix")
+		}
+		root, err := os.OpenRoot(c.LocalPath)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		if prefix == "" {
+			prefix = "."
+		}
+		dir, err := root.Open(filepath.FromSlash(prefix))
 		if err != nil {
 			return err
 		}

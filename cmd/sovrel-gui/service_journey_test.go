@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/privatefile"
@@ -50,7 +53,8 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SOVREL_CONFIG", config)
-	s := &Service{}
+	var progress []app.OperationProgress
+	s := &Service{onProgress: func(p app.OperationProgress) { progress = append(progress, p) }}
 	if _, err := s.run(context.Background(), "init"); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +66,11 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 	}
 	if _, err := s.BackupNow(); err != nil {
 		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(progress, func(p app.OperationProgress) bool {
+		return p.Phase == app.PhaseBackup && p.Done == 0 && p.Total == int64(len("first version")) && p.Estimated
+	}) {
+		t.Fatal("first desktop backup did not report its estimated size")
 	}
 	if _, err := s.Verify(true); err != nil {
 		t.Fatal(err)
@@ -98,15 +107,16 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 	if _, err := s.Restore(documentSnapshot, "", path("restored")); err != nil {
 		t.Fatal(err)
 	}
+	if p := progress[len(progress)-1]; p.Phase != app.PhaseRestore || p.BytesDone != int64(len("first version")) || p.BytesTotal != p.BytesDone {
+		t.Fatalf("desktop restore progress: %+v", p)
+	}
 	if got, err := os.ReadFile(path("restored/documents/note.txt")); err != nil || string(got) != "first version" {
 		t.Fatalf("restored file: %q, %v", got, err)
 	}
 	if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("second version"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.BackupNow(); err != nil {
-		t.Fatal(err)
-	}
+	testDesktopScheduledBackup(t, s, config)
 	recovered, err := vault.Load(path("vault.json"), path("secret"))
 	if err != nil {
 		t.Fatal(err)
@@ -124,8 +134,11 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 		if point.Job != documentJob || point.ID == documentSnapshot {
 			continue
 		}
-		if err := offline.RestoreOffline(t.Context(), point.ID, "documents/note.txt", path("offline-restored"), nil); err != nil {
+		if _, err := s.RestoreOffline(offline, point.ID, "documents/note.txt", path("offline-restored")); err != nil {
 			t.Fatal(err)
+		}
+		if p := progress[len(progress)-1]; p.Phase != app.PhaseRestore || p.BytesDone != int64(len("second version")) || p.BytesTotal != p.BytesDone {
+			t.Fatalf("offline restore progress: %+v", p)
 		}
 	}
 	if got, err := os.ReadFile(path("offline-restored/documents/note.txt")); err != nil || string(got) != "second version" {
@@ -160,4 +173,74 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 	if _, err := s.Restore("missing-snapshot", "", path("missing-restore")); err == nil || notices != 2 {
 		t.Fatalf("restore failure should send one alert: err=%v notices=%d", err, notices)
 	}
+}
+
+func testDesktopScheduledBackup(t *testing.T, s *Service, config string) {
+	t.Helper()
+	if _, err := s.Schedule("1m", "off", "off", "02:15"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	running, resume := make(chan struct{}), make(chan struct{})
+	agentDone := make(chan error, 1)
+	defer func() {
+		cancel()
+		select {
+		case err := <-agentDone:
+			if err != nil {
+				t.Errorf("stop test agent: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("test agent did not stop")
+		}
+	}()
+	agentCtx := app.WithOperationProgress(ctx, func(p app.OperationProgress) {
+		if p.Phase != app.PhaseBackup || p.Total <= 0 {
+			return
+		}
+		select {
+		case <-running:
+			return
+		default:
+			close(running)
+		}
+		select {
+		case <-ctx.Done():
+		case <-resume:
+		}
+	})
+	go func() {
+		agentDone <- app.Run(agentCtx, []string{"--config", config, "agent", "run"}, io.Discard, io.Discard)
+	}()
+	select {
+	case <-running:
+	case <-time.After(20 * time.Second):
+		t.Fatal("test agent did not publish its initial backup progress")
+	}
+	// Start the desktop monitor after the independent agent has begun writing
+	// progress, as happens when a user opens the app mid-backup.
+	u := testDesktop(t)
+	u.service.onAgentStatus = u.onAgentStatus
+	u.dispatch(func() {
+		// Render the selected plan, then let the monitor supply its agent state.
+		data := u.service.Overview()
+		data.ActiveTask, data.BackupProgress = "", nil
+		u.renderOverview(data)
+	})
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		u.service.monitorAgent(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-monitorDone
+	}()
+	waitDesktop(t, u, func() bool {
+		return !u.scheduledPanel.Hidden && !u.scheduledProgress.Hidden && u.backupButton.Disabled()
+	})
+	close(resume)
+	waitDesktop(t, u, func() bool {
+		return u.scheduledPanel.Hidden && !u.overview.LastSuccess.IsZero() && len(u.results) > 0 && u.results[0].Outcome == "Completed"
+	})
 }

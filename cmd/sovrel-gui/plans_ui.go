@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image/color"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +18,34 @@ import (
 	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
 )
+
+const (
+	quickVerification = "Quick verification"
+	fullVerification  = "Full verification"
+)
+
+type planRow struct {
+	widget.BaseWidget
+	content fyne.CanvasObject
+	onMenu  func(fyne.Position)
+}
+
+func (r *planRow) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(r.content)
+}
+
+func (r *planRow) TappedSecondary(event *fyne.PointEvent) {
+	r.onMenu(event.AbsolutePosition)
+}
+
+type planRowButton struct {
+	widget.Button
+	onMenu func(fyne.Position)
+}
+
+func (b *planRowButton) TappedSecondary(event *fyne.PointEvent) {
+	b.onMenu(event.AbsolutePosition)
+}
 
 func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.planRows = container.NewVBox()
@@ -30,16 +60,28 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.backupButton.Importance = widget.HighImportance
 	u.restorePlanButton = widget.NewButton("Restore files", func() { u.tabs.SelectIndex(restoreView) })
 	u.editPlanButton = widget.NewButton("Edit plan", u.showPlanEditor)
+	u.quickVerifyButton = widget.NewButton(quickVerification, func() { u.verifyPlan(false) })
+	u.fullVerifyButton = widget.NewButton(fullVerification, func() { u.verifyPlan(true) })
 	u.fixPlanButton = widget.NewButton("", nil)
 	u.fixPlanButton.Hide()
+	u.scheduledPhase, u.scheduledSpeed = readout(), readout()
+	u.scheduledProgress = widget.NewProgressBar()
+	u.scheduledWaiting = widget.NewProgressBarInfinite()
+	u.scheduledWaiting.Hide()
+	u.scheduledPanel = container.NewVBox(title("Scheduled backup in progress"), u.scheduledPhase, u.scheduledSpeed,
+		u.scheduledProgress, u.scheduledWaiting, widget.NewSeparator())
+	u.scheduledPanel.Hide()
+	verificationHelp := readout()
+	verificationHelp.SetText("Quick checks metadata and any backup data due today. Full reads and verifies all stored backup data.")
 	u.planSummary = container.NewVBox(
 		u.planTitle, u.destination, u.sourceCount,
 		container.NewHBox(u.backupButton, u.restorePlanButton, u.editPlanButton),
 		widget.NewSeparator(),
+		u.scheduledPanel,
 		section("Last successful backup", u.lastBackup),
 		section("Next backup", u.nextBackup),
-		section("Integrity", u.integrity),
-		u.protectionDetail, container.NewHBox(u.fixPlanButton),
+		section("Integrity", container.NewVBox(u.integrity, container.NewHBox(u.quickVerifyButton, u.fullVerifyButton),
+			verificationHelp, u.protectionDetail, container.NewHBox(u.fixPlanButton))),
 	)
 	u.planSummary.Hide()
 	u.firstPlanButton = widget.NewButtonWithIcon("Create a backup plan", theme.ContentAddIcon(), u.startNewPlan)
@@ -64,6 +106,8 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 		switch {
 		case plan.NeedsSetup:
 			state = "Setup required"
+		case plan.Name == u.overview.Plan && u.overview.ActiveTask == "backup":
+			state = "Backing up"
 		case plan.LastError != "":
 			state = "Needs attention"
 		case plan.Running && plan.Schedule != "" && plan.Schedule != "off" && plan.NextBackup.IsZero():
@@ -73,7 +117,12 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 		case plan.Schedule != "" && plan.Schedule != "off":
 			state = "Agent not running"
 		}
-		label := widget.NewButton(displayPlan(plan.Name, plan.DisplayName), func() { u.selectPlan(plan.Name) })
+		showMenu := func(position fyne.Position) { u.showPlanMenu(plan, position) }
+		label := &planRowButton{
+			Button: widget.Button{Text: displayPlan(plan.Name, plan.DisplayName), OnTapped: func() { u.selectPlan(plan.Name) }},
+			onMenu: showMenu,
+		}
+		label.ExtendBaseWidget(label)
 		label.Alignment = widget.ButtonAlignLeading
 		if plan.Name == u.overview.Plan {
 			label.Importance = widget.MediumImportance
@@ -89,15 +138,56 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 		if plan.DestinationLabel == "" {
 			location.Hide()
 		}
-		u.planRows.Add(container.NewVBox(label, location, detail, widget.NewSeparator()))
+		row := &planRow{
+			content: container.NewVBox(label, location, detail, widget.NewSeparator()),
+			onMenu:  showMenu,
+		}
+		row.ExtendBaseWidget(row)
+		u.planRows.Add(row)
 	}
 	u.planRows.Refresh()
+}
+
+func (u *desktopUI) showPlanMenu(plan app.PlanInfo, position fyne.Position) {
+	if u.busy || u.wizard != nil {
+		return
+	}
+	remove := fyne.NewMenuItem("Remove plan…", func() { u.confirmRemovePlan(plan) })
+	remove.Icon = theme.DeleteIcon()
+	widget.ShowPopUpMenuAtPosition(fyne.NewMenu("", remove), u.window.Canvas(), position)
+}
+
+func (u *desktopUI) confirmRemovePlan(plan app.PlanInfo) {
+	name := displayPlan(plan.Name, plan.DisplayName)
+	message := fmt.Sprintf("Remove %q from Sovrel and stop future scheduled runs? Existing backups and the recovery kit stay available.", name)
+	confirm := dialog.NewConfirm("Remove backup plan?", message, func(yes bool) {
+		if !yes {
+			return
+		}
+		u.actionForPlan("Remove plan", plan.Name, plan.DisplayName, func() (string, error) {
+			return u.service.RemovePlan(plan.Name)
+		}, func() {
+			u.lastPlans = slices.DeleteFunc(u.lastPlans, func(current app.PlanInfo) bool { return current.Name == plan.Name })
+			delete(u.latest, u.operationConfig)
+			delete(u.latestObserved, u.operationConfig)
+			if u.overview.Plan == plan.Name {
+				u.healthKnown, u.healthError = false, ""
+				u.restore.resetPlan()
+				u.overview = Overview{Plan: u.service.selectedPlan(), NeedsSetup: true}
+			}
+		})
+	}, u.window)
+	confirm.SetConfirmText("Remove plan")
+	confirm.SetDismissText("Cancel")
+	confirm.SetConfirmImportance(widget.DangerImportance)
+	confirm.Show()
 }
 
 func (u *desktopUI) renderOverview(data Overview) {
 	u.overview = data
 	u.renderPlans(u.lastPlans)
 	ready := data.Config != "" && !data.NeedsSetup
+	u.renderScheduledBackup(data.DesktopPlanState)
 	if data.Pending {
 		u.firstPlanButton.SetText("Finish setting up this plan")
 	} else if data.NeedsRecovery {
@@ -108,6 +198,8 @@ func (u *desktopUI) renderOverview(data Overview) {
 	if !ready {
 		u.planSummary.Hide()
 		u.firstPlan.Show()
+		u.quickVerifyButton.Disable()
+		u.fullVerifyButton.Disable()
 		return
 	}
 	u.firstPlan.Hide()
@@ -126,15 +218,22 @@ func (u *desktopUI) renderOverview(data Overview) {
 	} else {
 		u.sourceCount.SetText(strings.Join(sources, " · "))
 	}
-	if u.busy || len(sources) == 0 {
+	if u.busy || data.ActiveTask == "backup" || len(sources) == 0 {
 		u.backupButton.Disable()
 	} else {
 		u.backupButton.Enable()
 	}
 	if u.busy {
 		u.editPlanButton.Disable()
+		u.fullVerifyButton.Disable()
 	} else {
 		u.editPlanButton.Enable()
+		u.fullVerifyButton.Enable()
+	}
+	if u.busy || u.healthKnown && u.health.Failed {
+		u.quickVerifyButton.Disable()
+	} else {
+		u.quickVerifyButton.Enable()
 	}
 
 	latest := data.LastSuccess
@@ -158,7 +257,9 @@ func (u *desktopUI) renderOverview(data Overview) {
 	} else {
 		u.nextBackup.SetText("Background agent is off")
 	}
-	if data.ActiveTask != "" {
+	if data.ActiveTask == "backup" {
+		u.nextBackup.SetText("Rescheduled after the current backup")
+	} else if data.ActiveTask != "" {
 		u.nextBackup.SetText("Background agent is running " + data.ActiveTask)
 	}
 	u.fixPlanButton.Hide()
@@ -173,14 +274,8 @@ func (u *desktopUI) renderOverview(data Overview) {
 	case u.healthKnown && u.health.Failed:
 		u.integrity.SetText("Integrity problem recorded")
 		u.protectionDetail.SetText("Run a full verification to check the repository.")
-		u.fixPlanButton.SetText("Verify now")
-		u.fixPlanButton.OnTapped = func() { u.action("Full verification", func() (string, error) { return u.service.Verify(true) }) }
-		u.fixPlanButton.Show()
 	case u.healthKnown && u.health.Overdue:
 		u.integrity.SetText("Verification overdue")
-		u.fixPlanButton.SetText("Verify now")
-		u.fixPlanButton.OnTapped = func() { u.action("Full verification", func() (string, error) { return u.service.Verify(true) }) }
-		u.fixPlanButton.Show()
 	case u.healthKnown && !u.health.LastComplete.IsZero():
 		u.integrity.SetText("Verified " + dateTime(u.health.LastComplete))
 	case u.healthKnown:
@@ -196,6 +291,57 @@ func (u *desktopUI) renderOverview(data Overview) {
 			u.fixPlanButton.Show()
 		}
 	}
+	if u.protectionDetail.Text == "" {
+		u.protectionDetail.Hide()
+	} else {
+		u.protectionDetail.Show()
+	}
+}
+
+func (u *desktopUI) renderScheduledBackup(state app.DesktopPlanState) {
+	if state.ActiveTask != "backup" || !state.AgentRunning {
+		if !u.scheduledPanel.Hidden {
+			u.scheduledWaiting.Hide()
+			u.scheduledPanel.Hide()
+			u.planSummary.Refresh()
+		}
+		return
+	}
+	text, fraction, known := "Waiting for the agent to report progress…", 0.0, false
+	speed := ""
+	if sample := state.BackupProgress; sample != nil {
+		progress := sample.Operation()
+		text, fraction, known = progressPresentation(progress)
+		speed = transferSummary(progress, sample.Speed.At(time.Now()))
+	}
+	if text != u.scheduledPhase.Text {
+		u.scheduledPhase.SetText(text)
+	}
+	if speed != u.scheduledSpeed.Text {
+		u.scheduledSpeed.SetText(speed)
+	}
+	hasSpeed := speed != ""
+	wasDeterminate := !u.scheduledProgress.Hidden
+	wasSpeedVisible := !u.scheduledSpeed.Hidden
+	visibilityChanged := u.scheduledPanel.Hidden || wasDeterminate != known || wasSpeedVisible != hasSpeed
+	if hasSpeed {
+		u.scheduledSpeed.Show()
+	} else {
+		u.scheduledSpeed.Hide()
+	}
+	setProgressBar(u.scheduledProgress, u.scheduledWaiting, fraction, known)
+	u.scheduledPanel.Show()
+	if visibilityChanged {
+		u.planSummary.Refresh()
+	}
+}
+
+func (u *desktopUI) verifyPlan(full bool) {
+	label := quickVerification
+	if full {
+		label = fullVerification
+	}
+	u.action(label, func() (string, error) { return u.service.Verify(full) })
 }
 
 func nonEmpty(values ...string) []string {
@@ -378,9 +524,17 @@ func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObje
 	stop.Hidden = !data.AgentRunning
 	location := readout()
 	location.SetText(data.Destination)
+	testDestination := button("Test destination", func() (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := app.TestDesktopPlanDestination(ctx, data.Config); err != nil {
+			return "", err
+		}
+		return "Destination access and repository identity verified.", nil
+	})
 	return container.NewPadded(container.NewVBox(
-		section("Destination", location),
-		section("Repository", container.NewHBox(button("Full verification", func() (string, error) { return u.service.Verify(true) }), button("Sync replica", u.service.ReplicaSync))),
+		section("Destination", container.NewVBox(location, container.NewHBox(testDestination))),
+		section("Repository", container.NewHBox(button(fullVerification, func() (string, error) { return u.service.Verify(true) }), button("Sync replica", u.service.ReplicaSync))),
 		section("Retention", container.NewHBox(button("Retention preview", func() (string, error) { return u.service.Prune(false) }), prune)),
 		container.NewHBox(stop),
 	))

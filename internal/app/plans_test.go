@@ -167,6 +167,7 @@ func TestIndependentPlansBackupVerifyRestore(t *testing.T) {
 		}
 	}
 	agentCtx, stop := context.WithCancel(context.Background())
+	defer stop()
 	agentDone := make(chan error, 1)
 	go func() {
 		agentDone <- runPlanSupervisorWithInterval(agentCtx, base.config, io.Discard, io.Discard, 20*time.Millisecond)
@@ -212,6 +213,34 @@ func TestIndependentPlansBackupVerifyRestore(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("new plan scheduler was not discovered")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	saved, err := RemovePlan(base.config, "default")
+	if err != nil || !PlanRemoved(base.config) {
+		t.Fatalf("remove the default plan: %v", err)
+	}
+	if _, err := readConfig(saved); err != nil {
+		t.Fatalf("saved plan settings: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(base.kit, "private.json")); err != nil {
+		t.Fatalf("removed plan lost its recovery kit: %v", err)
+	}
+	if _, active, err := agentEnableConfig(base.config); err != nil || active != thirdLayout.config {
+		t.Fatalf("background agent after removing the default: %s, %v", active, err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		removedRunning, removedErr := daemonRunning(firstConfig.CacheDir)
+		remainingRunning, remainingErr := daemonRunning(secondConfig.CacheDir)
+		if removedErr != nil || remainingErr != nil || !remainingRunning {
+			t.Fatalf("removing the default interrupted the other plans: %v, %v", removedErr, remainingErr)
+		}
+		if !removedRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("removed plan scheduler did not stop")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
