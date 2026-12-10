@@ -21,6 +21,7 @@ import (
 
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -47,6 +48,9 @@ func setup(t *testing.T) repository {
 	if err = os.WriteFile(secret, key, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err = privatefile.Restrict(secret, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err = vault.Keygen(priv, pub); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +65,11 @@ func setup(t *testing.T) repository {
 // exercise retention against controlled dates without changing the system clock.
 func (r repository) snapshot(t *testing.T, host, job string, age int, entries []model.Entry) string {
 	t.Helper()
-	snap := model.Snapshot{Version: 1, Host: host, Job: job, Created: time.Now().UTC().AddDate(0, 0, -age), Entries: entries}
+	return r.commitSnapshot(t, model.Snapshot{Version: 1, Host: host, Job: job, Created: time.Now().UTC().AddDate(0, 0, -age), Entries: entries})
+}
+
+func (r repository) commitSnapshot(t *testing.T, snap model.Snapshot) string {
+	t.Helper()
 	b, err := json.Marshal(snap)
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +87,41 @@ func (r repository) snapshot(t *testing.T, host, job string, age int, entries []
 		}
 	}
 	return id
+}
+
+func TestRetentionPreservesLastCompleteBackup(t *testing.T) {
+	r := setup(t)
+	r.chunks(t, "expired data", "last complete file", "current data")
+	expired := r.snapshot(t, "host", "files", 45, []model.Entry{r.file("expired.txt", "expired data")})
+	complete := r.snapshot(t, "host", "files", 40, []model.Entry{r.file("complete.txt", "last complete file")})
+	partial := r.commitSnapshot(t, model.Snapshot{
+		Version: 1, Host: "host", Job: "files", Created: time.Now().UTC().Add(-time.Hour),
+		Entries: []model.Entry{r.file("current.txt", "current data")}, SkippedLockedFiles: 1, SkippedLockedPaths: []string{"complete.txt"},
+	})
+	retention := map[string]int{"files": 30}
+	if err := Prune(t.Context(), r.s, r.v, "host", retention, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.ReadSnapshot(t.Context(), r.s, r.v, expired); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("older complete snapshot was not expired: %v", err)
+	}
+	if _, err := engine.ReadSnapshot(t.Context(), r.s, r.v, partial); err != nil {
+		t.Fatalf("partial snapshot is missing: %v", err)
+	}
+	restored := filepath.Join(r.dir, "restored")
+	if err := Restore(t.Context(), r.s, r.v, complete, "", restored); err != nil {
+		t.Fatalf("last complete snapshot could not be restored after pruning: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(restored, "complete.txt")); err != nil || string(data) != "last complete file" {
+		t.Fatalf("the last complete file did not survive pruning: %q, %v", data, err)
+	}
+	r.snapshot(t, "host", "files", 0, []model.Entry{r.file("current.txt", "current data")})
+	if err := Prune(t.Context(), r.s, r.v, "host", retention, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.ReadSnapshot(t.Context(), r.s, r.v, complete); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expired snapshot should be removed once a newer complete one exists: %v", err)
+	}
 }
 
 func (r repository) chunks(t *testing.T, text ...string) string {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/sys/windows"
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
@@ -250,7 +251,7 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return errors.New("destination must be a real directory")
 	}
-	root, err := os.OpenRoot(dest)
+	root, err := openRestoreRoot(dest, info)
 	if err != nil {
 		return err
 	}
@@ -262,7 +263,12 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 		}
 	}
 	slices.Sort(names)
-	for _, name := range names {
+	outputNames, err := planRestoreNames(root, names, report)
+	if err != nil {
+		return err
+	}
+	for _, original := range names {
+		name := outputNames[original]
 		_, err := root.Lstat(name)
 		if err == nil {
 			return fmt.Errorf("refusing to overwrite %q", name)
@@ -280,24 +286,26 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	var files []fileTask
 	var totalBytes int64
 	var links []linkTask
+	var symlinks []linkTask
 	var dirs []string
 	materialized := make(map[string]string)
-	for _, name := range names {
+	for _, original := range names {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		e := entries[name]
+		name := outputNames[original]
+		e := entries[original]
 		if err := ensureParent(root, name); err != nil {
 			return fmt.Errorf("restore %s: %w", name, err)
 		}
 		switch e.Kind {
 		case "dir":
 			err = root.Mkdir(name, 0700)
-			dirs = append(dirs, name)
+			dirs = append(dirs, original)
 		case "symlink":
-			err = root.Symlink(e.Target, name)
+			symlinks = append(symlinks, linkTask{original, restoredLinkTarget(original, e.Target, outputNames)})
 		case "file", "hardlink":
-			canonical := name
+			canonical := original
 			if e.Kind == "hardlink" {
 				canonical = e.Target
 			}
@@ -328,9 +336,25 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 			return fmt.Errorf("restore %s: %w", link.name, err)
 		}
 	}
+	omittedLinks := 0
+	for _, link := range symlinks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := outputNames[link.name]
+		if err := root.Symlink(link.source, name); err != nil {
+			if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, os.ErrPermission) {
+				omittedLinks++
+				restoreNotice(report, fmt.Sprintf("Omitted symbolic link %q: %v", link.name, err))
+				continue
+			}
+			return fmt.Errorf("restore %s: %w", name, err)
+		}
+	}
 	slices.Reverse(dirs)
-	for _, name := range dirs {
-		e := entries[name]
+	for _, original := range dirs {
+		name := outputNames[original]
+		e := entries[original]
 		if err := root.Chmod(name, os.FileMode(e.Mode).Perm()); err != nil {
 			return err
 		}
@@ -339,6 +363,9 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 		}
 	}
 	progress.finish()
+	if omittedLinks > 0 {
+		return PartialRestoreError{OmittedLinks: omittedLinks}
+	}
 	return nil
 }
 

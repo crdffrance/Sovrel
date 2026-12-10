@@ -105,6 +105,35 @@ func TestConfigGetReadsValidatedSetupValues(t *testing.T) {
 	}
 }
 
+func TestSkipLockedFilesConfigSwitch(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	data := fmt.Sprintf("# Keep this comment\nhost: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups: []\n", filepath.Join(dir, "repository"), filepath.Join(dir, "cache"))
+	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := readConfig(file)
+	if err != nil || config.options(file).StrictLockedFiles {
+		t.Fatalf("expected the default to skip locked files: %v", err)
+	}
+	for _, value := range []string{"off", "on"} {
+		if err := Run(t.Context(), []string{"--config", file, "config", "skip-locked-files", value}, io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		config, err := readConfig(file)
+		if err != nil || config.skipLockedFiles() != (value == "on") {
+			t.Fatalf("expected the policy to be %s: %v", value, err)
+		}
+	}
+	current, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(current), "skip_locked_files: true") || !strings.Contains(string(current), "# Keep this comment") {
+		t.Fatalf("setting the policy should preserve comments and write a boolean: %s (%v)", current, err)
+	}
+}
+
 func TestSourceAddPreservesProtectedConfigAndComments(t *testing.T) {
 	dir := t.TempDir()
 	first := filepath.Join(dir, "first")

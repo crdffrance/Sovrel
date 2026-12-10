@@ -38,39 +38,49 @@ type Job struct {
 	KeepForever bool     `yaml:"keep_forever"`
 }
 type Options struct {
-	Host            string
-	CacheDir        string
-	ExcludePaths    []string
-	Compression     string
-	SourceSnapshots string // auto, required, or off
-	Warning         func(string)
-	Workers         int // concurrent repository operations; zero uses the default
-	Progress        func(Stats)
-	BeforeCommit    func()
-	Debug           func(string)
-	Dump            func(context.Context, Job, func(io.Reader) error) error
+	Host              string
+	CacheDir          string
+	ExcludePaths      []string
+	Compression       string
+	SourceSnapshots   string // auto, required, or off
+	StrictLockedFiles bool
+	Warning           func(string)
+	Workers           int // concurrent repository operations; zero uses the default
+	Progress          func(Stats)
+	BeforeCommit      func()
+	Debug             func(string)
+	Dump              func(context.Context, Job, func(io.Reader) error) error
 }
 type Stats struct {
-	Files          int64  `json:"files"`
-	ProcessedBytes int64  `json:"-"` // bytes visited, including files reused without reading
-	CurrentPath    string `json:"-"`
-	ReadBytes      int64  `json:"read_bytes"`
-	ReusedBytes    int64  `json:"reused_bytes"`
-	NewBytes       int64  `json:"new_bytes"`
-	SavedBytes     int64  `json:"compression_saved_bytes"`
-	UploadedBytes  int64  `json:"uploaded_content_bytes"`
-	MetadataBytes  int64  `json:"uploaded_metadata_bytes"`
-	VerifiedBytes  int64  `json:"downloaded_verification_bytes"`
+	Files                int64  `json:"files"`
+	SkippedLockedFiles   int64  `json:"skipped_locked_files,omitempty"`
+	SkippedSourceEntries int64  `json:"skipped_source_entries,omitempty"`
+	ProcessedBytes       int64  `json:"-"` // bytes visited, including files reused without reading
+	CurrentPath          string `json:"-"`
+	ReadBytes            int64  `json:"read_bytes"`
+	ReusedBytes          int64  `json:"reused_bytes"`
+	NewBytes             int64  `json:"new_bytes"`
+	SavedBytes           int64  `json:"compression_saved_bytes"`
+	UploadedBytes        int64  `json:"uploaded_content_bytes"`
+	MetadataBytes        int64  `json:"uploaded_metadata_bytes"`
+	VerifiedBytes        int64  `json:"downloaded_verification_bytes"`
 }
 type Snapshot struct {
-	Version           int       `json:"version"`
-	ID                string    `json:"id,omitempty"`
-	Host              string    `json:"host"`
-	Job               string    `json:"job"`
-	Created           time.Time `json:"created"`
-	SourceConsistency string    `json:"source_consistency,omitempty"`
-	Entries           []Entry   `json:"entries"`
+	Version              int       `json:"version"`
+	ID                   string    `json:"id,omitempty"`
+	Host                 string    `json:"host"`
+	Job                  string    `json:"job"`
+	Created              time.Time `json:"created"`
+	SourceConsistency    string    `json:"source_consistency,omitempty"`
+	SkippedLockedFiles   int64     `json:"skipped_locked_files,omitempty"`
+	SkippedLockedPaths   []string  `json:"skipped_locked_paths,omitempty"`
+	SkippedSourceEntries int64     `json:"skipped_source_entries,omitempty"`
+	SkippedSourcePaths   []string  `json:"skipped_source_paths,omitempty"`
+	Entries              []Entry   `json:"entries"`
 }
+
+func (s Snapshot) OmittedEntries() int64 { return s.SkippedLockedFiles + s.SkippedSourceEntries }
+
 type Entry struct {
 	Path   string    `json:"path"`
 	Kind   string    `json:"kind"` // dir, file, symlink, hardlink

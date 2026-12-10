@@ -26,7 +26,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.34"
+var Version = "0.1.35"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -67,6 +67,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   secret convert                        unlock the local vault with a phrase
   config simplify                       convert grouped file jobs to one path per backup
   config encryption aes-256-gcm|xchacha20-poly1305|off
+  config skip-locked-files on|off       set the plan's policy for locked files
                                           choose cipher before repository init
   backup files --path DIR [-n NAME] [--exclude PATTERNS] [--configure]
   backup files --all                    back up every configured directory
@@ -98,14 +99,21 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   version                                display the binary version
 
 Use --workers N (1-16) with backup, restore, verify, prune, status or snapshots.
+Backup skips files that stay locked and reports a partial snapshot by default.
+Use backup --skip-locked-files=false to require those files for one run.
 SOVREL_WORKERS sets the default for these commands; the built-in default is 4.
 `
 
 func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	journal := newRunLog(log)
 	defer func() {
-		if err != nil {
-			journal.errorf("%v", err)
+		switch err.(type) {
+		case PartialBackupError, maint.PartialRestoreError:
+			journal.warn("%v", err)
+		default:
+			if err != nil {
+				journal.errorf("%v", err)
+			}
 		}
 	}()
 	global := flag.NewFlagSet("sovrel", flag.ContinueOnError)
@@ -147,6 +155,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if cmd == "config" && len(args) > 0 && args[0] == "encryption" {
 		return runEncryptionConfig(*file, args[1:], out)
+	}
+	if cmd == "config" && len(args) > 0 && args[0] == "skip-locked-files" {
+		return runSkipLockedFilesConfig(*file, args[1:], out)
 	}
 	if cmd == "list" && len(args) == 1 && isFilesCommand(args[0]) {
 		return runListFiles(*file, out)
@@ -408,6 +419,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var all, dry, full, apply, latest, configure, estimate bool
+	var skipLockedFiles bool
 	workers := parallel.DefaultWorkers
 	var dest, selection, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
@@ -426,6 +438,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		flags.BoolVar(&all, "all", false, "all configured jobs")
 		flags.BoolVar(&dry, "dry-run", false, "preview source selection without S3")
 		flags.BoolVar(&estimate, "estimate", false, "scan files first for a fresh progress estimate")
+		flags.BoolVar(&skipLockedFiles, "skip-locked-files", true, "continue after a source file stays locked")
 		flags.BoolVar(&configure, "configure", false, "save the source without running a backup")
 		flags.StringVar(&backupJob, "job", "", "file backup to extend with --path")
 		flags.StringVar(&backupJob, "name", "", "backup name (optional with --path)")
@@ -559,6 +572,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	journal.debugf("Command %s; loaded configuration %q", cmd, *file)
 	journal.debugf("Configuration ready: host=%q, jobs=%d", c.Host, len(c.Jobs))
 	opt := c.options(*file)
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "skip-locked-files" {
+			opt.StrictLockedFiles = !skipLockedFiles
+		}
+	})
 	opt.Warning = func(message string) { journal.warn("%s", message) }
 	if parallelCommand {
 		opt.Workers = workers
@@ -695,6 +713,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				return err
 			}
 			pos = chosen.ID
+			if chosen.OmittedEntries() > 0 {
+				journal.warn("Snapshot %s is partial. Omitted source entries: %d.", pos, chosen.OmittedEntries())
+			}
 			journal.info("Restoring %s backup from %s (snapshot %s).", chosen.Job, chosen.Created.Local().Format("2006-01-02 15:04:05 MST"), pos)
 		} else if restoreJob != "" {
 			chosen, e := engine.ReadSnapshot(ctx, s, v, pos)
@@ -727,6 +748,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		release = func() error { return nil }
 
 		for _, snap := range snaps {
+			if snap.OmittedEntries() > 0 {
+				journal.warn("Snapshot %s is partial. Omitted source entries: %d.", snap.ID, snap.OmittedEntries())
+			}
 			fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", snap.ID, snap.Created.UTC().Format(time.RFC3339), snap.Host, snap.Job)
 		}
 		return nil
@@ -752,6 +776,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return maint.Prune(ctx, s, v, c.Host, retention, false, out, workers)
 	}
 	var failures []error
+	var partial PartialBackupError
 	observer, _ := ctx.Value(progressObserverKey{}).(func(OperationProgress))
 	for _, j := range jobs {
 		if ctx.Err() != nil {
@@ -813,7 +838,13 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
 		}
 		journal.info("Snapshot saved: %s (%d file%s, %s read, %s reused, %s uploaded, %s verified).", snap.ID, stats.Files, pluralSuffix(stats.Files), readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.UploadedBytes), readableBytes(stats.VerifiedBytes))
-		reportOperation(ctx, OperationProgress{Phase: PhaseSaved, Job: j.Name, Stats: stats, Snapshot: model.Snapshot{ID: snap.ID, Created: snap.Created, Host: snap.Host, Job: snap.Job}})
+		if snap.OmittedEntries() > 0 {
+			partial.SkippedLockedFiles += snap.SkippedLockedFiles
+			partial.SkippedSourceEntries += snap.SkippedSourceEntries
+			journal.warn("Snapshot %s is partial. Omitted source entries: %d.", snap.ID, snap.OmittedEntries())
+		}
+		snap.Entries = nil
+		reportOperation(ctx, OperationProgress{Phase: PhaseSaved, Job: j.Name, Stats: stats, Snapshot: snap})
 		if e = json.NewEncoder(out).Encode(struct {
 			Job, Snapshot string
 			Stats         model.Stats
@@ -823,6 +854,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if len(failures) > 0 {
 		return errors.Join(failures...)
+	}
+	if partial.OmittedEntries() > 0 {
+		return partial
 	}
 	journal.info("Backup completed successfully. Run verify and prune separately.")
 	return nil

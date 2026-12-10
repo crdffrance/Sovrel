@@ -207,7 +207,7 @@ func (u *desktopUI) checkUpdate() {
 }
 
 func (u *desktopUI) installDesktopUpdate(rollback bool, channel string, background bool) {
-	if u.busy || u.wizard != nil {
+	if u.busy || u.wizard != nil || u.recoveryWizard != nil {
 		return
 	}
 	label, message := installUpdateAction, "Preparing the signed update…"

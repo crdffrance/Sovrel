@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -38,6 +39,9 @@ func setup(t *testing.T) *fixture {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if closer, ok := s.(io.Closer); ok {
+		t.Cleanup(func() { _ = closer.Close() })
+	}
 	pub := filepath.Join(dir, "public")
 	if e = vault.Keygen(filepath.Join(dir, "private"), pub); e != nil {
 		t.Fatal(e)
@@ -46,6 +50,9 @@ func setup(t *testing.T) *fixture {
 	_, _ = rand.Read(key)
 	secret := filepath.Join(dir, "control")
 	if e = os.WriteFile(secret, key, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = privatefile.Restrict(secret, 0600); e != nil {
 		t.Fatal(e)
 	}
 	v, e := vault.Init(t.Context(), s, filepath.Join(dir, "local"), secret, pub, false)
@@ -73,6 +80,55 @@ func write(t *testing.T, path string, b []byte) {
 	}
 	if e := os.WriteFile(path, b, 0600); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestBackupContinuesWhenAFileDisappears(t *testing.T) {
+	f := setup(t)
+	vanished := filepath.Join(f.source, "vanished.txt")
+	write(t, vanished, []byte("removed while scanning"))
+	write(t, filepath.Join(f.source, "working.txt"), []byte("still backed up"))
+	var removed bool
+	var warning string
+	f.opt.Progress = func(stats model.Stats) {
+		if stats.CurrentPath == "root/vanished.txt" && !removed {
+			removed = true
+			if err := os.Remove(vanished); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.opt.Warning = func(message string) { warning = message }
+	point, stats := f.backup(t)
+	if !removed || stats.Files != 1 || point.SkippedSourceEntries != 1 || !slices.Equal(point.SkippedSourcePaths, []string{"root/vanished.txt"}) {
+		t.Fatalf("expected one regular file and one skipped entry: %+v, %+v", point, stats)
+	}
+	if !strings.Contains(warning, "vanished.txt") {
+		t.Fatalf("missing source warning: %q", warning)
+	}
+}
+
+func TestBackupContinuesWhenAnotherSourceIsUnavailable(t *testing.T) {
+	f := setup(t)
+	write(t, filepath.Join(f.source, "readable.txt"), []byte("still backed up"))
+	missing := model.Root{Name: "missing", Path: filepath.Join(t.TempDir(), "unmounted")}
+	f.job.Roots = append([]model.Root{missing}, f.job.Roots...)
+	var warnings []string
+	f.opt.Warning = func(message string) { warnings = append(warnings, message) }
+	point, stats := f.backup(t)
+	if stats.Files != 1 || point.SkippedSourceEntries != 1 || !slices.Equal(point.SkippedSourcePaths, []string{"missing"}) ||
+		!slices.ContainsFunc(point.Entries, func(e model.Entry) bool { return e.Path == "root/readable.txt" }) {
+		t.Fatalf("expected the available source to be saved and the other reported: %+v, %+v", point, stats)
+	}
+	if !strings.Contains(strings.Join(warnings, "\n"), missing.Path) {
+		t.Fatalf("missing source path in warnings: %v", warnings)
+	}
+	f.job.Roots = []model.Root{missing}
+	if _, _, err := Backup(t.Context(), f.store, f.vault, f.opt, f.job); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected a backup error when no source is available: %v", err)
+	}
+	if points, err := ListSnapshots(t.Context(), f.store, f.vault); err != nil || len(points) != 1 || points[0].ID != point.ID {
+		t.Fatalf("an unavailable sole source should not produce an empty point: %v, %v", points, err)
 	}
 }
 

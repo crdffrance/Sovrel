@@ -36,6 +36,7 @@ type destinationForm struct {
 	cancelCheck                                                                               context.CancelFunc
 	revision                                                                                  uint64
 	recovering                                                                                bool
+	onChange                                                                                  func()
 }
 
 func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
@@ -152,6 +153,9 @@ func (form *destinationForm) setCheckStatus(message string) {
 func (form *destinationForm) invalidateCheck() {
 	form.revision++
 	form.setCheckStatus("")
+	if form.onChange != nil {
+		form.onChange()
+	}
 }
 
 func (form *destinationForm) stopCheck() {
@@ -220,13 +224,13 @@ type setupWizard struct {
 	name, host, phrase, confirm, clock, retention, kit *widget.Entry
 	destination                                        *destinationForm
 	cipher, cadence                                    *widget.Select
-	automatic                                          *widget.Check
+	automatic, skipLocked                              *widget.Check
 	verify, prune                                      *widget.SelectEntry
 	summary                                            *widget.Label
 }
 
 func (u *desktopUI) startNewPlan() {
-	if u.busy || u.wizard != nil {
+	if u.busy || u.wizard != nil || u.recoveryWizard != nil {
 		return
 	}
 	defaultConfig := app.DefaultConfigPath()
@@ -330,7 +334,13 @@ func (w *setupWizard) build() {
 	w.automatic.OnChanged = toggle
 	w.cadence.OnChanged = func(string) { toggle(w.automatic.Checked) }
 	toggle(false)
-	advanced := widget.NewAccordion(widget.NewAccordionItem("Advanced settings", widget.NewForm(formItem("Computer name", w.host), formItem("Keep backups for (days)", w.retention), formItem("Verify", w.verify), formItem("Clean up", w.prune))))
+	advancedFields := container.NewVBox(widget.NewForm(formItem("Computer name", w.host), formItem("Keep backups for (days)", w.retention), formItem("Verify", w.verify), formItem("Clean up", w.prune)))
+	w.skipLocked = widget.NewCheck(skipLockedFilesLabel, nil)
+	w.skipLocked.SetChecked(true)
+	if runtime.GOOS == "windows" {
+		advancedFields.Add(w.skipLocked)
+	}
+	advanced := widget.NewAccordion(widget.NewAccordionItem("Advanced settings", advancedFields))
 	w.pages = []fyne.CanvasObject{
 		folders, destination,
 		container.NewVBox(w.summary, protectionFields, protection, widget.NewSeparator(), w.automatic,
@@ -553,6 +563,10 @@ func (w *setupWizard) submit() {
 		request.Phrase = w.phrase.Text
 	}
 	request.BackupInterval, request.BackupTime = "off", w.clock.Text
+	if runtime.GOOS == "windows" {
+		skipLocked := w.skipLocked.Checked
+		request.SkipLockedFiles = &skipLocked
+	}
 	request.VerifyInterval, request.PruneInterval, request.RetentionDays = w.verify.Text, w.prune.Text, days
 	automatic := w.automatic.Checked
 	if automatic {

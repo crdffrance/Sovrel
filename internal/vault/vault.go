@@ -8,10 +8,12 @@ import (
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -20,6 +22,13 @@ import (
 
 const recoveryKey = "repo/recovery-v1"
 const suite = "ML-KEM-1024/HKDF-SHA256/AES-256-GCM"
+
+var (
+	ErrRecoveryEnvelope    = errors.New("invalid or unsupported repository recovery envelope")
+	ErrRecoveryPrivateKey  = errors.New("invalid or unreadable recovery private key")
+	ErrRecoveryFingerprint = errors.New("the offline repository fingerprint must contain 64 hexadecimal characters")
+	ErrRecoveryMismatch    = errors.New("recovery kit does not match the repository")
+)
 
 type identity struct {
 	Version   int    `json:"version"`
@@ -115,7 +124,7 @@ func recoveryInfo(id []byte, encryption string) []byte {
 func readEnvelope(b []byte) (envelope, error) {
 	var e envelope
 	if len(b) > 16<<10 || json.Unmarshal(b, &e) != nil || e.Version != 1 || e.Suite != suite || len(e.ID) != 32 || len(e.Cipher) != mlkem.CiphertextSize1024+32+16 || (e.Encryption != "" && e.Encryption != EncryptionOff && e.Encryption != EncryptionXChaCha) {
-		return e, errors.New("invalid or unsupported repository recovery envelope")
+		return e, ErrRecoveryEnvelope
 	}
 	return e, nil
 }
@@ -470,18 +479,39 @@ func Validate(ctx context.Context, s store.Store, v *Vault) error {
 	}
 	return nil
 }
+
+// CheckRecoveryHeader checks that the repository exposes a supported envelope.
+// Recover authenticates it against the original private key and fingerprint.
+func CheckRecoveryHeader(ctx context.Context, s store.Store) error {
+	header, err := s.Get(ctx, recoveryKey)
+	if err != nil {
+		return err
+	}
+	_, err = readEnvelope(header)
+	return err
+}
+
+func ReadRecoveryFingerprint(name string) (string, error) {
+	data, err := readFile(name, false)
+	return strings.TrimSpace(string(data)), err
+}
+
 func Recover(ctx context.Context, s store.Store, privatePath, fingerprint string) (*Vault, error) {
+	fingerprint = strings.ToLower(strings.TrimSpace(fingerprint))
 	if len(fingerprint) != 64 {
-		return nil, errors.New("the offline repository fingerprint is required")
+		return nil, ErrRecoveryFingerprint
+	}
+	if _, err := hex.DecodeString(fingerprint); err != nil {
+		return nil, ErrRecoveryFingerprint
 	}
 	id, err := readIdentity(privatePath, "private")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrRecoveryPrivateKey, err)
 	}
 	defer clear(id.Key)
 	priv, err := hpke.MLKEM1024().NewPrivateKey(id.Key)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrRecoveryPrivateKey, err)
 	}
 	header, err := s.Get(ctx, recoveryKey)
 	if err != nil {
@@ -493,13 +523,13 @@ func Recover(ctx context.Context, s store.Store, privatePath, fingerprint string
 	}
 	master, err := hpke.Open(priv, hpke.HKDFSHA256(), hpke.AES256GCM(), recoveryInfo(e.ID, e.Encryption), e.Cipher)
 	if err != nil || len(master) != 32 {
-		return nil, errors.New("cannot decrypt recovery envelope")
+		return nil, fmt.Errorf("%w: cannot decrypt recovery envelope", ErrRecoveryMismatch)
 	}
 	defer clear(master)
 	cipher, _ := NormalizeEncryption(e.Encryption) // validated by readEnvelope
 	v := createVaultCipher(master, e.ID, header, cipher)
 	if !hmac.Equal([]byte(v.Fingerprint()), []byte(fingerprint)) {
-		return nil, errors.New("recovery fingerprint mismatch")
+		return nil, fmt.Errorf("%w: recovery fingerprint mismatch", ErrRecoveryMismatch)
 	}
 	return v, nil
 }

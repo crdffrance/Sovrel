@@ -75,6 +75,34 @@ func TestLocal(t *testing.T) {
 	testStore(t, s)
 }
 
+func TestOpenReadOnlyLocal(t *testing.T) {
+	root := t.TempDir()
+	const name = "original"
+	if err := os.WriteFile(filepath.Join(root, name), []byte("backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenReadOnly(t.Context(), Config{LocalPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.(io.Closer).Close()
+	if err := s.PutNew(t.Context(), "new", nil); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("read-only store accepted a write: %v", err)
+	}
+	if err := s.Delete(t.Context(), name); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("read-only store accepted a deletion: %v", err)
+	}
+	if _, ok := s.(CASStore); ok {
+		t.Fatal("read-only store exposes atomic writes")
+	}
+	if data, err := s.Get(t.Context(), name); err != nil || string(data) != "backup" {
+		t.Fatalf("read-only store did not preserve the object: %q, %v", data, err)
+	}
+	if _, err := OpenReadOnly(t.Context(), Config{LocalPath: root, Prefix: "missing"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("read-only store accepted a missing prefix: %v", err)
+	}
+}
+
 func TestCheckLocalAccessUsesRepositoryPrefix(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "existing"), 0700); err != nil {

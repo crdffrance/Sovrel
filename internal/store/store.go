@@ -51,12 +51,34 @@ type CASStore interface {
 }
 
 func New(ctx context.Context, c Config) (Store, error) {
-	return open(ctx, c, true)
+	return open(ctx, c, createRepository)
 }
 
 // OpenExisting opens a destination without creating a local or SMB directory.
 func OpenExisting(ctx context.Context, c Config) (Store, error) {
-	return open(ctx, c, false)
+	return open(ctx, c, existingRepository)
+}
+
+// OpenReadOnly opens a recovery source without requiring the directory ACLs
+// used to keep writable repositories private. Objects are still authenticated
+// by the recovery caller, and the returned store does not accept writes.
+func OpenReadOnly(ctx context.Context, c Config) (Store, error) {
+	s, err := open(ctx, c, readOnlyRepository)
+	if err != nil {
+		return nil, err
+	}
+	return readOnlyStore{s}, nil
+}
+
+type readOnlyStore struct{ Store }
+
+func (readOnlyStore) PutNew(context.Context, string, []byte) error { return os.ErrPermission }
+func (readOnlyStore) Delete(context.Context, string) error         { return os.ErrPermission }
+func (s readOnlyStore) Close() error {
+	if closer, ok := s.Store.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 // CheckAccess verifies directory access or remote authentication without
@@ -119,7 +141,16 @@ func checkAccess(ctx context.Context, c Config, checkSMBWrites bool) error {
 	}
 }
 
-func open(ctx context.Context, c Config, create bool) (Store, error) {
+type repositoryOpenMode uint8
+
+const (
+	existingRepository repositoryOpenMode = iota
+	createRepository
+	readOnlyRepository
+)
+
+func open(ctx context.Context, c Config, mode repositoryOpenMode) (Store, error) {
+	create := mode == createRepository
 	if c.Prefix != "" && !validKey(strings.TrimSuffix(c.Prefix, "/")) {
 		return nil, errors.New("invalid repository prefix")
 	}
@@ -188,14 +219,15 @@ func open(ctx context.Context, c Config, create bool) (Store, error) {
 			}
 			root = sub
 		}
-		dir, err := root.Stat(".")
-		if err != nil {
-			root.Close()
-			return nil, err
-		}
-		if err := privatefile.CheckDirectory(checkPath, dir); err != nil {
-			root.Close()
-			return nil, err
+		if mode != readOnlyRepository {
+			dir, err := root.Stat(".")
+			if err == nil {
+				err = privatefile.CheckDirectory(checkPath, dir)
+			}
+			if err != nil {
+				root.Close()
+				return nil, err
+			}
 		}
 		return &localStore{root}, nil
 	}

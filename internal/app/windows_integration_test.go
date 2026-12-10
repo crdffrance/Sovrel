@@ -4,12 +4,20 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"golang.org/x/sys/windows"
 	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/engine"
+	"sovrel.local/sovrel/internal/filelock"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
@@ -18,6 +26,31 @@ import (
 
 func TestWindowsLocalRoundTrip(t *testing.T) {
 	testWindowsIncrementalRoundTrip(t, "off")
+}
+
+func TestWindowsDaemonStateSurvivesConcurrentReader(t *testing.T) {
+	cacheDir := t.TempDir()
+	if err := saveDaemonState(cacheDir, daemonState{PID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(daemonStatePath(cacheDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan error, 1)
+	time.AfterFunc(100*time.Millisecond, func() { released <- windows.CloseHandle(reader) })
+	saveErr := saveDaemonState(cacheDir, daemonState{PID: 2})
+	if err := errors.Join(saveErr, <-released); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readDaemonState(cacheDir)
+	if err != nil || state.PID != 2 {
+		t.Fatalf("expected the new state after releasing the reader, got %+v: %v", state, err)
+	}
 }
 
 func TestWindowsVSSIncrementalRoundTrip(t *testing.T) {
@@ -136,4 +169,79 @@ func testWindowsIncrementalRoundTrip(t *testing.T, consistency string) {
 			t.Fatalf("restored file: %q, %v", restored, err)
 		}
 	}
+	if consistency == "off" {
+		checkWindowsPartialBackup(t, configPath, config.CacheDir, file)
+	}
+}
+
+func checkWindowsPartialBackup(t *testing.T, configPath, cacheDir, lockedPath string) {
+	t.Helper()
+	keep := filepath.Join(filepath.Dir(lockedPath), "readable.txt")
+	if err := os.WriteFile(keep, []byte("still backed up"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	locked, err := os.OpenFile(lockedPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locked.Close()
+	if err := filelock.Lock(locked); err != nil {
+		t.Fatal(err)
+	}
+	defer filelock.Unlock(locked)
+	var output, log bytes.Buffer
+	run := func(args ...string) error {
+		output.Reset()
+		log.Reset()
+		return Run(t.Context(), append([]string{"--config", configPath}, args...), &output, &log)
+	}
+	if err := run("backup", "--all", "--skip-locked-files=false"); !errors.Is(err, engine.ErrSourceFileLocked) {
+		t.Fatalf("strict override accepted a locked file: %v", err)
+	}
+	if result, ok := run("backup", "--all").(PartialBackupError); !ok || result.SkippedLockedFiles != 1 || !strings.Contains(log.String(), `Skipped locked source file "source/file.txt"`) {
+		t.Fatalf("expected a partial backup with a warning: %v\n%s", result, log.String())
+	}
+	points, err := (DesktopHistory{ConfigPath: configPath}).Snapshots(t.Context())
+	if err != nil || len(points) == 0 || points[0].SkippedLockedFiles != 1 || !strings.Contains(strings.Join(points[0].SkippedLockedPaths, " "), "file.txt") {
+		t.Fatalf("partial point did not preserve the omission: %v, %v", points, err)
+	}
+	dest := filepath.Join(t.TempDir(), "restore")
+	if err := run("verify", "--full"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("restore", "latest", "--to", dest); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, "source", "readable.txt")); err != nil || string(data) != "still backed up" {
+		t.Fatalf("restored readable file: %q, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "source", "file.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the partial restore included the locked file: %v", err)
+	}
+	if err := run("agent", "schedule", "--backup", "1h", "--verify", "off", "--prune", "off"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- runDaemon(ctx, configPath, io.Discard, io.Discard) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("stop test agent: %v", err)
+		}
+	}()
+	for ctx.Err() == nil {
+		state, err := readDaemonState(cacheDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !state.LastSuccess.IsZero() {
+			if state.SkippedLockedFiles != 1 || state.LastError != "" || plannedBackup(time.Now(), state, Config{BackupInterval: "1h"}).Before(time.Now().Add(59*time.Minute)) {
+				t.Fatalf("expected partial status and the normal backup schedule: %+v", state)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("the agent did not record its partial backup")
 }

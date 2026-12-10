@@ -88,8 +88,13 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 		}
 	}
 	success := status.LastSuccess
-	if state.seen && success.After(state.lastSuccess) && opts.Enabled && opts.BackupSuccess {
-		_ = s.notify("Backup completed", planLabel+" · New restore point saved.")
+	if state.seen && success.After(state.lastSuccess) && opts.Enabled {
+		omitted := status.SkippedLockedFiles + status.SkippedSourceEntries
+		if omitted > 0 && opts.BackupFailures {
+			_ = s.notify("Partial backup saved", planLabel+" · See Restore for omitted entries.")
+		} else if omitted == 0 && opts.BackupSuccess {
+			_ = s.notify("Backup completed", planLabel+" · New restore point saved.")
+		}
 	}
 	state.lastSuccess, state.seen = success, true
 }

@@ -45,28 +45,31 @@ type DesktopDatabaseSource struct {
 }
 
 type DesktopPlanState struct {
-	DisplayName      string
-	Destination      string
-	DestinationLabel string
-	BackupInterval   string
-	BackupTime       string
-	VerifyInterval   string
-	PruneInterval    string
-	AgentRunning     bool
-	ActiveTask       string
-	BackupProgress   *AgentBackupProgress
-	NextBackup       time.Time
-	LastSuccess      time.Time
-	LastAttempt      time.Time
-	LastVerify       time.Time
-	LastPrune        time.Time
-	VerifySuccess    time.Time
-	PruneSuccess     time.Time
-	BackupError      string
-	VerifyError      string
-	PruneError       string
-	Sources          []DesktopSource
-	Databases        []DesktopDatabaseSource
+	DisplayName          string
+	Destination          string
+	DestinationLabel     string
+	BackupInterval       string
+	BackupTime           string
+	VerifyInterval       string
+	PruneInterval        string
+	AgentRunning         bool
+	ActiveTask           string
+	BackupProgress       *AgentBackupProgress
+	NextBackup           time.Time
+	LastSuccess          time.Time
+	LastAttempt          time.Time
+	LastVerify           time.Time
+	LastPrune            time.Time
+	VerifySuccess        time.Time
+	PruneSuccess         time.Time
+	BackupError          string
+	SkipLockedFiles      bool
+	SkippedLockedFiles   int64
+	SkippedSourceEntries int64
+	VerifyError          string
+	PruneError           string
+	Sources              []DesktopSource
+	Databases            []DesktopDatabaseSource
 }
 
 // ReadDesktopPlan returns local state. A slow or unreachable repository cannot
@@ -79,7 +82,8 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	result := DesktopPlanState{
 		DisplayName: desktopPlanLabel(c.LocalVault), Destination: planDestination(c), DestinationLabel: planDestinationLabel(c),
 		BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime,
-		VerifyInterval: maintenanceScheduleLabel(c.VerifyInterval), PruneInterval: maintenanceScheduleLabel(c.PruneInterval),
+		SkipLockedFiles: c.skipLockedFiles(),
+		VerifyInterval:  maintenanceScheduleLabel(c.VerifyInterval), PruneInterval: maintenanceScheduleLabel(c.PruneInterval),
 	}
 	for _, job := range c.Jobs {
 		for _, source := range job.Roots {
@@ -101,6 +105,8 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 		}
 	}
 	result.LastSuccess, result.BackupError = state.LastSuccess, state.LastError
+	result.SkippedLockedFiles = state.SkippedLockedFiles
+	result.SkippedSourceEntries = state.SkippedSourceEntries
 	result.LastAttempt, result.LastVerify, result.LastPrune = state.LastAttempt, state.Verify.LastAttempt, state.Prune.LastAttempt
 	result.VerifySuccess, result.PruneSuccess = state.Verify.LastSuccess, state.Prune.LastSuccess
 	result.VerifyError, result.PruneError = state.Verify.LastError, state.Prune.LastError

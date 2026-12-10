@@ -42,12 +42,16 @@ type DesktopSetup struct {
 	Phrase          string   `json:"phrase"`
 	BackupInterval  string   `json:"backupInterval"`
 	BackupTime      string   `json:"backupTime"`
+	SkipLockedFiles *bool    `json:"skipLockedFiles,omitempty"`
 	VerifyInterval  string   `json:"verifyInterval"`
 	PruneInterval   string   `json:"pruneInterval"`
 	RetentionDays   int      `json:"retentionDays"`
 	Recover         bool     `json:"recover"`
 	RecoveryKit     string   `json:"recoveryKit"`
 	Prefix          string   `json:"prefix"`
+
+	RecoveryPrivateKey  string `json:"-"`
+	RecoveryFingerprint string `json:"-"`
 }
 
 func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
@@ -413,6 +417,9 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 		"verify_interval": request.VerifyInterval, "prune_interval": request.PruneInterval,
 		"verify_days": 30, "retention_days": request.RetentionDays, "compression": "auto", "encryption": cipher,
 		"backups": jobs,
+	}
+	if request.SkipLockedFiles != nil && !*request.SkipLockedFiles {
+		config["skip_locked_files"] = false
 	}
 	if repository.LocalPath != "" {
 		config["protected_paths"] = append(protected, repository.LocalPath)

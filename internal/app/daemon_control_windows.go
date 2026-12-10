@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
@@ -26,6 +27,7 @@ func taskXMLValue(value string) string {
 
 func schtasks(ctx context.Context, args ...string) error {
 	command := exec.CommandContext(ctx, "schtasks.exe", args...)
+	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("schtasks %s: %s: %w", strings.Join(args, " "), strings.TrimSpace(string(output)), err)

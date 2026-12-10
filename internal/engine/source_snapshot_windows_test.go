@@ -3,8 +3,10 @@
 package engine
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"sovrel.local/sovrel/internal/model"
@@ -33,6 +35,7 @@ func TestVSSSourceSnapshotIntegration(t *testing.T) {
 	if err := os.WriteFile(path, []byte("before"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	createTestJunction(t, filepath.Join(source, "Ma musique"), t.TempDir())
 	roots, consistency, cleanup, err := prepareSourceRoots(t.Context(), []model.Root{{Name: "sample", Path: source}}, "required", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -51,5 +54,12 @@ func TestVSSSourceSnapshotIntegration(t *testing.T) {
 	frozen, err := os.ReadFile(filepath.Join(roots[0].Path, "sample.txt"))
 	if err != nil || string(frozen) != "before" {
 		t.Fatalf("VSS source changed after live edit: %q, %v", frozen, err)
+	}
+	var preview bytes.Buffer
+	if err := Preview(t.Context(), model.Options{}, model.Job{Roots: roots}, &preview); err != nil {
+		t.Fatalf("preview source from VSS: %v", err)
+	}
+	if !strings.Contains(preview.String(), "exclude\tsample/Ma musique\t") {
+		t.Fatalf("VSS preview did not exclude the junction:\n%s", preview.String())
 	}
 }

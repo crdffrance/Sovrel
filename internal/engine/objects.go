@@ -373,7 +373,8 @@ func ReadManifest(ctx context.Context, s store.Store, v *vault.Vault, id string)
 	if e = json.Unmarshal(data, &snap); e != nil {
 		return snap, e
 	}
-	if snap.Version != 1 || snap.ID != "" || snap.Job == "" || snap.Host == "" || snap.Created.IsZero() {
+	if snap.Version != 1 || snap.ID != "" || snap.Job == "" || snap.Host == "" || snap.Created.IsZero() ||
+		snap.SkippedLockedFiles < int64(len(snap.SkippedLockedPaths)) || snap.SkippedSourceEntries < int64(len(snap.SkippedSourcePaths)) || snap.OmittedEntries() < 0 {
 		return snap, errors.New("invalid manifest header")
 	}
 	snap.ID = id

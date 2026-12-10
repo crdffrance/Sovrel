@@ -176,8 +176,14 @@ func (s *Service) runAt(ctx context.Context, config string, args ...string) (str
 			switch args[0] {
 			case "backup":
 				category, title = "backup-failure", "Backup failed"
+				if _, partial := err.(app.PartialBackupError); partial {
+					title = "Partial backup saved"
+				}
 			case "restore":
 				category, title = "backup-failure", "Restore failed"
+				if _, partial := err.(maint.PartialRestoreError); partial {
+					title = "Partial restore completed"
+				}
 			}
 			_ = s.notifyFor(category, title, "See Activity for details.")
 		}
@@ -268,6 +274,10 @@ func (s *Service) ResumeSetup(plan string) (string, error) {
 }
 
 func (s *Service) AddDirectory(name string) (string, error) {
+	return s.addDirectoryAt(s.configPath(), name)
+}
+
+func (s *Service) addDirectoryAt(config, name string) (string, error) {
 	if !filepath.IsAbs(name) {
 		return "", errors.New("choose an absolute directory path")
 	}
@@ -278,14 +288,18 @@ func (s *Service) AddDirectory(name string) (string, error) {
 	if !info.IsDir() {
 		return "", errors.New("source must be a directory")
 	}
-	return s.run(context.Background(), "source", "add", filepath.Clean(name))
+	return s.runAt(context.Background(), config, "source", "add", filepath.Clean(name))
 }
 
 func (s *Service) RemoveDirectory(name string) (string, error) {
+	return s.removeDirectoryAt(s.configPath(), name)
+}
+
+func (s *Service) removeDirectoryAt(config, name string) (string, error) {
 	if !filepath.IsAbs(name) {
 		return "", errors.New("choose an absolute directory path")
 	}
-	return s.run(context.Background(), "source", "remove", filepath.Clean(name))
+	return s.runAt(context.Background(), config, "source", "remove", filepath.Clean(name))
 }
 
 func (s *Service) BackupNow() (string, error) { return s.run(context.Background(), "backup", "--all") }

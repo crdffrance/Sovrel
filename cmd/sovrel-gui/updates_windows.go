@@ -9,82 +9,25 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/update"
 )
 
-type shellExecuteInfo struct {
-	size, mask                        uint32
-	window                            windows.Handle
-	verb, file, parameters, directory *uint16
-	show                              int32
-	instance, idList                  windows.Handle
-	class                             *uint16
-	classKey                          windows.Handle
-	hotKey                            uint32
-	iconOrMonitor, process            windows.Handle
-}
-
-var shellExecuteEx = windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
-
-func startElevatedUpdate(gui string, args []string) (windows.Handle, error) {
-	file, err := windows.UTF16PtrFromString(gui)
-	if err != nil {
-		return 0, err
-	}
-	parameters, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(args))
-	if err != nil {
-		return 0, err
-	}
-	directory, err := windows.UTF16PtrFromString(filepath.Dir(gui))
-	if err != nil {
-		return 0, err
-	}
-	verb, _ := windows.UTF16PtrFromString("runas")
-	const (
-		keepProcessHandle = 0x40  // SEE_MASK_NOCLOSEPROCESS
-		waitForLaunch     = 0x100 // SEE_MASK_NOASYNC
-		reportErrorsInApp = 0x400 // SEE_MASK_FLAG_NO_UI
-		sFalse            = syscall.Errno(1)
-	)
-	info := shellExecuteInfo{
-		size: uint32(unsafe.Sizeof(shellExecuteInfo{})), mask: keepProcessHandle | waitForLaunch | reportErrorsInApp,
-		verb: verb, file: file, parameters: parameters, directory: directory, show: windows.SW_HIDE,
-	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED|windows.COINIT_DISABLE_OLE1DDE); err != nil && err != sFalse {
-		return 0, err
-	}
-	defer windows.CoUninitialize()
-	result, _, callErr := shellExecuteEx.Call(uintptr(unsafe.Pointer(&info)))
-	runtime.KeepAlive(&info)
-	if result == 0 {
-		if errors.Is(callErr, windows.ERROR_CANCELLED) {
-			return 0, context.Canceled
-		}
-		return 0, fmt.Errorf("start the elevated desktop updater: %w", callErr)
-	}
-	if info.process == 0 {
-		return 0, errors.New("Windows did not return an updater process")
-	}
-	return info.process, nil
-}
-
 func launchElevatedDesktopUpdate(cli string, rollback bool, pid int, channel string, background bool) error {
 	gui := filepath.Join(filepath.Dir(cli), "Sovrel-GUI.exe")
 	request := rand.Text()
 	args := []string{"--desktop-update", request, strconv.Itoa(pid), channel, strconv.FormatBool(rollback)}
-	process, err := startElevatedUpdate(gui, args)
+	process, err := startElevatedHiddenProgram(gui, args)
 	if err != nil {
-		return err
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+		return fmt.Errorf("start the elevated desktop updater: %w", err)
 	}
 	defer windows.CloseHandle(process)
 	for {

@@ -42,6 +42,7 @@ type OperationProgress struct {
 	BytesDone, BytesTotal int64
 	Estimated             bool
 	Snapshot              model.Snapshot
+	Notice                string
 }
 
 type progressObserverKey struct{}
@@ -283,6 +284,14 @@ func observeRestore(ctx context.Context, journal *runLog) func(maint.RestoreProg
 	}
 	lastFiles := 0
 	return func(p maint.RestoreProgress) {
+		if p.Notice != "" {
+			if journal != nil {
+				journal.warn("%s", p.Notice)
+			} else {
+				reportOperation(ctx, OperationProgress{Phase: PhaseRestore, Notice: p.Notice})
+			}
+			return
+		}
 		reportOperation(ctx, OperationProgress{Phase: PhaseRestore, Done: int64(p.FilesDone), Total: int64(p.FilesTotal), BytesDone: p.BytesDone, BytesTotal: p.BytesTotal})
 		if log != nil && (p.FilesDone > lastFiles || p.FilesTotal == 0) {
 			lastFiles = p.FilesDone

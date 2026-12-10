@@ -60,6 +60,7 @@ type desktopUI struct {
 	scheduledWaiting                                               *widget.ProgressBarInfinite
 	offline, firstPlan, planSummary                                *fyne.Container
 	wizard                                                         *setupWizard
+	recoveryWizard                                                 *recoveryWizard
 	restore                                                        *restoreViewState
 
 	status                         *widget.Label

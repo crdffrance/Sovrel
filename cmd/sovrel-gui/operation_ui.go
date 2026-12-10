@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -17,6 +18,8 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/engine"
+	"sovrel.local/sovrel/internal/maint"
 )
 
 const activityPreference = "desktop.recentOperations"
@@ -76,13 +79,18 @@ func actionFailureHint(label string, err error) string {
 	if label == installUpdateAction || label == rollbackUpdateAction {
 		return "Sovrel could not finish the update. Open Activity for details."
 	}
-	var networkError net.Error
+	var networkError *net.OpError
+	var requestError *url.Error
 	var apiError interface{ ErrorCode() string }
 	switch {
-	case errors.As(err, &networkError), errors.Is(err, context.DeadlineExceeded):
-		return "The destination could not be reached. Check the connection and try again."
+	case errors.Is(err, engine.ErrSourceFileLocked):
+		return "Another application locked a source file. See Activity for the file, then close the application and retry or use a Windows volume snapshot (VSS)."
+	case errors.Is(err, engine.ErrUnsupportedSourceType):
+		return "A source contains an unsupported file type. Open Activity for the path to exclude from the backup."
 	case errors.As(err, &apiError):
 		return destinationHelp(err)
+	case errors.As(err, &networkError), errors.As(err, &requestError), errors.Is(err, context.DeadlineExceeded):
+		return "The destination could not be reached. Check the connection and try again."
 	case errors.Is(err, os.ErrPermission):
 		return "Access was denied. Check the folder or destination permissions."
 	case errors.Is(err, os.ErrNotExist):
@@ -154,6 +162,10 @@ func (u *desktopUI) onAgentStatus(plan app.Plan, data app.DesktopPlanState) {
 			switch {
 			case !task.success.Before(task.attempt):
 				event.When, event.Outcome = task.success, "Completed"
+				if task.id == "backup" && data.SkippedLockedFiles+data.SkippedSourceEntries > 0 {
+					event.Outcome = "Partial"
+					event.Detail = (app.PartialBackupError{SkippedLockedFiles: data.SkippedLockedFiles, SkippedSourceEntries: data.SkippedSourceEntries}).Error()
+				}
 			case !data.AgentRunning && task.problem == "":
 				continue
 			case task.problem != "":
@@ -198,6 +210,10 @@ func (u *desktopUI) onOperationProgress(progress app.OperationProgress) {
 	now := time.Now()
 	u.dispatch(func() {
 		if !u.busy {
+			return
+		}
+		if progress.Notice != "" {
+			u.log(progress.Notice)
 			return
 		}
 		if progress.Snapshot.ID != "" {
@@ -314,7 +330,7 @@ func (u *desktopUI) actionWithCompletion(label string, operation func() (string,
 }
 
 func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation func() (string, error), success func()) {
-	if u.busy || u.wizard != nil {
+	if u.busy || u.wizard != nil || u.recoveryWizard != nil {
 		return
 	}
 	u.busy, u.cancelRequested = true, false
@@ -383,6 +399,8 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	u.newPlanButton.Enable()
 	u.offlineButton.Enable()
 	entry := activityResult{When: time.Now(), Plan: u.operationPlan, PlanID: u.operationPlanID, Operation: label, Outcome: "Completed"}
+	partial, partialBackup := err.(app.PartialBackupError)
+	partialFiles, partialRestore := err.(maint.PartialRestoreError)
 	switch {
 	case err == nil:
 		entry.Detail = friendlyOperationResult(result)
@@ -400,6 +418,13 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	case errors.Is(err, context.Canceled) && (u.cancelRequested || updating):
 		entry.Outcome = "Cancelled"
 		entry.Detail = "Sovrel stopped the operation."
+	case partialBackup:
+		entry.Outcome, entry.Detail = "Partial", partial.Error()
+	case partialRestore:
+		entry.Outcome, entry.Detail = "Partial", partialFiles.Error()
+		if success != nil {
+			success()
+		}
 	default:
 		entry.Outcome = "Needs attention"
 		entry.Detail = app.DesktopErrorMessage(u.operationConfig, err)
@@ -415,14 +440,18 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 				u.updateText.SetText("Update failed. Open Activity for details.")
 			}
 		}
-		if u.savedPoints != 0 {
+		if u.savedPoints != 0 && !partialBackup {
 			entry.Detail = countLabel(int64(u.savedPoints), "restore point") + " saved before the operation stopped.\n" + entry.Detail
 		}
 		body := actionFailureHint(label, err)
 		if entry.Outcome == "Cancelled" {
 			body = "Sovrel stopped the operation."
 		}
-		if u.savedPoints != 0 {
+		if partialBackup {
+			body = partial.Error() + " Open Restore to see the omissions."
+		} else if partialRestore {
+			body = partialFiles.Error() + " Open Activity for details."
+		} else if u.savedPoints != 0 {
 			body = countLabel(int64(u.savedPoints), "restore point") + " saved. " + body
 		}
 		u.progressText.SetText(entry.Outcome + " · " + body)
