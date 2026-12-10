@@ -31,6 +31,7 @@ type restoreViewState struct {
 	requestID, entryID       uint64
 	stopHistory, stopEntries context.CancelFunc
 	snapshots, filtered      []model.Snapshot
+	ambiguousSnapshots       map[string]bool
 	selected                 model.Snapshot
 	entries                  []app.RestoreEntry
 	children                 map[string][]string
@@ -147,6 +148,7 @@ func (r *restoreViewState) resetPlan() {
 func (r *restoreViewState) clearHistory() {
 	r.loaded = false
 	r.snapshots, r.filtered = nil, nil
+	r.ambiguousSnapshots = nil
 	r.timeline.UnselectAll()
 	r.timeline.Refresh()
 	r.clearEntries()
@@ -219,7 +221,7 @@ func (r *restoreViewState) loadHistory() {
 				return
 			}
 			r.loaded = true
-			r.snapshots = points
+			r.setSnapshots(points)
 			r.message.SetText("")
 			if len(points) == 0 {
 				r.message.SetText("No restore points are available yet.")
@@ -234,8 +236,31 @@ func (r *restoreViewState) loadHistory() {
 	}()
 }
 
-func (r *restoreViewState) snapshotText(snapshot model.Snapshot) string {
+func (r *restoreViewState) setSnapshots(points []model.Snapshot) {
+	r.snapshots = points
+	r.ambiguousSnapshots = make(map[string]bool)
+	first := make(map[string]string, len(points))
+	for _, point := range points {
+		label := r.snapshotLabel(point)
+		if previous, found := first[label]; found {
+			r.ambiguousSnapshots[previous] = true
+			r.ambiguousSnapshots[point.ID] = true
+		} else {
+			first[label] = point.ID
+		}
+	}
+}
+
+func (r *restoreViewState) snapshotLabel(snapshot model.Snapshot) string {
 	return snapshot.Created.Local().Format("2 Jan 2006, 15:04:05") + " · " + r.sourceLabel(snapshot.Job) + " · " + snapshot.Host
+}
+
+func (r *restoreViewState) snapshotText(snapshot model.Snapshot) string {
+	label := r.snapshotLabel(snapshot)
+	if r.ambiguousSnapshots[snapshot.ID] {
+		label += " · " + snapshot.ID[:min(8, len(snapshot.ID))]
+	}
+	return label
 }
 
 func (r *restoreViewState) sourceLabel(job string) string {

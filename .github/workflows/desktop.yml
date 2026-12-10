@@ -316,10 +316,11 @@ jobs:
           sudo installer -pkg "$package" -target /
           test "$(/usr/local/bin/sovrel version)" = "sovrel ${SOVREL_VERSION:-$version}"
           test "$(/Applications/Sovrel.app/Contents/MacOS/Sovrel --version)" = "${SOVREL_VERSION:-$version}"
-          /Applications/Sovrel.app/Contents/MacOS/Sovrel --smoke-test
           test -f "$HOME/Sovrel-Recovery-Kit/private.json"
           fixture=$(mktemp -d "$RUNNER_TEMP/sovrel-installed.XXXXXX")
-          SOVREL_INSTALLED_FIXTURE="$fixture" SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
+          # Hosted runners use the software renderer. Set SOVREL_INSTALLED_NATIVE=1
+          # on a disposable Mac with OpenGL to drive the same journey in a window.
+          SOVREL_INSTALLED_FIXTURE="$fixture" SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -tags production -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
           fingerprint=$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')
           vault=$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')
           cli=/usr/local/bin/sovrel

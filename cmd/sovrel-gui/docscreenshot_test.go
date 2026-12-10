@@ -100,7 +100,7 @@ func TestDocumentationScreenshots(t *testing.T) {
 	schedule.Hide()
 	u.tabs.SelectIndex(restoreView)
 	u.restore.selected = model.Snapshot{ID: "docs-v2", Job: "documents", Host: "workstation-01", Created: last}
-	u.restore.snapshots = []model.Snapshot{u.restore.selected, {ID: "docs-v1", Job: "documents", Host: "workstation-01", Created: last.AddDate(0, 0, -1)}}
+	u.restore.setSnapshots([]model.Snapshot{u.restore.selected, {ID: "docs-v1", Job: "documents", Host: "workstation-01", Created: last.AddDate(0, 0, -1)}})
 	u.restore.entries = []app.RestoreEntry{{Path: "Documents", Kind: "dir"}, {Path: "Documents/Reports", Kind: "dir"}, {Path: "Documents/Reports/December.pdf", Kind: "file"}, {Path: "Documents/Notes.txt", Kind: "file"}}
 	u.restore.entriesReady = true
 	u.restore.filterSnapshots()

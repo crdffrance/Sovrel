@@ -7,11 +7,52 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
+	fyneapp "fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/test"
 	sovrelapp "sovrel.local/sovrel/internal/app"
 )
+
+var installedDesktop *desktopUI
+
+func TestMain(m *testing.M) {
+	if os.Getenv("SOVREL_INSTALLED_JOURNEY") != "1" || os.Getenv("SOVREL_INSTALLED_NATIVE") != "1" {
+		os.Exit(m.Run())
+	}
+	a := fyneapp.NewWithID("fr.crdf.sovrel.installed-test")
+	a.Settings().SetTheme(sovrelTheme{})
+	a.Preferences().RemoveValue(activityPreference)
+	window := a.NewWindow("Sovrel installation test")
+	installedDesktop = newDesktopUI(a, window)
+	installedDesktop.service.onLine = installedDesktop.onOperationLine
+	installedDesktop.service.onProgress = installedDesktop.onOperationProgress
+	window.SetContent(installedDesktop.content())
+	window.Resize(fyne.NewSize(1100, 760))
+	window.Show()
+	result := make(chan int, 1)
+	go func() {
+		result <- m.Run()
+		fyne.Do(a.Quit)
+	}()
+	a.Run()
+	os.Exit(<-result)
+}
+
+func waitInstalledDesktop(t *testing.T, onUI func(func()), condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		var ready bool
+		onUI(func() { ready = condition() })
+		if ready {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("installed macOS window did not reach the expected state")
+}
 
 // Run only on a disposable macOS runner after installing the real package.
 func TestInstalledMacFirstRunJourney(t *testing.T) {
@@ -25,9 +66,17 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), "Sovrel-Recovery-Kit", "private.json")); err != nil {
 		t.Fatalf("installer did not prepare the recovery kit: %v", err)
 	}
-	u := testDesktop(t)
-	test.Tap(u.newPlanButton)
-	w := u.wizard
+	u := installedDesktop
+	onUI := fyne.DoAndWait
+	if u == nil {
+		u = testDesktop(t)
+		onUI = u.dispatch
+	}
+	var w *setupWizard
+	onUI(func() {
+		test.Tap(u.newPlanButton)
+		w = u.wizard
+	})
 	if w == nil || w.planName != "default" {
 		t.Fatal("installed app did not create its first plan by default")
 	}
@@ -51,18 +100,22 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if err := os.Mkdir(repository, 0700); err != nil {
 		t.Fatal(err)
 	}
-	w.host.SetText("mac-first-run")
-	w.addFolder(source)
-	test.Tap(w.next)
-	w.destination.local.SetText(repository)
-	test.Tap(w.next)
-	waitDesktop(t, u, func() bool { return w.step == 2 })
-	w.phrase.SetText("A long disposable test phrase for the Mac runner")
-	w.confirm.SetText("A long disposable test phrase for the Mac runner")
-	w.verify.SetText("off")
-	w.prune.SetText("off")
-	test.Tap(w.next)
-	waitDesktop(t, u, func() bool { return u.wizard == nil && !u.planSummary.Hidden && !u.backupButton.Disabled() })
+	onUI(func() {
+		w.host.SetText("mac-first-run")
+		w.addFolder(source)
+		test.Tap(w.next)
+		w.destination.local.SetText(repository)
+		test.Tap(w.next)
+	})
+	waitInstalledDesktop(t, onUI, func() bool { return w.step == 2 })
+	onUI(func() {
+		w.phrase.SetText("A long disposable test phrase for the Mac runner")
+		w.confirm.SetText("A long disposable test phrase for the Mac runner")
+		w.verify.SetText("off")
+		w.prune.SetText("off")
+		test.Tap(w.next)
+	})
+	waitInstalledDesktop(t, onUI, func() bool { return u.wizard == nil && !u.planSummary.Hidden && !u.backupButton.Disabled() })
 	if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err != nil {
 		t.Fatalf("desktop did not initialize a vault: %v", err)
 	}
@@ -73,15 +126,15 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 		t.Fatalf("installed CLI cannot read desktop configuration: %v\n%s", err, output)
 	}
 	canvas := u.window.Canvas()
-	u.dispatch(func() {
+	onUI(func() {
 		if popup := canvas.Overlays().Top(); popup != nil {
 			canvas.Overlays().Remove(popup)
 		}
 	})
 	backup := func(count int) {
 		t.Helper()
-		u.dispatch(func() { test.Tap(u.backupButton) })
-		waitDesktop(t, u, func() bool {
+		onUI(func() { test.Tap(u.backupButton) })
+		waitInstalledDesktop(t, onUI, func() bool {
 			return !u.busy && len(u.results) == count && u.results[0].Operation == "Backup" && u.results[0].Outcome == "Completed"
 		})
 	}
@@ -98,13 +151,13 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if second == first {
 		t.Fatal("second backup did not create a new restore point")
 	}
-	u.dispatch(func() { u.tabs.SelectIndex(restoreView) })
-	waitDesktop(t, u, func() bool { return u.restore.loaded && len(u.restore.filtered) == 2 })
+	onUI(func() { u.tabs.SelectIndex(restoreView) })
+	waitInstalledDesktop(t, onUI, func() bool { return u.restore.loaded && len(u.restore.filtered) == 2 })
 	for index, item := range []struct{ snapshot, destination, want string }{
 		{first, filepath.Join(root, "restore-first"), "first version"},
 		{second, filepath.Join(root, "restore-second"), "second version"},
 	} {
-		u.dispatch(func() {
+		onUI(func() {
 			for i, point := range u.restore.filtered {
 				if point.ID == item.snapshot {
 					u.restore.timeline.Select(i)
@@ -112,13 +165,14 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 				}
 			}
 		})
-		waitDesktop(t, u, func() bool { return u.restore.selected.ID == item.snapshot && u.restore.entriesReady })
-		u.dispatch(func() {
+		waitInstalledDesktop(t, onUI, func() bool { return u.restore.selected.ID == item.snapshot && u.restore.entriesReady })
+		onUI(func() {
 			u.restore.destination.SetText(item.destination)
 			test.Tap(u.restore.restore)
-			test.TapCanvas(canvas, fyne.NewPos(600, 464))
+			size := canvas.Size()
+			test.TapCanvas(canvas, fyne.NewPos(size.Width/2+50, size.Height/2+84))
 		})
-		waitDesktop(t, u, func() bool {
+		waitInstalledDesktop(t, onUI, func() bool {
 			return !u.busy && len(u.results) == index+3 && u.results[0].Operation == "Restore" && u.results[0].Outcome == "Completed"
 		})
 		content, err := os.ReadFile(filepath.Join(item.destination, "source", "sample.txt"))

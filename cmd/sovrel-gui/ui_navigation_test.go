@@ -183,3 +183,19 @@ func TestRestoreTreeFiltersFileAndPreservesFolders(t *testing.T) {
 		t.Fatal("accepted an occupied restore folder")
 	}
 }
+
+func TestRestorePointsWithTheSameDateRemainDistinct(t *testing.T) {
+	u := testDesktop(t)
+	first := model.Snapshot{ID: "123456789", Job: "documents", Host: "laptop", Created: time.Unix(1, 200)}
+	second := model.Snapshot{ID: "abcdefghi", Job: first.Job, Host: first.Host, Created: time.Unix(1, 400)}
+	yesterday := model.Snapshot{ID: "yesterday", Job: first.Job, Host: first.Host, Created: first.Created.AddDate(0, 0, -1)}
+	u.restore.setSnapshots([]model.Snapshot{second, first, yesterday})
+	for _, point := range []model.Snapshot{first, second} {
+		if label := u.restore.snapshotText(point); !strings.HasSuffix(label, " · "+point.ID[:8]) {
+			t.Fatalf("restore point lost its distinguishing suffix: %q", label)
+		}
+	}
+	if label := u.restore.snapshotText(yesterday); label != u.restore.snapshotLabel(yesterday) {
+		t.Fatalf("unambiguous restore point has an extra suffix: %q", label)
+	}
+}
