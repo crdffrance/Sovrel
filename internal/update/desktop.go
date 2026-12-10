@@ -44,7 +44,9 @@ func InstalledDesktopTargets() (DesktopTargets, error) {
 }
 
 func desktopVersion(ctx context.Context, path string) (string, error) {
-	output, err := exec.CommandContext(ctx, path, "--version").Output()
+	command := exec.CommandContext(ctx, path, "--version")
+	hideUpdateConsole(command)
+	output, err := command.Output()
 	if err != nil {
 		return "", fmt.Errorf("check desktop executable: %w", err)
 	}
@@ -286,6 +288,17 @@ func replaceDesktopPair(ctx context.Context, targets, staged DesktopTargets, wan
 // ApplyDesktopPair verifies a signed release, stages both binaries beside their
 // targets, and restores both previous binaries if the swap or health check fails.
 func (c *Client) ApplyDesktopPair(ctx context.Context, candidate *Candidate, targets DesktopTargets) error {
+	lock, err := lockUpdate(targets.CLI)
+	if err != nil {
+		return err
+	}
+	defer unlockUpdate(lock)
+	return c.applyDesktopPair(ctx, candidate, targets, nil)
+}
+
+// applyDesktopPair runs with the installation lock held. Before swapping the
+// files, an interactive updater can let the running app close cleanly.
+func (c *Client) applyDesktopPair(ctx context.Context, candidate *Candidate, targets DesktopTargets, beforeSwap func() error) error {
 	if candidate == nil || candidate.Arch != runtime.GOARCH {
 		return errors.New("invalid desktop update candidate")
 	}
@@ -299,11 +312,6 @@ func (c *Client) ApplyDesktopPair(ctx context.Context, candidate *Candidate, tar
 	if hash, err := checksumFor(candidate.checksums, candidate.Archive); err != nil || hash != candidate.SHA256 {
 		return errors.New("desktop update candidate changed after verification")
 	}
-	lock, err := lockUpdate(targets.CLI)
-	if err != nil {
-		return err
-	}
-	defer unlockUpdate(lock)
 	if err := regularFile(targets.CLI); err != nil {
 		return err
 	}
@@ -340,6 +348,11 @@ func (c *Client) ApplyDesktopPair(ctx context.Context, candidate *Candidate, tar
 	if err := checkDesktopPair(ctx, staged, candidate.Tag); err != nil {
 		return fmt.Errorf("signed desktop archive failed its version checks: %w", err)
 	}
+	if beforeSwap != nil {
+		if err := beforeSwap(); err != nil {
+			return err
+		}
+	}
 	return replaceDesktopPair(ctx, targets, staged, candidate.Tag)
 }
 
@@ -351,12 +364,17 @@ func RollbackDesktopPair(ctx context.Context, targets DesktopTargets) (string, e
 		return "", err
 	}
 	defer unlockUpdate(lock)
+	return rollbackDesktopPair(ctx, targets, nil)
+}
+
+func rollbackDesktopPair(ctx context.Context, targets DesktopTargets, beforeSwap func() error) (string, error) {
 	backups := DesktopTargets{CLI: targets.CLI + ".previous", GUI: targets.GUI + ".previous"}
 	staged := DesktopTargets{}
 	pattern := ".sovrel-desktop-rollback-"
 	if runtime.GOOS == "windows" {
 		pattern += "*.exe"
 	}
+	var err error
 	staged.CLI, err = pendingLink(backups.CLI, pattern)
 	if err != nil {
 		return "", err
@@ -373,6 +391,11 @@ func RollbackDesktopPair(ctx context.Context, targets DesktopTargets) (string, e
 	}
 	if err := checkDesktopPair(ctx, staged, version); err != nil {
 		return "", err
+	}
+	if beforeSwap != nil {
+		if err := beforeSwap(); err != nil {
+			return "", err
+		}
 	}
 	if err := replaceDesktopPair(ctx, targets, staged, version); err != nil {
 		return "", err

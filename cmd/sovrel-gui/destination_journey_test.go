@@ -41,6 +41,50 @@ func TestDesktopDestinationJourney(t *testing.T) {
 	}
 }
 
+func TestDesktopSMBDestinationFeedback(t *testing.T) {
+	address := os.Getenv("SOVREL_TEST_SMB_SHARE")
+	readOnly := os.Getenv("SOVREL_TEST_SMB_READ_ONLY")
+	if address == "" || readOnly == "" || runtime.GOOS == "linux" {
+		t.Skip("requires writable and read-only shares on an isolated SMB server")
+	}
+	share, _, err := store.ParseSMBPath(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, pass := os.Getenv("SOVREL_TEST_SMB_USER"), os.Getenv("SOVREL_TEST_SMB_PASSWORD")
+	u := testDesktop(t)
+	for _, tc := range []struct {
+		name, path, password, message string
+		recovering                    bool
+	}{
+		{"wrong password", address, "Deliberately incorrect test password", "The SMB server rejected the sign-in.", false},
+		{"unknown share", share + "-missing", pass, "The server could not find this SMB share.", false},
+		{"read-only backup destination", readOnly, pass, "This SMB folder did not accept writing and deleting backup data.", false},
+		{"read-only recovery", readOnly, pass, "Destination is reachable and readable.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var form *destinationForm
+			u.dispatch(func() {
+				form = u.destinationForm(tc.recovering)
+				form.kind.SetSelected(smbDestination)
+				form.share.SetText(tc.path)
+				form.user.SetText(user)
+				form.smbPassword.SetText(tc.password)
+				test.Tap(form.test)
+			})
+			waitDesktop(t, u, func() bool { return form.cancelCheck == nil })
+			u.dispatch(func() {
+				if !strings.HasPrefix(form.checkStatus.Text, tc.message) {
+					t.Errorf("unexpected result %q (activity: %s)", form.checkStatus.Text, u.activityLog.Text)
+				}
+				if strings.Contains(u.activityLog.Text, tc.password) {
+					t.Error("destination activity exposed the SMB password")
+				}
+			})
+		})
+	}
+}
+
 func testDestinationJourney(t *testing.T, destination, cipher string) {
 	root := t.TempDir()
 	path := func(name string) string { return filepath.Join(root, name) }
@@ -100,7 +144,11 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	}
 	u.dispatch(func() {
 		w := u.wizard
-		if w.step != 1 || w.destination.checkStatus.Text != "Destination is reachable and readable." {
+		wantStatus := "Destination is reachable and readable."
+		if destination == smbDestination {
+			wantStatus = "Sovrel can read and write to this SMB folder."
+		}
+		if w.step != 1 || w.destination.checkStatus.Text != wantStatus {
 			t.Errorf("unexpected explicit test result: %s", w.destination.checkStatus.Text)
 			return
 		}

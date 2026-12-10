@@ -22,7 +22,13 @@ func discoverConnectedShares() ([]string, error) {
 			continue
 		}
 		if before, _, found := strings.Cut(line, " on "); found {
-			shares = append(shares, before)
+			// The mount table can include account information and escapes in
+			// the remote path. Pass on only the host and directory as a URL.
+			server, path, ok := strings.Cut(strings.TrimPrefix(before, "//"), "/")
+			if ok {
+				server = server[strings.LastIndexByte(server, '@')+1:]
+				shares = append(shares, "smb://"+server+"/"+path)
+			}
 		}
 	}
 	return uniqueShares(shares), nil

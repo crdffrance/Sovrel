@@ -3,6 +3,8 @@
 package update
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -59,28 +61,31 @@ func TestWindowsDesktopPairUpdateRollback(t *testing.T) {
 	copyDesktopFixture(t, old, targets.CLI)
 	copyDesktopFixture(t, old, targets.GUI)
 
-	// Keep the installed executable mapped even after version checks exit.
-	running := exec.CommandContext(t.Context(), targets.CLI, "hold")
-	stdin, err := running.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := running.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := running.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = stdin.Close()
-		if err := running.Wait(); err != nil {
-			t.Error(err)
+	// The native updater and reopener keep an old GUI image mapped while
+	// the Windows agent may still have the CLI image mapped.
+	for _, target := range []string{targets.CLI, targets.GUI} {
+		running := exec.CommandContext(t.Context(), target, "hold")
+		stdin, err := running.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	ready := make([]byte, len("ready\n"))
-	if _, err := io.ReadFull(stdout, ready); err != nil || string(ready) != "ready\n" {
-		t.Fatalf("wait for the running CLI: %q, %v", ready, err)
+		stdout, err := running.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := running.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = stdin.Close()
+			if err := running.Wait(); err != nil {
+				t.Error(err)
+			}
+		}()
+		ready := make([]byte, len("ready\n"))
+		if _, err := io.ReadFull(stdout, ready); err != nil || string(ready) != "ready\n" {
+			t.Fatalf("wait for running executable: %q, %v", ready, err)
+		}
 	}
 
 	staged := DesktopTargets{CLI: filepath.Join(dir, "next-cli.exe"), GUI: filepath.Join(dir, "next-gui.exe")}
@@ -98,6 +103,12 @@ func TestWindowsDesktopPairUpdateRollback(t *testing.T) {
 	}
 	if err := checkDesktopPair(t.Context(), targets, "v0.1.25"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := rollbackDesktopPair(t.Context(), targets, func() error { return context.Canceled }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled restart did not abort rollback: %v", err)
+	}
+	if err := checkDesktopPair(t.Context(), targets, "v0.1.25"); err != nil {
+		t.Fatalf("cancelled restart changed the installation: %v", err)
 	}
 	version, err := RollbackDesktopPair(t.Context(), targets)
 	if err != nil || version != "v0.1.24" {

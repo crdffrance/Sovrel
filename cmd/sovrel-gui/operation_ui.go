@@ -73,6 +73,9 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 }
 
 func actionFailureHint(label string, err error) string {
+	if label == installUpdateAction || label == rollbackUpdateAction {
+		return "Sovrel could not finish the update. Open Activity for details."
+	}
 	var networkError net.Error
 	var apiError interface{ ErrorCode() string }
 	switch {
@@ -364,6 +367,13 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 }
 
 func (u *desktopUI) finishAction(label, result string, err error, success func()) {
+	updating := label == installUpdateAction || label == rollbackUpdateAction
+	if updating && err == nil && success != nil {
+		u.updateText.SetText(result)
+		u.progressText.SetText(result)
+		success()
+		return
+	}
 	u.busy = false
 	u.cancelButton.Hide()
 	u.indeterminate.Stop()
@@ -387,17 +397,24 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		if success != nil {
 			success()
 		}
-	case errors.Is(err, context.Canceled) && u.cancelRequested:
+	case errors.Is(err, context.Canceled) && (u.cancelRequested || updating):
 		entry.Outcome = "Cancelled"
 		entry.Detail = "Sovrel stopped the operation."
 	default:
 		entry.Outcome = "Needs attention"
 		entry.Detail = app.DesktopErrorMessage(u.operationConfig, err)
-		if label == "Install update" {
+		if updating {
 			_ = u.service.notifyFor("update", "Update failed", "See Activity for details.")
 		}
 	}
 	if err != nil {
+		if updating {
+			if entry.Outcome == "Cancelled" {
+				u.updateText.SetText("Update cancelled.")
+			} else {
+				u.updateText.SetText("Update failed. Open Activity for details.")
+			}
+		}
 		if u.savedPoints != 0 {
 			entry.Detail = countLabel(int64(u.savedPoints), "restore point") + " saved before the operation stopped.\n" + entry.Detail
 		}

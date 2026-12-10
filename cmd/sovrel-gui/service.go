@@ -35,7 +35,6 @@ type Service struct {
 	onProgress          func(app.OperationProgress)
 	onAgentStatus       func(app.Plan, app.DesktopPlanState)
 	onNotify            func(string, string) error
-	onQuit              func()
 	notificationOptions atomic.Pointer[notificationOptions]
 }
 

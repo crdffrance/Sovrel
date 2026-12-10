@@ -15,6 +15,7 @@ import (
 )
 
 type DesktopUpdateStatus struct {
+	Request string    `json:"request,omitempty"`
 	State   string    `json:"state"`
 	Version string    `json:"version,omitempty"`
 	Message string    `json:"message"`
@@ -150,6 +151,7 @@ func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int, channel 
 		args = append(args, "--rollback")
 	}
 	command := exec.Command(worker, args...)
+	hideUpdateConsole(command)
 	logFile, err := os.OpenFile(targets.CLI+".update.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		_ = os.Remove(worker)

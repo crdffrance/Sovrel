@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"time"
 
 	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/update"
@@ -41,7 +40,7 @@ func (s *Service) CheckUpdate(channel string) (UpdateInfo, error) {
 	return result, nil
 }
 
-func (s *Service) InstallUpdate(rollback bool, channel string) (string, error) {
+func (s *Service) InstallUpdate(rollback bool, channel string, background bool) (string, error) {
 	if channel != "stable" && channel != "preview" {
 		return "", errors.New("update channel must be stable or preview")
 	}
@@ -52,13 +51,40 @@ func (s *Service) InstallUpdate(rollback bool, channel string) (string, error) {
 	if _, err := os.Stat(targets.CLI); err != nil {
 		return "", err
 	}
-	if err := launchElevatedDesktopUpdate(targets.CLI, rollback, os.Getpid(), channel); err != nil {
+	if err := launchElevatedDesktopUpdate(targets.CLI, rollback, os.Getpid(), channel, background); err != nil {
 		return "", err
 	}
-	if s.onQuit != nil {
-		go func() { time.Sleep(500 * time.Millisecond); s.onQuit() }()
+	if runtime.GOOS == "windows" {
+		return "Sovrel is restarting to finish installation.", nil
 	}
 	return "Sovrel is closing so both desktop executables can be updated. Reopen Sovrel shortly to see the result.", nil
+}
+
+func (u *desktopUI) showUpdateOutcome(request string) {
+	targets, err := update.InstalledDesktopTargets()
+	if err != nil {
+		return
+	}
+	_, cliErr := os.Stat(targets.CLI + ".previous")
+	_, guiErr := os.Stat(targets.GUI + ".previous")
+	if cliErr == nil && guiErr == nil {
+		u.updateRollback.Enable()
+	}
+	status, err := update.ReadDesktopUpdateStatus(targets.CLI)
+	if err != nil || status.Request != request || (status.State != "complete" && status.State != "failed") {
+		u.status.SetText("Sovrel reopened. The update result could not be read.")
+		return
+	}
+	outcome := "Completed"
+	message := status.Message
+	if status.State == "failed" {
+		outcome = "Needs attention"
+		message = "The desktop update failed. Open Activity for details."
+		_ = u.service.notifyFor("update", "Update failed", "Open Sovrel to see the result.")
+	}
+	u.recordActivity(activityResult{When: status.Time, Plan: "Sovrel", Operation: "Desktop update", Outcome: outcome, Detail: status.Message})
+	u.status.SetText(message)
+	u.updateText.SetText(message)
 }
 
 func (s *Service) DownloadUpdate() (string, error) {

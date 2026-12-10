@@ -30,51 +30,65 @@ type SMBConfig struct {
 
 const smbLockName = ".sovrel-smb-lock"
 
+var (
+	ErrSMBLogon         = errors.New("SMB sign-in failed")
+	ErrSMBShareNotFound = errors.New("SMB share was not found on the server")
+	ErrSMBWrite         = errors.New("SMB destination does not allow creating and removing backup data")
+)
+
+// NTSTATUS codes returned in the SMB session setup and tree connect responses.
+const (
+	smbLogonFailure   = 0xc000006d
+	smbBadNetworkName = 0xc00000cc
+)
+
 type smbStore struct {
 	session *smb2.Session
 	share   *smb2.Share
 	prefix  string
 }
 
-func parseSMBShare(raw string) (string, string, error) {
-	share := strings.ReplaceAll(raw, `\`, "/")
-	share = strings.TrimPrefix(share, "//")
-	parts := strings.Split(share, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.ContainsAny(parts[0], ":@?#") || strings.ContainsAny(parts[1], ":@?#") {
-		return "", "", errors.New("SMB share must be //server/share")
-	}
-	return parts[0], parts[1], nil
+func smbHasStatus(err error, code uint32) bool {
+	var status *protocol.ResponseError
+	return errors.As(err, &status) && status.Code == code
 }
 
 func newSMB(ctx context.Context, c Config, create bool) (Store, error) {
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		return nil, errors.New("integrated SMB repositories are supported on Windows and macOS")
 	}
-	if c.SMB == nil || c.SMB.Username == "" || c.SMB.Password == "" {
-		return nil, errors.New("SMB username and password are required")
+	if c.SMB == nil {
+		return nil, errors.New("SMB configuration is required")
 	}
-	server, shareName, err := parseSMBShare(c.SMB.Share)
+	config, folder, err := c.SMB.Normalize()
 	if err != nil {
 		return nil, err
 	}
-	if c.SMB.Port < 0 || c.SMB.Port > 65535 {
-		return nil, errors.New("SMB port must be between 1 and 65535")
+	server, shareName, _ := strings.Cut(strings.TrimPrefix(config.Share, "//"), "/")
+	credential := auth.NTLMCredential{User: config.Username, Password: config.Password}
+	if config.Domain != "" {
+		credential.Domain = &config.Domain
 	}
-	credential := auth.NTLMCredential{User: c.SMB.Username, Password: c.SMB.Password}
-	if c.SMB.Domain != "" {
-		credential.Domain = &c.SMB.Domain
-	}
-	dialer := smb2.Dialer{Credentials: credential, RequireMessageSigning: true, SpecifiedDialects: []smb2.Dialect{smb2.SMB311}, TransportDialer: smb2.TCPDialer{Port: c.SMB.Port, Dialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}}}
+	dialer := smb2.Dialer{Credentials: credential, RequireMessageSigning: true, SpecifiedDialects: []smb2.Dialect{smb2.SMB311}, TransportDialer: smb2.TCPDialer{Port: config.Port, Dialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}}}
 	session, err := dialer.Dial(ctx, server)
 	if err != nil {
+		if smbHasStatus(err, smbLogonFailure) || errors.Is(err, os.ErrPermission) {
+			return nil, fmt.Errorf("%w: %w", ErrSMBLogon, err)
+		}
 		return nil, fmt.Errorf("connect to SMB share: %w", err)
 	}
 	share, err := session.Mount(ctx, shareName)
 	if err != nil {
 		session.Close()
+		if smbHasStatus(err, smbBadNetworkName) {
+			return nil, fmt.Errorf("%w: %w", ErrSMBShareNotFound, err)
+		}
 		return nil, fmt.Errorf("mount SMB share: %w", err)
 	}
 	prefix := strings.Trim(c.Prefix, "/")
+	if folder != "" {
+		prefix = path.Join(folder, prefix)
+	}
 	if prefix != "" && create {
 		if err = share.MkdirAll(ctx, prefix, 0700); err != nil {
 			share.Unmount(ctx)
@@ -92,6 +106,47 @@ func (s *smbStore) Close() error {
 }
 
 func (s *smbStore) object(key string) string { return path.Join(s.prefix, key) }
+
+func (s *smbStore) checkWrite(ctx context.Context) error {
+	name, err := randomName()
+	if err != nil {
+		return err
+	}
+	file := strings.ReplaceAll(s.object(tempPrefix+name), "/", `\`)
+	// Request deletion when opening the file so a read-only or upload-only
+	// share cannot leave behind a probe. FILE_CREATE never opens an old file.
+	opened, err := s.share.Request().Create(file, wire.FILE_WRITE_DATA|wire.DELETE|wire.SYNCHRONIZE,
+		wire.FILE_CREATE, wire.FILE_NON_DIRECTORY_FILE|wire.FILE_DELETE_ON_CLOSE, wire.FILE_ATTRIBUTE_NORMAL).Do(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSMBWrite, err)
+	}
+	created, err := opened.Create(0)
+	if err != nil {
+		opened.Close()
+		return fmt.Errorf("%w: %w", ErrSMBWrite, err)
+	}
+	id := created.FileId().Decode()
+	opened.Close()
+	response, writeErr := s.share.Request().WithFileID(id).Write([]byte{0}, 0).Do(ctx)
+	if writeErr == nil {
+		written, err := response.Write(0)
+		writeErr = err
+		if err == nil && written.Count() != 1 {
+			writeErr = io.ErrShortWrite
+		}
+		response.Close()
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	closed, closeErr := s.share.Request().WithFileID(id).Close().Do(cleanup)
+	if closeErr == nil {
+		closed.Close()
+	}
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return fmt.Errorf("%w: %w", ErrSMBWrite, err)
+	}
+	return nil
+}
 
 func (s *smbStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if err := validate(key); err != nil {

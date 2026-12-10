@@ -14,6 +14,13 @@ import (
 )
 
 func main() {
+	if handled, err := runDesktopUpdateMode(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println(sovrelapp.Version)
 		return
@@ -34,6 +41,11 @@ func main() {
 		return
 	}
 	background := len(os.Args) == 2 && os.Args[1] == "--background"
+	var afterUpdate string
+	if len(os.Args) >= 3 && os.Args[1] == "--after-update" {
+		afterUpdate = os.Args[2]
+		background = len(os.Args) == 4 && os.Args[3] == "--background"
+	}
 	smoke := len(os.Args) == 2 && os.Args[1] == "--smoke-test"
 	noTray := len(os.Args) == 2 && os.Args[1] == "--no-tray"
 	appID := "fr.crdf.sovrel"
@@ -52,6 +64,7 @@ func main() {
 	a.SetIcon(icon)
 	window := a.NewWindow("Sovrel")
 	ui := newDesktopUI(a, window)
+	ui.startInBackground = background
 	desk, hasTray := a.(desktop.App)
 	hasTray = hasTray && !noTray
 	if runtime.GOOS == "darwin" && hasTray && !smoke {
@@ -60,7 +73,6 @@ func main() {
 	ui.service.onNotify = func(title, body string) error {
 		return sendDesktopNotification(a, title, body)
 	}
-	ui.service.onQuit = func() { fyne.Do(a.Quit) }
 	ui.service.onLine = ui.onOperationLine
 	ui.service.onProgress = ui.onOperationProgress
 	ui.service.onAgentStatus = ui.onAgentStatus
@@ -68,11 +80,13 @@ func main() {
 	window.Resize(fyne.NewSize(1100, 760))
 	window.SetCloseIntercept(window.Hide)
 	if hasTray {
+		quit := fyne.NewMenuItem("Quit Sovrel", a.Quit)
+		quit.IsQuit = true // Fyne otherwise appends its own localized Quit item.
 		menu := fyne.NewMenu("Sovrel",
 			fyne.NewMenuItem("Open Sovrel", func() { window.Show(); window.RequestFocus() }),
 			fyne.NewMenuItem("Back up now", func() { ui.backupNow() }),
 			fyne.NewMenuItemSeparator(),
-			fyne.NewMenuItem("Quit Sovrel", a.Quit),
+			quit,
 		)
 		desk.SetSystemTrayMenu(menu)
 	} else {
@@ -89,7 +103,11 @@ func main() {
 	defer cancel()
 	if !smoke {
 		go ui.service.monitorAgent(ctx)
-		go ui.monitorUpdates(ctx)
+		if afterUpdate != "" {
+			a.Preferences().SetString(prefLastUpdateCheck, time.Now().UTC().Format(time.RFC3339))
+			ui.showUpdateOutcome(afterUpdate)
+		}
+		go ui.monitorUpdates(ctx, afterUpdate == "")
 		ui.refresh()
 	} else {
 		// Keep the smoke test independent of network and user preferences.
