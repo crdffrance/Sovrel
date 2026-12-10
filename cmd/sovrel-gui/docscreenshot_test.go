@@ -11,9 +11,12 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
-	sovrelapp "sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/maint"
+	"sovrel.local/sovrel/internal/model"
 )
 
 type screenshotTheme struct {
@@ -25,7 +28,7 @@ func (s screenshotTheme) Color(name fyne.ThemeColorName, _ fyne.ThemeVariant) co
 	return s.Theme.Color(name, s.variant)
 }
 
-// TestDocumentationScreenshots renders the actual native Fyne interface with sample data.
+// TestDocumentationScreenshots renders the native Fyne interface with sample data.
 func TestDocumentationScreenshots(t *testing.T) {
 	output := os.Getenv("SOVREL_SCREENSHOT_DIR")
 	if output == "" {
@@ -34,109 +37,98 @@ func TestDocumentationScreenshots(t *testing.T) {
 	if err := os.MkdirAll(output, 0700); err != nil {
 		t.Fatal(err)
 	}
-	a := test.NewApp()
-	previousVersion := sovrelapp.Version
-	sovrelapp.Version = "v0.1.30"
-	t.Cleanup(func() { sovrelapp.Version = previousVersion })
-	previewVariant := theme.VariantLight
+	u := testDesktop(t)
+	u.tabs.OnSelected = nil
+	previousVersion := app.Version
+	app.Version = "v0.1.31"
+	t.Cleanup(func() { app.Version = previousVersion })
+	variant := theme.VariantLight
 	if os.Getenv("SOVREL_SCREENSHOT_DARK") == "1" {
-		previewVariant = theme.VariantDark
+		variant = theme.VariantDark
 	}
-	a.Settings().SetTheme(screenshotTheme{Theme: sovrelTheme{}, variant: previewVariant})
-	defer a.Quit()
-	window := a.NewWindow("Sovrel")
-	u := newDesktopUI(a, window)
-	window.SetContent(u.content())
-	window.Resize(fyne.NewSize(1100, 760))
-	u.status.SetText("Ready to back up")
-	u.renderOverview(Overview{
-		Plan:        "default",
-		Destination: "s3://sovrel-backups/workstation-01",
-		Status:      "last_complete_verification=2026-12-07T10:42:00Z integrity_failure=false cycle_overdue=false cycle_verified_packs=42",
-		Agent:       "daemon=running pid=42\nnext_backup=2026-12-09T02:15:00Z\nlast_success=2026-12-08T10:42:00Z",
-		Sources:     "BACKUP NAME\tPATH\nDocuments\t/Users/alex/Documents\nPhotos\t/Users/alex/Pictures",
-		Databases:   "BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject",
-		Snapshots:   "2cb84fa23b81\t2026-12-08T10:42:00Z\tworkstation-01\tDocuments\n7d031930e5cb\t2026-12-08T10:38:00Z\tworkstation-01\tPhotos",
-	})
-	u.renderPlans([]sovrelapp.PlanInfo{
-		{Name: "default", Destination: "s3://sovrel-backups/workstation-01", Sources: 2, Schedule: "daily", Running: true, LastSuccess: time.Date(2026, 12, 8, 10, 42, 0, 0, time.UTC)},
-		{Name: "Photos", Destination: "//nas.local/photos/sovrel", Sources: 1, Schedule: "6h", Running: true, LastSuccess: time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)},
-	})
-	u.databases.SetText(databaseSummary("BACKUP NAME\tENGINE\tDATABASE\nProject DB\tMariaDB\tproject"))
-	u.snapshots.Options = []string{"Documents · 8 Dec 2026, 10:42 · workstation-01 · 2cb84fa23b81", "Photos · 8 Dec 2026, 10:38 · workstation-01 · 7d031930e5cb"}
-	u.snapshots.Refresh()
-	u.snapshots.SetSelected(u.snapshots.Options[0])
-	u.updateText.SetText("Sovrel v0.1.30 is up to date. Signed release checksums verified during updates.")
-	window.Show()
-	for _, item := range []struct {
-		name  string
-		index int
-	}{{"overview.png", 0}, {"sources.png", 1}, {"restore.png", 2}, {"schedule.png", 3}, {"maintenance.png", 4}, {"setup.png", 4}} {
-		if item.name == "setup.png" {
-			u.settingsIntro.Hide()
-			u.setupAccordion.Open(0)
-		} else {
-			u.settingsIntro.Show()
-			u.setupAccordion.Close(0)
-		}
-		u.tabs.SelectIndex(item.index)
-		window.Canvas().Content().Refresh()
-		img := window.Canvas().Capture()
+	u.app.Settings().SetTheme(screenshotTheme{Theme: sovrelTheme{}, variant: variant})
+	u.window.Show()
+	canvas := u.window.Canvas()
+	capture := func(name string) {
+		t.Helper()
+		canvas.Content().Refresh()
+		img := canvas.Capture()
 		if img == nil {
-			t.Fatalf("empty screenshot %s", item.name)
+			t.Fatalf("empty screenshot %s", name)
 		}
-		file, err := os.Create(filepath.Join(output, item.name))
+		file, err := os.Create(filepath.Join(output, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := png.Encode(file, img); err != nil {
-			file.Close()
+		err = png.Encode(file, img)
+		closeErr := file.Close()
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := file.Close(); err != nil {
-			t.Fatal(err)
+		if closeErr != nil {
+			t.Fatal(closeErr)
 		}
 	}
-	u.tabs.SelectIndex(0)
+	dismiss := func() {
+		if top := canvas.Overlays().Top(); top != nil {
+			canvas.Overlays().Remove(top)
+		}
+	}
+	last := time.Date(2026, 12, 8, 10, 42, 18, 0, time.Local)
+	next := time.Date(2026, 12, 9, 2, 15, 0, 0, time.Local)
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	data := Overview{Plan: "default", Config: config, DesktopPlanState: app.DesktopPlanState{
+		DisplayName: "Work documents", Destination: "s3://sovrel-backups/workstation-01", DestinationLabel: "S3 · sovrel-backups", BackupInterval: "daily", BackupTime: "02:15",
+		VerifyInterval: "7d", PruneInterval: "7d", AgentRunning: true, NextBackup: next, LastSuccess: last,
+		Sources: []app.DesktopSource{{Job: "documents", Path: "/Users/alex/Documents"}, {Job: "projects", Path: "/Users/alex/Projects"}},
+	}}
+	u.healthKnown = true
+	u.health = maint.VerificationStatus{LastComplete: last.AddDate(0, 0, -1)}
+	u.lastPlans = []app.PlanInfo{
+		{Name: "default", DisplayName: "Work documents", Destination: data.Destination, DestinationLabel: data.DestinationLabel, Sources: 2, Schedule: "daily", Running: true, NextBackup: next, LastSuccess: last},
+		{Name: "photos", DisplayName: "Photos", Destination: "//nas.local/photos/sovrel", DestinationLabel: "//nas.local/photos", Sources: 1, Schedule: "6h", Running: true, NextBackup: next.Add(time.Hour), LastSuccess: last.Add(-time.Hour)},
+	}
+	u.renderOverview(data)
+	capture("overview.png")
+	u.showPlanEditor()
+	capture("sources.png")
+	dismiss()
+	schedule := dialog.NewCustom("Edit Work documents", "Done", container.NewVScroll(u.editSchedule(data, func() {})), u.window)
+	schedule.Resize(fyne.NewSize(640, 490))
+	schedule.Show()
+	capture("schedule.png")
+	schedule.Hide()
+	u.tabs.SelectIndex(restoreView)
+	u.restore.selected = model.Snapshot{ID: "docs-v2", Job: "documents", Host: "workstation-01", Created: last}
+	u.restore.setSnapshots([]model.Snapshot{u.restore.selected, {ID: "docs-v1", Job: "documents", Host: "workstation-01", Created: last.AddDate(0, 0, -1)}})
+	u.restore.entries = []app.RestoreEntry{{Path: "Documents", Kind: "dir"}, {Path: "Documents/Reports", Kind: "dir"}, {Path: "Documents/Reports/December.pdf", Kind: "file"}, {Path: "Documents/Notes.txt", Kind: "file"}}
+	u.restore.entriesReady = true
+	u.restore.filterSnapshots()
+	u.restore.renderTree()
+	u.restore.tree.OpenBranch("Documents")
+	u.restore.tree.OpenBranch("Documents/Reports")
+	u.restore.tree.Select("Documents/Reports/December.pdf")
+	u.restore.destination.SetText("/Users/alex/Restores/December report")
+	capture("restore.png")
+	u.tabs.SelectIndex(plansView)
+	u.updateText.SetText("Sovrel v0.1.31 is up to date.")
+	u.showPreferences()
+	capture("maintenance.png")
+	dismiss()
+	u.showWizard("", false)
+	u.wizard.addFolder("/Users/alex/Documents")
+	u.wizard.addFolder("/Users/alex/Projects")
+	capture("setup.png")
+	u.wizard.dialog.Hide()
+	u.busy = true
 	u.operationPanel.Show()
 	u.cancelButton.Enable()
-	u.progressText.SetText("Backing up Documents · 8.4 GiB of about 18.9 GiB · 843 files · 120 MiB uploaded")
-	u.progress.Show()
-	u.progress.SetValue(0.45)
-	window.Canvas().Content().Refresh()
-	progress := window.Canvas().Capture()
-	if progress == nil {
-		t.Fatal("empty backup progress screenshot")
-	}
-	progressFile, err := os.Create(filepath.Join(output, "backup-progress.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(progressFile, progress); err != nil {
-		progressFile.Close()
-		t.Fatal(err)
-	}
-	if err := progressFile.Close(); err != nil {
-		t.Fatal(err)
-	}
+	u.operationTitle.SetText("Backup · Work documents")
+	u.onOperationProgress(app.OperationProgress{Phase: app.PhaseBackup, Job: "documents", Done: 839, Total: 1800, Estimated: true, Stats: model.Stats{Files: 843, ProcessedBytes: 8400 << 20, UploadedBytes: 120 << 20}})
+	fyne.DoAndWait(func() {})
+	capture("backup-progress.png")
+	u.busy = false
 	u.operationPanel.Hide()
-	u.progress.Hide()
-	u.tabs.SelectIndex(0)
 	u.about()
-	window.Canvas().Content().Refresh()
-	about := window.Canvas().Capture()
-	if about == nil {
-		t.Fatal("empty About screenshot")
-	}
-	file, err := os.Create(filepath.Join(output, "about.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(file, about); err != nil {
-		file.Close()
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
+	capture("about.png")
 }

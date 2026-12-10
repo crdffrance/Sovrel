@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -67,31 +67,69 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	overview := s.Overview()
-	if overview.NeedsSetup || overview.Error != "" || len(parseSources(overview.Sources)) != 2 || !strings.Contains(overview.Snapshots, "\t") {
+	if overview.NeedsSetup || overview.Error != "" || len(overview.Sources) != 2 {
 		t.Fatalf("desktop overview after backup: %+v", overview)
 	}
 	var documentJob string
-	for _, row := range parseSources(overview.Sources) {
-		if row.path == source {
-			documentJob = row.name
+	for _, row := range overview.Sources {
+		if row.Path == source {
+			documentJob = row.Job
 		}
 	}
 	var documentSnapshot string
-	for _, line := range strings.Split(overview.Snapshots, "\n") {
-		parts := strings.Split(line, "\t")
-		if len(parts) == 4 && parts[3] == documentJob {
-			documentSnapshot = parts[0]
+	history := app.DesktopHistory{ConfigPath: config}
+	points, err := history.Snapshots(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, point := range points {
+		if point.Job == documentJob {
+			documentSnapshot = point.ID
 			break
 		}
 	}
 	if documentSnapshot == "" {
-		t.Fatalf("documents restore point missing: %s", overview.Snapshots)
+		t.Fatal("documents restore point missing")
+	}
+	entries, err := history.Entries(t.Context(), documentSnapshot)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("snapshot entries: %v, %v", entries, err)
 	}
 	if _, err := s.Restore(documentSnapshot, "", path("restored")); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(path("restored/documents/note.txt")); err != nil || string(got) != "first version" {
 		t.Fatalf("restored file: %q, %v", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("second version"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BackupNow(); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := vault.Load(path("vault.json"), path("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path("fingerprint.txt"), []byte(recovered.Fingerprint()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// This access deliberately has no configuration, local vault or cache.
+	offline := app.DesktopHistory{Recovery: &app.DesktopSetup{RepositoryType: "local", LocalPath: path("repository"), RecoveryKit: root}}
+	points, err = offline.Snapshots(t.Context())
+	if err != nil || len(points) != 4 {
+		t.Fatalf("offline history: %d points, %v", len(points), err)
+	}
+	for _, point := range points {
+		if point.Job != documentJob || point.ID == documentSnapshot {
+			continue
+		}
+		if err := offline.RestoreOffline(t.Context(), point.ID, "documents/note.txt", path("offline-restored"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := os.ReadFile(path("offline-restored/documents/note.txt")); err != nil || string(got) != "second version" {
+		t.Fatalf("offline restored file: %q, %v", got, err)
 	}
 	if _, err := s.Schedule("off", "7d", "off", "02:15"); err != nil {
 		t.Fatal(err)
@@ -100,7 +138,7 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	overview = s.Overview()
-	if overview.Error != "" || len(parseSources(overview.Sources)) != 1 || !strings.Contains(overview.Snapshots, "\t") {
+	if overview.Error != "" || len(overview.Sources) != 1 {
 		t.Fatalf("desktop overview after removing a folder: %+v", overview)
 	}
 	if _, err := s.RemoveDirectory(source); err != nil {

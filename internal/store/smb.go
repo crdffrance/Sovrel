@@ -46,7 +46,7 @@ func parseSMBShare(raw string) (string, string, error) {
 	return parts[0], parts[1], nil
 }
 
-func newSMB(ctx context.Context, c Config) (Store, error) {
+func newSMB(ctx context.Context, c Config, create bool) (Store, error) {
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		return nil, errors.New("integrated SMB repositories are supported on Windows and macOS")
 	}
@@ -75,7 +75,7 @@ func newSMB(ctx context.Context, c Config) (Store, error) {
 		return nil, fmt.Errorf("mount SMB share: %w", err)
 	}
 	prefix := strings.Trim(c.Prefix, "/")
-	if prefix != "" {
+	if prefix != "" && create {
 		if err = share.MkdirAll(ctx, prefix, 0700); err != nil {
 			share.Unmount(ctx)
 			session.Close()
@@ -272,6 +272,9 @@ func smbDirectory(ctx context.Context, share *smb2.Share, dir string) ([]smbDire
 	// Raw SMB requests bypass Share's path normalization. Windows SMB servers
 	// reject slash-separated nested names even though Samba accepts them.
 	smbPath := strings.ReplaceAll(dir, "/", `\`)
+	if smbPath == "." {
+		smbPath = "" // SMB CREATE uses an empty filename to open the share root.
+	}
 	opened, err := share.Request().WithFollowSymlinks(true).
 		Create(smbPath, wire.FILE_LIST_DIRECTORY|wire.FILE_READ_ATTRIBUTES|wire.READ_CONTROL|wire.SYNCHRONIZE,
 			wire.FILE_OPEN, wire.FILE_DIRECTORY_FILE, wire.FILE_ATTRIBUTE_NORMAL).Do(ctx)

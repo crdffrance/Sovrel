@@ -43,6 +43,32 @@ func TestDesktopSetupLocalBackupRestore(t *testing.T) {
 	if !strings.Contains(message, "Fingerprint:") {
 		t.Fatalf("missing fingerprint: %s", message)
 	}
+	configured, err := readConfig(layout.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An interrupted envelope upload can leave the binding and phrase on disk.
+	// Resume must publish the same repository identity using the same prefix.
+	header := filepath.Join(configured.Repository.LocalPath, filepath.FromSlash(configured.Repository.Prefix), "repo", "recovery-v1")
+	originalHeader, err := os.ReadFile(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(header); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSetupFile(desktopSetupMarker(layout.vault), []byte("Sovrel desktop setup\n"), 0600, os.Geteuid(), os.Getegid()); err != nil {
+		t.Fatal(err)
+	}
+	if !DesktopSetupPending(layout.config) {
+		t.Fatal("an interrupted setup was not detected")
+	}
+	if _, err := resumeDesktopSetup(t.Context(), layout); err != nil {
+		t.Fatalf("resume setup: %v", err)
+	}
+	if restoredHeader, err := os.ReadFile(header); err != nil || !bytes.Equal(restoredHeader, originalHeader) || DesktopSetupPending(layout.config) {
+		t.Fatalf("setup did not publish the same recovery envelope: %v", err)
+	}
 	for _, args := range [][]string{{"backup", "--all"}, {"verify", "--full"}, {"restore", "latest", "--to", filepath.Join(root, "restored")}} {
 		command := append([]string{"--config", layout.config}, args...)
 		var out, log bytes.Buffer

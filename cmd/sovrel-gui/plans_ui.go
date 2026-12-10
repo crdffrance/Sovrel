@@ -1,0 +1,395 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"image/color"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+	"sovrel.local/sovrel/internal/app"
+)
+
+func (u *desktopUI) plansPage() fyne.CanvasObject {
+	u.planRows = container.NewVBox()
+	u.newPlanButton = widget.NewButtonWithIcon("New plan", theme.ContentAddIcon(), u.startNewPlan)
+	u.offlineButton = widget.NewButton("Restore from an existing backup", u.startOfflineRecovery)
+	sidebar := container.NewBorder(container.NewVBox(title("Backup plans"), u.newPlanButton), nil, nil, nil, container.NewVScroll(u.planRows))
+
+	u.planTitle, u.destination, u.sourceCount = headline("Backup plans"), readout(), readout()
+	u.lastBackup, u.nextBackup, u.integrity = readout(), readout(), readout()
+	u.protectionDetail = readout()
+	u.backupButton = widget.NewButtonWithIcon("Back up now", theme.MediaPlayIcon(), u.backupNow)
+	u.backupButton.Importance = widget.HighImportance
+	u.restorePlanButton = widget.NewButton("Restore files", func() { u.tabs.SelectIndex(restoreView) })
+	u.editPlanButton = widget.NewButton("Edit plan", u.showPlanEditor)
+	u.fixPlanButton = widget.NewButton("", nil)
+	u.fixPlanButton.Hide()
+	u.planSummary = container.NewVBox(
+		u.planTitle, u.destination, u.sourceCount,
+		container.NewHBox(u.backupButton, u.restorePlanButton, u.editPlanButton),
+		widget.NewSeparator(),
+		section("Last successful backup", u.lastBackup),
+		section("Next backup", u.nextBackup),
+		section("Integrity", u.integrity),
+		u.protectionDetail, container.NewHBox(u.fixPlanButton),
+	)
+	u.planSummary.Hide()
+	u.firstPlanButton = widget.NewButtonWithIcon("Create a backup plan", theme.ContentAddIcon(), u.startNewPlan)
+	u.firstPlanButton.Importance = widget.HighImportance
+	u.firstPlan = container.NewVBox(
+		headline("Back up your folders"),
+		widget.NewLabel("Choose the folders to protect and where to store their backups."),
+		container.NewHBox(u.firstPlanButton),
+	)
+	u.offline = container.NewHBox(u.offlineButton)
+	content := container.NewVScroll(container.NewPadded(container.NewVBox(u.firstPlan, u.planSummary, u.offline)))
+	width := canvas.NewRectangle(color.Transparent)
+	width.SetMinSize(fyne.NewSize(268, 0))
+	rail := container.NewBorder(nil, nil, nil, widget.NewSeparator(), container.NewPadded(container.NewStack(width, sidebar)))
+	return container.NewBorder(nil, nil, rail, nil, content)
+}
+
+func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
+	u.planRows.Objects = nil
+	for _, plan := range plans {
+		state := "Automatic backups off"
+		switch {
+		case plan.NeedsSetup:
+			state = "Setup required"
+		case plan.LastError != "":
+			state = "Needs attention"
+		case plan.Running && plan.Schedule != "" && plan.Schedule != "off" && plan.NextBackup.IsZero():
+			state = "Waiting for schedule"
+		case plan.Running && plan.Schedule != "" && plan.Schedule != "off":
+			state = "Next " + dateTime(plan.NextBackup)
+		case plan.Schedule != "" && plan.Schedule != "off":
+			state = "Agent not running"
+		}
+		label := widget.NewButton(displayPlan(plan.Name, plan.DisplayName), func() { u.selectPlan(plan.Name) })
+		label.Alignment = widget.ButtonAlignLeading
+		if plan.Name == u.overview.Plan {
+			label.Importance = widget.MediumImportance
+			label.SetIcon(theme.ConfirmIcon())
+		}
+		if u.busy {
+			label.Disable()
+		}
+		detail := widget.NewLabel(state)
+		detail.Truncation = fyne.TextTruncateEllipsis
+		location := widget.NewLabel(plan.DestinationLabel)
+		location.Truncation = fyne.TextTruncateEllipsis
+		if plan.DestinationLabel == "" {
+			location.Hide()
+		}
+		u.planRows.Add(container.NewVBox(label, location, detail, widget.NewSeparator()))
+	}
+	u.planRows.Refresh()
+}
+
+func (u *desktopUI) renderOverview(data Overview) {
+	u.overview = data
+	u.renderPlans(u.lastPlans)
+	ready := data.Config != "" && !data.NeedsSetup
+	if data.Pending {
+		u.firstPlanButton.SetText("Finish setting up this plan")
+	} else if data.NeedsRecovery {
+		u.firstPlanButton.SetText("Reconnect existing plan")
+	} else {
+		u.firstPlanButton.SetText("Create a backup plan")
+	}
+	if !ready {
+		u.planSummary.Hide()
+		u.firstPlan.Show()
+		return
+	}
+	u.firstPlan.Hide()
+	u.planSummary.Show()
+	u.planTitle.SetText(displayPlan(data.Plan, data.DisplayName))
+	u.destination.SetText(data.DestinationLabel)
+	var sources []string
+	if len(data.Sources) > 0 {
+		sources = append(sources, countLabel(int64(len(data.Sources)), "folder"))
+	}
+	if len(data.Databases) > 0 {
+		sources = append(sources, countLabel(int64(len(data.Databases)), "database"))
+	}
+	if len(sources) == 0 {
+		u.sourceCount.SetText("No sources configured")
+	} else {
+		u.sourceCount.SetText(strings.Join(sources, " · "))
+	}
+	if u.busy || len(sources) == 0 {
+		u.backupButton.Disable()
+	} else {
+		u.backupButton.Enable()
+	}
+	if u.busy {
+		u.editPlanButton.Disable()
+	} else {
+		u.editPlanButton.Enable()
+	}
+
+	latest := data.LastSuccess
+	if snapshot := u.latest[data.Config]; snapshot.Created.After(latest) {
+		latest = snapshot.Created
+	}
+	switch {
+	case !latest.IsZero():
+		u.lastBackup.SetText(dateTime(latest))
+	case u.latestObserved[data.Config]:
+		u.lastBackup.SetText("No restore point yet")
+	default:
+		u.lastBackup.SetText("Checking backup history…")
+	}
+	if data.BackupInterval == "off" {
+		u.nextBackup.SetText("Automatic backups are paused for this plan")
+	} else if data.AgentRunning && !data.NextBackup.IsZero() {
+		u.nextBackup.SetText(dateTime(data.NextBackup))
+	} else if data.AgentRunning {
+		u.nextBackup.SetText("Waiting for the next scheduled run")
+	} else {
+		u.nextBackup.SetText("Background agent is off")
+	}
+	if data.ActiveTask != "" {
+		u.nextBackup.SetText("Background agent is running " + data.ActiveTask)
+	}
+	u.fixPlanButton.Hide()
+	u.protectionDetail.SetText("")
+	switch {
+	case u.healthError != "":
+		u.integrity.SetText("Destination unavailable")
+		u.protectionDetail.SetText(u.healthError)
+		u.fixPlanButton.SetText("Retry connection")
+		u.fixPlanButton.OnTapped = u.refresh
+		u.fixPlanButton.Show()
+	case u.healthKnown && u.health.Failed:
+		u.integrity.SetText("Integrity problem recorded")
+		u.protectionDetail.SetText("Run a full verification to check the repository.")
+		u.fixPlanButton.SetText("Verify now")
+		u.fixPlanButton.OnTapped = func() { u.action("Full verification", func() (string, error) { return u.service.Verify(true) }) }
+		u.fixPlanButton.Show()
+	case u.healthKnown && u.health.Overdue:
+		u.integrity.SetText("Verification overdue")
+		u.fixPlanButton.SetText("Verify now")
+		u.fixPlanButton.OnTapped = func() { u.action("Full verification", func() (string, error) { return u.service.Verify(true) }) }
+		u.fixPlanButton.Show()
+	case u.healthKnown && !u.health.LastComplete.IsZero():
+		u.integrity.SetText("Verified " + dateTime(u.health.LastComplete))
+	case u.healthKnown:
+		u.integrity.SetText("Not yet fully verified")
+	default:
+		u.integrity.SetText("Checking destination…")
+	}
+	if problem := strings.Join(nonEmpty(data.Error, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
+		u.protectionDetail.SetText(problem)
+		if u.fixPlanButton.Hidden {
+			u.fixPlanButton.SetText("See activity")
+			u.fixPlanButton.OnTapped = func() { u.tabs.SelectIndex(activityView) }
+			u.fixPlanButton.Show()
+		}
+	}
+}
+
+func nonEmpty(values ...string) []string {
+	var result []string
+	for _, value := range values {
+		if value != "" {
+			result = append(result, value)
+		}
+	}
+	return result
+}
+
+func (u *desktopUI) showPlanEditor() {
+	if u.busy || u.overview.NeedsSetup || u.overview.Config == "" {
+		return
+	}
+	data := u.overview
+	var editor *dialog.CustomDialog
+	closeEditor := func() { editor.Hide() }
+	sources := container.NewVScroll(u.editSources(data, closeEditor))
+	schedule := container.NewVScroll(u.editSchedule(data, closeEditor))
+	tools := container.NewVScroll(u.planTools(data, closeEditor))
+	tabs := container.NewAppTabs(container.NewTabItem("Sources", sources), container.NewTabItem("Schedule", schedule), container.NewTabItem("Maintenance", tools))
+	editor = dialog.NewCustom("Edit "+displayPlan(data.Plan, data.DisplayName), "Done", tabs, u.window)
+	size := u.window.Canvas().Size()
+	editor.Resize(fyne.NewSize(min(size.Width-44, 680), min(size.Height-50, 600)))
+	editor.Show()
+}
+
+func (u *desktopUI) editSources(data Overview, closeEditor func()) fyne.CanvasObject {
+	folders := container.NewVBox()
+	for _, source := range data.Sources {
+		caption := readout()
+		caption.SetText(source.Path)
+		remove := widget.NewButtonWithIcon("Remove", theme.DeleteIcon(), func() {
+			dialog.ShowConfirm("Stop backing up this folder?", "Its existing restore points stay available.", func(yes bool) {
+				if yes {
+					closeEditor()
+					u.action("Remove folder", func() (string, error) { return u.service.RemoveDirectory(source.Path) })
+				}
+			}, u.window)
+		})
+		folders.Add(container.NewBorder(nil, nil, nil, remove, caption))
+	}
+	if len(data.Sources) == 0 {
+		folders.Add(widget.NewLabel("No folders added"))
+	}
+	folders.Add(container.NewHBox(widget.NewButtonWithIcon("Add folder…", theme.ContentAddIcon(), func() {
+		u.chooseFolder(func(path string) {
+			closeEditor()
+			u.action("Add folder", func() (string, error) { return u.service.AddDirectory(path) })
+		})
+	})))
+	databases := container.NewVBox()
+	for _, database := range data.Databases {
+		remove := widget.NewButton("Remove", func() {
+			dialog.ShowConfirm("Stop backing up this database?", "Its existing restore points stay available.", func(yes bool) {
+				if yes {
+					closeEditor()
+					u.action("Remove database", func() (string, error) { return u.service.RemoveDatabase(database.Job) })
+				}
+			}, u.window)
+		})
+		databases.Add(container.NewBorder(nil, nil, nil, remove, widget.NewLabel(database.Job+" · "+database.Database)))
+	}
+	job, database, host, user, secret := field(""), field(""), field("localhost"), field(""), password()
+	engine := widget.NewSelect([]string{"mariadb", "mysql"}, nil)
+	engine.SetSelected("mariadb")
+	addDatabase := widget.NewButton("Add database", func() {
+		request := app.DesktopDatabase{Job: job.Text, Engine: engine.Selected, Database: database.Text, Host: host.Text, Username: user.Text, Password: secret.Text}
+		secret.SetText("")
+		closeEditor()
+		u.action("Add database", func() (string, error) { return u.service.AddDatabase(request) })
+	})
+	databases.Add(widget.NewForm(formItem("Backup name", job), formItem("Engine", engine), formItem("Database", database), formItem("Host", host), formItem("User", user), formItem("Password", secret)))
+	databases.Add(addDatabase)
+	return container.NewPadded(container.NewVBox(section("Folders", folders), widget.NewAccordion(widget.NewAccordionItem("Databases", databases))))
+}
+
+func scheduleEntry(value string, choices ...string) *widget.SelectEntry {
+	entry := widget.NewSelectEntry(choices)
+	entry.SetText(value)
+	return entry
+}
+
+func (u *desktopUI) editSchedule(data Overview, closeEditor func()) fyne.CanvasObject {
+	automatic := widget.NewCheck("Back up this plan automatically", nil)
+	automatic.SetChecked(data.BackupInterval != "off")
+	interval := data.BackupInterval
+	if interval == "off" || interval == "" {
+		interval = "daily"
+	}
+	cadence := scheduleEntry(interval, "daily", "6h", "12h", "24h", "7d")
+	clock := field(data.BackupTime)
+	verify := scheduleEntry(data.VerifyInterval, "24h", "7d", "30d", "off")
+	prune := scheduleEntry(data.PruneInterval, "24h", "7d", "30d", "off")
+	toggle := func(enabled bool) {
+		if enabled {
+			cadence.Enable()
+		} else {
+			cadence.Disable()
+		}
+		if enabled && cadence.Text == "daily" {
+			clock.Enable()
+		} else {
+			clock.Disable()
+		}
+	}
+	automatic.OnChanged = toggle
+	cadence.OnChanged = func(string) { toggle(automatic.Checked) }
+	toggle(automatic.Checked)
+	save := widget.NewButton("Save schedule", func() {
+		every, timeOfDay, check, cleanup := cadence.Text, clock.Text, verify.Text, prune.Text
+		enabled := automatic.Checked
+		if !enabled {
+			every = "off"
+		}
+		closeEditor()
+		u.action("Save schedule", func() (string, error) {
+			result, err := u.service.Schedule(every, check, cleanup, timeOfDay)
+			if err == nil && enabled {
+				err = u.ensureAgent(data.Config)
+			}
+			return result, err
+		})
+	})
+	save.Importance = widget.HighImportance
+	return container.NewPadded(container.NewVBox(automatic,
+		widget.NewForm(formItem("Frequency", cadence), formItem("Daily at", clock)),
+		widget.NewAccordion(widget.NewAccordionItem("Integrity and retention schedules", widget.NewForm(formItem("Verify", verify), formItem("Clean up", prune)))),
+		container.NewHBox(save),
+	))
+}
+
+func (u *desktopUI) ensureAgent(config string) error {
+	state, _ := app.ReadDesktopPlan(config)
+	if !state.AgentRunning {
+		plans, _ := u.service.PlanInfo()
+		running := false
+		for _, plan := range plans {
+			running = running || plan.Running
+		}
+		if !running {
+			if _, err := u.service.AgentEnable(); err != nil {
+				return fmt.Errorf("schedule saved. Sovrel could not start the background agent: %w", err)
+			}
+		}
+	}
+	// An existing supervisor discovers new plans on its next one-minute pass.
+	for attempt := 0; attempt < 130; attempt++ {
+		state, err := app.ReadDesktopPlan(config)
+		if err == nil && state.AgentRunning && (!state.NextBackup.IsZero() || state.ActiveTask == "backup") {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return errors.New("schedule saved. The agent has not reported its next backup yet")
+}
+
+func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObject {
+	button := func(label string, work func() (string, error)) *widget.Button {
+		return widget.NewButton(label, func() { closeEditor(); u.action(label, work) })
+	}
+	prune := widget.NewButton("Apply retention", func() {
+		dialog.ShowConfirm("Delete expired restore points?", "Sovrel applies this plan's retention policy.", func(yes bool) {
+			if yes {
+				closeEditor()
+				u.action("Retention cleanup", func() (string, error) { return u.service.Prune(true) })
+			}
+		}, u.window)
+	})
+	stop := widget.NewButton("Stop background agent…", func() {
+		dialog.ShowConfirm("Stop the agent on this computer?", "This pauses automatic operations on all plans.", func(yes bool) {
+			if yes {
+				closeEditor()
+				u.action("Stop background agent", u.service.AgentDisable)
+			}
+		}, u.window)
+	})
+	stop.Hidden = !data.AgentRunning
+	location := readout()
+	location.SetText(data.Destination)
+	return container.NewPadded(container.NewVBox(
+		section("Destination", location),
+		section("Repository", container.NewHBox(button("Full verification", func() (string, error) { return u.service.Verify(true) }), button("Sync replica", u.service.ReplicaSync))),
+		section("Retention", container.NewHBox(button("Retention preview", func() (string, error) { return u.service.Prune(false) }), prune)),
+		container.NewHBox(stop),
+	))
+}
+
+func folderLabel(path string) string {
+	label := filepath.Base(filepath.Clean(path))
+	if label == "." || label == string(filepath.Separator) || label == "" {
+		return "Files"
+	}
+	return label
+}

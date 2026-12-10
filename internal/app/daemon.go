@@ -406,34 +406,38 @@ func daemonStatus(configPath string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	state, err := readDaemonState(c.CacheDir)
-	if err != nil {
-		return err
-	}
 	running, err := daemonRunning(c.CacheDir)
 	if err != nil {
 		return err
 	}
-	if running {
+	state, err := readDaemonState(c.CacheDir)
+	if err != nil {
+		return err
+	}
+	ready := running && state.PID > 0
+	switch {
+	case ready:
 		fmt.Fprintf(out, "daemon=running pid=%d\n", state.PID)
 		if state.Running != "" {
 			fmt.Fprintf(out, "running=%s\n", state.Running)
 		}
-	} else {
+	case running:
+		fmt.Fprintln(out, "daemon=starting")
+	default:
 		fmt.Fprintln(out, "daemon=stopped")
 	}
 	fmt.Fprintf(out, "backup_time=%s\n", c.BackupTime)
 	fmt.Fprintf(out, "backup_interval=%s\nverify_interval=%s\nprune_interval=%s\n", backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
-	if running && !state.Next.IsZero() {
+	if ready && !state.Next.IsZero() {
 		fmt.Fprintf(out, "next_backup=%s\n", state.Next.In(time.Local).Format(time.RFC3339))
 	}
 	if !state.LastSuccess.IsZero() {
 		fmt.Fprintf(out, "last_success=%s\n", state.LastSuccess.In(time.Local).Format(time.RFC3339))
 	}
-	if running && !state.Verify.Next.IsZero() {
+	if ready && !state.Verify.Next.IsZero() {
 		fmt.Fprintf(out, "next_verify=%s\n", state.Verify.Next.In(time.Local).Format(time.RFC3339))
 	}
-	if running && !state.Prune.Next.IsZero() {
+	if ready && !state.Prune.Next.IsZero() {
 		fmt.Fprintf(out, "next_prune=%s\n", state.Prune.Next.In(time.Local).Format(time.RFC3339))
 	}
 	if !state.Verify.LastSuccess.IsZero() {

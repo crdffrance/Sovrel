@@ -10,10 +10,49 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	fyneapp "fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/test"
-	"fyne.io/fyne/v2/widget"
 	sovrelapp "sovrel.local/sovrel/internal/app"
 )
+
+var installedDesktop *desktopUI
+
+func TestMain(m *testing.M) {
+	if os.Getenv("SOVREL_INSTALLED_JOURNEY") != "1" || os.Getenv("SOVREL_INSTALLED_NATIVE") != "1" {
+		os.Exit(m.Run())
+	}
+	a := fyneapp.NewWithID("fr.crdf.sovrel.installed-test")
+	a.Settings().SetTheme(sovrelTheme{})
+	a.Preferences().RemoveValue(activityPreference)
+	window := a.NewWindow("Sovrel installation test")
+	installedDesktop = newDesktopUI(a, window)
+	installedDesktop.service.onLine = installedDesktop.onOperationLine
+	installedDesktop.service.onProgress = installedDesktop.onOperationProgress
+	window.SetContent(installedDesktop.content())
+	window.Resize(fyne.NewSize(1100, 760))
+	window.Show()
+	result := make(chan int, 1)
+	go func() {
+		result <- m.Run()
+		fyne.Do(a.Quit)
+	}()
+	a.Run()
+	os.Exit(<-result)
+}
+
+func waitInstalledDesktop(t *testing.T, onUI func(func()), condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		var ready bool
+		onUI(func() { ready = condition() })
+		if ready {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("installed macOS window did not reach the expected state")
+}
 
 // Run only on a disposable macOS runner after installing the real package.
 func TestInstalledMacFirstRunJourney(t *testing.T) {
@@ -27,14 +66,19 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), "Sovrel-Recovery-Kit", "private.json")); err != nil {
 		t.Fatalf("installer did not prepare the recovery kit: %v", err)
 	}
-	a := test.NewApp()
-	defer a.Quit()
-	window := a.NewWindow("Sovrel")
-	u := newDesktopUI(a, window)
-	window.SetContent(u.content())
-	test.Tap(u.newPlanButton)
-	if u.newPlanName.Text != "" || !u.newPlanName.Disabled() {
-		t.Fatalf("new installation offered an unavailable named plan: %q", u.newPlanName.Text)
+	u := installedDesktop
+	onUI := fyne.DoAndWait
+	if u == nil {
+		u = testDesktop(t)
+		onUI = u.dispatch
+	}
+	var w *setupWizard
+	onUI(func() {
+		test.Tap(u.newPlanButton)
+		w = u.wizard
+	})
+	if w == nil || w.planName != "default" {
+		t.Fatal("installed app did not create its first plan by default")
 	}
 	if _, err := sovrelapp.SetupDesktop(context.Background(), sovrelapp.DesktopSetup{PlanName: "plan-2"}); err == nil || !strings.Contains(err.Error(), "create the first backup plan") || strings.Contains(err.Error(), "config.yaml") {
 		t.Fatalf("named plan before first setup returned an unclear error: %v", err)
@@ -52,47 +96,28 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if err := os.WriteFile(file, []byte("first version"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	controls := findSetupControls(u.setupAccordion.Items[0].Detail)
-	entry := func(label string) *widget.Entry {
-		t.Helper()
-		field, ok := controls.fields[label].(*widget.Entry)
-		if !ok {
-			t.Fatalf("setup field %q is missing", label)
-		}
-		return field
+	repository := filepath.Join(root, "repository")
+	if err := os.Mkdir(repository, 0700); err != nil {
+		t.Fatal(err)
 	}
-	entry("Computer name").SetText("mac-first-run")
-	entry("Source folder").SetText(source)
-	entry("Repository directory").SetText(filepath.Join(root, "repository"))
-	entry("Secret phrase (24+ characters)").SetText("A long disposable test phrase for the Mac runner")
-	entry("Confirm phrase").SetText("A long disposable test phrase for the Mac runner")
-	for _, label := range []string{"Back up files", "Check integrity", "Clean old backups"} {
-		cadence, ok := controls.fields[label].(*widget.SelectEntry)
-		if !ok {
-			t.Fatalf("setup cadence %q is missing", label)
-		}
-		cadence.SetText("off")
-	}
-	if controls.submit == nil {
-		t.Fatal("initialize button is missing")
-	}
-	test.Tap(controls.submit)
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Contains(u.status.Text, "failed") {
-			t.Fatalf("installed desktop setup failed: %s", u.activity.Text)
-		}
-		if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err == nil &&
-			!u.busy && u.tabs.SelectedIndex() == 0 && u.protectionCard.Title == "Ready for the first backup" {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	onUI(func() {
+		w.host.SetText("mac-first-run")
+		w.addFolder(source)
+		test.Tap(w.next)
+		w.destination.local.SetText(repository)
+		test.Tap(w.next)
+	})
+	waitInstalledDesktop(t, onUI, func() bool { return w.step == 2 })
+	onUI(func() {
+		w.phrase.SetText("A long disposable test phrase for the Mac runner")
+		w.confirm.SetText("A long disposable test phrase for the Mac runner")
+		w.verify.SetText("off")
+		w.prune.SetText("off")
+		test.Tap(w.next)
+	})
+	waitInstalledDesktop(t, onUI, func() bool { return u.wizard == nil && !u.planSummary.Hidden && !u.backupButton.Disabled() })
 	if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err != nil {
-		t.Fatalf("installed desktop setup did not initialize a vault: %v; %s", err, u.activity.Text)
-	}
-	if u.busy || u.tabs.SelectedIndex() != 0 || u.protectionCard.Title != "Ready for the first backup" {
-		t.Fatalf("installed desktop setup did not finish in Home: busy=%v tab=%d title=%q; %s", u.busy, u.tabs.SelectedIndex(), u.protectionCard.Title, u.activity.Text)
+		t.Fatalf("desktop did not initialize a vault: %v", err)
 	}
 	if _, err := os.Stat(config); err != nil {
 		t.Fatalf("setup did not write the default config: %v", err)
@@ -100,30 +125,56 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if output, err := exec.Command("/usr/local/bin/sovrel", "--config", config, "status").CombinedOutput(); err != nil {
 		t.Fatalf("installed CLI cannot read desktop configuration: %v\n%s", err, output)
 	}
-	if _, err := u.service.BackupNow(); err != nil {
-		t.Fatalf("first backup: %v", err)
+	canvas := u.window.Canvas()
+	onUI(func() {
+		if popup := canvas.Overlays().Top(); popup != nil {
+			canvas.Overlays().Remove(popup)
+		}
+	})
+	backup := func(count int) {
+		t.Helper()
+		onUI(func() { test.Tap(u.backupButton) })
+		waitInstalledDesktop(t, onUI, func() bool {
+			return !u.busy && len(u.results) == count && u.results[0].Operation == "Backup" && u.results[0].Outcome == "Completed"
+		})
 	}
-	first := firstSnapshotID(t, u.service.Overview().Snapshots)
+	backup(1)
+	first := firstSnapshotID(t, config)
 	if err := os.WriteFile(file, []byte("second version"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := u.service.BackupNow(); err != nil {
-		t.Fatalf("second backup: %v", err)
-	}
+	backup(2)
 	if _, err := u.service.Verify(true); err != nil {
 		t.Fatalf("full verification: %v", err)
 	}
-	second := firstSnapshotID(t, u.service.Overview().Snapshots)
+	second := firstSnapshotID(t, config)
 	if second == first {
 		t.Fatal("second backup did not create a new restore point")
 	}
-	for _, item := range []struct{ snapshot, destination, want string }{
+	onUI(func() { u.tabs.SelectIndex(restoreView) })
+	waitInstalledDesktop(t, onUI, func() bool { return u.restore.loaded && len(u.restore.filtered) == 2 })
+	for index, item := range []struct{ snapshot, destination, want string }{
 		{first, filepath.Join(root, "restore-first"), "first version"},
 		{second, filepath.Join(root, "restore-second"), "second version"},
 	} {
-		if _, err := u.service.Restore(item.snapshot, "", item.destination); err != nil {
-			t.Fatalf("restore %s: %v", item.snapshot, err)
-		}
+		onUI(func() {
+			for i, point := range u.restore.filtered {
+				if point.ID == item.snapshot {
+					u.restore.timeline.Select(i)
+					break
+				}
+			}
+		})
+		waitInstalledDesktop(t, onUI, func() bool { return u.restore.selected.ID == item.snapshot && u.restore.entriesReady })
+		onUI(func() {
+			u.restore.destination.SetText(item.destination)
+			test.Tap(u.restore.restore)
+			size := canvas.Size()
+			test.TapCanvas(canvas, fyne.NewPos(size.Width/2+50, size.Height/2+84))
+		})
+		waitInstalledDesktop(t, onUI, func() bool {
+			return !u.busy && len(u.results) == index+3 && u.results[0].Operation == "Restore" && u.results[0].Outcome == "Completed"
+		})
 		content, err := os.ReadFile(filepath.Join(item.destination, "source", "sample.txt"))
 		if err != nil || string(content) != item.want {
 			t.Fatalf("restored %s: %q, %v", item.snapshot, content, err)
@@ -146,50 +197,11 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	}
 }
 
-type setupControls struct {
-	fields map[string]fyne.CanvasObject
-	submit *widget.Button
-}
-
-func findSetupControls(root fyne.CanvasObject) setupControls {
-	result := setupControls{fields: make(map[string]fyne.CanvasObject)}
-	var visit func(fyne.CanvasObject)
-	visit = func(object fyne.CanvasObject) {
-		switch item := object.(type) {
-		case *fyne.Container:
-			for _, child := range item.Objects {
-				visit(child)
-			}
-		case *widget.Card:
-			if item.Content != nil {
-				visit(item.Content)
-			}
-		case *widget.Form:
-			for _, field := range item.Items {
-				result.fields[field.Text] = field.Widget
-			}
-		case *widget.Accordion:
-			for _, child := range item.Items {
-				visit(child.Detail)
-			}
-		case *widget.Button:
-			if item.Text == "Initialize repository" {
-				result.submit = item
-			}
-		}
-	}
-	visit(root)
-	return result
-}
-
-func firstSnapshotID(t *testing.T, listing string) string {
+func firstSnapshotID(t *testing.T, config string) string {
 	t.Helper()
-	for _, line := range strings.Split(listing, "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) == 4 && len(fields[0]) == 64 {
-			return fields[0]
-		}
+	points, err := (sovrelapp.DesktopHistory{ConfigPath: config}).Snapshots(t.Context())
+	if err != nil || len(points) == 0 {
+		t.Fatalf("no snapshot: %v", err)
 	}
-	t.Fatalf("no snapshot in listing: %q", listing)
-	return ""
+	return points[0].ID
 }

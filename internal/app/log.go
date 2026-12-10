@@ -28,8 +28,14 @@ func newRunLog(out io.Writer) *runLog {
 
 func (l *runLog) protect(c Config) {
 	l.secrets = []string{c.Repository.AccessKeyID, c.Repository.SecretAccessKey, c.Repository.SessionToken}
+	if c.Repository.SMB != nil {
+		l.secrets = append(l.secrets, c.Repository.SMB.Password)
+	}
 	if c.Replica != nil {
 		l.secrets = append(l.secrets, c.Replica.AccessKeyID, c.Replica.SecretAccessKey, c.Replica.SessionToken)
+		if c.Replica.SMB != nil {
+			l.secrets = append(l.secrets, c.Replica.SMB.Password)
+		}
 	}
 }
 

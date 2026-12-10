@@ -51,6 +51,49 @@ type CASStore interface {
 }
 
 func New(ctx context.Context, c Config) (Store, error) {
+	return open(ctx, c, true)
+}
+
+// OpenExisting opens a destination without creating a local or SMB directory.
+func OpenExisting(ctx context.Context, c Config) (Store, error) {
+	return open(ctx, c, false)
+}
+
+// CheckAccess verifies directory access or remote authentication without
+// provisioning a repository or walking its object history.
+func CheckAccess(ctx context.Context, c Config) error {
+	if c.LocalPath != "" {
+		if !filepath.IsAbs(c.LocalPath) {
+			return errors.New("choose an absolute destination folder")
+		}
+		dir, err := os.Open(c.LocalPath)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		_, err = dir.Readdirnames(1)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		return ctx.Err()
+	}
+	s, err := OpenExisting(ctx, c)
+	if err != nil {
+		return err
+	}
+	switch backend := s.(type) {
+	case *s3Store:
+		return backend.checkAccess(ctx)
+	case *smbStore:
+		defer backend.Close()
+		_, err := smbDirectory(ctx, backend.share, backend.object("."))
+		return err
+	default:
+		return errors.New("unsupported destination")
+	}
+}
+
+func open(ctx context.Context, c Config, create bool) (Store, error) {
 	if c.Prefix != "" && !validKey(strings.TrimSuffix(c.Prefix, "/")) {
 		return nil, errors.New("invalid repository prefix")
 	}
@@ -58,7 +101,7 @@ func New(ctx context.Context, c Config) (Store, error) {
 		if c.Bucket != "" || c.Endpoint != "" || c.LocalPath != "" || c.AccessKeyID != "" || c.SecretAccessKey != "" || c.SessionToken != "" {
 			return nil, errors.New("choose exactly one repository backend")
 		}
-		return newSMB(ctx, c)
+		return newSMB(ctx, c, create)
 	}
 	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") || (c.SessionToken != "" && c.AccessKeyID == "") {
 		return nil, errors.New("repository access_key_id and secret_access_key must be set together; session_token requires both")
@@ -74,10 +117,13 @@ func New(ctx context.Context, c Config) (Store, error) {
 		if existingErr != nil && !errors.Is(existingErr, os.ErrNotExist) {
 			return nil, existingErr
 		}
-		if err := os.MkdirAll(c.LocalPath, 0700); err != nil {
-			return nil, err
-		}
 		if errors.Is(existingErr, os.ErrNotExist) {
+			if !create {
+				return nil, existingErr
+			}
+			if err := os.MkdirAll(c.LocalPath, 0700); err != nil {
+				return nil, err
+			}
 			if err := privatefile.Restrict(c.LocalPath, 0700); err != nil {
 				return nil, err
 			}
@@ -95,11 +141,15 @@ func New(ctx context.Context, c Config) (Store, error) {
 				root.Close()
 				return nil, prefixErr
 			}
-			if err = root.MkdirAll(prefix, 0700); err != nil {
-				root.Close()
-				return nil, err
-			}
 			if errors.Is(prefixErr, os.ErrNotExist) {
+				if !create {
+					root.Close()
+					return nil, prefixErr
+				}
+				if err = root.MkdirAll(prefix, 0700); err != nil {
+					root.Close()
+					return nil, err
+				}
 				if err = privatefile.Restrict(checkPath, 0700); err != nil {
 					root.Close()
 					return nil, err

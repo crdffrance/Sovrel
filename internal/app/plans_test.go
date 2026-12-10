@@ -11,8 +11,29 @@ import (
 	"testing"
 	"time"
 
+	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
+
+func TestPlanDestinationLabel(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "External Backup")
+	for _, tt := range []struct {
+		repository store.Config
+		label      string
+	}{
+		{store.Config{LocalPath: local, Prefix: "sovrel/host/generated"}, "Local · External Backup"},
+		{store.Config{Bucket: "backups", Prefix: "sovrel/host/generated"}, "S3 · backups"},
+		{store.Config{SMB: &store.SMBConfig{Share: "//nas/backups"}, Prefix: "sovrel/host/generated"}, "//nas/backups"},
+	} {
+		c := Config{Repository: tt.repository}
+		if got := planDestinationLabel(c); got != tt.label {
+			t.Errorf("destination label = %q, want %q", got, tt.label)
+		}
+		if !strings.HasSuffix(filepath.ToSlash(planDestination(c)), "sovrel/host/generated") {
+			t.Errorf("full repository location lost its prefix: %q", planDestination(c))
+		}
+	}
+}
 
 func TestIndependentPlansBackupVerifyRestore(t *testing.T) {
 	root := t.TempDir()
@@ -70,7 +91,7 @@ func TestIndependentPlansBackupVerifyRestore(t *testing.T) {
 		t.Fatalf("plans=%+v err=%v", plans, err)
 	}
 	infos, err := ListPlanInfo(base.config)
-	if err != nil || len(infos) != 2 || infos[1].Schedule != "6h" || infos[1].Destination == "" || infos[1].Sources != 1 {
+	if err != nil || len(infos) != 2 || infos[1].Schedule != "6h" || infos[1].Destination == "" || infos[1].DestinationLabel != "Local · repo-two" || infos[1].Sources != 1 {
 		t.Fatalf("plan information=%+v err=%v", infos, err)
 	}
 	if _, err := PlanConfigPath(base.config, "../escape"); err == nil {

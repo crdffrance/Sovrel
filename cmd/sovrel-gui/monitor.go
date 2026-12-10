@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -21,10 +20,12 @@ func (s *Service) monitorAgent(ctx context.Context) {
 				if setup, _ := setupState(plan.Config); setup {
 					continue
 				}
-				var output, logs bytes.Buffer
-				err := app.Run(ctx, []string{"--config", plan.Config, "agent", "status"}, &output, &logs)
+				data, err := app.ReadDesktopPlan(plan.Config)
 				if err == nil {
-					s.handleAgentStatus(plan.Name, output.String(), last)
+					s.handleAgentStatus(plan.Name, data, last)
+					if s.onAgentStatus != nil {
+						s.onAgentStatus(plan, data)
+					}
 				}
 			}
 		}
@@ -38,28 +39,27 @@ func (s *Service) monitorAgent(ctx context.Context) {
 
 type agentNoticeState struct {
 	seen              bool
-	lastSuccess       string
+	lastSuccess       time.Time
 	lastLogged        string
 	backupNotice      string
 	maintenanceNotice string
 }
 
-func (s *Service) handleAgentStatus(plan, status string, last map[string]*agentNoticeState) {
+func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, last map[string]*agentNoticeState) {
 	state := last[plan]
 	if state == nil {
 		state = &agentNoticeState{}
 		last[plan] = state
 	}
-	fields := statusFields(status)
 	opts := s.currentNotificationOptions()
-	problems := agentErrors(status)
+	problems := strings.Join(nonEmpty(status.BackupError, status.VerifyError, status.PruneError), "\n")
 	if problems != state.lastLogged {
 		if problems != "" && s.onLine != nil {
 			s.onLine("Scheduled plan " + plan + ": " + problems)
 		}
 		state.lastLogged = problems
 	}
-	backupError := fields["last_error"]
+	backupError := status.BackupError
 	if backupError == "" {
 		state.backupNotice = ""
 	} else if backupError != state.backupNotice && opts.Enabled && opts.BackupFailures {
@@ -67,7 +67,7 @@ func (s *Service) handleAgentStatus(plan, status string, last map[string]*agentN
 			state.backupNotice = backupError
 		}
 	}
-	maintenanceError := fields["last_verify_error"] + "\n" + fields["last_prune_error"]
+	maintenanceError := status.VerifyError + "\n" + status.PruneError
 	if strings.TrimSpace(maintenanceError) == "" {
 		state.maintenanceNotice = ""
 	} else if maintenanceError != state.maintenanceNotice && opts.Enabled && opts.MaintenanceFailures {
@@ -75,8 +75,8 @@ func (s *Service) handleAgentStatus(plan, status string, last map[string]*agentN
 			state.maintenanceNotice = maintenanceError
 		}
 	}
-	success := fields["last_success"]
-	if state.seen && success != "" && success != state.lastSuccess && opts.Enabled && opts.BackupSuccess {
+	success := status.LastSuccess
+	if state.seen && success.After(state.lastSuccess) && opts.Enabled && opts.BackupSuccess {
 		_ = s.notify("Backup completed", plan+": a new restore point is available.")
 	}
 	state.lastSuccess, state.seen = success, true
@@ -119,16 +119,6 @@ func (s *Service) notifyFor(kind, title, body string) error {
 		return fmt.Errorf("unsupported notification category")
 	}
 	return s.notify(title, body)
-}
-
-func agentErrors(status string) string {
-	var found []string
-	for _, line := range strings.Split(status, "\n") {
-		if strings.HasPrefix(line, "last_error=") || strings.HasPrefix(line, "last_verify_error=") || strings.HasPrefix(line, "last_prune_error=") {
-			found = append(found, line)
-		}
-	}
-	return strings.Join(found, "\n")
 }
 
 func (s *Service) notify(title, body string) error {

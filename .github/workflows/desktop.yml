@@ -109,7 +109,7 @@ jobs:
         if: matrix.platform == 'windows'
         env:
           SOVREL_TEST_VSS: ${{ matrix.arch == 'amd64' && '1' || '0' }}
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestPlanSetupAndRestoreNavigation|TestSetupPromptDoesNotReopenAfterUserNavigatesAway|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestDesktopAgentControlKeepsProfilesSeparate|TestPlanSetupAndRestoreNavigation|TestFirstPlanButtonUsesDefaultWithoutConfiguration|TestFirstPlanButtonOffersRecoveryForExistingVault|TestRestoreTreeFiltersFileAndPreservesFolders|TestProgressPanelFollowsBackupAndVerification|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
       - name: Test Windows SMB backup and restore
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh
@@ -318,17 +318,19 @@ jobs:
           test "$(/Applications/Sovrel.app/Contents/MacOS/Sovrel --version)" = "${SOVREL_VERSION:-$version}"
           test -f "$HOME/Sovrel-Recovery-Kit/private.json"
           fixture=$(mktemp -d "$RUNNER_TEMP/sovrel-installed.XXXXXX")
-          SOVREL_INSTALLED_FIXTURE="$fixture" SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
+          # Hosted runners use the software renderer. Set SOVREL_INSTALLED_NATIVE=1
+          # on a disposable Mac with OpenGL to drive the same journey in a window.
+          SOVREL_INSTALLED_FIXTURE="$fixture" SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -tags production -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
           fingerprint=$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')
           vault=$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')
           cli=/usr/local/bin/sovrel
           config='/Library/Application Support/Sovrel/config.yaml'
           wait_for_agent() {
-            local plan=$1 previous_pid=$2 required_state=$3 agent_status pid
+            local plan=$1 previous_pid=$2 required_state=$3 expected_pid=${4:-} agent_status pid
             for ((attempt=0; attempt<45; attempt++)); do
               agent_status=$("$cli" --config "$config" --plan "$plan" agent status 2>&1) || true
-              pid=$(printf '%s\n' "$agent_status" | sed -n 's/^daemon=running pid=\([0-9]*\)$/\1/p')
-              if [[ -n "$pid" && "$pid" != "$previous_pid" && "$agent_status" == *"$required_state"* ]]; then
+              pid=$(printf '%s\n' "$agent_status" | sed -n 's/^daemon=running pid=\([1-9][0-9]*\)$/\1/p')
+              if [[ -n "$pid" && "$pid" != "$previous_pid" && ( -z "$expected_pid" || "$pid" == "$expected_pid" ) && "$agent_status" == *"$required_state"* ]]; then
                 printf '%s\n' "$pid"
                 return
               fi
@@ -346,22 +348,52 @@ jobs:
           sudo "$cli" --config "$config" agent enable
           test ! -r /Library/Logs/Sovrel/agent.log
           before=$(wait_for_agent default '' 'last_success=')
-          test "$(wait_for_agent secondary '' '')" = "$before"
+          wait_for_agent secondary '' '' "$before" >/dev/null
           test "$(ps -o user= -p "$before" | awk '{print $1}')" = "$(id -un)"
           "$cli" --config "$config" verify --full
           "$cli" --config "$config" restore latest --to "$fixture/restore-scheduled"
           cmp "$fixture/source/sample.txt" "$fixture/restore-scheduled/source/sample.txt"
           sudo installer -pkg "$package" -target /
           after=$(wait_for_agent default "$before" 'last_success=')
-          test "$(wait_for_agent secondary "$before" '')" = "$after"
-          test "$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')" = "$fingerprint"
-          test "$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')" = "$vault"
+          wait_for_agent secondary "$before" '' "$after" >/dev/null
+          printf 'Both plans moved from agent %s to %s.\n' "$before" "$after"
+          if [[ $(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}') != "$fingerprint" ]]; then
+            echo 'Reinstall changed the original private recovery identity.' >&2
+            exit 1
+          fi
+          if [[ $(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}') != "$vault" ]]; then
+            echo 'Reinstall changed the original vault.' >&2
+            exit 1
+          fi
           sudo /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent disable
           sudo env SUDO_USER="$(id -un)" /bin/sh /usr/local/sbin/sovrel-uninstall
           test ! -e /Applications/Sovrel.app
           test ! -e /usr/local/bin/sovrel
           test ! -e "$HOME/Sovrel-Recovery-Kit"
           test ! -e '/Library/Application Support/Sovrel/config.yaml'
+
+          echo 'Testing an upgrade from the published v0.1.30 macOS installer.'
+          legacy="$fixture/legacy"
+          mkdir -p "$legacy/source"
+          legacy_package="$legacy/sovrel-v0.1.30.pkg"
+          curl -fsSL --retry 3 -o "$legacy_package" \
+            https://github.com/crdffrance/Sovrel/releases/download/v0.1.30/sovrel-v0.1.30-setup-macos-universal.pkg
+          printf 'd0e7b14448dd07bd8470dcdd8fa72fb8b0235d7f87a5be744e7f8341190cbd70  %s\n' "$legacy_package" | shasum -a 256 -c
+          sudo installer -pkg "$legacy_package" -target /
+          [[ $("$cli" version) =~ ^sovrel\ v?0\.1\.30$ ]]
+          printf 'backup committed by Sovrel v0.1.30' > "$legacy/source/example.txt"
+          printf '%s\n' local legacy-mac "$legacy/repository" "$legacy/source" legacy-files \
+            30 02:15 off off off 30 auto aes-256-gcm random y | "$cli" --config "$config" setup
+          "$cli" --config "$config" backup --all
+          snapshot=$("$cli" --config "$config" snapshots | awk 'NR == 1 {print $1}')
+          [[ $snapshot =~ ^[0-9a-f]{64}$ ]]
+          shasum -a 256 "$config" "${config%/*}/vault.json" "${config%/*}/secret" \
+            "$HOME/Sovrel-Recovery-Kit/private.json" > "$legacy/installation.sha256"
+          sudo installer -pkg "$package" -target /
+          shasum -a 256 -c "$legacy/installation.sha256"
+          "$cli" --config "$config" verify --full
+          "$cli" --config "$config" restore "$snapshot" --to "$legacy/restored"
+          cmp "$legacy/source/example.txt" "$legacy/restored/source/example.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-macos-universal-installer

@@ -20,15 +20,17 @@ type Plan struct {
 }
 
 type PlanInfo struct {
-	Name        string
-	Destination string
-	Sources     int
-	Schedule    string
-	LastSuccess time.Time
-	NextBackup  time.Time
-	LastError   string
-	Running     bool
-	NeedsSetup  bool
+	Name             string
+	DisplayName      string
+	Destination      string
+	DestinationLabel string
+	Sources          int
+	Schedule         string
+	LastSuccess      time.Time
+	NextBackup       time.Time
+	LastError        string
+	Running          bool
+	NeedsSetup       bool
 }
 
 // ListPlanInfo reads local plan metadata only. It never contacts a repository.
@@ -47,6 +49,9 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 			continue
 		}
 		info.Destination = planDestination(config)
+		info.DestinationLabel = planDestinationLabel(config)
+		info.DisplayName = desktopPlanLabel(config.LocalVault)
+		info.NeedsSetup = config.LocalVault != "" && checkRegular(desktopSetupMarker(config.LocalVault)) == nil
 		for _, job := range config.Jobs {
 			if job.Database != nil {
 				info.Sources++
@@ -89,6 +94,23 @@ func planDestination(c Config) string {
 		return "s3://" + c.Repository.Bucket + "/" + c.Repository.Prefix
 	}
 	return filepath.Join(c.Repository.LocalPath, c.Repository.Prefix)
+}
+
+func planDestinationLabel(c Config) string {
+	switch {
+	case c.Repository.SMB != nil:
+		return c.Repository.SMB.Share
+	case c.Repository.Bucket != "":
+		return "S3 · " + c.Repository.Bucket
+	case c.Repository.LocalPath != "":
+		folder := filepath.Clean(c.Repository.LocalPath)
+		if filepath.Dir(folder) != folder {
+			folder = filepath.Base(folder)
+		}
+		return "Local · " + folder
+	default:
+		return ""
+	}
 }
 
 func validPlanName(name string) bool {

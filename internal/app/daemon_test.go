@@ -140,6 +140,22 @@ func TestDaemonRunsBackupAndStopsCleanly(t *testing.T) {
 	if err := run(t.Context(), "init"); err != nil {
 		t.Fatal(err)
 	}
+	lock, err := daemonLock(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status bytes.Buffer
+	if err := Run(t.Context(), []string{"--config", configFile, "daemon", "status"}, &status, io.Discard); err != nil {
+		lock.Close()
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status.String(), "daemon=starting\n") || strings.Contains(status.String(), "pid=") {
+		t.Fatalf("agent claimed to be running before writing its PID: %s", status.String())
+	}
+	status.Reset()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -161,7 +177,6 @@ func TestDaemonRunsBackupAndStopsCleanly(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	var status bytes.Buffer
 	if err := Run(t.Context(), []string{"--config", configFile, "daemon", "status"}, &status, io.Discard); err != nil {
 		t.Fatal(err)
 	}

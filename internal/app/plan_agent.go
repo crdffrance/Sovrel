@@ -39,6 +39,9 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		}
 		active := make(map[string]bool, len(plans))
 		for _, plan := range plans {
+			if DesktopSetupPending(plan.Config) {
+				continue
+			}
 			active[plan.Config] = true
 			if _, ok := workers[plan.Config]; ok {
 				continue

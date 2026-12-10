@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,43 @@ import (
 	"github.com/mattn/go-isatty"
 	"sovrel.local/sovrel/internal/model"
 )
+
+type OperationPhase string
+
+const (
+	PhaseConnect   OperationPhase = "Connecting to destination"
+	PhasePrepare   OperationPhase = "Preparing sources"
+	PhaseBackup    OperationPhase = "Backing up and checking uploads"
+	PhaseCommit    OperationPhase = "Saving restore point"
+	PhaseSaved     OperationPhase = "Restore point saved"
+	PhaseRestore   OperationPhase = "Restoring files"
+	PhaseVerify    OperationPhase = "Verifying repository"
+	PhaseRetention OperationPhase = "Checking retention"
+	PhaseCleanup   OperationPhase = "Removing expired backups"
+)
+
+// OperationProgress accompanies, but does not change, the CLI's logs and JSON.
+// Counts refer to the current phase and job. A zero total is indeterminate.
+type OperationProgress struct {
+	Phase       OperationPhase
+	Job         string
+	Stats       model.Stats
+	Done, Total int64
+	Estimated   bool
+	Snapshot    model.Snapshot
+}
+
+type progressObserverKey struct{}
+
+func WithOperationProgress(ctx context.Context, observer func(OperationProgress)) context.Context {
+	return context.WithValue(ctx, progressObserverKey{}, observer)
+}
+
+func reportOperation(ctx context.Context, event OperationProgress) {
+	if observer, ok := ctx.Value(progressObserverKey{}).(func(OperationProgress)); ok && observer != nil {
+		observer(event)
+	}
+}
 
 type backupProgress struct {
 	out        io.Writer
@@ -200,7 +238,7 @@ func (p *backupProgress) finish(success bool, st model.Stats) {
 	p.lineActive = false
 }
 
-func fileProgressLog(journal *runLog, label, unit string) func(done, total int) {
+func fileProgressLog(ctx context.Context, journal *runLog, phase OperationPhase, label, unit string) func(done, total int) {
 	last := time.Time{}
 	previous := -1
 	interval := 5 * time.Second
@@ -220,6 +258,9 @@ func fileProgressLog(journal *runLog, label, unit string) func(done, total int) 
 		}
 		last = time.Now()
 		previous = percent
-		journal.info("%s: %d%% (%d/%d %s)", label, percent, done, total, unit)
+		reportOperation(ctx, OperationProgress{Phase: phase, Done: int64(done), Total: int64(total)})
+		if label != "" {
+			journal.info("%s: %d%% (%d/%d %s)", label, percent, done, total, unit)
+		}
 	}
 }

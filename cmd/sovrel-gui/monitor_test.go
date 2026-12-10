@@ -2,8 +2,10 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2/test"
+	"sovrel.local/sovrel/internal/app"
 )
 
 func TestAgentNotificationsRespectCategoriesAndChanges(t *testing.T) {
@@ -15,32 +17,32 @@ func TestAgentNotificationsRespectCategoriesAndChanges(t *testing.T) {
 	options := notificationOptions{Enabled: true, BackupFailures: true, MaintenanceFailures: true, BackupSuccess: true, Updates: true}
 	s.setNotificationOptions(options)
 	state := make(map[string]*agentNoticeState)
-	initial := "daemon=running\nlast_error=network unavailable\nlast_verify_error=object damaged\nlast_success=2026-12-08T10:00:00Z"
+	initial := app.DesktopPlanState{AgentRunning: true, BackupError: "network unavailable", VerifyError: "object damaged", LastSuccess: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
 	s.handleAgentStatus("documents", initial, state)
 	s.handleAgentStatus("documents", initial, state)
 	if len(notices) != 2 {
 		t.Fatalf("expected one alert per distinct failure, got %v", notices)
 	}
-	s.handleAgentStatus("documents", "daemon=running\nlast_success=2026-12-09T10:00:00Z", state)
+	s.handleAgentStatus("documents", app.DesktopPlanState{AgentRunning: true, LastSuccess: initial.LastSuccess.Add(24 * time.Hour)}, state)
 	if len(notices) != 3 || notices[2] != "Backup completed: documents: a new restore point is available." {
 		t.Fatalf("new scheduled backup was not reported: %v", notices)
 	}
 	options.Enabled = false
 	s.setNotificationOptions(options)
-	s.handleAgentStatus("documents", "last_error=network unavailable", state)
+	s.handleAgentStatus("documents", app.DesktopPlanState{BackupError: "network unavailable"}, state)
 	if len(notices) != 3 {
 		t.Fatalf("disabled notifications were delivered: %v", notices)
 	}
 	options.Enabled = true
 	options.MaintenanceFailures = false
 	s.setNotificationOptions(options)
-	s.handleAgentStatus("documents", "last_error=network unavailable\nlast_prune_error=cleanup failed", state)
+	s.handleAgentStatus("documents", app.DesktopPlanState{BackupError: "network unavailable", PruneError: "cleanup failed"}, state)
 	if len(notices) != 4 {
 		t.Fatalf("backup failure was not delivered after re-enabling: %v", notices)
 	}
 	options.MaintenanceFailures = true
 	s.setNotificationOptions(options)
-	s.handleAgentStatus("documents", "last_error=network unavailable\nlast_prune_error=cleanup failed", state)
+	s.handleAgentStatus("documents", app.DesktopPlanState{BackupError: "network unavailable", PruneError: "cleanup failed"}, state)
 	if len(notices) != 5 {
 		t.Fatalf("maintenance failure was not delivered after re-enabling: %v", notices)
 	}
