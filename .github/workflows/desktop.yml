@@ -109,7 +109,7 @@ jobs:
         if: matrix.platform == 'windows'
         env:
           SOVREL_TEST_VSS: ${{ matrix.arch == 'amd64' && '1' || '0' }}
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestDesktopAgentControlKeepsProfilesSeparate|TestPlanSetupAndRestoreNavigation|TestFirstPlanButtonUsesDefaultWithoutConfiguration|TestFirstPlanButtonOffersRecoveryForExistingVault|TestRestoreTreeFiltersFileAndPreservesFolders|TestProgressPanelFollowsBackupAndVerification|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestWindowsVSSIncrementalRoundTrip|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestDesktopAgentControlKeepsProfilesSeparate|TestPlanSetupAndRestoreNavigation|TestFirstPlanButtonUsesDefaultWithoutConfiguration|TestFirstPlanButtonOffersRecoveryForExistingVault|TestRestoreTreeFiltersFileAndPreservesFolders|TestProgressPanelFollowsBackupAndVerification|TestProgressPanelShowsThroughputAndRemainingTime|TestScheduledBackupProgressFollowsSelectedPlan|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback' ./...
       - name: Test Windows SMB backup and restore
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh
@@ -165,7 +165,11 @@ jobs:
           if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
           if (-not (Test-Path -LiteralPath $iscc)) { throw 'Inno Setup compiler is missing' }
           $label = if ($env:SOVREL_VERSION) { $env:SOVREL_VERSION } else { 'dev' }
-          $version = (Select-String -Path internal/app/cli.go -Pattern '^var Version = "([^"]+)"').Matches.Groups[1].Value
+          $version = if ($label -match '^v(\d+\.\d+\.\d+)(?:-(?:alpha|beta)\.\d+)?$') {
+            $Matches[1]
+          } else {
+            (Select-String -Path internal/app/cli.go -Pattern '^var Version = "([^"]+)"').Matches.Groups[1].Value
+          }
           & $iscc "/DSourceRoot=$($PWD.Path)" "/DAppVersion=$version" "/DReleaseTag=$label" packaging/windows-installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "dist/sovrel-$label-setup-windows-amd64.exe")) { throw 'Windows installer was not built' }
@@ -189,6 +193,8 @@ jobs:
       - name: Test one-file Windows installation and removal
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh
+        env:
+          SOVREL_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = (Get-ChildItem dist/sovrel-*-setup-windows-amd64.exe | Select-Object -First 1).FullName
@@ -204,6 +210,12 @@ jobs:
           }
           & (Join-Path $installed 'sovrel.exe') version
           & (Join-Path $installed 'Sovrel-GUI.exe') --version
+          if ($env:SOVREL_VERSION -match '^v(\d+\.\d+\.\d+)(?:-(?:alpha|beta)\.\d+)?$') {
+            $appEntry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\fr.crdf.sovrel_is1'
+            if ((Get-ItemPropertyValue -LiteralPath $appEntry -Name DisplayVersion) -ne $Matches[1]) {
+              throw 'Installed Apps version does not match the release tag'
+            }
+          }
           $privateKey = Join-Path $env:ProgramData 'Sovrel-Recovery-Kit\private.json'
           if (-not (Test-Path -LiteralPath $privateKey)) {
             Get-Content -LiteralPath $setupLog -Tail 100 -ErrorAction SilentlyContinue
@@ -244,7 +256,11 @@ jobs:
           cp packaging/install-macos.sh stage/install.sh
           cp packaging/uninstall-macos.sh stage/uninstall.sh
           cp packaging/Info.plist stage/Info.plist
-          bundle_version=$(sed -n 's/^var Version = "\([0-9.]*\)"/\1/p' internal/app/cli.go)
+          if [[ $SOVREL_VERSION =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta)\.[0-9]+)?$ ]]; then
+            bundle_version=${BASH_REMATCH[1]}
+          else
+            bundle_version=$(sed -n 's/^var Version = "\([0-9.]*\)"/\1/p' internal/app/cli.go)
+          fi
           test -n "$bundle_version"
           /usr/bin/plutil -replace CFBundleShortVersionString -string "$bundle_version" stage/Info.plist
           /usr/bin/plutil -replace CFBundleVersion -string "$bundle_version" stage/Info.plist
@@ -310,7 +326,11 @@ jobs:
         run: |
           set -euo pipefail
           label=${SOVREL_VERSION:-dev}
-          version=$(sed -n 's/^var Version = "\([^"]*\)"$/\1/p' internal/app/cli.go)
+          if [[ $label =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta)\.[0-9]+)?$ ]]; then
+            version=${BASH_REMATCH[1]}
+          else
+            version=$(sed -n 's/^var Version = "\([0-9.]*\)"$/\1/p' internal/app/cli.go)
+          fi
           amd64=$(find macos-artifacts/desktop-macos-amd64 -name '*.tar.gz' -print -quit)
           arm64=$(find macos-artifacts/desktop-macos-arm64 -name '*.tar.gz' -print -quit)
           test -f "$amd64" && test -f "$arm64"
@@ -320,6 +340,9 @@ jobs:
           sudo installer -pkg "$package" -target /
           test "$(/usr/local/bin/sovrel version)" = "sovrel ${SOVREL_VERSION:-$version}"
           test "$(/Applications/Sovrel.app/Contents/MacOS/Sovrel --version)" = "${SOVREL_VERSION:-$version}"
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            test "$(plutil -extract "$key" raw /Applications/Sovrel.app/Contents/Info.plist)" = "$version"
+          done
           test -f "$HOME/Sovrel-Recovery-Kit/private.json"
           fixture=$(mktemp -d "$RUNNER_TEMP/sovrel-installed.XXXXXX")
           # Hosted runners use the software renderer. Set SOVREL_INSTALLED_NATIVE=1

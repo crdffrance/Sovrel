@@ -131,3 +131,45 @@ func TestDesktopSetupLocalBackupRestore(t *testing.T) {
 		t.Fatalf("recovered desktop file: %q, %v", got, err)
 	}
 }
+
+func TestDesktopUnencryptedSetupResumesWithGeneratedSecret(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SOVREL_CONFIG", filepath.Join(root, "config.yaml"))
+	source := filepath.Join(root, "source")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	request := DesktopSetup{
+		Host: "desktop-plain", Source: source, RepositoryType: "local",
+		LocalPath: filepath.Join(root, "repo"), Encryption: vault.EncryptionOff,
+	}
+	if _, err := SetupDesktop(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	layout, _, err := desktopSetupLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := readConfig(layout.config)
+	if err != nil || c.SecretMode != "file" || c.Encryption != vault.EncryptionOff {
+		t.Fatalf("expected an unencrypted repository with a local key: %s, %s, %v", c.Encryption, c.SecretMode, err)
+	}
+	before, err := vault.Load(layout.vault, layout.secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := filepath.Join(c.Repository.LocalPath, filepath.FromSlash(c.Repository.Prefix), "repo", "recovery-v1")
+	if err := os.Remove(header); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSetupFile(desktopSetupMarker(layout.vault), []byte("Sovrel desktop setup\n"), 0600, os.Geteuid(), os.Getegid()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResumeDesktopSetup(t.Context(), "default"); err != nil {
+		t.Fatalf("resume setup without a phrase: %v", err)
+	}
+	after, err := vault.Load(layout.vault, layout.secret)
+	if err != nil || after.Fingerprint() != before.Fingerprint() || DesktopSetupPending(layout.config) {
+		t.Fatalf("retry did not preserve the original repository identity: %v", err)
+	}
+}

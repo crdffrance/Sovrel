@@ -43,6 +43,8 @@ type Config struct {
 	Compression     string         `yaml:"compression"`
 	SourceSnapshots string         `yaml:"source_snapshots"`
 	Jobs            []model.Job    `yaml:"backups"`
+
+	encryptionDefaulted bool
 }
 
 func generatedBackupName(source string) string {
@@ -161,6 +163,7 @@ func readConfig(path string) (Config, error) {
 	}
 	if c.Encryption == "" {
 		c.Encryption = "on"
+		c.encryptionDefaulted = true
 	}
 	if _, err := vault.NormalizeEncryption(c.Encryption); err != nil {
 		return c, err

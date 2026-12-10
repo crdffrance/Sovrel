@@ -523,6 +523,7 @@ func (u *desktopUI) startOfflineRecovery() {
 	kitField := container.NewBorder(nil, nil, nil, widget.NewButton("Choose kit…", func() { u.chooseFolder(kit.SetText) }), kit)
 	body := container.NewVBox(help, form.object, widget.NewForm(formItem("Recovery kit", kitField)))
 	recovery := dialog.NewCustomConfirm("Restore from an existing backup", "Open backup", "Cancel", container.NewVScroll(body), func(yes bool) {
+		form.stopCheck()
 		request := form.request()
 		form.clearSecrets()
 		if !yes {

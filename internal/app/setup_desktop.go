@@ -20,7 +20,7 @@ import (
 )
 
 // DesktopSetup is the same one-repository setup exposed by the interactive CLI.
-// The phrase is passed in memory and saved only in the protected secret file.
+// A supplied phrase is passed in memory and saved only in the protected secret file.
 type DesktopSetup struct {
 	PlanName        string   `json:"planName"`
 	DisplayName     string   `json:"displayName,omitempty"`
@@ -59,7 +59,7 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 		return "", err
 	}
 	if request.PlanName != "" && request.PlanName != "default" {
-		if _, err := readConfig(layout.config); err != nil {
+		if _, err := readConfig(layout.config); err != nil && !PlanRemoved(layout.config) {
 			if errors.Is(err, os.ErrNotExist) {
 				return "", errors.New("create the first backup plan before adding another plan")
 			}
@@ -69,14 +69,22 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if PlanRemoved(layout.config) {
+			return "", errors.New("this plan was removed; choose a different plan name")
+		}
 		if !request.Recover {
 			if err := preparePlanIdentity(layout); err != nil {
 				return "", err
 			}
 		}
-	} else if (runtime.GOOS == "linux" || custom) && !request.Recover {
-		if err := prepareLinuxDesktopIdentity(layout); err != nil {
-			return "", err
+	} else {
+		if PlanRemoved(layout.config) {
+			return "", errors.New("the default plan was removed; create a named plan instead")
+		}
+		if (runtime.GOOS == "linux" || custom) && !request.Recover {
+			if err := prepareLinuxDesktopIdentity(layout); err != nil {
+				return "", err
+			}
 		}
 	}
 	if DesktopSetupPending(layout.config) {
@@ -187,11 +195,11 @@ func resumeDesktopSetup(ctx context.Context, layout setupLayout) (string, error)
 	if closer, ok := s.(io.Closer); ok {
 		defer closer.Close()
 	}
-	return finishDesktopSetup(ctx, s, layout, c.Encryption)
+	return finishDesktopSetup(ctx, s, layout, c)
 }
 
-func finishDesktopSetup(ctx context.Context, s store.Store, layout setupLayout, cipher string) (string, error) {
-	v, err := vault.InitWithCipher(ctx, s, layout.vault, layout.secret, layout.public, true, cipher)
+func finishDesktopSetup(ctx context.Context, s store.Store, layout setupLayout, c Config) (string, error) {
+	v, err := vault.InitWithCipher(ctx, s, layout.vault, layout.secret, layout.public, c.SecretMode == "phrase", c.Encryption)
 	if err != nil {
 		return "", err
 	}
@@ -346,11 +354,21 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 			return "", err
 		}
 	}
-	phrase := []byte(request.Phrase)
-	defer clear(phrase)
-	if len(phrase) < 24 || len(phrase) > 4096 || strings.ContainsAny(request.Phrase, "\x00\r\n") {
-		return "", errors.New("secret phrase must contain 24 to 4096 characters on one line")
+	secretMode := "phrase"
+	var secretContent []byte
+	if !request.Recover && cipher == vault.EncryptionOff && request.Phrase == "" {
+		secretMode = "file"
+		secretContent = make([]byte, 32)
+		if _, err := rand.Read(secretContent); err != nil {
+			return "", err
+		}
+	} else {
+		if len(request.Phrase) < 24 || len(request.Phrase) > 4096 || strings.ContainsAny(request.Phrase, "\x00\r\n") {
+			return "", errors.New("secret phrase must contain 24 to 4096 characters on one line")
+		}
+		secretContent = append([]byte(request.Phrase), '\n')
 	}
+	defer clear(secretContent)
 	required := []string{filepath.Join(layout.kit, "private.json"), filepath.Join(layout.kit, "public.json")}
 	if !request.Recover {
 		required = append(required, layout.public)
@@ -389,7 +407,7 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	protected := protectedPaths
 	config := map[string]any{
 		"host": request.Host, "repository": repository, "cache_dir": layout.cache,
-		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": "phrase",
+		"local_vault": layout.vault, "secret_file": layout.secret, "secret_mode": secretMode,
 		"recovery_public_key": layout.public, "protected_paths": protected,
 		"backup_interval": request.BackupInterval, "backup_time": request.BackupTime,
 		"verify_interval": request.VerifyInterval, "prune_interval": request.PruneInterval,
@@ -434,13 +452,14 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 			return "", err
 		}
 	}
-	if err := writeSetupFile(layout.secret, append(append([]byte(nil), phrase...), '\n'), 0600, uid, gid); err != nil {
+	if err := writeSetupFile(layout.secret, secretContent, 0600, uid, gid); err != nil {
 		return "", err
 	}
 	if err := writeSetupFile(layout.config, encoded, 0600, uid, gid); err != nil {
 		return "", err
 	}
-	if _, err := readConfig(layout.config); err != nil {
+	savedConfig, err := readConfig(layout.config)
+	if err != nil {
 		return "", err
 	}
 	if name := strings.TrimSpace(request.DisplayName); name != "" && len(name) <= 1024 && !strings.ContainsAny(name, "\x00\r\n") {
@@ -462,5 +481,5 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	if err := writeSetupFile(desktopSetupMarker(layout.vault), []byte("Sovrel desktop setup\n"), 0600, uid, gid); err != nil {
 		return "", err
 	}
-	return finishDesktopSetup(ctx, s, layout, cipher)
+	return finishDesktopSetup(ctx, s, layout, savedConfig)
 }

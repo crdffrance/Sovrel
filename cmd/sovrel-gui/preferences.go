@@ -13,6 +13,7 @@ const (
 	prefUpdateCadence             = "updates.checkInterval"
 	prefUpdateChannel             = "updates.channel"
 	prefUpdateInstall             = "updates.installAutomatically"
+	prefShowDockIcon              = "desktop.showDockIcon"
 	prefNotifications             = "desktop.notifications"
 	prefNotifyBackupFailures      = "desktop.notifyBackupFailures"
 	prefNotifyMaintenanceFailures = "desktop.notifyMaintenanceFailures"

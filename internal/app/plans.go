@@ -129,6 +129,37 @@ func plansRoot(defaultConfig string) string {
 	return filepath.Join(filepath.Dir(defaultConfig), "plans")
 }
 
+// PlanRemoved reports whether a configuration was moved out of the active plans.
+func PlanRemoved(config string) bool {
+	if config == "" {
+		return false
+	}
+	_, err := os.Lstat(config)
+	return errors.Is(err, os.ErrNotExist) && checkRegular(config+".removed") == nil
+}
+
+// RemovePlan retires scheduling by moving only the configuration. Paths in the
+// saved configuration, including local repositories and recovery files, stay valid.
+func RemovePlan(defaultConfig, name string) (string, error) {
+	config, err := PlanConfigPath(defaultConfig, name)
+	if err != nil {
+		return "", err
+	}
+	if err := checkRegular(config); err != nil {
+		return "", fmt.Errorf("backup plan %q could not be removed: %w", name, err)
+	}
+	saved := config + ".removed"
+	if _, err := os.Lstat(saved); err == nil {
+		return "", fmt.Errorf("saved configuration already exists at %s", saved)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err := os.Rename(config, saved); err != nil {
+		return "", fmt.Errorf("save the removed plan configuration: %w", err)
+	}
+	return saved, nil
+}
+
 // PlanConfigPath resolves a named plan next to the legacy default configuration.
 func PlanConfigPath(defaultConfig, name string) (string, error) {
 	if name == "default" {

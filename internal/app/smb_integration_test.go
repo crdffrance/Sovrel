@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -73,5 +74,40 @@ func TestSMBBackupRestoreIntegration(t *testing.T) {
 	restored, err := os.ReadFile(filepath.Join(root, "restored", "source", "file.txt"))
 	if err != nil || !bytes.Equal(restored, want) {
 		t.Fatalf("restored file: %q, %v", restored, err)
+	}
+	checkSMBLockReleaseAfterDisconnect(t, config)
+}
+
+func checkSMBLockReleaseAfterDisconnect(t *testing.T, config Config) {
+	t.Helper()
+	ctx := t.Context()
+	repo, err := store.OpenExisting(ctx, config.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closer := repo.(io.Closer)
+	t.Cleanup(func() { _ = closer.Close() })
+	v, err := vault.Load(config.LocalVault, config.SecretFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquire(ctx, repo, v, config.Host, "backup", config.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := release(); err != nil {
+		t.Fatalf("release after disconnect: %v", err)
+	}
+	fresh, err := store.OpenExisting(ctx, config.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fresh.(io.Closer).Close() })
+	lock, _, err := readLock(ctx, fresh, v)
+	if err != nil || lock.Token != "" {
+		t.Fatalf("expected the recovered repository lock to be free: %v", err)
 	}
 }

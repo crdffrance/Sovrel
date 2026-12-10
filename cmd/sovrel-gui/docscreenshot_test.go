@@ -121,11 +121,17 @@ func TestDocumentationScreenshots(t *testing.T) {
 	capture("setup.png")
 	u.wizard.dialog.Hide()
 	u.busy = true
+	u.renderOverview(data)
+	u.newPlanButton.Disable()
 	u.operationPanel.Show()
 	u.cancelButton.Enable()
 	u.operationTitle.SetText("Backup · Work documents")
-	u.onOperationProgress(app.OperationProgress{Phase: app.PhaseBackup, Job: "documents", Done: 839, Total: 1800, Estimated: true, Stats: model.Stats{Files: 843, ProcessedBytes: 8400 << 20, UploadedBytes: 120 << 20}})
-	fyne.DoAndWait(func() {})
+	sample := time.Now()
+	backup := app.OperationProgress{Phase: app.PhaseBackup, Job: "documents", Total: 18000 << 20, Estimated: true}
+	u.presentProgress(backup, sample)
+	backup.Done = 8400 << 20
+	backup.Stats = model.Stats{Files: 843, ProcessedBytes: backup.Done, UploadedBytes: 120 << 20}
+	u.presentProgress(backup, sample.Add(54*time.Second))
 	capture("backup-progress.png")
 	u.busy = false
 	u.operationPanel.Hide()

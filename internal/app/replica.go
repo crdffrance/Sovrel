@@ -83,7 +83,7 @@ func runReplicaSync(ctx context.Context, configPath string, args []string, out i
 	if err := vault.Validate(ctx, primary, v); err != nil {
 		return err
 	}
-	release, err := acquire(ctx, primary, v, c.Host, "replica sync")
+	release, err := acquire(ctx, primary, v, c.Host, "replica sync", c.Repository)
 	if err != nil {
 		return err
 	}

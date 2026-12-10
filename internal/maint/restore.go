@@ -145,7 +145,7 @@ func (r *blockReader) readPack(ctx context.Context, id string) (map[string][]byt
 	return chunks, err
 }
 
-func (r *blockReader) file(ctx context.Context, parent *os.File, name string, e model.Entry) error {
+func (r *blockReader) file(ctx context.Context, parent *os.File, name string, e model.Entry, progress *restoreProgress) error {
 	var suffix [16]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return err
@@ -191,6 +191,7 @@ func (r *blockReader) file(ctx context.Context, parent *os.File, name string, e 
 			if _, err := out.Write(data); err != nil {
 				return err
 			}
+			progress.wrote(len(data))
 		}
 		return nil
 	})
@@ -224,9 +225,9 @@ func RestoreWithCache(ctx context.Context, s store.Store, v *vault.Vault, id, se
 	return restore(ctx, s, v, id, selection, dest, cacheDir, nil, workerLimit...)
 }
 
-// RestoreWithProgress reports authenticated file materialization after each
-// completed file. The callback runs serially, outside worker goroutines.
-func RestoreWithProgress(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, progress func(done, total int), workerLimit ...int) error {
+// RestoreWithProgress reports authenticated writes and file completions.
+// The callback runs serially and may run on a restore worker.
+func RestoreWithProgress(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, progress func(RestoreProgress), workerLimit ...int) error {
 	return restore(ctx, s, v, id, selection, dest, cacheDir, progress, workerLimit...)
 }
 
@@ -261,7 +262,7 @@ func snapshotForSelection(snap model.Snapshot, selection string) (model.Snapshot
 	return filtered, nil
 }
 
-func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, progress func(done, total int), workerLimit ...int) error {
+func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, report func(RestoreProgress), workerLimit ...int) error {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
@@ -352,6 +353,7 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	}
 	type linkTask struct{ name, source string }
 	var files []fileTask
+	var totalBytes int64
 	var links []linkTask
 	materialized := make(map[string]string)
 	var dirs []string
@@ -387,6 +389,7 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 				links = append(links, linkTask{name: name, source: previous})
 			} else {
 				files = append(files, fileTask{name: name, entry: *entries[canonical]})
+				totalBytes += entries[canonical].Size
 				materialized[canonical] = name
 			}
 		}
@@ -395,7 +398,7 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 			return fmt.Errorf("restore %s: %w", name, err)
 		}
 	}
-	completed := 0
+	progress := startRestoreProgress(report, len(files), totalBytes)
 	if err := parallel.Each(ctx, workers, len(files), func(ctx context.Context, i int) (string, error) {
 		task := files[i]
 		parent, err := anchor(root, path.Dir(task.name), false)
@@ -403,12 +406,9 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 			return task.name, err
 		}
 		defer parent.Close()
-		return task.name, r.file(ctx, parent, path.Base(task.name), task.entry)
+		return task.name, r.file(ctx, parent, path.Base(task.name), task.entry, progress)
 	}, func(_ int, _ string) error {
-		completed++
-		if progress != nil && completed < len(files) {
-			progress(completed, len(files))
-		}
+		progress.fileDone()
 		return nil
 	}); err != nil {
 		return fmt.Errorf("restore file: %w", err)
@@ -445,8 +445,6 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 			return fmt.Errorf("restore directory metadata %s: %w", name, err)
 		}
 	}
-	if progress != nil {
-		progress(len(files), len(files))
-	}
+	progress.finish()
 	return nil
 }

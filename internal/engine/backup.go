@@ -275,18 +275,8 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	}
 	id := b.v.ID("cache-path", []byte(b.opt.Host+"\x00"+filepath.Clean(i.Abs)))
 	if !i.Cautious && stat.Inode != 0 {
-		ids, found, e := b.cache.getFile(b.ctx, b.v, id, stat)
-		if e != nil {
+		if reused, e := b.reuseCachedFile(&entry, id, stat, large); reused || e != nil {
 			return entry, e
-		}
-		if found {
-			b.stats.ReusedBytes += entry.Size
-			b.stats.ProcessedBytes += entry.Size
-			entry.Chunks = ids
-			if large {
-				b.debugf("Reused unchanged large file %q from the local cache", entry.Path)
-			}
-			return entry, nil
 		}
 	}
 	// O_NOFOLLOW rejects a symlink substitution between Lstat and open, and
@@ -302,6 +292,21 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	}
 	if !opened.Mode().IsRegular() || !os.SameFile(i.Info, opened) || stamp(opened) != stat {
 		return entry, errors.New("file replaced before backup")
+	}
+	cacheStat := stat
+	if !i.Cautious && stat.Inode == 0 {
+		var release func()
+		cacheStat, release = openedFileCacheStamp(f, i.Frozen, stat)
+		var reused bool
+		if cacheStat.Inode != 0 {
+			reused, e = b.reuseCachedFile(&entry, id, cacheStat, large)
+		}
+		if release != nil {
+			release()
+		}
+		if reused || e != nil {
+			return entry, e
+		}
 	}
 	chunks, n, e := b.read(f, i.Info.Size())
 	if e != nil {
@@ -319,13 +324,39 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 		return entry, errors.New("file changed during backup")
 	}
 	entry.Chunks = chunks
-	if !i.Cautious && stat.Inode != 0 {
-		e = b.cache.saveFile(b.ctx, b.v, id, stat, chunks)
+	if cacheStat.Inode != 0 && stat.Inode == 0 && !i.Frozen {
+		// A live Windows cache miss releases the guard during the content read.
+		// Recheck before caching so an intervening write cannot save a stale entry.
+		current, release := openedFileCacheStamp(f, false, stat)
+		if release != nil {
+			release()
+		}
+		if current.Inode != 0 && current != cacheStat {
+			return entry, errors.New("file changed during backup")
+		}
+		cacheStat = current
+	}
+	if !i.Cautious && cacheStat.Inode != 0 {
+		e = b.cache.saveFile(b.ctx, b.v, id, cacheStat, chunks)
 	}
 	if e == nil && large {
 		b.debugf("Completed large file %q (%d bytes)", entry.Path, n)
 	}
 	return entry, e
+}
+
+func (b *writer) reuseCachedFile(entry *model.Entry, id string, stat fileStamp, large bool) (bool, error) {
+	ids, found, err := b.cache.getFile(b.ctx, b.v, id, stat)
+	if err != nil || !found {
+		return false, err
+	}
+	entry.Chunks = ids
+	b.stats.ReusedBytes += entry.Size
+	b.stats.ProcessedBytes += entry.Size
+	if large {
+		b.debugf("Reused unchanged large file %q from the local cache", entry.Path)
+	}
+	return true, nil
 }
 
 func (b *writer) entry(i sourceItem) error {

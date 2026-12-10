@@ -54,6 +54,25 @@ func (u *desktopUI) preferencesPage() fyne.CanvasObject {
 		}()
 	}
 	startup.OnChanged = onStartupChanged
+	desktopControls := container.NewVBox(startup)
+	if u.setDockIcon != nil {
+		showDock := widget.NewCheck("Show Sovrel in the Dock", nil)
+		showDock.SetChecked(u.app.Preferences().Bool(prefShowDockIcon))
+		showDock.OnChanged = func(visible bool) {
+			if err := u.setDockIcon(visible); err != nil {
+				// Synchronize the checkbox without retrying the failed change.
+				onChanged := showDock.OnChanged
+				showDock.OnChanged = nil
+				showDock.SetChecked(!visible)
+				showDock.OnChanged = onChanged
+				u.message("Dock icon", err)
+				return
+			}
+			u.app.Preferences().SetBool(prefShowDockIcon, visible)
+		}
+		desktopControls.Add(showDock)
+	}
+	desktopControls.Add(widget.NewButton("About Sovrel", u.about))
 	notifications := widget.NewCheck("Enable system notifications", nil)
 	notifications.SetChecked(prefs.Notifications)
 	notificationSetting := func(label, key string, enabled bool) *widget.Check {
@@ -76,7 +95,7 @@ func (u *desktopUI) preferencesPage() fyne.CanvasObject {
 			return
 		}
 		u.log(result)
-		u.status.SetText("Test notification sent")
+		u.status.SetText("Test requested. Check your system notifications.")
 	})
 	notificationControls := []*widget.Check{backupFailures, maintenanceFailures, backupSuccess, updateAlerts}
 	setNotificationControls := func(enabled bool) {
@@ -120,7 +139,7 @@ func (u *desktopUI) preferencesPage() fyne.CanvasObject {
 		u.checkUpdate()
 	}
 	return container.NewVBox(
-		section("Desktop", container.NewVBox(startup, widget.NewButton("About Sovrel", u.about))),
+		section("Desktop", desktopControls),
 		section("Notifications", container.NewVBox(notifications,
 			container.NewGridWithColumns(2, backupFailures, maintenanceFailures, backupSuccess, updateAlerts),
 			notificationTest)),
@@ -184,7 +203,7 @@ func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {
 	if u.app.Preferences().String(prefLastNotifiedUpdate) == key {
 		return
 	}
-	if u.service.notifyFor("update", "Sovrel update available", "Sovrel "+info.Tag+" is ready to install from Settings.") == nil {
+	if u.service.notifyFor("update", "Update available", info.Tag+" is ready to install in Settings.") == nil {
 		u.app.Preferences().SetString(prefLastNotifiedUpdate, key)
 	}
 }

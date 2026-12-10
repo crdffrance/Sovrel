@@ -54,6 +54,7 @@ type DesktopPlanState struct {
 	PruneInterval    string
 	AgentRunning     bool
 	ActiveTask       string
+	BackupProgress   *AgentBackupProgress
 	NextBackup       time.Time
 	LastSuccess      time.Time
 	LastAttempt      time.Time
@@ -95,6 +96,9 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	result.AgentRunning, err = daemonRunning(c.CacheDir)
 	if result.AgentRunning {
 		result.ActiveTask, result.NextBackup = state.Running, state.Next
+		if state.Running == "backup" {
+			result.BackupProgress = state.BackupProgress
+		}
 	}
 	result.LastSuccess, result.BackupError = state.LastSuccess, state.LastError
 	result.LastAttempt, result.LastVerify, result.LastPrune = state.LastAttempt, state.Verify.LastAttempt, state.Prune.LastAttempt

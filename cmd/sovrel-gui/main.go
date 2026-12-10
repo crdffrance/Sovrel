@@ -52,9 +52,13 @@ func main() {
 	a.SetIcon(icon)
 	window := a.NewWindow("Sovrel")
 	ui := newDesktopUI(a, window)
+	desk, hasTray := a.(desktop.App)
+	hasTray = hasTray && !noTray
+	if runtime.GOOS == "darwin" && hasTray && !smoke {
+		ui.setDockIcon = setDockIconVisible
+	}
 	ui.service.onNotify = func(title, body string) error {
-		a.SendNotification(fyne.NewNotification(title, body))
-		return nil
+		return sendDesktopNotification(a, title, body)
 	}
 	ui.service.onQuit = func() { fyne.Do(a.Quit) }
 	ui.service.onLine = ui.onOperationLine
@@ -63,7 +67,7 @@ func main() {
 	window.SetContent(ui.content())
 	window.Resize(fyne.NewSize(1100, 760))
 	window.SetCloseIntercept(window.Hide)
-	if desk, ok := a.(desktop.App); ok && !noTray {
+	if hasTray {
 		menu := fyne.NewMenu("Sovrel",
 			fyne.NewMenuItem("Open Sovrel", func() { window.Show(); window.RequestFocus() }),
 			fyne.NewMenuItem("Back up now", func() { ui.backupNow() }),
@@ -73,6 +77,13 @@ func main() {
 		desk.SetSystemTrayMenu(menu)
 	} else {
 		window.SetCloseIntercept(nil)
+	}
+	// GLFW sets the activation policy when it creates the tray window.
+	if runtime.GOOS == "darwin" && !smoke {
+		showDock := !hasTray || a.Preferences().Bool(prefShowDockIcon)
+		if err := setDockIconVisible(showDock); err != nil {
+			fyne.LogError("Could not apply the Dock icon setting", err)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

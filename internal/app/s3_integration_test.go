@@ -119,8 +119,11 @@ func TestS3Recovery(t *testing.T) {
 	first := decodeBackup(mustRun("--config", file, "backup", "files", "--path", source))
 	second := mustRun("--config", file, "backup", "files", "--name", "docs")
 	report := decodeBackup(second)
-	if report.Stats.UploadedBytes != 0 || report.Stats.ReadBytes != 0 {
-		t.Fatal("warm run retransmitted or reread source content")
+	if report.Stats.UploadedBytes != 0 || report.Stats.ReusedBytes != int64(len(content)) {
+		t.Fatalf("warm run did not reuse all content: %+v", report.Stats)
+	}
+	if report.Stats.ReadBytes != 0 {
+		t.Fatalf("warm run reread source content: %d bytes", report.Stats.ReadBytes)
 	}
 	updated := bytes.Repeat([]byte("changed S3 backup canary\n"), 2048)
 	if err := os.WriteFile(filepath.Join(source, "note"), updated, 0640); err != nil {

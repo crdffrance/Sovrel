@@ -23,8 +23,8 @@ func TestAgentNotificationsRespectCategoriesAndChanges(t *testing.T) {
 	if len(notices) != 2 {
 		t.Fatalf("expected one alert per distinct failure, got %v", notices)
 	}
-	s.handleAgentStatus("documents", app.DesktopPlanState{AgentRunning: true, LastSuccess: initial.LastSuccess.Add(24 * time.Hour)}, state)
-	if len(notices) != 3 || notices[2] != "Backup completed: documents: a new restore point is available." {
+	s.handleAgentStatus("documents", app.DesktopPlanState{DisplayName: "Work documents", AgentRunning: true, LastSuccess: initial.LastSuccess.Add(24 * time.Hour)}, state)
+	if len(notices) != 3 || notices[2] != "Backup completed: Work documents · New restore point saved." {
 		t.Fatalf("new scheduled backup was not reported: %v", notices)
 	}
 	options.Enabled = false

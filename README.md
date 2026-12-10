@@ -18,26 +18,30 @@ Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or 
 
 ## Download
 
-Download **v0.1.32** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.32). Windows and macOS each have one installer that includes the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
+Download **v0.1.33** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.33). Windows and macOS each have one installer that includes the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
 
 | Platform | Intel / AMD 64-bit | ARM 64-bit | Install |
 | --- | --- | --- | --- |
-| Windows 11 | [One-file Windows installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.32/sovrel-v0.1.32-setup-windows-amd64.exe) | Run the x64 installer through Windows emulation | Double-click the installer |
-| macOS 13+ | [Universal macOS installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.32/sovrel-v0.1.32-setup-macos-universal.pkg) | The same package runs on Apple silicon | Double-click the package |
-| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.32/sovrel-v0.1.32-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.32/sovrel-v0.1.32-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
-| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.32/sovrel-v0.1.32-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.32/sovrel-v0.1.32-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
+| Windows 11 | [One-file Windows installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-setup-windows-amd64.exe) | Run the x64 installer through Windows emulation | Double-click the installer |
+| macOS 13+ | [Universal macOS installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-setup-macos-universal.pkg) | The same package runs on Apple silicon | Double-click the package |
+| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
+| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
 
-The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.32) remain available for the updater and manual installations. All release files are covered by signed checksums and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The Windows and macOS installers and applications are not signed with Authenticode or Apple Developer ID.
+The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.33) remain available for the updater and manual installations. All release files are covered by signed checksums and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The Windows and macOS installers and applications are not signed with Authenticode or Apple Developer ID.
 
 ## Native desktop app
 
 The graphical app uses [Fyne](https://fyne.io/), a Go desktop toolkit. It renders a local desktop window and contains no HTML frontend, WebView or web server. The interface follows the system's light or dark appearance. The CLI remains available as `sovrel` on all four platforms.
 
-Choose **Create a backup plan**, add one or more folders, and choose a local destination, S3 bucket, or SMB share where supported. Sovrel checks access before creating the repository. Choose the encryption and schedule, then run your first backup. Copy the recovery kit to a separate device or another secure location.
+Choose **Create a backup plan**, add one or more folders, and choose a local destination, S3 bucket, or SMB share where supported. Sovrel checks access before creating the repository. Choose the encryption and schedule, then run your first backup. When encryption is off, Sovrel generates a local key for integrity checks automatically. Copy the recovery kit to a separate device or another secure location.
 
-- **Plans** shows each destination and its protection state. The selected plan shows its last successful backup, next scheduled run, and integrity status. Open **Edit plan** to change folders, MariaDB or MySQL jobs, schedules, verification, and retention. Saving an enabled backup schedule starts the background agent if needed.
+Use **Test destination** to check connectivity and read access before creating a plan. For an existing plan, **Edit plan → Maintenance → Test destination** also checks that the destination matches the plan’s repository identity.
+
+To remove a plan, right-click it and choose **Remove plan…**. This stops future runs and keeps the backup repository, recovery kit, and saved configuration.
+
+- **Plans** shows each destination and its protection state. During a scheduled backup, select the plan to see its current phase, progress, processing speed, and estimated time remaining for the step. Under **Integrity**, **Quick verification** checks metadata and the backup data due for verification. **Full verification** reads and verifies all stored backup data. Open **Edit plan** to change folders, MariaDB or MySQL jobs, schedules, verification, and retention. Saving an enabled backup schedule starts the background agent if needed.
 - **Restore** shows dated restore points and a searchable file and folder tree. Select a file or folder or restore the whole point into a fresh destination. Choose **Restore from an existing backup** on the Plans screen to open a repository with its original recovery kit on a new computer. This recovery session reads the repository without changing it.
-- **Activity** retains recent operations and their results. While a backup, restore, or verification runs, Sovrel shows the current phase and progress for that plan. A percentage appears when the phase has a known or estimated total.
+- **Activity** retains recent operations and their results. While a backup, restore, or verification runs, Sovrel shows the current phase and progress for that plan. Backups and restores also show processing or write speed and an estimated time remaining for the current step when the data size is known.
 - **Settings** contains launch at sign-in, system notifications, update frequency and channel, signed updates, rollback, and About with the installed version and [www.crdf.fr](https://www.crdf.fr/).
 
 On Linux the desktop app creates a user-owned repository under `~/.local/share/sovrel`; the installed CLI automatically selects that configuration for the same user. Its automatic agent runs as a `systemd --user` service. The existing server CLI installation under `/etc/sovrel` and its system service remain available for headless machines. The graphical app needs a Linux desktop with OpenGL support; server-only installations can continue using the CLI. Run `sudo sovrel uninstall` from the desktop user's account to remove that user's local repository and recovery kit as well as the system installation. On a shared computer, each other desktop user can first run `sovrel-gui --remove-personal-data` to remove their own data.
@@ -45,6 +49,8 @@ On Linux the desktop app creates a user-owned repository under `~/.local/share/s
 On macOS, the background agent starts at boot and runs as the account that owns Sovrel's installation data. That account needs access to the selected source folders and destinations. If an earlier root-run agent left files that the desktop app cannot read, pause the agent and have an administrator return ownership of the affected Sovrel repository and cache files to the desktop account. Limit the repair to the exact repository directory (including its configured prefix) and the affected plan's cache. Then enable the agent, run a full verification, and restore a test file.
 
 On Windows, backups attempt a VSS source snapshot for local drives. `source_snapshots: auto` warns and uses live reads if VSS is unavailable; `required` aborts; `off` always uses live reads. SMB sources and macOS sources use live reads. A changing file is detected, but macOS does not create an APFS point-in-time snapshot.
+
+On local NTFS volumes, Windows backups can reuse unchanged content using the file ID and change time. During a live backup, files open for writing are read again. SMB sources and sources configured with `cautious: true` continue to read the file contents and deduplicate matching chunks.
 
 Desktop and update preferences are saved per operating-system user. Regular update checks run while Sovrel is open or in the system tray; launch at sign-in keeps them active after login. Backup schedules remain in each plan's configuration and continue running when the window is closed if the background agent is enabled. The CLI accepts `sovrel update --check --channel preview` for a signed preview release; the default channel is stable.
 
@@ -71,6 +77,8 @@ These images come from Sovrel's Fyne interface with disposable documentation dat
 **macOS:** Download and open the universal `.pkg` installer, then launch Sovrel from Applications. It installs the CLI as `sovrel` and creates the recovery kit for the signed-in desktop account. To remove the app, configuration and keys, run `sudo sovrel uninstall`; `--keep-data` preserves local data. Because the package and application are unsigned, macOS may require explicit approval in Privacy & Security.
 
 **Linux:** Use the [Debian quick installer](#quick-start-on-debian) or extract the matching Linux archive and run `sudo ./install.sh`. Open Sovrel from the application menu or run `sovrel-gui`. The CLI setup assistant remains the default during installation; the graphical app can also create a personal repository after installation.
+
+On a minimal Debian or Ubuntu desktop, pass `--desktop` to the installer to add the OpenGL and Wayland libraries. The application still requires a graphical session.
 
 If a Linux CLI installed before v0.1.26 updated itself, rerun the signed Debian installer once to add the desktop binary and application menu entry. Existing configuration and backups are preserved.
 

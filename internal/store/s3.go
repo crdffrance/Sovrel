@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -84,7 +85,13 @@ func newS3(ctx context.Context, c Config) (Store, error) {
 	}
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 		o.UsePathStyle = c.PathStyle
-		transport := http.DefaultTransport.(*http.Transport).Clone()
+		var transport *http.Transport
+		if configured, ok := cfg.HTTPClient.(*awshttp.BuildableClient); ok {
+			// Preserve the SDK's TLS configuration for private S3 endpoints.
+			transport = configured.GetTransport()
+		} else {
+			transport = http.DefaultTransport.(*http.Transport).Clone()
+		}
 		transport.ResponseHeaderTimeout = 90 * time.Second
 		transport.MaxIdleConns = 32
 		transport.MaxIdleConnsPerHost = 16

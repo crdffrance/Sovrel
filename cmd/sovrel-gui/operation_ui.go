@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -39,6 +40,8 @@ func decodeActivity(value string, results *[]activityResult) error {
 
 func (u *desktopUI) operationBanner() fyne.CanvasObject {
 	u.operationTitle, u.progressText = title(""), readout()
+	u.transferText = readout()
+	u.transferText.Hide()
 	u.progress = widget.NewProgressBar()
 	u.progress.Hide()
 	u.indeterminate = widget.NewProgressBarInfinite()
@@ -47,6 +50,7 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 		if result, err := u.service.CancelOperation(); err == nil {
 			u.cancelRequested = true
 			u.progressText.SetText("Cancelling safely…")
+			u.showTransfer("")
 			u.cancelButton.Disable()
 			u.log(result)
 		} else {
@@ -61,7 +65,7 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 	})
 	u.dismissOperation.Hide()
 	u.operationPanel = container.NewVBox(
-		container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(u.cancelButton, u.operationDetails, u.dismissOperation)), container.NewVBox(u.operationTitle, u.progressText)),
+		container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(u.cancelButton, u.operationDetails, u.dismissOperation)), container.NewVBox(u.operationTitle, u.progressText, u.transferText)),
 		u.progress, u.indeterminate, widget.NewSeparator(),
 	)
 	u.operationPanel.Hide()
@@ -156,12 +160,18 @@ func (u *desktopUI) onAgentStatus(plan app.Plan, data app.DesktopPlanState) {
 			}
 			u.recordActivity(event)
 		}
-		if !u.busy && plan.Name == u.overview.Plan && !u.overview.NeedsSetup {
+		if plan.Name == u.overview.Plan && plan.Config == u.overview.Config && !u.overview.NeedsSetup {
 			if data.LastSuccess.After(u.overview.LastSuccess) {
 				u.restore.loaded = false
 			}
+			previous := u.overview.DesktopPlanState
 			u.overview.DesktopPlanState = data
-			u.renderOverview(u.overview)
+			previous.BackupProgress, data.BackupProgress = nil, nil
+			if !reflect.DeepEqual(previous, data) {
+				u.renderOverview(u.overview)
+			} else {
+				u.renderScheduledBackup(u.overview.DesktopPlanState)
+			}
 		}
 	})
 }
@@ -182,6 +192,7 @@ func (u *desktopUI) onOperationLine(line string) {
 }
 
 func (u *desktopUI) onOperationProgress(progress app.OperationProgress) {
+	now := time.Now()
 	u.dispatch(func() {
 		if !u.busy {
 			return
@@ -197,25 +208,68 @@ func (u *desktopUI) onOperationProgress(progress app.OperationProgress) {
 		if u.cancelRequested {
 			return
 		}
-		text, fraction, known := progressPresentation(progress)
-		u.progressText.SetText(text)
-		if known {
-			u.indeterminate.Stop()
-			u.indeterminate.Hide()
-			u.progress.Show()
-			u.progress.SetValue(fraction)
-		} else {
-			u.progress.Hide()
-			if u.indeterminate.Hidden {
-				u.indeterminate.Show()
-				u.indeterminate.Start()
-			}
-		}
+		u.presentProgress(progress, now)
 	})
+}
+
+func (u *desktopUI) presentProgress(progress app.OperationProgress, now time.Time) {
+	text, fraction, known := progressPresentation(progress)
+	u.progressText.SetText(text)
+	u.transfer.Update(progress, now)
+	u.showTransfer(transferSummary(progress, u.transfer.Speed().At(now)))
+	setProgressBar(u.progress, u.indeterminate, fraction, known)
+}
+
+func setProgressBar(bar *widget.ProgressBar, waiting *widget.ProgressBarInfinite, fraction float64, known bool) {
+	if known {
+		waiting.Hide()
+		bar.SetValue(fraction)
+		bar.Show()
+	} else {
+		bar.Hide()
+		waiting.Show()
+	}
+}
+
+func (u *desktopUI) showTransfer(text string) {
+	visible := text != ""
+	wasVisible := !u.transferText.Hidden
+	if visible {
+		u.transferText.SetText(text)
+		u.transferText.Show()
+	} else {
+		u.transferText.Hide()
+	}
+	if visible != wasVisible {
+		u.shell.Refresh()
+	}
+}
+
+func (u *desktopUI) watchTransfer(finished <-chan struct{}) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-finished:
+			return
+		case <-ticker.C:
+			u.dispatch(func() {
+				select {
+				case <-finished:
+					return
+				default:
+					if !u.transferText.Hidden && u.transfer.Speed().At(time.Now()) == 0 {
+						u.showTransfer("")
+					}
+				}
+			})
+		}
+	}
 }
 
 func progressPresentation(progress app.OperationProgress) (string, float64, bool) {
 	text := string(progress.Phase)
+	done, total := progress.Done, progress.Total
 	if progress.Job != "" {
 		text += " · " + snapshotJobLabel(progress.Job, nil)
 	}
@@ -236,12 +290,16 @@ func progressPresentation(progress app.OperationProgress) (string, float64, bool
 			}
 			text += fmt.Sprintf(" · %d / %d %s", progress.Done, progress.Total, unit)
 		}
+		if progress.Phase == app.PhaseRestore && progress.BytesTotal > 0 {
+			done, total = progress.BytesDone, progress.BytesTotal
+			text += " · " + displayBytes(done) + " / " + displayBytes(total)
+		}
 	}
-	if progress.Total <= 0 {
+	if total <= 0 {
 		return text, 0, false
 	}
 	// Completing a measurable phase does not imply the operation has succeeded.
-	return text, min(0.99, float64(progress.Done)/float64(progress.Total)), true
+	return text, min(0.99, float64(done)/float64(total)), true
 }
 
 func (u *desktopUI) action(label string, operation func() (string, error)) {
@@ -249,17 +307,21 @@ func (u *desktopUI) action(label string, operation func() (string, error)) {
 }
 
 func (u *desktopUI) actionWithCompletion(label string, operation func() (string, error), success func()) {
+	u.actionForPlan(label, u.service.selectedPlan(), "", operation, success)
+}
+
+func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation func() (string, error), success func()) {
 	if u.busy || u.wizard != nil {
 		return
 	}
 	u.busy, u.cancelRequested = true, false
 	u.savedPoints = 0
-	u.operationPlanID = u.service.selectedPlan()
-	u.operationConfig = u.service.configPath()
-	u.operationPlan = displayPlan(u.operationPlanID, "")
-	if u.operationPlanID == u.overview.Plan {
-		u.operationPlan = displayPlan(u.operationPlanID, u.overview.DisplayName)
+	u.operationPlanID = planID
+	u.operationConfig, _ = app.PlanConfigPath(app.DefaultConfigPath(), planID)
+	if planLabel == "" && planID == u.overview.Plan {
+		planLabel = u.overview.DisplayName
 	}
+	u.operationPlan = displayPlan(planID, planLabel)
 	if label == "Restore" && u.restore.recovery != nil {
 		u.operationPlan = "Recovery kit"
 		u.operationPlanID, u.operationConfig = "", ""
@@ -275,11 +337,13 @@ func (u *desktopUI) actionWithCompletion(label string, operation func() (string,
 	u.operationTitle.SetText(label + " · " + u.operationPlan)
 	u.dismissOperation.Hide()
 	u.progressText.SetText("Preparing…")
+	u.transfer = app.TransferRate{}
+	u.showTransfer("")
 	u.progress.Hide()
 	u.indeterminate.Show()
 	u.indeterminate.Start()
 	switch label {
-	case "Backup", "Restore", "Full verification", "Retention preview", "Retention cleanup", "Sync replica":
+	case "Backup", "Restore", quickVerification, fullVerification, "Retention preview", "Retention cleanup", "Sync replica":
 		u.cancelButton.Show()
 		u.cancelButton.Enable()
 	default:
@@ -288,8 +352,13 @@ func (u *desktopUI) actionWithCompletion(label string, operation func() (string,
 	u.operationPanel.Show()
 	u.status.SetText("")
 	u.shell.Refresh()
+	finished := make(chan struct{})
+	if label == "Backup" || label == "Restore" {
+		go u.watchTransfer(finished)
+	}
 	go func() {
 		result, err := operation()
+		close(finished)
 		u.dispatch(func() { u.finishAction(label, result, err, success) })
 	}()
 }
@@ -300,6 +369,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	u.indeterminate.Stop()
 	u.indeterminate.Hide()
 	u.progress.Hide()
+	u.showTransfer("")
 	u.newPlanButton.Enable()
 	u.offlineButton.Enable()
 	entry := activityResult{When: time.Now(), Plan: u.operationPlan, PlanID: u.operationPlanID, Operation: label, Outcome: "Completed"}
@@ -310,7 +380,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 			if u.savedPoints > 0 {
 				entry.Detail = countLabel(int64(u.savedPoints), "restore point") + " saved"
 			}
-			_ = u.service.notifyFor("backup-success", "Backup completed", "A new restore point is available.")
+			_ = u.service.notifyFor("backup-success", "Backup completed", entry.Plan+" · New restore point saved.")
 		}
 		u.operationPanel.Hide()
 		u.status.SetText(label + " completed")
@@ -324,7 +394,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		entry.Outcome = "Needs attention"
 		entry.Detail = app.DesktopErrorMessage(u.operationConfig, err)
 		if label == "Install update" {
-			_ = u.service.notifyFor("update", "Sovrel update failed", "Open Sovrel to review the update error.")
+			_ = u.service.notifyFor("update", "Update failed", "See Activity for details.")
 		}
 	}
 	if err != nil {

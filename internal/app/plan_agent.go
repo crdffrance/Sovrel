@@ -8,6 +8,28 @@ import (
 	"time"
 )
 
+// The service entry point stays at the default path after that plan is removed.
+func agentEnableConfig(defaultConfig string) (Config, string, error) {
+	if !PlanRemoved(defaultConfig) {
+		c, err := readConfig(defaultConfig)
+		return c, defaultConfig, err
+	}
+	plans, err := ListPlans(defaultConfig)
+	if err != nil {
+		return Config{}, "", err
+	}
+	for _, plan := range plans {
+		c, err := readConfig(plan.Config)
+		if err != nil || c.LocalVault == "" || validateAgentTasks(c) != nil || checkRegular(desktopSetupMarker(c.LocalVault)) == nil {
+			continue
+		}
+		if _, err := os.Stat(c.LocalVault); err == nil {
+			return c, plan.Config, nil
+		}
+	}
+	return Config{}, "", nil // The supervisor can wait for a new plan.
+}
+
 // runPlanSupervisor keeps one scheduler per independent repository. Each
 // scheduler owns its own state directory and lock; adding a plan starts it
 // without restarting the installed OS service.
@@ -73,7 +95,7 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	if err := refresh(); err != nil {
 		return err
 	}
-	if len(workers) == 0 {
+	if len(workers) == 0 && !PlanRemoved(defaultConfig) {
 		return fmt.Errorf("no configured backup plans under %s", defaultConfig)
 	}
 	ticker := time.NewTicker(interval)
