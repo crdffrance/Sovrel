@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 
@@ -12,20 +13,31 @@ import (
 	sovrelapp "sovrel.local/sovrel/internal/app"
 )
 
+const installUpdateAction = "Install update"
+const rollbackUpdateAction = "Restore previous version"
+
 func (u *desktopUI) preferencesPage() fyne.CanvasObject {
 	prefs := loadDesktopPreferences(u.app.Preferences())
-	u.updateInstall = widget.NewButton("Install update", func() {
+	u.updateInstall = widget.NewButton(installUpdateAction, func() {
+		channel := loadDesktopPreferences(u.app.Preferences()).Channel
+		if runtime.GOOS == "windows" {
+			u.installDesktopUpdate(false, channel, false)
+			return
+		}
 		dialog.ShowConfirm("Install update?", "Sovrel will close and ask for administrator approval.", func(yes bool) {
 			if yes {
-				channel := loadDesktopPreferences(u.app.Preferences()).Channel
-				u.action("Install update", func() (string, error) { return u.service.InstallUpdate(false, channel) })
+				u.installDesktopUpdate(false, channel, false)
 			}
 		}, u.window)
 	})
-	u.updateRollback = widget.NewButton("Restore previous version", func() {
-		dialog.ShowConfirm("Restore previous version?", "Sovrel will close and ask for administrator approval.", func(yes bool) {
+	u.updateRollback = widget.NewButton(rollbackUpdateAction, func() {
+		message := "Sovrel will close and ask for administrator approval."
+		if runtime.GOOS == "windows" {
+			message = "Windows may request administrator approval. Sovrel will reopen when the previous version is ready."
+		}
+		dialog.ShowConfirm("Restore previous version?", message, func(yes bool) {
 			if yes {
-				u.action("Restore previous version", func() (string, error) { return u.service.InstallUpdate(true, "stable") })
+				u.installDesktopUpdate(true, "stable", false)
 			}
 		}, u.window)
 	})
@@ -187,11 +199,25 @@ func (u *desktopUI) checkUpdate() {
 				u.updateRollback.Disable()
 			}
 			u.notifyAvailableUpdate(info, channel)
-			if info.Available && loadDesktopPreferences(u.app.Preferences()).AutoInstall && !u.busy {
-				u.action("Install update", func() (string, error) { return u.service.InstallUpdate(false, channel) })
+			if info.Available && loadDesktopPreferences(u.app.Preferences()).AutoInstall {
+				u.installDesktopUpdate(false, channel, u.startInBackground)
 			}
 		})
 	}()
+}
+
+func (u *desktopUI) installDesktopUpdate(rollback bool, channel string, background bool) {
+	if u.busy || u.wizard != nil {
+		return
+	}
+	label, message := installUpdateAction, "Preparing the signed update…"
+	if rollback {
+		label, message = rollbackUpdateAction, "Checking the previous version…"
+	}
+	u.updateText.SetText(message)
+	u.actionWithCompletion(label, func() (string, error) {
+		return u.service.InstallUpdate(rollback, channel, background)
+	}, u.app.Quit)
 }
 
 func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {

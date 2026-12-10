@@ -18,16 +18,16 @@ Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or 
 
 ## Download
 
-Download **v0.1.33** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.33). Windows and macOS each have one installer that includes the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
+Download **v0.1.34** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.34). Windows and macOS each have one installer that includes the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
 
 | Platform | Intel / AMD 64-bit | ARM 64-bit | Install |
 | --- | --- | --- | --- |
-| Windows 11 | [One-file Windows installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-setup-windows-amd64.exe) | Run the x64 installer through Windows emulation | Double-click the installer |
-| macOS 13+ | [Universal macOS installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-setup-macos-universal.pkg) | The same package runs on Apple silicon | Double-click the package |
-| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
-| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.33/sovrel-v0.1.33-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
+| Windows 11 | [One-file Windows installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.34/sovrel-v0.1.34-setup-windows-amd64.exe) | Run the x64 installer through Windows emulation | Double-click the installer |
+| macOS 13+ | [Universal macOS installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.34/sovrel-v0.1.34-setup-macos-universal.pkg) | The same package runs on Apple silicon | Double-click the package |
+| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.34/sovrel-v0.1.34-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.34/sovrel-v0.1.34-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
+| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.34/sovrel-v0.1.34-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.34/sovrel-v0.1.34-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
 
-The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.33) remain available for the updater and manual installations. All release files are covered by signed checksums and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The Windows and macOS installers and applications are not signed with Authenticode or Apple Developer ID.
+The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.34) remain available for the updater and manual installations. All release files are covered by signed checksums and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The Windows and macOS installers and applications are not signed with Authenticode or Apple Developer ID.
 
 ## Native desktop app
 
@@ -36,6 +36,8 @@ The graphical app uses [Fyne](https://fyne.io/), a Go desktop toolkit. It render
 Choose **Create a backup plan**, add one or more folders, and choose a local destination, S3 bucket, or SMB share where supported. Sovrel checks access before creating the repository. Choose the encryption and schedule, then run your first backup. When encryption is off, Sovrel generates a local key for integrity checks automatically. Copy the recovery kit to a separate device or another secure location.
 
 Use **Test destination** to check connectivity and read access before creating a plan. For an existing plan, **Edit plan → Maintenance → Test destination** also checks that the destination matches the plan’s repository identity.
+
+For SMB, paste the UNC path from File Explorer or an `smb://server/share/folder` URL. A subfolder in the path becomes the location for the plan's repository. Enter the server account as `username` or `DOMAIN\username`. The setup test checks write access with a temporary file that is deleted on close. Recovery checks read access.
 
 To remove a plan, right-click it and choose **Remove plan…**. This stops future runs and keeps the backup repository, recovery kit, and saved configuration.
 
@@ -53,6 +55,8 @@ On Windows, backups attempt a VSS source snapshot for local drives. `source_snap
 On local NTFS volumes, Windows backups can reuse unchanged content using the file ID and change time. During a live backup, files open for writing are read again. SMB sources and sources configured with `cautious: true` continue to read the file contents and deduplicate matching chunks.
 
 Desktop and update preferences are saved per operating-system user. Regular update checks run while Sovrel is open or in the system tray; launch at sign-in keeps them active after login. Backup schedules remain in each plan's configuration and continue running when the window is closed if the background agent is enabled. The CLI accepts `sovrel update --check --channel preview` for a signed preview release; the default channel is stable.
+
+On Windows, **Install update** downloads and verifies the signed release while Sovrel stays open. Windows may ask for administrator approval. When the verified files are ready, Sovrel restarts and shows the result in the app.
 
 ## Screenshots
 

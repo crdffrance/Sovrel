@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
 
@@ -34,12 +35,14 @@ type destinationForm struct {
 	checkStatus                                                                               *widget.Label
 	cancelCheck                                                                               context.CancelFunc
 	revision                                                                                  uint64
+	recovering                                                                                bool
 }
 
 func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 	form := &destinationForm{
 		local: field(""), bucket: field(""), region: field("eu-central-1"), endpoint: field(""), access: field(""), secret: password(),
 		share: field(""), user: field(""), smbPassword: password(), domain: field(""), prefix: field(""),
+		recovering: recovering,
 	}
 	form.checkStatus = readout()
 	form.checkStatus.Hide()
@@ -51,10 +54,14 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 	form.kind = widget.NewSelect(options, nil)
 	local := widget.NewForm(formItem("Folder", container.NewBorder(nil, nil, nil, widget.NewButton("Choose…", func() { u.chooseFolder(form.local.SetText) }), form.local)))
 	form.local.SetPlaceHolder("Choose where backups are stored")
-	form.share.SetPlaceHolder("//server/share")
+	form.share.SetPlaceHolder("smb://server/share/folder")
+	if runtime.GOOS == "windows" {
+		form.share.SetPlaceHolder(`\\server\share\folder`)
+	}
+	form.user.SetPlaceHolder(`username or DOMAIN\username`)
 	form.endpoint.SetPlaceHolder("Optional HTTPS endpoint")
 	s3 := widget.NewForm(formItem("Bucket", form.bucket), formItem("Region", form.region), formItem("Access key ID", form.access), formItem("Secret access key", form.secret), formItem("Endpoint", form.endpoint))
-	smb := widget.NewForm(formItem("Share", form.share), formItem("Username", form.user), formItem("Password", form.smbPassword), formItem("Domain", form.domain))
+	smb := widget.NewForm(formItem("Share path", form.share), formItem("Username", form.user), formItem("Password", form.smbPassword), formItem("Domain (optional)", form.domain))
 	discovery := widget.NewSelect(nil, form.share.SetText)
 	discovery.PlaceHolder = "Select a connected share"
 	discovery.Hide()
@@ -112,7 +119,7 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 }
 
 func (form *destinationForm) request() app.DesktopSetup {
-	request := app.DesktopSetup{Prefix: strings.TrimSpace(form.prefix.Text)}
+	request := app.DesktopSetup{Prefix: strings.TrimSpace(form.prefix.Text), Recover: form.recovering}
 	switch form.kind.Selected {
 	case localDestination:
 		request.RepositoryType = "local"
@@ -179,8 +186,13 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 			case !unchanged:
 				form.setCheckStatus("Destination settings changed. Test the new settings.")
 			case err != nil:
-				u.log("Destination test · " + destinationError(request, err))
+				var invalid app.DesktopDestinationInputError
+				if !errors.As(err, &invalid) {
+					u.log("Destination test · " + destinationError(request, err))
+				}
 				form.setCheckStatus(destinationHelp(err))
+			case request.RepositoryType == "smb" && !request.Recover:
+				form.setCheckStatus("Sovrel can read and write to this SMB folder.")
 			default:
 				form.setCheckStatus("Destination is reachable and readable.")
 			}
@@ -438,9 +450,15 @@ func (w *setupWizard) checkDestination(advance bool) {
 	}
 	request := w.destination.request()
 	request.Sources = append([]string(nil), w.sources...)
-	if advance && w.replacement && (request.Prefix == "" || !filepath.IsAbs(strings.TrimSpace(w.kit.Text))) {
-		w.message.SetText("Enter the original repository prefix and choose the recovery kit folder.")
-		return
+	if advance && w.replacement {
+		if !filepath.IsAbs(strings.TrimSpace(w.kit.Text)) {
+			w.message.SetText("Choose the original recovery kit folder.")
+			return
+		}
+		if request.Prefix == "" && request.RepositoryType != "smb" {
+			w.message.SetText("Enter the original repository prefix.")
+			return
+		}
 	}
 	w.message.SetText("")
 	w.working = true
@@ -460,6 +478,14 @@ func destinationHelp(err error) string {
 	var invalid app.DesktopDestinationInputError
 	if errors.As(err, &invalid) {
 		return invalid.Error()
+	}
+	switch {
+	case errors.Is(err, store.ErrSMBLogon):
+		return `The SMB server rejected the sign-in. Check the server username and password. Use DOMAIN\username if the account requires a domain.`
+	case errors.Is(err, store.ErrSMBShareNotFound):
+		return "The server could not find this SMB share. Check the share name in the path."
+	case errors.Is(err, store.ErrSMBWrite):
+		return "This SMB folder did not accept writing and deleting backup data. Check the account's permissions or choose another folder."
 	}
 	var apiError interface{ ErrorCode() string }
 	if errors.As(err, &apiError) {

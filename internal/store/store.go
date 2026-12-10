@@ -62,6 +62,15 @@ func OpenExisting(ctx context.Context, c Config) (Store, error) {
 // CheckAccess verifies directory access or remote authentication without
 // provisioning a repository or walking its object history.
 func CheckAccess(ctx context.Context, c Config) error {
+	return checkAccess(ctx, c, false)
+}
+
+// CheckBackupAccess also checks that an SMB destination accepts writes.
+func CheckBackupAccess(ctx context.Context, c Config) error {
+	return checkAccess(ctx, c, true)
+}
+
+func checkAccess(ctx context.Context, c Config, checkSMBWrites bool) error {
 	if c.LocalPath != "" {
 		if !filepath.IsAbs(c.LocalPath) {
 			return errors.New("choose an absolute destination folder")
@@ -98,8 +107,13 @@ func CheckAccess(ctx context.Context, c Config) error {
 		return backend.checkAccess(ctx)
 	case *smbStore:
 		defer backend.Close()
-		_, err := smbDirectory(ctx, backend.share, backend.object("."))
-		return err
+		if _, err := smbDirectory(ctx, backend.share, backend.object(".")); err != nil {
+			return err
+		}
+		if checkSMBWrites {
+			return backend.checkWrite(ctx)
+		}
+		return nil
 	default:
 		return errors.New("unsupported destination")
 	}

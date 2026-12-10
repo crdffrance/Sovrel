@@ -386,7 +386,7 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	}
 	prefix := request.Prefix
 	if request.Recover {
-		if prefix == "" {
+		if prefix == "" && request.RepositoryType != "smb" {
 			return "", errors.New("enter the original repository prefix for recovery")
 		}
 	} else {

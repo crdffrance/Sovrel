@@ -7,10 +7,12 @@ $ErrorActionPreference = 'Stop'
 
 $user = "svrltest$PID"
 $share = "svrl-$PID"
+$readOnlyShare = "$share-ro"
 $testTemp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
 $lab = Join-Path $testTemp ("sovrel-smb-" + $PID)
 $createdUser = $false
 $createdShare = $false
+$createdReadOnlyShare = $false
 New-Item -ItemType Directory -Path $lab -Force | Out-Null
 
 try {
@@ -44,7 +46,18 @@ try {
         go test -mod=readonly -count=1 -run '^TestSMBBackupRestoreIntegration$' ./internal/app
     }
     if ($LASTEXITCODE -ne 0) { throw 'SMB backup and restore integration test failed' }
+    if (!$StoreExe -and !$AppExe) {
+        New-Item -ItemType Directory -Path (Join-Path $lab 'Team Files\Windows') -Force | Out-Null
+        New-SmbShare -Name $readOnlyShare -Path $lab -ReadAccess $principal | Out-Null
+        $createdReadOnlyShare = $true
+        $env:SOVREL_TEST_SMB_SHARE = "\\127.0.0.1\$share\Team Files\Windows\"
+        $env:SOVREL_TEST_SMB_READ_ONLY = "\\127.0.0.1\$readOnlyShare"
+        $env:SOVREL_TEST_SMB_USER = $principal
+        go test -mod=readonly -count=1 -run '^(TestDesktopDestinationJourney|TestDesktopSMBDestinationFeedback)$/^(smb|wrong_password|unknown_share|read-only_backup_destination|read-only_recovery)$' ./cmd/sovrel-gui
+        if ($LASTEXITCODE -ne 0) { throw 'SMB desktop journey failed' }
+    }
 } finally {
+    if ($createdReadOnlyShare) { Remove-SmbShare -Name $readOnlyShare -Force -ErrorAction SilentlyContinue }
     if ($createdShare) { Remove-SmbShare -Name $share -Force -ErrorAction SilentlyContinue }
     if ($createdUser) { Remove-LocalUser -Name $user -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $lab -Recurse -Force -ErrorAction SilentlyContinue

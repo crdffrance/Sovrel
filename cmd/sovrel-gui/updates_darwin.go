@@ -11,7 +11,7 @@ import (
 
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
 
-func launchElevatedDesktopUpdate(cli string, rollback bool, pid int, channel string) error {
+func launchElevatedDesktopUpdate(cli string, rollback bool, pid int, channel string, _ bool) error {
 	args := []string{"update", "--desktop", "--wait-pid", strconv.Itoa(pid), "--channel", channel}
 	if rollback {
 		args = append(args, "--rollback")

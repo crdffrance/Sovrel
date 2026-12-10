@@ -61,6 +61,7 @@ func InstalledTarget() (string, error) {
 
 func executableVersion(ctx context.Context, path string) (string, error) {
 	command := exec.CommandContext(ctx, path, "version")
+	hideUpdateConsole(command)
 	output, err := command.Output()
 	if err != nil {
 		return "", fmt.Errorf("check installed executable: %w", err)

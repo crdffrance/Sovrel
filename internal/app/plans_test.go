@@ -24,6 +24,7 @@ func TestPlanDestinationLabel(t *testing.T) {
 		{store.Config{LocalPath: local, Prefix: "sovrel/host/generated"}, "Local · External Backup"},
 		{store.Config{Bucket: "backups", Prefix: "sovrel/host/generated"}, "S3 · backups"},
 		{store.Config{SMB: &store.SMBConfig{Share: "//nas/backups"}, Prefix: "sovrel/host/generated"}, "//nas/backups"},
+		{store.Config{SMB: &store.SMBConfig{Share: "//nas/backups", Port: 1445}, Prefix: "sovrel/host/generated"}, "//nas:1445/backups"},
 	} {
 		c := Config{Repository: tt.repository}
 		if got := planDestinationLabel(c); got != tt.label {

@@ -39,7 +39,19 @@ func (request DesktopSetup) destination(prefix string) (store.Config, error) {
 		if strings.TrimSpace(request.SMBShare) == "" || strings.TrimSpace(request.SMBUser) == "" || request.SMBPassword == "" {
 			return c, errors.New("enter the SMB share, username and password")
 		}
-		c.SMB = &store.SMBConfig{Share: strings.TrimSpace(request.SMBShare), Username: strings.TrimSpace(request.SMBUser), Password: request.SMBPassword, Domain: strings.TrimSpace(request.SMBDomain)}
+		settings := store.SMBConfig{Share: request.SMBShare, Username: request.SMBUser, Password: request.SMBPassword, Domain: request.SMBDomain}
+		settings, folder, err := settings.Normalize()
+		if err != nil {
+			return c, err
+		}
+		c.SMB = &settings
+		if folder != "" {
+			if c.Prefix == "" {
+				c.Prefix = folder
+			} else {
+				c.Prefix = folder + "/" + c.Prefix
+			}
+		}
 	default:
 		return c, errors.New("choose a local folder, S3 bucket or SMB share")
 	}
@@ -72,7 +84,7 @@ func checkDesktopSourceDestination(repository store.Config, sources map[string]b
 type DesktopDestinationInputError struct{ error }
 
 // TestDesktopDestination checks the destination before any configuration or
-// recovery keys are written. Repository creation separately verifies writes.
+// recovery keys are written. Recovery opens the original destination read-only.
 func TestDesktopDestination(ctx context.Context, request DesktopSetup) error {
 	repository, err := request.destination(request.Prefix)
 	if err != nil {
@@ -88,7 +100,10 @@ func TestDesktopDestination(ctx context.Context, request DesktopSetup) error {
 	if err := checkDesktopSourceDestination(repository, sources); err != nil {
 		return DesktopDestinationInputError{err}
 	}
-	return store.CheckAccess(ctx, repository)
+	if request.Recover {
+		return store.CheckAccess(ctx, repository)
+	}
+	return store.CheckBackupAccess(ctx, repository)
 }
 
 // DesktopHistory accesses either a configured plan or an offline recovery kit.

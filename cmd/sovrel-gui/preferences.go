@@ -103,7 +103,7 @@ func updateIntervalValue(label string) string {
 	}
 }
 
-func (u *desktopUI) monitorUpdates(ctx context.Context) {
+func (u *desktopUI) monitorUpdates(ctx context.Context, checkOnOpen bool) {
 	startupDelay := time.NewTimer(5 * time.Second)
 	defer startupDelay.Stop()
 	select {
@@ -112,7 +112,7 @@ func (u *desktopUI) monitorUpdates(ctx context.Context) {
 	case <-startupDelay.C:
 	}
 	prefs := loadDesktopPreferences(u.app.Preferences())
-	if prefs.CheckAtStartup {
+	if checkOnOpen && prefs.CheckAtStartup {
 		u.checkUpdate()
 	}
 	timer := time.NewTicker(time.Minute)

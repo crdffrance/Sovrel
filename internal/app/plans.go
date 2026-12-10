@@ -88,7 +88,7 @@ func PlanDestination(configPath string) (string, error) {
 
 func planDestination(c Config) string {
 	if c.Repository.SMB != nil {
-		return c.Repository.SMB.Share + "/" + c.Repository.Prefix
+		return c.Repository.SMB.Address() + "/" + c.Repository.Prefix
 	}
 	if c.Repository.Bucket != "" {
 		return "s3://" + c.Repository.Bucket + "/" + c.Repository.Prefix
@@ -99,7 +99,7 @@ func planDestination(c Config) string {
 func planDestinationLabel(c Config) string {
 	switch {
 	case c.Repository.SMB != nil:
-		return c.Repository.SMB.Share
+		return c.Repository.SMB.Address()
 	case c.Repository.Bucket != "":
 		return "S3 · " + c.Repository.Bucket
 	case c.Repository.LocalPath != "":
