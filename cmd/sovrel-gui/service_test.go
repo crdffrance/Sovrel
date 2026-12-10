@@ -5,8 +5,19 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestDesktopAgentControlKeepsProfilesSeparate(t *testing.T) {
+	t.Setenv("SOVREL_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	service := &Service{}
+	for _, action := range []func() (string, error){service.AgentEnable, service.AgentDisable} {
+		if _, err := action(); err == nil || !strings.Contains(err.Error(), "desktop agent controls the installed profile") {
+			t.Fatalf("custom profile reached the installed agent: %v", err)
+		}
+	}
+}
 
 func TestSetupStateDetectsIncompleteVault(t *testing.T) {
 	admin := t.TempDir()

@@ -45,26 +45,27 @@ type DesktopDatabaseSource struct {
 }
 
 type DesktopPlanState struct {
-	DisplayName    string
-	Destination    string
-	BackupInterval string
-	BackupTime     string
-	VerifyInterval string
-	PruneInterval  string
-	AgentRunning   bool
-	ActiveTask     string
-	NextBackup     time.Time
-	LastSuccess    time.Time
-	LastAttempt    time.Time
-	LastVerify     time.Time
-	LastPrune      time.Time
-	VerifySuccess  time.Time
-	PruneSuccess   time.Time
-	BackupError    string
-	VerifyError    string
-	PruneError     string
-	Sources        []DesktopSource
-	Databases      []DesktopDatabaseSource
+	DisplayName      string
+	Destination      string
+	DestinationLabel string
+	BackupInterval   string
+	BackupTime       string
+	VerifyInterval   string
+	PruneInterval    string
+	AgentRunning     bool
+	ActiveTask       string
+	NextBackup       time.Time
+	LastSuccess      time.Time
+	LastAttempt      time.Time
+	LastVerify       time.Time
+	LastPrune        time.Time
+	VerifySuccess    time.Time
+	PruneSuccess     time.Time
+	BackupError      string
+	VerifyError      string
+	PruneError       string
+	Sources          []DesktopSource
+	Databases        []DesktopDatabaseSource
 }
 
 // ReadDesktopPlan returns local state. A slow or unreachable repository cannot
@@ -75,7 +76,8 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 		return DesktopPlanState{}, err
 	}
 	result := DesktopPlanState{
-		DisplayName: desktopPlanLabel(c.LocalVault), Destination: planDestination(c), BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime,
+		DisplayName: desktopPlanLabel(c.LocalVault), Destination: planDestination(c), DestinationLabel: planDestinationLabel(c),
+		BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime,
 		VerifyInterval: maintenanceScheduleLabel(c.VerifyInterval), PruneInterval: maintenanceScheduleLabel(c.PruneInterval),
 	}
 	for _, job := range c.Jobs {

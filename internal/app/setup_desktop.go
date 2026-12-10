@@ -88,12 +88,15 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 func desktopSetupLayout() (setupLayout, bool, error) {
 	layout, err := installedSetupLayout()
 	config := os.Getenv("SOVREL_CONFIG")
-	if config == "" || (err == nil && filepath.Clean(config) == layout.config) {
+	if config == "" {
 		return layout, false, err
 	}
-	config, err = filepath.Abs(config)
-	if err != nil {
-		return setupLayout{}, true, err
+	config, pathErr := filepath.Abs(config)
+	if pathErr != nil {
+		return setupLayout{}, true, pathErr
+	}
+	if err == nil && (config == layout.config || runtime.GOOS == "windows" && strings.EqualFold(config, layout.config)) {
+		return layout, false, nil
 	}
 	bin, err := os.Executable()
 	if err != nil {
@@ -105,6 +108,19 @@ func desktopSetupLayout() (setupLayout, bool, error) {
 		public: filepath.Join(admin, "recovery-public.json"), cache: filepath.Join(admin, "cache"),
 		kit: filepath.Join(admin, "recovery-kit"), bin: bin,
 	}, true, nil
+}
+
+// CheckDesktopAgentProfile keeps the installed agent separate from configurations
+// opened with SOVREL_CONFIG, which use their own CLI agent process.
+func CheckDesktopAgentProfile() error {
+	_, custom, err := desktopSetupLayout()
+	if err != nil {
+		return err
+	}
+	if custom {
+		return errors.New("start the agent for this configuration with the Sovrel CLI. The desktop agent controls the installed profile")
+	}
+	return nil
 }
 
 func DesktopSetupFiles(config string) (vaultPath, secretPath, publicPath string) {

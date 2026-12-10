@@ -329,10 +329,16 @@ func (s *Service) Schedule(backup, verify, prune, clock string) (string, error) 
 	return s.run(context.Background(), args...)
 }
 func (s *Service) AgentEnable() (string, error) {
-	return privilegedAgent("enable")
+	return changeAgent("enable")
 }
 func (s *Service) AgentDisable() (string, error) {
-	return privilegedAgent("disable")
+	return changeAgent("disable")
+}
+func changeAgent(action string) (string, error) {
+	if err := app.CheckDesktopAgentProfile(); err != nil {
+		return "", err
+	}
+	return privilegedAgent(action)
 }
 func (s *Service) ReplicaSync() (string, error) {
 	return s.run(context.Background(), "replica", "sync")

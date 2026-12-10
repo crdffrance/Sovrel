@@ -66,7 +66,9 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 			state = "Setup required"
 		case plan.LastError != "":
 			state = "Needs attention"
-		case plan.Running && plan.Schedule != "off":
+		case plan.Running && plan.Schedule != "" && plan.Schedule != "off" && plan.NextBackup.IsZero():
+			state = "Waiting for schedule"
+		case plan.Running && plan.Schedule != "" && plan.Schedule != "off":
 			state = "Next " + dateTime(plan.NextBackup)
 		case plan.Schedule != "" && plan.Schedule != "off":
 			state = "Agent not running"
@@ -80,17 +82,12 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 		if u.busy {
 			label.Disable()
 		}
-		detail := readout()
-		detail.SetText(state)
-		location := readout()
-		location.SetText(plan.Destination)
-		latest := plan.LastSuccess
-		config, _ := app.PlanConfigPath(app.DefaultConfigPath(), plan.Name)
-		if snapshot := u.latest[config]; snapshot.Created.After(latest) {
-			latest = snapshot.Created
-		}
-		if !latest.IsZero() {
-			detail.SetText(state + " · Last " + dateTime(latest))
+		detail := widget.NewLabel(state)
+		detail.Truncation = fyne.TextTruncateEllipsis
+		location := widget.NewLabel(plan.DestinationLabel)
+		location.Truncation = fyne.TextTruncateEllipsis
+		if plan.DestinationLabel == "" {
+			location.Hide()
 		}
 		u.planRows.Add(container.NewVBox(label, location, detail, widget.NewSeparator()))
 	}
@@ -116,9 +113,20 @@ func (u *desktopUI) renderOverview(data Overview) {
 	u.firstPlan.Hide()
 	u.planSummary.Show()
 	u.planTitle.SetText(displayPlan(data.Plan, data.DisplayName))
-	u.destination.SetText(data.Destination)
-	u.sourceCount.SetText(countLabel(int64(len(data.Sources)), "folder") + " · " + countLabel(int64(len(data.Databases)), "database"))
-	if u.busy || len(data.Sources)+len(data.Databases) == 0 {
+	u.destination.SetText(data.DestinationLabel)
+	var sources []string
+	if len(data.Sources) > 0 {
+		sources = append(sources, countLabel(int64(len(data.Sources)), "folder"))
+	}
+	if len(data.Databases) > 0 {
+		sources = append(sources, countLabel(int64(len(data.Databases)), "database"))
+	}
+	if len(sources) == 0 {
+		u.sourceCount.SetText("No sources configured")
+	} else {
+		u.sourceCount.SetText(strings.Join(sources, " · "))
+	}
+	if u.busy || len(sources) == 0 {
 		u.backupButton.Disable()
 	} else {
 		u.backupButton.Enable()

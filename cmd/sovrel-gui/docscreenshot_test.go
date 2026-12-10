@@ -78,15 +78,15 @@ func TestDocumentationScreenshots(t *testing.T) {
 	next := time.Date(2026, 12, 9, 2, 15, 0, 0, time.Local)
 	config := filepath.Join(t.TempDir(), "config.yaml")
 	data := Overview{Plan: "default", Config: config, DesktopPlanState: app.DesktopPlanState{
-		DisplayName: "Work documents", Destination: "s3://sovrel-backups/workstation-01", BackupInterval: "daily", BackupTime: "02:15",
+		DisplayName: "Work documents", Destination: "s3://sovrel-backups/workstation-01", DestinationLabel: "S3 · sovrel-backups", BackupInterval: "daily", BackupTime: "02:15",
 		VerifyInterval: "7d", PruneInterval: "7d", AgentRunning: true, NextBackup: next, LastSuccess: last,
 		Sources: []app.DesktopSource{{Job: "documents", Path: "/Users/alex/Documents"}, {Job: "projects", Path: "/Users/alex/Projects"}},
 	}}
 	u.healthKnown = true
 	u.health = maint.VerificationStatus{LastComplete: last.AddDate(0, 0, -1)}
 	u.lastPlans = []app.PlanInfo{
-		{Name: "default", DisplayName: "Work documents", Destination: data.Destination, Sources: 2, Schedule: "daily", Running: true, NextBackup: next, LastSuccess: last},
-		{Name: "photos", DisplayName: "Photos", Destination: "//nas.local/photos/sovrel", Sources: 1, Schedule: "6h", Running: true, NextBackup: next.Add(time.Hour), LastSuccess: last.Add(-time.Hour)},
+		{Name: "default", DisplayName: "Work documents", Destination: data.Destination, DestinationLabel: data.DestinationLabel, Sources: 2, Schedule: "daily", Running: true, NextBackup: next, LastSuccess: last},
+		{Name: "photos", DisplayName: "Photos", Destination: "//nas.local/photos/sovrel", DestinationLabel: "//nas.local/photos", Sources: 1, Schedule: "6h", Running: true, NextBackup: next.Add(time.Hour), LastSuccess: last.Add(-time.Hour)},
 	}
 	u.renderOverview(data)
 	capture("overview.png")
