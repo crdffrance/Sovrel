@@ -45,7 +45,7 @@ func TestDesktopPairUpdateRollbackAndFailedHealthCheck(t *testing.T) {
 	if err := checkDesktopPair(t.Context(), targets, "v0.1.24"); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkDesktopPair(t.Context(), DesktopTargets{targets.CLI + ".previous", targets.GUI + ".previous"}, "v0.1.25"); err != nil {
+	if err := checkDesktopPair(t.Context(), DesktopTargets{CLI: targets.CLI + ".previous", GUI: targets.GUI + ".previous"}, "v0.1.25"); err != nil {
 		t.Fatalf("rollback did not retain the newer pair: %v", err)
 	}
 	bad := stage("v0.1.26")
