@@ -26,6 +26,7 @@ type desktopUI struct {
 	app                           fyne.App
 	window                        fyne.Window
 	service                       *Service
+	shell                         *fyne.Container
 	tabs                          *container.AppTabs
 	preferences                   fyne.CanvasObject
 	updateText                    *widget.Label
@@ -141,7 +142,8 @@ func (u *desktopUI) content() fyne.CanvasObject {
 	settings := widget.NewButtonWithIcon("Settings", theme.SettingsIcon(), u.showPreferences)
 	header := container.NewBorder(nil, nil, brand, settings)
 	top := container.NewVBox(header, widget.NewSeparator(), u.operationBanner())
-	return container.NewPadded(container.NewBorder(top, u.status, nil, nil, u.tabs))
+	u.shell = container.NewBorder(top, u.status, nil, nil, u.tabs)
+	return container.NewPadded(u.shell)
 }
 
 func (u *desktopUI) showPreferences() {

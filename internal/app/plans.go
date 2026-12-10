@@ -48,7 +48,8 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 			continue
 		}
 		info.Destination = planDestination(config)
-		info.DisplayName = config.DisplayName
+		info.DisplayName = desktopPlanLabel(config.LocalVault)
+		info.NeedsSetup = config.LocalVault != "" && checkRegular(desktopSetupMarker(config.LocalVault)) == nil
 		for _, job := range config.Jobs {
 			if job.Database != nil {
 				info.Sources++

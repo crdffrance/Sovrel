@@ -22,6 +22,7 @@ type Overview struct {
 	Config        string
 	NeedsSetup    bool
 	NeedsRecovery bool
+	Pending       bool
 	Error         string
 }
 
@@ -89,6 +90,9 @@ func longOperation(args []string) bool {
 }
 
 func setupState(config string) (bool, bool) {
+	if app.DesktopSetupPending(config) {
+		return true, false
+	}
 	vaultPath, secretPath, publicPath := app.DesktopSetupFiles(config)
 	data, configErr := os.ReadFile(config)
 	if configErr == nil {
@@ -193,6 +197,7 @@ func (s *Service) Overview() Overview {
 		return result
 	}
 	result.NeedsSetup, result.NeedsRecovery = setupState(result.Config)
+	result.Pending = result.NeedsSetup && app.DesktopSetupPending(result.Config)
 	if result.NeedsSetup {
 		return result
 	}
@@ -224,6 +229,16 @@ func (s *Service) Setup(request app.DesktopSetup) (string, error) {
 	result, err := app.SetupDesktop(context.Background(), request)
 	if err == nil && request.PlanName != "" {
 		s.planName = request.PlanName
+	}
+	return result, err
+}
+
+func (s *Service) ResumeSetup(plan string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result, err := app.ResumeDesktopSetup(context.Background(), plan)
+	if err == nil {
+		s.planName = plan
 	}
 	return result, err
 }

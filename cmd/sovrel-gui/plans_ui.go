@@ -101,7 +101,9 @@ func (u *desktopUI) renderOverview(data Overview) {
 	u.overview = data
 	u.renderPlans(u.lastPlans)
 	ready := data.Config != "" && !data.NeedsSetup
-	if data.NeedsRecovery {
+	if data.Pending {
+		u.firstPlanButton.SetText("Finish setting up this plan")
+	} else if data.NeedsRecovery {
 		u.firstPlanButton.SetText("Reconnect existing plan")
 	} else {
 		u.firstPlanButton.SetText("Create a backup plan")
@@ -323,13 +325,21 @@ func (u *desktopUI) editSchedule(data Overview, closeEditor func()) fyne.CanvasO
 func (u *desktopUI) ensureAgent(config string) error {
 	state, _ := app.ReadDesktopPlan(config)
 	if !state.AgentRunning {
-		if _, err := u.service.AgentEnable(); err != nil {
-			return fmt.Errorf("schedule saved. Sovrel could not start the background agent: %w", err)
+		plans, _ := u.service.PlanInfo()
+		running := false
+		for _, plan := range plans {
+			running = running || plan.Running
+		}
+		if !running {
+			if _, err := u.service.AgentEnable(); err != nil {
+				return fmt.Errorf("schedule saved. Sovrel could not start the background agent: %w", err)
+			}
 		}
 	}
-	for attempt := 0; attempt < 30; attempt++ {
+	// An existing supervisor discovers new plans on its next one-minute pass.
+	for attempt := 0; attempt < 130; attempt++ {
 		state, err := app.ReadDesktopPlan(config)
-		if err == nil && state.AgentRunning && !state.NextBackup.IsZero() {
+		if err == nil && state.AgentRunning && (!state.NextBackup.IsZero() || state.ActiveTask == "backup") {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)

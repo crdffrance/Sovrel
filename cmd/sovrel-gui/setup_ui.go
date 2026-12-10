@@ -153,9 +153,15 @@ func (u *desktopUI) startNewPlan() {
 	planName := ""
 	if needsSetup {
 		planName = "default"
-	} else if u.overview.Plan != "" && u.overview.NeedsRecovery {
+	} else if u.overview.Plan != "" && u.overview.NeedsSetup {
 		planName = u.overview.Plan
-		needsRecovery = true
+		needsRecovery = u.overview.NeedsRecovery
+	}
+	if planName != "" {
+		if config, err := app.PlanConfigPath(app.DefaultConfigPath(), planName); err == nil && app.DesktopSetupPending(config) {
+			u.actionWithCompletion("Finish plan setup", func() (string, error) { return u.service.ResumeSetup(planName) }, func() { u.showFirstBackup(planName, false) })
+			return
+		}
 	}
 	u.showWizard(planName, needsRecovery)
 }
@@ -179,8 +185,22 @@ func (w *setupWizard) build() {
 	w.destination = w.ui.destinationForm(w.replacement)
 	w.heading, w.message, w.summary = title(""), readout(), readout()
 	w.folders = container.NewVBox(widget.NewLabel("Add at least one folder."))
+	sourcePath := field("")
+	sourcePath.SetPlaceHolder("Folder path")
+	addPath := func(path string) {
+		path = strings.TrimSpace(path)
+		if !filepath.IsAbs(path) {
+			w.message.SetText("Enter an absolute folder path or choose a folder.")
+			return
+		}
+		w.addFolder(path)
+		sourcePath.SetText("")
+		w.message.SetText("")
+	}
+	sourcePath.OnSubmitted = addPath
 	add := widget.NewButtonWithIcon("Add folder…", theme.ContentAddIcon(), func() { w.ui.chooseFolder(w.addFolder) })
-	folders := container.NewVBox(container.NewHBox(add), w.folders, widget.NewForm(formItem("Plan name", w.name)))
+	typePath := container.NewBorder(nil, nil, nil, widget.NewButton("Add path", func() { addPath(sourcePath.Text) }), sourcePath)
+	folders := container.NewVBox(container.NewHBox(add), typePath, w.folders, widget.NewForm(formItem("Plan name", w.name)))
 	destination := w.destination.object
 	if w.replacement {
 		kit := widget.NewButton("Choose kit…", func() { w.ui.chooseFolder(w.kit.SetText) })
@@ -437,6 +457,10 @@ func (w *setupWizard) submit() {
 					w.next.Enable()
 					w.back.Enable()
 					w.message.SetText(destinationError(w.destination.request(), err))
+					if config, pathErr := app.PlanConfigPath(app.DefaultConfigPath(), request.PlanName); pathErr == nil && app.DesktopSetupPending(config) {
+						w.next.SetText("Retry setup")
+						w.back.Disable()
+					}
 				}
 				return
 			}

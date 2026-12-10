@@ -431,7 +431,7 @@ func (r *restoreViewState) confirmRestore() {
 	message := fmt.Sprintf("%s\n%s\n\nRestore to %s", r.snapshotText(point), source, destination)
 	confirm := readout()
 	confirm.SetText(message)
-	dialog.ShowCustomConfirm("Restore this backup?", "Restore", "Cancel", confirm, func(yes bool) {
+	box := dialog.NewCustomConfirm("Restore this backup?", "Restore", "Cancel", confirm, func(yes bool) {
 		if !yes {
 			return
 		}
@@ -451,6 +451,8 @@ func (r *restoreViewState) confirmRestore() {
 			r.openResult.Show()
 		})
 	}, r.ui.window)
+	box.Resize(fyne.NewSize(min(r.ui.window.Canvas().Size().Width-44, 500), 235))
+	box.Show()
 }
 
 func (u *desktopUI) openFolder(dir string) {

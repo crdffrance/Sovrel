@@ -2,8 +2,27 @@ package app
 
 import (
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 )
+
+func desktopPlanLabel(vaultPath string) string {
+	if vaultPath == "" {
+		return ""
+	}
+	file := filepath.Join(filepath.Dir(vaultPath), "display-name")
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1024 {
+		return ""
+	}
+	label, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(label))
+}
 
 func DesktopErrorMessage(config string, err error) string {
 	if c, readErr := readConfig(config); readErr == nil {
@@ -56,7 +75,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 		return DesktopPlanState{}, err
 	}
 	result := DesktopPlanState{
-		DisplayName: c.DisplayName, Destination: planDestination(c), BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime,
+		DisplayName: desktopPlanLabel(c.LocalVault), Destination: planDestination(c), BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime,
 		VerifyInterval: maintenanceScheduleLabel(c.VerifyInterval), PruneInterval: maintenanceScheduleLabel(c.PruneInterval),
 	}
 	for _, job := range c.Jobs {

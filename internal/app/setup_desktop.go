@@ -79,6 +79,9 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 			return "", err
 		}
 	}
+	if DesktopSetupPending(layout.config) {
+		return resumeDesktopSetup(ctx, layout)
+	}
 	return setupDesktopWithLayout(ctx, request, layout)
 }
 
@@ -128,6 +131,61 @@ func DesktopRecoveryKit(plan string) (string, error) {
 		}
 	}
 	return layout.kit, nil
+}
+
+func DesktopSetupPending(config string) bool {
+	c, err := readConfig(config)
+	return err == nil && c.LocalVault != "" && checkRegular(desktopSetupMarker(c.LocalVault)) == nil
+}
+
+func desktopSetupMarker(vaultPath string) string {
+	return filepath.Join(filepath.Dir(vaultPath), "setup.pending")
+}
+
+func ResumeDesktopSetup(ctx context.Context, plan string) (string, error) {
+	layout, _, err := desktopSetupLayout()
+	if err != nil {
+		return "", err
+	}
+	if plan != "" && plan != "default" {
+		layout, err = planLayout(layout, plan)
+		if err != nil {
+			return "", err
+		}
+	}
+	return resumeDesktopSetup(ctx, layout)
+}
+
+func resumeDesktopSetup(ctx context.Context, layout setupLayout) (string, error) {
+	if err := checkRegular(desktopSetupMarker(layout.vault)); err != nil {
+		return "", errors.New("this plan has no unfinished setup")
+	}
+	c, err := readConfig(layout.config)
+	if err != nil {
+		return "", err
+	}
+	s, err := store.New(ctx, c.Repository)
+	if err != nil {
+		return "", err
+	}
+	if closer, ok := s.(io.Closer); ok {
+		defer closer.Close()
+	}
+	return finishDesktopSetup(ctx, s, layout, c.Encryption)
+}
+
+func finishDesktopSetup(ctx context.Context, s store.Store, layout setupLayout, cipher string) (string, error) {
+	v, err := vault.InitWithCipher(ctx, s, layout.vault, layout.secret, layout.public, true, cipher)
+	if err != nil {
+		return "", err
+	}
+	if err := saveFingerprint(layout, "repository fingerprint: "+v.Fingerprint()); err != nil {
+		return "", err
+	}
+	if err := os.Remove(desktopSetupMarker(layout.vault)); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Repository initialized. Fingerprint: %s. Copy %s off this computer.", v.Fingerprint(), layout.kit), nil
 }
 
 func prepareLinuxDesktopIdentity(layout setupLayout) error {
@@ -322,9 +380,6 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 		"verify_days": 30, "retention_days": request.RetentionDays, "compression": "auto", "encryption": cipher,
 		"backups": jobs,
 	}
-	if name := strings.TrimSpace(request.DisplayName); name != "" {
-		config["display_name"] = name
-	}
 	if repository.LocalPath != "" {
 		config["protected_paths"] = append(protected, repository.LocalPath)
 	}
@@ -372,6 +427,11 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	if _, err := readConfig(layout.config); err != nil {
 		return "", err
 	}
+	if name := strings.TrimSpace(request.DisplayName); name != "" && len(name) <= 1024 && !strings.ContainsAny(name, "\x00\r\n") {
+		if err := writeSetupFile(filepath.Join(filepath.Dir(layout.vault), "display-name"), []byte(name+"\n"), 0600, uid, gid); err != nil {
+			return "", err
+		}
+	}
 	if request.Recover {
 		fingerprintData, err := os.ReadFile(filepath.Join(layout.kit, "fingerprint.txt"))
 		if err != nil {
@@ -383,12 +443,8 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 		}
 		return fmt.Sprintf("Existing repository recovered. Fingerprint: %s.", rebound.Fingerprint()), nil
 	}
-	v, err := vault.InitWithCipher(ctx, s, layout.vault, layout.secret, layout.public, true, cipher)
-	if err != nil {
+	if err := writeSetupFile(desktopSetupMarker(layout.vault), []byte("Sovrel desktop setup\n"), 0600, uid, gid); err != nil {
 		return "", err
 	}
-	if err := saveFingerprint(layout, "repository fingerprint: "+v.Fingerprint()); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("Repository initialized. Fingerprint: %s. Copy %s off this computer.", v.Fingerprint(), layout.kit), nil
+	return finishDesktopSetup(ctx, s, layout, cipher)
 }

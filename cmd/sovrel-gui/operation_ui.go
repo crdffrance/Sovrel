@@ -50,6 +50,7 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 		} else {
 			u.status.SetText(err.Error())
 		}
+		u.shell.Refresh()
 	})
 	u.operationDetails = widget.NewButton("Activity", func() { u.tabs.SelectIndex(activityView) })
 	u.operationPanel = container.NewVBox(
@@ -253,6 +254,7 @@ func (u *desktopUI) actionWithCompletion(label string, operation func() (string,
 	}
 	u.operationPanel.Show()
 	u.status.SetText("")
+	u.shell.Refresh()
 	go func() {
 		result, err := operation()
 		fyne.Do(func() { u.finishAction(label, result, err, success) })
@@ -299,6 +301,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		u.progressText.SetText(entry.Outcome + " · " + entry.Detail)
 		u.status.SetText(label + " · " + entry.Outcome)
 	}
+	u.shell.Refresh()
 	// Diagnostics are also available in the session log at full length.
 	if len(entry.Detail) > 1000 {
 		entry.Detail = entry.Detail[:1000] + "…"
