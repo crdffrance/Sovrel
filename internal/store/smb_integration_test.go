@@ -26,6 +26,9 @@ func TestSMBIntegration(t *testing.T) {
 	config := Config{Prefix: fmt.Sprintf("sovrel-test-%d", time.Now().UnixNano()), SMB: &SMBConfig{
 		Share: share, Username: os.Getenv("SOVREL_TEST_SMB_USER"), Password: os.Getenv("SOVREL_TEST_SMB_PASSWORD"), Port: port,
 	}}
+	if err := CheckAccess(ctx, Config{SMB: config.SMB}); err != nil {
+		t.Fatalf("check access to the share root: %v", err)
+	}
 	s, err := New(ctx, config)
 	if err != nil {
 		t.Fatal(err)

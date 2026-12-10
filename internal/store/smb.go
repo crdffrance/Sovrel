@@ -272,6 +272,9 @@ func smbDirectory(ctx context.Context, share *smb2.Share, dir string) ([]smbDire
 	// Raw SMB requests bypass Share's path normalization. Windows SMB servers
 	// reject slash-separated nested names even though Samba accepts them.
 	smbPath := strings.ReplaceAll(dir, "/", `\`)
+	if smbPath == "." {
+		smbPath = "" // SMB CREATE uses an empty filename to open the share root.
+	}
 	opened, err := share.Request().WithFollowSymlinks(true).
 		Create(smbPath, wire.FILE_LIST_DIRECTORY|wire.FILE_READ_ATTRIBUTES|wire.READ_CONTROL|wire.SYNCHRONIZE,
 			wire.FILE_OPEN, wire.FILE_DIRECTORY_FILE, wire.FILE_ATTRIBUTE_NORMAL).Do(ctx)
