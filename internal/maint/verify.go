@@ -208,16 +208,36 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	return nil
 }
 
+type VerificationStatus struct {
+	LastComplete time.Time
+	Failed       bool
+	Overdue      bool
+	CheckedPacks int
+}
+
+func ReadVerificationStatus(ctx context.Context, s store.Store, v *vault.Vault, dir string) (VerificationStatus, error) {
+	state, err := loadCycle(dir, v)
+	if err != nil {
+		return VerificationStatus{}, err
+	}
+	bad, err := latched(ctx, s)
+	if err != nil {
+		return VerificationStatus{}, err
+	}
+	start := state.LastComplete
+	if start.IsZero() {
+		start = state.Start
+	}
+	overdue := state.Days > 0 && !start.IsZero() && time.Now().UTC().After(start.AddDate(0, 0, state.Days))
+	return VerificationStatus{LastComplete: state.LastComplete, Failed: bad, Overdue: overdue, CheckedPacks: len(state.Checked)}, nil
+}
+
 func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io.Writer, workerLimit ...int) error {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
 	}
-	state, err := loadCycle(dir, v)
-	if err != nil {
-		return err
-	}
-	bad, err := latched(ctx, s)
+	state, err := ReadVerificationStatus(ctx, s, v, dir)
 	if err != nil {
 		return err
 	}
@@ -225,12 +245,7 @@ func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io
 	if !state.LastComplete.IsZero() {
 		last = state.LastComplete.Format(time.RFC3339)
 	}
-	start := state.LastComplete
-	if start.IsZero() {
-		start = state.Start
-	}
-	overdue := state.Days > 0 && !start.IsZero() && time.Now().UTC().After(start.AddDate(0, 0, state.Days))
-	if _, err := fmt.Fprintf(w, "last_complete_verification=%s integrity_failure=%t cycle_overdue=%t cycle_verified_packs=%d\n", last, bad, overdue, len(state.Checked)); err != nil {
+	if _, err := fmt.Fprintf(w, "last_complete_verification=%s integrity_failure=%t cycle_overdue=%t cycle_verified_packs=%d\n", last, state.Failed, state.Overdue, state.CheckedPacks); err != nil {
 		return err
 	}
 	latest := make(map[string]model.Snapshot)
@@ -257,10 +272,10 @@ func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io
 			return err
 		}
 	}
-	if bad {
+	if state.Failed {
 		return errors.New("integrity failure recorded")
 	}
-	if overdue {
+	if state.Overdue {
 		return errors.New("verification cycle overdue")
 	}
 	return nil

@@ -21,6 +21,7 @@ type Plan struct {
 
 type PlanInfo struct {
 	Name        string
+	DisplayName string
 	Destination string
 	Sources     int
 	Schedule    string
@@ -47,6 +48,7 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 			continue
 		}
 		info.Destination = planDestination(config)
+		info.DisplayName = config.DisplayName
 		for _, job := range config.Jobs {
 			if job.Database != nil {
 				info.Sources++

@@ -3,147 +3,174 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
-	sovrelapp "sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/vault"
 )
 
-func TestFirstPlanButtonUsesDefaultWithoutConfiguration(t *testing.T) {
-	config := filepath.Join(t.TempDir(), "config.yaml")
-	t.Setenv("SOVREL_CONFIG", config)
+func testDesktop(t *testing.T) *desktopUI {
+	t.Helper()
 	a := test.NewApp()
-	defer a.Quit()
+	t.Cleanup(a.Quit)
 	window := a.NewWindow("Sovrel")
-	u := newDesktopUI(a, window)
-	window.SetContent(u.content())
+	ui := newDesktopUI(a, window)
+	window.SetContent(ui.content())
+	window.Resize(fyne.NewSize(1100, 760))
+	return ui
+}
+
+func waitDesktop(t *testing.T, predicate func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		var ready bool
+		fyne.DoAndWait(func() { ready = predicate() })
+		if ready {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("desktop did not reach the expected state")
+}
+
+func TestFirstPlanButtonUsesDefaultWithoutConfiguration(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SOVREL_CONFIG", filepath.Join(root, "config.yaml"))
+	u := testDesktop(t)
 	test.Tap(u.newPlanButton)
-	if u.newPlanName.Text != "" || !u.newPlanName.Disabled() || u.tabs.SelectedIndex() != 4 {
-		t.Fatalf("first plan must use the default configuration, got name %q disabled=%v tab=%d", u.newPlanName.Text, u.newPlanName.Disabled(), u.tabs.SelectedIndex())
+	w := u.wizard
+	if w == nil || w.planName != "default" || w.step != 0 || u.tabs.SelectedIndex() != plansView {
+		t.Fatal("first plan must open a dedicated wizard using the default configuration")
 	}
-	if name, editable := nextPlanName([]sovrelapp.Plan{{Name: "default"}, {Name: "plan-2"}}, true); name != "plan-3" || !editable {
-		t.Fatalf("next plan: %q, editable=%v", name, editable)
+	test.Tap(w.next)
+	if w.step != 0 || w.message.Text == "" {
+		t.Fatal("wizard accepted a plan with no sources")
 	}
-	if name, editable := nextPlanName([]sovrelapp.Plan{{Name: "default"}}, false); name != "" || editable {
-		t.Fatal("an incomplete first plan allowed a second plan")
+	source := filepath.Join(root, "Documents")
+	destination := filepath.Join(root, "disk")
+	for _, dir := range []string{source, destination} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.addFolder(source)
+	w.addFolder(source)
+	if w.name.Text != "Documents" || len(w.sources) != 1 {
+		t.Fatalf("folder suggestion or duplicate handling: %q, %v", w.name.Text, w.sources)
+	}
+	test.Tap(w.next)
+	w.destination.local.SetText(source)
+	test.Tap(w.next)
+	waitDesktop(t, func() bool { return !w.working })
+	if w.step != 1 || !strings.Contains(w.message.Text, "outside") {
+		t.Fatal("wizard accepted the source itself as a destination")
+	}
+	w.destination.local.SetText(destination)
+	test.Tap(w.next)
+	waitDesktop(t, func() bool { return w.step == 2 })
+	if _, err := os.Stat(app.DefaultConfigPath()); !os.IsNotExist(err) {
+		t.Fatal("checking a destination configured a repository")
+	}
+	w.dialog.Hide()
+	if candidate := availablePlanName("Mes Photos", []app.Plan{{Name: "default"}, {Name: "MES-PHOTOS"}}); candidate != "mes-photos-2" {
+		t.Fatalf("unexpected next plan name %q", candidate)
 	}
 }
 
 func TestFirstPlanButtonOffersRecoveryForExistingVault(t *testing.T) {
 	root := t.TempDir()
-	config := filepath.Join(root, "config.yaml")
-	t.Setenv("SOVREL_CONFIG", config)
+	t.Setenv("SOVREL_CONFIG", filepath.Join(root, "config.yaml"))
 	if err := os.WriteFile(filepath.Join(root, "vault.json"), []byte("existing"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a := test.NewApp()
-	defer a.Quit()
-	window := a.NewWindow("Sovrel")
-	u := newDesktopUI(a, window)
-	window.SetContent(u.content())
+	u := testDesktop(t)
 	test.Tap(u.newPlanButton)
-	if u.newPlanName.Text != "" || !u.newPlanName.Disabled() || !u.setupRecover.Checked || !u.recoveryOptions.Items[0].Open || u.setupContent.Objects[3] != u.recoveryOptions {
+	if u.wizard == nil || !u.wizard.replacement || u.wizard.planName != "default" {
 		t.Fatal("existing vault did not open the first plan recovery path")
 	}
+	u.wizard.dialog.Hide()
 }
 
 func TestPlanSetupAndRestoreNavigation(t *testing.T) {
-	a := test.NewApp()
-	defer a.Quit()
-	window := a.NewWindow("Sovrel")
-	u := newDesktopUI(a, window)
-	window.SetContent(u.content())
-	u.renderOverview(Overview{})
-	if !u.backupButton.Disabled() {
-		t.Fatal("backup was enabled before a folder or database was added")
+	u := testDesktop(t)
+	if len(u.tabs.Items) != 3 || u.tabs.Items[plansView].Text != "Plans" || u.tabs.Items[restoreView].Text != "Restore" || u.tabs.Items[activityView].Text != "Activity" {
+		t.Fatal("primary navigation must show plans, restore and activity")
 	}
-	u.renderOverview(Overview{Sources: "documents\t" + t.TempDir()})
+	data := Overview{Plan: "default", Config: filepath.Join(t.TempDir(), "config.yaml")}
+	u.renderOverview(data)
+	if !u.backupButton.Disabled() {
+		t.Fatal("backup enabled before folders were added")
+	}
+	data.Sources = []app.DesktopSource{{Job: "documents", Path: t.TempDir()}}
+	u.renderOverview(data)
 	if u.backupButton.Disabled() {
 		t.Fatal("backup stayed disabled after adding a folder")
 	}
-
-	u.showSetup()
-	if u.tabs.SelectedIndex() != 4 || !u.setupAccordion.Items[0].Open {
-		t.Fatal("creating a plan did not reveal the setup form")
+	if !u.restore.restore.Disabled() {
+		t.Fatal("restore was enabled before loading a backup")
 	}
-	if !u.restoreButton.Disabled() {
-		t.Fatal("restore was enabled without a restore point or destination")
+	u.restore.selected = model.Snapshot{ID: "selected"}
+	u.restore.entriesReady = true
+	u.restore.destination.SetText(filepath.Join(t.TempDir(), "restored"))
+	if u.restore.restore.Disabled() {
+		t.Fatal("restore stayed disabled after choosing a backup and destination")
 	}
-	u.snapshotIDs["sample restore point"] = "snapshot-id"
-	u.snapshots.Options = []string{"sample restore point"}
-	u.snapshots.Refresh()
-	u.snapshots.SetSelected("sample restore point")
-	u.restoreDestination.SetText(filepath.Join(t.TempDir(), "restored"))
-	if u.restoreButton.Disabled() {
-		t.Fatal("restore stayed disabled after choosing a point and destination")
-	}
-	u.restoreDestination.SetText(" ")
-	if !u.restoreButton.Disabled() {
-		t.Fatal("restore remained enabled after clearing the destination")
-	}
-}
-
-func TestSetupPromptDoesNotReopenAfterUserNavigatesAway(t *testing.T) {
-	a := test.NewApp()
-	defer a.Quit()
-	window := a.NewWindow("Sovrel")
-	u := newDesktopUI(a, window)
-	window.SetContent(u.content())
-	u.showSetupForPlan("default")
-	if u.tabs.SelectedIndex() != 4 || u.newPlanName.Text != "" || !u.newPlanName.Disabled() {
-		t.Fatal("first-time setup did not open")
-	}
-	u.tabs.SelectIndex(0)
-	u.showSetupForPlan("default")
-	if u.tabs.SelectedIndex() != 0 {
-		t.Fatal("refresh interrupted navigation by reopening setup")
-	}
-	u.showSetupForPlan("photos")
-	if u.tabs.SelectedIndex() != 4 || u.newPlanName.Text != "photos" || u.newPlanName.Disabled() {
-		t.Fatal("setup for a different plan did not open")
+	u.restore.destination.SetText("relative-folder")
+	if !u.restore.restore.Disabled() {
+		t.Fatal("restore accepted a relative destination")
 	}
 }
 
 func TestSetupRequiredClearsPreviousPlanState(t *testing.T) {
-	a := test.NewApp()
-	defer a.Quit()
-	window := a.NewWindow("Sovrel")
-	u := newDesktopUI(a, window)
-	window.SetContent(u.content())
-	u.renderOverview(Overview{Sources: "Documents\t" + t.TempDir(), Snapshots: "id\t2026-12-09T12:00:00Z\thost\tDocuments"})
-	u.renderSetupRequired("new-plan")
-	if !u.backupButton.Disabled() || u.lastBackup.Text != "No backups yet" || u.sourceCount.Text != "No folders added" || u.protectionCard.Title != "Complete setup to protect this plan" {
+	u := testDesktop(t)
+	u.renderOverview(Overview{Plan: "default", Config: "config.yaml", DesktopPlanState: app.DesktopPlanState{
+		Sources: []app.DesktopSource{{Job: "documents", Path: t.TempDir()}},
+	}})
+	u.renderOverview(Overview{Plan: "new-plan", NeedsSetup: true})
+	if !u.planSummary.Hidden || u.firstPlan.Hidden {
 		t.Fatal("an incomplete plan displayed previous plan protection state")
 	}
 }
 
 func TestPlanSelectionStaysOnRunningPlan(t *testing.T) {
-	a := test.NewApp()
-	defer a.Quit()
-	window := a.NewWindow("Sovrel")
-	u := newDesktopUI(a, window)
-	window.SetContent(u.content())
-	u.planSelect.Options = []string{"default", "photos"}
-	u.planSelect.Refresh()
+	u := testDesktop(t)
 	u.busy = true
-	u.planSelect.SetSelected("photos")
-	if u.planSelect.Selected != "default" || u.service.selectedPlan() != "default" {
-		t.Fatal("plan picker showed another plan while an operation was still running")
+	u.selectPlan("photos")
+	if u.service.selectedPlan() != "default" {
+		t.Fatal("plan changed during an operation")
 	}
 }
 
 func TestSetupEncryptionChoicesMatchRepositoryModes(t *testing.T) {
 	for label, expected := range map[string]string{
-		"AES-256-GCM":              "aes-256-gcm",
-		"XChaCha20-Poly1305":       "xchacha20-poly1305",
-		"Off (no file encryption)": "off",
+		"AES-256-GCM": "aes-256-gcm", "XChaCha20-Poly1305": "xchacha20-poly1305", "Off (no file encryption)": "off",
 	} {
 		if got := encryptionMode(label); got != expected {
 			t.Fatalf("%q selected %q, want %q", label, got, expected)
 		}
 		if _, err := vault.NormalizeEncryption(encryptionMode(label)); err != nil {
-			t.Fatalf("%q is rejected by the repository: %v", label, err)
+			t.Fatalf("%q: %v", label, err)
 		}
+	}
+}
+
+func TestRestoreTreeFiltersFileAndPreservesFolders(t *testing.T) {
+	entries := []app.RestoreEntry{{Path: "docs", Kind: "dir"}, {Path: "docs/photos/holiday.jpg", Kind: "file"}, {Path: "docs/email.txt", Kind: "file"}}
+	children, folders := restoreTree(entries, "HOLIDAY")
+	if len(children[""]) != 1 || !folders["docs/photos"] || len(children["docs"]) != 1 || len(children["docs/photos"]) != 1 {
+		t.Fatalf("wrong filtered tree, %#v, %#v", children, folders)
+	}
+	occupied := t.TempDir()
+	if err := os.WriteFile(filepath.Join(occupied, "original"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := confirmEmptyFolder(occupied); err == nil {
+		t.Fatal("accepted an occupied restore folder")
 	}
 }

@@ -22,37 +22,39 @@ import (
 // DesktopSetup is the same one-repository setup exposed by the interactive CLI.
 // The phrase is passed in memory and saved only in the protected secret file.
 type DesktopSetup struct {
-	PlanName        string `json:"planName"`
-	Host            string `json:"host"`
-	Source          string `json:"source"`
-	RepositoryType  string `json:"repositoryType"`
-	Bucket          string `json:"bucket"`
-	Region          string `json:"region"`
-	Endpoint        string `json:"endpoint"`
-	AccessKeyID     string `json:"accessKeyId"`
-	SecretAccessKey string `json:"secretAccessKey"`
-	LocalPath       string `json:"localPath"`
-	SMBShare        string `json:"smbShare"`
-	SMBUser         string `json:"smbUser"`
-	SMBPassword     string `json:"smbPassword"`
-	SMBDomain       string `json:"smbDomain"`
-	Encryption      string `json:"encryption"`
-	Phrase          string `json:"phrase"`
-	BackupInterval  string `json:"backupInterval"`
-	BackupTime      string `json:"backupTime"`
-	VerifyInterval  string `json:"verifyInterval"`
-	PruneInterval   string `json:"pruneInterval"`
-	RetentionDays   int    `json:"retentionDays"`
-	Recover         bool   `json:"recover"`
-	RecoveryKit     string `json:"recoveryKit"`
-	Prefix          string `json:"prefix"`
+	PlanName        string   `json:"planName"`
+	DisplayName     string   `json:"displayName,omitempty"`
+	Host            string   `json:"host"`
+	Source          string   `json:"source"`
+	Sources         []string `json:"sources,omitempty"`
+	RepositoryType  string   `json:"repositoryType"`
+	Bucket          string   `json:"bucket"`
+	Region          string   `json:"region"`
+	Endpoint        string   `json:"endpoint"`
+	AccessKeyID     string   `json:"accessKeyId"`
+	SecretAccessKey string   `json:"secretAccessKey"`
+	LocalPath       string   `json:"localPath"`
+	SMBShare        string   `json:"smbShare"`
+	SMBUser         string   `json:"smbUser"`
+	SMBPassword     string   `json:"smbPassword"`
+	SMBDomain       string   `json:"smbDomain"`
+	Encryption      string   `json:"encryption"`
+	Phrase          string   `json:"phrase"`
+	BackupInterval  string   `json:"backupInterval"`
+	BackupTime      string   `json:"backupTime"`
+	VerifyInterval  string   `json:"verifyInterval"`
+	PruneInterval   string   `json:"pruneInterval"`
+	RetentionDays   int      `json:"retentionDays"`
+	Recover         bool     `json:"recover"`
+	RecoveryKit     string   `json:"recoveryKit"`
+	Prefix          string   `json:"prefix"`
 }
 
 func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return "", errors.New("desktop setup is unavailable on this platform")
 	}
-	layout, err := installedSetupLayout()
+	layout, custom, err := desktopSetupLayout()
 	if err != nil {
 		return "", err
 	}
@@ -72,12 +74,60 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 				return "", err
 			}
 		}
-	} else if runtime.GOOS == "linux" && !request.Recover {
+	} else if (runtime.GOOS == "linux" || custom) && !request.Recover {
 		if err := prepareLinuxDesktopIdentity(layout); err != nil {
 			return "", err
 		}
 	}
 	return setupDesktopWithLayout(ctx, request, layout)
+}
+
+func desktopSetupLayout() (setupLayout, bool, error) {
+	layout, err := installedSetupLayout()
+	config := os.Getenv("SOVREL_CONFIG")
+	if config == "" || (err == nil && filepath.Clean(config) == layout.config) {
+		return layout, false, err
+	}
+	config, err = filepath.Abs(config)
+	if err != nil {
+		return setupLayout{}, true, err
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return setupLayout{}, true, err
+	}
+	admin := filepath.Join(filepath.Dir(config), "."+filepath.Base(config)+".sovrel")
+	return setupLayout{
+		admin: admin, config: config, vault: filepath.Join(admin, "vault.json"), secret: filepath.Join(admin, "secret"),
+		public: filepath.Join(admin, "recovery-public.json"), cache: filepath.Join(admin, "cache"),
+		kit: filepath.Join(admin, "recovery-kit"), bin: bin,
+	}, true, nil
+}
+
+func DesktopSetupFiles(config string) (vaultPath, secretPath, publicPath string) {
+	if layout, custom, err := desktopSetupLayout(); err == nil && custom {
+		if absolute, pathErr := filepath.Abs(config); pathErr == nil && absolute == layout.config {
+			if _, statErr := os.Lstat(layout.admin); !errors.Is(statErr, os.ErrNotExist) {
+				return layout.vault, layout.secret, layout.public
+			}
+		}
+	}
+	dir := filepath.Dir(config)
+	return filepath.Join(dir, "vault.json"), filepath.Join(dir, "secret"), filepath.Join(dir, "recovery-public.json")
+}
+
+func DesktopRecoveryKit(plan string) (string, error) {
+	layout, _, err := desktopSetupLayout()
+	if err != nil {
+		return "", err
+	}
+	if plan != "" && plan != "default" {
+		layout, err = planLayout(layout, plan)
+		if err != nil {
+			return "", err
+		}
+	}
+	return layout.kit, nil
 }
 
 func prepareLinuxDesktopIdentity(layout setupLayout) error {
@@ -128,21 +178,33 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 	if !nameOK(request.Host) {
 		return "", errors.New("host name must contain only letters, numbers, dots, underscores or hyphens")
 	}
-	if !filepath.IsAbs(request.Source) {
-		return "", errors.New("source must be an absolute path")
-	}
-	request.Source = filepath.Clean(request.Source)
-	info, err := os.Stat(request.Source)
-	if err != nil {
-		return "", err
-	}
-	if !info.IsDir() {
-		return "", errors.New("source must be a directory")
-	}
 	protectedPaths := setupProtectedPaths(layout)
-	for _, protected := range protectedPaths {
-		if request.Source == protected || strings.HasPrefix(request.Source, protected+string(filepath.Separator)) {
-			return "", errors.New("source cannot be inside Sovrel administration or recovery data")
+	sources := request.Sources
+	if len(sources) == 0 {
+		sources = []string{request.Source}
+	}
+	jobs := make([]map[string]any, 0, len(sources))
+	seen := make(map[string]bool, len(sources))
+	for _, source := range sources {
+		if !filepath.IsAbs(source) {
+			return "", errors.New("choose an absolute source folder")
+		}
+		source = filepath.Clean(source)
+		info, err := os.Stat(source)
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("%s is not a folder", source)
+		}
+		for _, protected := range protectedPaths {
+			if desktopPathInside(source, protected) {
+				return "", errors.New("source cannot be inside Sovrel administration or recovery data")
+			}
+		}
+		if !seen[source] {
+			jobs = append(jobs, map[string]any{"path": source})
+			seen[source] = true
 		}
 	}
 	if request.RetentionDays == 0 {
@@ -195,6 +257,7 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 		return "", err
 	}
 	var cipher string
+	var err error
 	if request.Recover {
 		cipher, err = vault.LocalEncryption(layout.vault)
 		if err != nil {
@@ -242,33 +305,12 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 		}
 		prefix += "/" + time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(suffix[:])
 	}
-	repository := store.Config{Prefix: prefix}
-	switch request.RepositoryType {
-	case "s3":
-		if request.Bucket == "" || request.Region == "" || request.AccessKeyID == "" || request.SecretAccessKey == "" {
-			return "", errors.New("S3 bucket, region and credentials are required")
-		}
-		if request.Endpoint != "" && !strings.HasPrefix(request.Endpoint, "https://") {
-			return "", errors.New("S3 endpoint must use HTTPS")
-		}
-		repository.Bucket, repository.Region, repository.Endpoint = request.Bucket, request.Region, request.Endpoint
-		repository.AccessKeyID, repository.SecretAccessKey = request.AccessKeyID, request.SecretAccessKey
-		repository.PathStyle = request.Endpoint != ""
-	case "local":
-		if !filepath.IsAbs(request.LocalPath) {
-			return "", errors.New("local repository path must be absolute")
-		}
-		repository.LocalPath = filepath.Clean(request.LocalPath)
-		if request.Source == repository.LocalPath || strings.HasPrefix(request.Source, repository.LocalPath+string(filepath.Separator)) || strings.HasPrefix(repository.LocalPath, request.Source+string(filepath.Separator)) {
-			return "", errors.New("source and local repository must be separate directories")
-		}
-	case "smb":
-		if request.SMBShare == "" || request.SMBUser == "" || request.SMBPassword == "" {
-			return "", errors.New("SMB share, username and password are required")
-		}
-		repository.SMB = &store.SMBConfig{Share: request.SMBShare, Username: request.SMBUser, Password: request.SMBPassword, Domain: request.SMBDomain}
-	default:
-		return "", errors.New("choose S3, local, or SMB repository")
+	repository, err := request.destination(prefix)
+	if err != nil {
+		return "", err
+	}
+	if err := checkDesktopSourceDestination(repository, seen); err != nil {
+		return "", err
 	}
 	protected := protectedPaths
 	config := map[string]any{
@@ -278,7 +320,10 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 		"backup_interval": request.BackupInterval, "backup_time": request.BackupTime,
 		"verify_interval": request.VerifyInterval, "prune_interval": request.PruneInterval,
 		"verify_days": 30, "retention_days": request.RetentionDays, "compression": "auto", "encryption": cipher,
-		"backups": []map[string]any{{"path": request.Source}},
+		"backups": jobs,
+	}
+	if name := strings.TrimSpace(request.DisplayName); name != "" {
+		config["display_name"] = name
 	}
 	if repository.LocalPath != "" {
 		config["protected_paths"] = append(protected, repository.LocalPath)

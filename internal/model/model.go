@@ -46,6 +46,7 @@ type Options struct {
 	Warning         func(string)
 	Workers         int // concurrent repository operations; zero uses the default
 	Progress        func(Stats)
+	BeforeCommit    func()
 	Debug           func(string)
 	Dump            func(context.Context, Job, func(io.Reader) error) error
 }

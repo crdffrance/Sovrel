@@ -58,6 +58,8 @@ func main() {
 	}
 	ui.service.onQuit = func() { fyne.Do(a.Quit) }
 	ui.service.onLine = ui.onOperationLine
+	ui.service.onProgress = ui.onOperationProgress
+	ui.service.onAgentStatus = ui.onAgentStatus
 	window.SetContent(ui.content())
 	window.Resize(fyne.NewSize(1100, 760))
 	window.SetCloseIntercept(window.Hide)

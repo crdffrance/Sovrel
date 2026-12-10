@@ -23,6 +23,7 @@ import (
 )
 
 type Config struct {
+	DisplayName     string         `yaml:"display_name,omitempty"`
 	ProtectedPaths  []string       `yaml:"protected_paths"`
 	Host            string         `yaml:"host"`
 	Repository      store.Config   `yaml:"repository"`

@@ -1,0 +1,313 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+	"sovrel.local/sovrel/internal/app"
+)
+
+const activityPreference = "desktop.recentOperations"
+const activityLimit = 60
+
+type activityResult struct {
+	When      time.Time `json:"when"`
+	Plan      string    `json:"plan"`
+	Operation string    `json:"operation"`
+	Outcome   string    `json:"outcome"`
+	Detail    string    `json:"detail,omitempty"`
+	PlanID    string    `json:"plan_id,omitempty"`
+}
+
+func decodeActivity(value string, results *[]activityResult) error {
+	if value == "" {
+		return nil
+	}
+	return json.Unmarshal([]byte(value), results)
+}
+
+func (u *desktopUI) operationBanner() fyne.CanvasObject {
+	u.operationTitle, u.progressText = title(""), readout()
+	u.progress = widget.NewProgressBar()
+	u.progress.Hide()
+	u.indeterminate = widget.NewProgressBarInfinite()
+	u.indeterminate.Hide()
+	u.cancelButton = widget.NewButton("Cancel", func() {
+		if result, err := u.service.CancelOperation(); err == nil {
+			u.cancelRequested = true
+			u.progressText.SetText("Cancelling safely…")
+			u.cancelButton.Disable()
+			u.log(result)
+		} else {
+			u.status.SetText(err.Error())
+		}
+	})
+	u.operationDetails = widget.NewButton("Activity", func() { u.tabs.SelectIndex(activityView) })
+	u.operationPanel = container.NewVBox(
+		container.NewBorder(nil, nil, nil, container.NewHBox(u.cancelButton, u.operationDetails), container.NewVBox(u.operationTitle, u.progressText)),
+		u.progress, u.indeterminate, widget.NewSeparator(),
+	)
+	u.operationPanel.Hide()
+	return u.operationPanel
+}
+
+func (u *desktopUI) activityPage() fyne.CanvasObject {
+	u.activityLog, u.activityDetail = readout(), readout()
+	u.activityDetail.SetText("Select an operation to see its result.")
+	u.activityList = widget.NewList(func() int { return len(u.results) },
+		func() fyne.CanvasObject { return widget.NewLabel("") },
+		func(index int, object fyne.CanvasObject) {
+			event := u.results[index]
+			object.(*widget.Label).SetText(dateTime(event.When) + " · " + event.Plan + " · " + event.Operation + " · " + event.Outcome)
+		},
+	)
+	u.activityList.OnSelected = func(index int) {
+		event := u.results[index]
+		u.activityDetail.SetText(strings.Join(nonEmpty(event.Operation+" · "+event.Outcome, event.Detail), "\n"))
+	}
+	details := container.NewVScroll(container.NewVBox(u.activityDetail, widget.NewAccordion(widget.NewAccordionItem("Session log", u.activityLog))))
+	body := container.NewVSplit(u.activityList, details)
+	body.SetOffset(0.55)
+	heading := container.NewBorder(nil, nil, title("Recent operations"), widget.NewButtonWithIcon("Plans", theme.FolderIcon(), func() { u.tabs.SelectIndex(plansView) }))
+	return container.NewPadded(container.NewBorder(heading, nil, nil, nil, body))
+}
+
+func (u *desktopUI) recordActivity(event activityResult) {
+	if slices.ContainsFunc(u.results, func(record activityResult) bool {
+		return record.PlanID == event.PlanID && record.Operation == event.Operation && record.When.Equal(event.When)
+	}) {
+		return
+	}
+	if len(u.results) == activityLimit && event.When.Before(u.results[len(u.results)-1].When) {
+		return
+	}
+	u.results = append([]activityResult{event}, u.results...)
+	slices.SortStableFunc(u.results, func(a, b activityResult) int { return b.When.Compare(a.When) })
+	if len(u.results) > activityLimit {
+		u.results = u.results[:activityLimit]
+	}
+	if data, err := json.Marshal(u.results); err == nil {
+		u.app.Preferences().SetString(activityPreference, string(data))
+	}
+	u.activityList.UnselectAll()
+	u.activityList.Refresh()
+	u.activityList.Select(0)
+}
+
+func (u *desktopUI) onAgentStatus(plan app.Plan, data app.DesktopPlanState) {
+	fyne.Do(func() {
+		for _, task := range []struct {
+			label, id, problem string
+			attempt, success   time.Time
+		}{
+			{"Scheduled backup", "backup", data.BackupError, data.LastAttempt, data.LastSuccess},
+			{"Scheduled verification", "verify", data.VerifyError, data.LastVerify, data.VerifySuccess},
+			{"Scheduled retention", "prune", data.PruneError, data.LastPrune, data.PruneSuccess},
+		} {
+			if task.id == data.ActiveTask || task.attempt.IsZero() {
+				continue
+			}
+			event := activityResult{Plan: displayPlan(plan.Name, data.DisplayName), PlanID: plan.Name, Operation: task.label}
+			switch {
+			case !task.success.Before(task.attempt):
+				event.When, event.Outcome = task.success, "Completed"
+			case !data.AgentRunning && task.problem == "":
+				continue
+			case task.problem != "":
+				event.When, event.Outcome, event.Detail = task.attempt, "Needs attention", task.problem
+			default:
+				continue
+			}
+			u.recordActivity(event)
+		}
+		if !u.busy && plan.Name == u.overview.Plan && !u.overview.NeedsSetup {
+			if data.LastSuccess.After(u.overview.LastSuccess) {
+				u.restore.loaded = false
+			}
+			u.overview.DesktopPlanState = data
+			u.renderOverview(u.overview)
+		}
+	})
+}
+
+func (u *desktopUI) log(line string) {
+	if line == "" || u.activityLog == nil {
+		return
+	}
+	old := u.activityLog.Text
+	if len(old) > 32<<10 {
+		old = old[:32<<10]
+	}
+	u.activityLog.SetText(time.Now().Format("15:04:05") + "  " + line + "\n" + old)
+}
+
+func (u *desktopUI) onOperationLine(line string) {
+	fyne.Do(func() { u.log(cleanOperationLine(line)) })
+}
+
+func (u *desktopUI) onOperationProgress(progress app.OperationProgress) {
+	fyne.Do(func() {
+		if !u.busy {
+			return
+		}
+		if progress.Snapshot.ID != "" {
+			u.savedPoints++
+			config := u.overview.Config
+			if progress.Snapshot.Created.After(u.latest[config].Created) {
+				u.latest[config] = progress.Snapshot
+				u.latestObserved[config] = true
+			}
+		}
+		if u.cancelRequested {
+			return
+		}
+		text, fraction, known := progressPresentation(progress)
+		u.progressText.SetText(text)
+		if known {
+			u.indeterminate.Stop()
+			u.indeterminate.Hide()
+			u.progress.Show()
+			u.progress.SetValue(fraction)
+		} else {
+			u.progress.Hide()
+			if u.indeterminate.Hidden {
+				u.indeterminate.Show()
+				u.indeterminate.Start()
+			}
+		}
+	})
+}
+
+func progressPresentation(progress app.OperationProgress) (string, float64, bool) {
+	text := string(progress.Phase)
+	if progress.Job != "" {
+		text += " · " + snapshotJobLabel(progress.Job, nil)
+	}
+	switch progress.Phase {
+	case app.PhaseBackup, app.PhaseSaved:
+		text += " · " + countLabel(progress.Stats.Files, "file") + " · " + displayBytes(progress.Stats.ProcessedBytes)
+		if progress.Estimated && progress.Total > 0 {
+			text += " of about " + displayBytes(progress.Total)
+		}
+		if progress.Stats.UploadedBytes > 0 {
+			text += " · " + displayBytes(progress.Stats.UploadedBytes) + " uploaded"
+		}
+	case app.PhaseRestore, app.PhaseVerify:
+		if progress.Total > 0 {
+			unit := "files"
+			if progress.Phase == app.PhaseVerify {
+				unit = "packs"
+			}
+			text += fmt.Sprintf(" · %d / %d %s", progress.Done, progress.Total, unit)
+		}
+	}
+	if progress.Total <= 0 {
+		return text, 0, false
+	}
+	// Completing a measurable phase does not imply the operation has succeeded.
+	return text, min(0.99, float64(progress.Done)/float64(progress.Total)), true
+}
+
+func (u *desktopUI) action(label string, operation func() (string, error)) {
+	u.actionWithCompletion(label, operation, nil)
+}
+
+func (u *desktopUI) actionWithCompletion(label string, operation func() (string, error), success func()) {
+	if u.busy || u.wizard != nil {
+		return
+	}
+	u.busy, u.cancelRequested = true, false
+	u.savedPoints = 0
+	u.operationPlan = displayPlan(u.overview.Plan, u.overview.DisplayName)
+	if label == "Restore" && u.restore.recovery != nil {
+		u.operationPlan = "Recovery kit"
+	}
+	u.refreshID++
+	if u.healthCancel != nil {
+		u.healthCancel()
+	}
+	u.newPlanButton.Disable()
+	u.offlineButton.Disable()
+	u.renderOverview(u.overview)
+	u.restore.updateButtons()
+	u.operationTitle.SetText(label + " · " + u.operationPlan)
+	u.progressText.SetText("Preparing…")
+	u.progress.Hide()
+	u.indeterminate.Show()
+	u.indeterminate.Start()
+	switch label {
+	case "Backup", "Restore", "Full verification", "Retention preview", "Retention cleanup", "Sync replica":
+		u.cancelButton.Show()
+		u.cancelButton.Enable()
+	default:
+		u.cancelButton.Hide()
+	}
+	u.operationPanel.Show()
+	u.status.SetText("")
+	go func() {
+		result, err := operation()
+		fyne.Do(func() { u.finishAction(label, result, err, success) })
+	}()
+}
+
+func (u *desktopUI) finishAction(label, result string, err error, success func()) {
+	u.busy = false
+	u.cancelButton.Hide()
+	u.indeterminate.Stop()
+	u.indeterminate.Hide()
+	u.progress.Hide()
+	u.newPlanButton.Enable()
+	u.offlineButton.Enable()
+	entry := activityResult{When: time.Now(), Plan: u.operationPlan, Operation: label, Outcome: "Completed"}
+	switch {
+	case err == nil:
+		entry.Detail = friendlyOperationResult(result)
+		if label == "Backup" {
+			if u.savedPoints > 0 {
+				entry.Detail = countLabel(int64(u.savedPoints), "restore point") + " saved"
+			}
+			_ = u.service.notifyFor("backup-success", "Backup completed", "A new restore point is available.")
+		}
+		u.operationPanel.Hide()
+		u.status.SetText(label + " completed")
+		if success != nil {
+			success()
+		}
+	case errors.Is(err, context.Canceled) && u.cancelRequested:
+		entry.Outcome = "Cancelled"
+		entry.Detail = "Sovrel stopped the operation."
+	default:
+		entry.Outcome = "Needs attention"
+		entry.Detail = app.DesktopErrorMessage(u.overview.Config, err)
+		if label == "Install update" {
+			_ = u.service.notifyFor("update", "Sovrel update failed", "Open Sovrel to review the update error.")
+		}
+	}
+	if err != nil {
+		if u.savedPoints != 0 {
+			entry.Detail = countLabel(int64(u.savedPoints), "restore point") + " saved before the operation stopped.\n" + entry.Detail
+		}
+		u.progressText.SetText(entry.Outcome + " · " + entry.Detail)
+		u.status.SetText(label + " · " + entry.Outcome)
+	}
+	// Diagnostics are also available in the session log at full length.
+	if len(entry.Detail) > 1000 {
+		entry.Detail = entry.Detail[:1000] + "…"
+	}
+	u.recordActivity(entry)
+	if label == "Backup" || label == "Retention cleanup" {
+		u.restore.loaded = false
+	}
+	u.renderOverview(u.overview)
+	u.restore.updateButtons()
+	u.refresh()
+}

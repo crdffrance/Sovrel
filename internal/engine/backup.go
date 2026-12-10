@@ -445,6 +445,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		e = c.tx.Commit()
 	}
 	if e == nil {
+		if opt.BeforeCommit != nil {
+			opt.BeforeCommit()
+		}
 		b.debugf("Publishing snapshot manifest...")
 		e = publish(ctx, s, v, &b.snap, &b.stats, opt.Compression != "off")
 		if e == nil {

@@ -26,7 +26,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.30"
+var Version = "0.1.31"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -598,6 +598,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if cmd == "backup" && !dry {
 		journal.info("Checking repository access and backup lock...")
 	}
+	reportOperation(ctx, OperationProgress{Phase: PhaseConnect})
 	journal.debugf("Connecting to repository...")
 	s, err := store.New(ctx, c.Repository)
 	if err != nil {
@@ -674,7 +675,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	opt.CacheDir = cache
 	if cmd == "verify" {
-		return maint.VerifyWithProgress(ctx, s, v, cache, c.VerifyDays, full, fileProgressLog(journal, "Verify", "packs"), workers)
+		reportOperation(ctx, OperationProgress{Phase: PhaseVerify})
+		return maint.VerifyWithProgress(ctx, s, v, cache, c.VerifyDays, full, fileProgressLog(ctx, journal, PhaseVerify, "Verify", "packs"), workers)
 	}
 	if cmd == "restore" {
 		selection, restoreJob, err = resolveRestorePath(c, selection, restoreJob)
@@ -699,7 +701,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 		}
 		journal.info("Restoring into %s...", dest)
-		return maint.RestoreWithProgress(ctx, s, v, pos, selection, dest, cache, fileProgressLog(journal, "Restore", "files"), workers)
+		reportOperation(ctx, OperationProgress{Phase: PhaseRestore})
+		return maint.RestoreWithProgress(ctx, s, v, pos, selection, dest, cache, fileProgressLog(ctx, journal, PhaseRestore, "Restore", "files"), workers)
 	}
 	if cmd == "status" {
 		return maint.Status(ctx, s, v, cache, out, workers)
@@ -728,14 +731,17 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		retention[name] = days
 	}
 	if cmd == "prune" {
+		reportOperation(ctx, OperationProgress{Phase: PhaseRetention})
 		for _, j := range c.Jobs {
 			retention[j.Name] = j.RetentionDays
 		}
 		if apply {
 			verified := store.NewMetadataCache(s, 64<<20)
-			if err = maint.Verify(ctx, verified, v, cache, c.VerifyDays, false, workers); err != nil {
+			reportOperation(ctx, OperationProgress{Phase: PhaseVerify})
+			if err = maint.VerifyWithProgress(ctx, verified, v, cache, c.VerifyDays, false, fileProgressLog(ctx, journal, PhaseVerify, "", "packs"), workers); err != nil {
 				return err
 			}
+			reportOperation(ctx, OperationProgress{Phase: PhaseCleanup})
 			return maint.Prune(ctx, verified, v, c.Host, retention, true, out, workers)
 		}
 		return maint.Prune(ctx, s, v, c.Host, retention, false, out, workers)
@@ -746,6 +752,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return ctx.Err()
 		}
 		var count, total int64
+		reportOperation(ctx, OperationProgress{Phase: PhasePrepare, Job: j.Name})
 		if j.Database != nil {
 			journal.info("Preparing database backup %s...", j.Name)
 		} else {
@@ -768,7 +775,17 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		progress.redact = journal.redact
 		progress.logLine = journal.info
 		journal.progress = progress
-		opt.Progress = progress.update
+		committing := false
+		opt.BeforeCommit = func() {
+			committing = true
+			reportOperation(ctx, OperationProgress{Phase: PhaseCommit, Job: j.Name})
+		}
+		opt.Progress = func(stats model.Stats) {
+			progress.update(stats)
+			if !committing {
+				reportOperation(ctx, OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: progress.approx})
+			}
+		}
 		snap, stats, e := engine.Backup(ctx, s, v, opt, j)
 		progress.finish(e == nil, stats)
 		journal.progress = nil
@@ -782,6 +799,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
 		}
 		journal.info("Snapshot saved: %s (%d file%s, %s read, %s reused, %s uploaded, %s verified).", snap.ID, stats.Files, pluralSuffix(stats.Files), readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.UploadedBytes), readableBytes(stats.VerifiedBytes))
+		reportOperation(ctx, OperationProgress{Phase: PhaseSaved, Job: j.Name, Stats: stats, Snapshot: model.Snapshot{ID: snap.ID, Created: snap.Created, Host: snap.Host, Job: snap.Job}})
 		if e = json.NewEncoder(out).Encode(struct {
 			Job, Snapshot string
 			Stats         model.Stats

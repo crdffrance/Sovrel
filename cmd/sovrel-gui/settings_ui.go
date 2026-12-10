@@ -1,0 +1,202 @@
+package main
+
+import (
+	"net/url"
+	"strings"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/widget"
+	sovrelapp "sovrel.local/sovrel/internal/app"
+)
+
+func (u *desktopUI) preferencesPage() fyne.CanvasObject {
+	prefs := loadDesktopPreferences(u.app.Preferences())
+	u.updateInstall = widget.NewButton("Install update", func() {
+		dialog.ShowConfirm("Install update?", "Sovrel will close and ask for administrator approval.", func(yes bool) {
+			if yes {
+				channel := loadDesktopPreferences(u.app.Preferences()).Channel
+				u.action("Install update", func() (string, error) { return u.service.InstallUpdate(false, channel) })
+			}
+		}, u.window)
+	})
+	u.updateRollback = widget.NewButton("Restore previous version", func() {
+		dialog.ShowConfirm("Restore previous version?", "Sovrel will close and ask for administrator approval.", func(yes bool) {
+			if yes {
+				u.action("Restore previous version", func() (string, error) { return u.service.InstallUpdate(true, "stable") })
+			}
+		}, u.window)
+	})
+	u.updateInstall.Disable()
+	u.updateRollback.Disable()
+	startup := widget.NewCheck("Open Sovrel when I sign in", nil)
+	if enabled, err := u.service.StartupStatus(); err == nil {
+		startup.SetChecked(enabled)
+	}
+	var onStartupChanged func(bool)
+	onStartupChanged = func(enabled bool) {
+		startup.Disable()
+		go func() {
+			result, err := u.service.SetStartup(enabled)
+			fyne.Do(func() {
+				startup.Enable()
+				if err != nil {
+					startup.OnChanged = nil
+					startup.SetChecked(!enabled)
+					startup.OnChanged = onStartupChanged
+					u.message("Startup setting", err)
+					return
+				}
+				u.log(result)
+			})
+		}()
+	}
+	startup.OnChanged = onStartupChanged
+	notifications := widget.NewCheck("Enable system notifications", nil)
+	notifications.SetChecked(prefs.Notifications)
+	notificationSetting := func(label, key string, enabled bool) *widget.Check {
+		check := widget.NewCheck(label, nil)
+		check.SetChecked(enabled)
+		check.OnChanged = func(value bool) {
+			u.app.Preferences().SetBool(key, value)
+			u.service.setNotificationOptions(loadDesktopPreferences(u.app.Preferences()).notificationOptions())
+		}
+		return check
+	}
+	backupFailures := notificationSetting("Backup or restore failures", prefNotifyBackupFailures, prefs.NotifyBackupFailures)
+	maintenanceFailures := notificationSetting("Verification or cleanup failures", prefNotifyMaintenanceFailures, prefs.NotifyMaintenanceFailures)
+	backupSuccess := notificationSetting("Successful backups", prefNotifyBackupSuccess, prefs.NotifyBackupSuccess)
+	updateAlerts := notificationSetting("New version available", prefNotifyUpdates, prefs.NotifyUpdates)
+	notificationTest := widget.NewButton("Send test notification", func() {
+		result, err := u.service.EnableNotifications()
+		if err != nil {
+			u.message("Test notification", err)
+			return
+		}
+		u.log(result)
+		u.status.SetText("Test notification sent")
+	})
+	notificationControls := []*widget.Check{backupFailures, maintenanceFailures, backupSuccess, updateAlerts}
+	setNotificationControls := func(enabled bool) {
+		for _, check := range notificationControls {
+			if enabled {
+				check.Enable()
+			} else {
+				check.Disable()
+			}
+		}
+		if enabled {
+			notificationTest.Enable()
+		} else {
+			notificationTest.Disable()
+		}
+	}
+	setNotificationControls(prefs.Notifications)
+	notifications.OnChanged = func(enabled bool) {
+		u.app.Preferences().SetBool(prefNotifications, enabled)
+		u.service.setNotificationOptions(loadDesktopPreferences(u.app.Preferences()).notificationOptions())
+		setNotificationControls(enabled)
+	}
+	checkAtStartup := widget.NewCheck("Check for updates when Sovrel opens", func(enabled bool) {
+		u.app.Preferences().SetBool(prefUpdateStartup, enabled)
+	})
+	checkAtStartup.SetChecked(prefs.CheckAtStartup)
+	autoInstall := widget.NewCheck("Install signed updates automatically (administrator approval may be requested)", func(enabled bool) {
+		u.app.Preferences().SetBool(prefUpdateInstall, enabled)
+	})
+	autoInstall.SetChecked(prefs.AutoInstall)
+	interval := widget.NewSelect([]string{"Never", "Every 6 hours", "Daily", "Weekly"}, func(value string) {
+		u.app.Preferences().SetString(prefUpdateCadence, updateIntervalValue(value))
+	})
+	interval.SetSelected(updateIntervalLabel(prefs.CheckInterval))
+	channel := widget.NewSelect([]string{"Stable", "Preview"}, nil)
+	channel.SetSelected(updateChannelLabel(prefs.Channel))
+	channel.OnChanged = func(value string) {
+		u.app.Preferences().SetString(prefUpdateChannel, strings.ToLower(value))
+		u.updateInstall.Disable()
+		u.updateText.SetText("Checking the " + strings.ToLower(value) + " channel…")
+		u.checkUpdate()
+	}
+	return container.NewVBox(
+		section("Desktop", container.NewVBox(startup, widget.NewButton("About Sovrel", u.about))),
+		section("Notifications", container.NewVBox(notifications,
+			container.NewGridWithColumns(2, backupFailures, maintenanceFailures, backupSuccess, updateAlerts),
+			notificationTest)),
+		section("Updates", container.NewVBox(
+			widget.NewForm(formItem("Release channel", channel), formItem("Check regularly", interval)),
+			checkAtStartup, autoInstall,
+			widget.NewLabel("Regular checks run while Sovrel is open or in the system tray."), u.updateText,
+			container.NewHBox(widget.NewButton("Check now", u.checkUpdate), u.updateInstall, u.updateRollback))),
+	)
+}
+
+func (u *desktopUI) checkUpdate() {
+	if !u.checkingUpdate.CompareAndSwap(false, true) {
+		return
+	}
+	channel := loadDesktopPreferences(u.app.Preferences()).Channel
+	go func() {
+		info, err := u.service.CheckUpdate(channel)
+		fyne.Do(func() {
+			u.checkingUpdate.Store(false)
+			u.app.Preferences().SetString(prefLastUpdateCheck, time.Now().UTC().Format(time.RFC3339))
+			if channel != loadDesktopPreferences(u.app.Preferences()).Channel {
+				u.checkUpdate()
+				return
+			}
+			if err != nil {
+				u.message("Update check", err)
+				return
+			}
+			if info.Error != "" {
+				u.updateText.SetText(info.Error)
+			} else if info.Available {
+				u.updateText.SetText("Sovrel " + info.Tag + " is available.")
+			} else {
+				u.updateText.SetText("Sovrel " + info.Current + " is up to date.")
+			}
+			if info.Available {
+				u.updateInstall.Enable()
+			} else {
+				u.updateInstall.Disable()
+			}
+			if info.Previous {
+				u.updateRollback.Enable()
+			} else {
+				u.updateRollback.Disable()
+			}
+			u.notifyAvailableUpdate(info, channel)
+			if info.Available && loadDesktopPreferences(u.app.Preferences()).AutoInstall && !u.busy {
+				u.action("Install update", func() (string, error) { return u.service.InstallUpdate(false, channel) })
+			}
+		})
+	}()
+}
+
+func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {
+	prefs := loadDesktopPreferences(u.app.Preferences())
+	if !info.Available || prefs.AutoInstall || !prefs.Notifications || !prefs.NotifyUpdates {
+		return
+	}
+	key := channel + ":" + info.Tag
+	if u.app.Preferences().String(prefLastNotifiedUpdate) == key {
+		return
+	}
+	if u.service.notifyFor("update", "Sovrel update available", "Sovrel "+info.Tag+" is ready to install from Settings.") == nil {
+		u.app.Preferences().SetString(prefLastNotifiedUpdate, key)
+	}
+}
+func (u *desktopUI) about() {
+	website, _ := url.Parse("https://www.crdf.fr/")
+	releases, _ := url.Parse("https://github.com/crdffrance/Sovrel/releases")
+	dialog.NewCustom("About Sovrel", "Close", container.NewVBox(
+		widget.NewLabelWithStyle("Sovrel", fyne.TextAlignCenter, fyne.TextStyle{Bold: true}),
+		widget.NewLabelWithStyle("Version "+sovrelapp.Version, fyne.TextAlignCenter, fyne.TextStyle{}),
+		widget.NewLabel("Incremental, verifiable backups for your computers and servers."),
+		widget.NewHyperlink("www.crdf.fr", website),
+		widget.NewHyperlink("Releases and source code", releases),
+		widget.NewLabel("Apache-2.0"),
+	), u.window).Show()
+}
