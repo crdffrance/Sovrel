@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -18,6 +19,24 @@ import (
 )
 
 type rules struct{ includes, excludes []string }
+
+const (
+	codexMaintenanceLock     = "temporary Codex SQLite maintenance lock"
+	windowsDirectoryJunction = "Windows directory junction or mounted volume"
+	systemSpecialEntry       = "runtime socket, pipe or device"
+)
+
+// ErrUnsupportedSourceType identifies an entry the snapshot format cannot store.
+var ErrUnsupportedSourceType = errors.New("unsupported special file")
+
+type sourceReparse uint8
+
+const (
+	ordinarySource sourceReparse = iota
+	junctionSource
+	cloudSource
+	offlineCloudSource
+)
 
 func validatePatterns(patterns []string) error {
 	for _, p := range patterns {
@@ -129,13 +148,21 @@ type sourceItem struct {
 	Abs      string
 	Cautious bool
 	Frozen   bool
+	Cloud    bool
 }
 type walker struct {
-	protected protectedPaths
-	emit      func(sourceItem) error
-	note      func(name, reason string) error
-	dirs      []sourceItem
+	protected       protectedPaths
+	emit            func(sourceItem) error
+	note            func(name, reason string) error
+	skipLocked      func(name string)
+	skipUnavailable func(name string, reason error)
+	dirs            []sourceItem
 }
+
+// unavailableRoot is reported when the contents of a source cannot be listed.
+type unavailableRoot struct{ error }
+
+func (e unavailableRoot) Unwrap() error { return e.error }
 
 func (w *walker) walk(ctx context.Context, r model.Root) error {
 	if !filepath.IsAbs(r.Path) || !fs.ValidPath(r.Name) || r.Name == "." || strings.Contains(r.Name, "/") {
@@ -161,16 +188,16 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		logical = filepath.Clean(r.OriginalPath)
 	}
 	if e != nil {
-		return fmt.Errorf("%s: %w", r.Name, e)
+		return unavailableRoot{fmt.Errorf("%s: %w", r.Name, e)}
 	}
 	root, e := os.OpenRoot(real)
 	if e != nil {
-		return e
+		return unavailableRoot{fmt.Errorf("open source %s: %w", r.Name, e)}
 	}
 	defer root.Close()
 	start, e := root.Stat(".")
 	if e != nil {
-		return e
+		return unavailableRoot{fmt.Errorf("inspect source %s: %w", r.Name, e)}
 	}
 	if w.protected.contains(logical, start) {
 		return fmt.Errorf("root %s is reserved for local secrets or cache", r.Name)
@@ -182,7 +209,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 		marker, e = root.Lstat(r.Marker)
 		if e != nil {
-			return fmt.Errorf("source marker %s: %w", r.Marker, e)
+			return unavailableRoot{fmt.Errorf("source %s marker %s: %w", r.Name, r.Marker, e)}
 		}
 		if !marker.Mode().IsRegular() {
 			return fmt.Errorf("marker must be a regular file: %s", r.Marker)
@@ -211,7 +238,25 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			return nil
 		}
 		if walkErr != nil {
+			if rel == "." {
+				return unavailableRoot{fmt.Errorf("read source %s at %s: %w", r.Name, logical, walkErr)}
+			}
+			if w.skipSourceIssue(name, sourceFilesystemError(walkErr)) {
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			return walkErr
+		}
+		// This file coordinates running Codex processes and has no restore
+		// value. Keep the exclusion specific so ordinary .lock files are backed up.
+		if runtime.GOOS == "windows" && d.Type().IsRegular() &&
+			strings.EqualFold(path.Base(rel), ".sqlite-maintenance.lock") && strings.EqualFold(filepath.Base(filepath.Dir(abs)), ".codex") {
+			if w.note != nil {
+				return w.note(name, codexMaintenanceLock)
+			}
+			return nil
 		}
 		selected := len(rule.includes) == 0 || matches(rule.includes, rel)
 		if !selected && (!d.IsDir() || !rule.mayDescend(rel)) {
@@ -225,8 +270,14 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 			return nil
 		}
-		info, e := d.Info()
+		info, e := retrySourceLock(ctx, d.Info)
 		if e != nil {
+			if rel != "." && w.skipSourceIssue(name, sourceFilesystemError(e)) {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			return e
 		}
 		if w.protected.contains(abs, info) {
@@ -240,29 +291,68 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 			return nil
 		}
+		reparse, e := sourceReparseType(real, rel, info)
+		if e != nil {
+			if w.skipSourceIssue(name, sourceFilesystemError(&os.PathError{Op: "read reparse attributes", Path: abs, Err: e})) {
+				return nil
+			}
+			return fmt.Errorf("read reparse attributes for %s: %w", name, e)
+		}
+		if reparse == junctionSource {
+			if w.note != nil {
+				return w.note(name, windowsDirectoryJunction)
+			}
+			return nil
+		}
+		if reparse == offlineCloudSource {
+			if w.skipSourceIssue(name, errOfflineSource) {
+				return nil
+			}
+			return fmt.Errorf("%s: %w", name, errOfflineSource)
+		}
 		uid, gid := sourceOwner(info)
 		entry := model.Entry{Path: name, Mode: uint32(info.Mode()), Mtime: info.ModTime().UTC(), UID: uid, GID: gid}
 		switch {
 		case info.IsDir():
 			entry.Kind = "dir"
-		case info.Mode().IsRegular():
+		case info.Mode().IsRegular() || reparse == cloudSource:
 			entry.Kind = "file"
 			entry.Size = info.Size()
 		case info.Mode()&fs.ModeSymlink != 0:
 			entry.Kind = "symlink"
 			entry.Target, e = root.Readlink(rel)
 			if e != nil {
+				if w.skipSourceIssue(name, sourceFilesystemError(e)) {
+					return nil
+				}
 				return e
 			}
+			if runtime.GOOS == "windows" && !filepath.IsAbs(entry.Target) && filepath.VolumeName(entry.Target) == "" {
+				entry.Target = filepath.ToSlash(entry.Target)
+			}
+		case info.Mode()&(fs.ModeSocket|fs.ModeNamedPipe|fs.ModeDevice) != 0:
+			if w.note != nil {
+				return w.note(name, systemSpecialEntry)
+			}
+			return nil
 		default:
-			return fmt.Errorf("%s is an unsupported special file; exclude it explicitly", name)
+			if w.skipSourceIssue(name, ErrUnsupportedSourceType) {
+				return nil
+			}
+			return fmt.Errorf("%s: %w; exclude it explicitly", name, ErrUnsupportedSourceType)
 		}
 		// JSON would otherwise silently replace invalid Linux filename bytes
 		// with U+FFFD. Prefer an actionable error to a lossy restore.
 		if !utf8.ValidString(entry.Path) || !utf8.ValidString(entry.Target) {
-			return fmt.Errorf("unsupported non-UTF-8 pathname or link target: %q", entry.Path)
+			if rel != "." && w.skipSourceIssue(name, errSourceEncoding) {
+				if info.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			return fmt.Errorf("%s: %w", name, errSourceEncoding)
 		}
-		item := sourceItem{Entry: entry, Info: info, Root: root, Rel: rel, Abs: abs, Cautious: r.Cautious, Frozen: r.OriginalPath != ""}
+		item := sourceItem{Entry: entry, Info: info, Root: root, Rel: rel, Abs: abs, Cautious: r.Cautious || reparse == cloudSource, Frozen: r.OriginalPath != "", Cloud: reparse == cloudSource}
 		if !selected && rel != "." {
 			w.dirs = append(w.dirs, item)
 			return nil
@@ -273,7 +363,11 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 		}
 		w.dirs = nil
-		return w.emit(item)
+		err := w.emit(item)
+		if entry.Kind == "file" && w.skipSourceIssue(name, err) {
+			return nil
+		}
+		return err
 	})
 	if e != nil {
 		return fmt.Errorf("scan %s: %w", r.Name, e)
@@ -297,6 +391,28 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	return nil
 }
 
+func (w *walker) skipSourceIssue(name string, err error) bool {
+	if errors.Is(err, ErrSourceFileLocked) {
+		if w.skipLocked != nil {
+			w.skipLocked(name)
+			return true
+		}
+	} else if w.skipUnavailable != nil && isSourceEntryIssue(err) {
+		w.skipUnavailable(name, err)
+		return true
+	}
+	return false
+}
+
+func (w *walker) skipSourceRoot(name string, err error) bool {
+	var unavailable unavailableRoot
+	if w.skipUnavailable == nil || !errors.As(err, &unavailable) {
+		return false
+	}
+	w.skipUnavailable(name, err)
+	return true
+}
+
 func Preview(ctx context.Context, opt model.Options, job model.Job, out io.Writer) error {
 	if job.Database != nil {
 		_, e := fmt.Fprintf(out, "include\t%s.sql (database %s)\n", job.Name, job.Database.Name)
@@ -307,12 +423,21 @@ func Preview(ctx context.Context, opt model.Options, job model.Job, out io.Write
 		return e
 	}
 	w := walker{protected: p, emit: func(i sourceItem) error { _, e := fmt.Fprintf(out, "include\t%s\n", i.Entry.Path); return e }, note: func(n, r string) error { _, e := fmt.Fprintf(out, "exclude\t%s\t%s\n", n, r); return e }}
+	var noteErr error
+	w.skipUnavailable = func(name string, reason error) {
+		if noteErr == nil {
+			noteErr = w.note(name, reason.Error())
+		}
+	}
+	if !opt.StrictLockedFiles {
+		w.skipLocked = func(name string) { w.skipUnavailable(name, ErrSourceFileLocked) }
+	}
 	for _, r := range job.Roots {
-		if e = w.walk(ctx, r); e != nil {
+		if e = w.walk(ctx, r); e != nil && !w.skipSourceRoot(r.Name, e) {
 			return e
 		}
 	}
-	return nil
+	return noteErr
 }
 
 // Estimate counts selected files and logical bytes using metadata only. The
@@ -347,7 +472,14 @@ func Estimate(ctx context.Context, opt model.Options, job model.Job) (files, byt
 			}
 			return nil
 		}}
+		w.skipUnavailable = func(name string, reason error) { _ = w.note(name, reason.Error()) }
+		if !opt.StrictLockedFiles {
+			w.skipLocked = func(name string) { w.skipUnavailable(name, ErrSourceFileLocked) }
+		}
 		err := w.walk(ctx, job.Roots[i])
+		if w.skipSourceRoot(job.Roots[i].Name, err) {
+			err = nil
+		}
 		return result, err
 	}, func(_ int, result estimateResult) error {
 		files += result.files

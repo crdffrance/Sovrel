@@ -316,7 +316,7 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	if !info.IsDir() {
 		return errors.New("destination must be a real directory")
 	}
-	root, err := os.OpenRoot(dest)
+	root, err := openRestoreRoot(dest, info)
 	if err != nil {
 		return err
 	}
@@ -328,7 +328,12 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 		}
 	}
 	slices.Sort(names)
-	for _, name := range names {
+	outputNames, err := planRestoreNames(root, names, report)
+	if err != nil {
+		return err
+	}
+	for _, original := range names {
+		name := outputNames[original]
 		parent, err := anchor(root, path.Dir(name), false)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -355,13 +360,15 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	var files []fileTask
 	var totalBytes int64
 	var links []linkTask
+	var symlinks []linkTask
 	materialized := make(map[string]string)
 	var dirs []string
-	for _, name := range names {
+	for _, original := range names {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		e := entries[name]
+		name := outputNames[original]
+		e := entries[original]
 		parent, err := anchor(root, path.Dir(name), true)
 		if err != nil {
 			return err
@@ -371,17 +378,11 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 		switch e.Kind {
 		case "dir":
 			err = unix.Mkdirat(dirfd, base, 0700)
-			dirs = append(dirs, name)
+			dirs = append(dirs, original)
 		case "symlink":
-			err = unix.Symlinkat(e.Target, dirfd, base)
-			if err == nil && os.Geteuid() == 0 {
-				err = unix.Fchownat(dirfd, base, e.UID, e.GID, unix.AT_SYMLINK_NOFOLLOW)
-			}
-			if err == nil {
-				err = setTimes(parent, base, *e)
-			}
+			symlinks = append(symlinks, linkTask{name: original, source: restoredLinkTarget(original, e.Target, outputNames)})
 		case "file", "hardlink":
-			canonical := name
+			canonical := original
 			if e.Kind == "hardlink" {
 				canonical = e.Target
 			}
@@ -428,16 +429,48 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 			return fmt.Errorf("restore %s: %w", link.name, err)
 		}
 	}
+	omittedLinks := 0
+	for _, link := range symlinks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := outputNames[link.name]
+		parent, err := anchor(root, path.Dir(name), false)
+		if err != nil {
+			return err
+		}
+		base := path.Base(name)
+		dirfd := int(parent.Fd())
+		err = unix.Symlinkat(link.source, dirfd, base)
+		if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EPERM) {
+			parent.Close()
+			omittedLinks++
+			restoreNotice(report, fmt.Sprintf("Omitted symbolic link %q: %v", link.name, err))
+			continue
+		}
+		e := entries[link.name]
+		if err == nil && os.Geteuid() == 0 {
+			err = unix.Fchownat(dirfd, base, e.UID, e.GID, unix.AT_SYMLINK_NOFOLLOW)
+		}
+		if err == nil {
+			err = setTimes(parent, base, *e)
+		}
+		parent.Close()
+		if err != nil {
+			return fmt.Errorf("restore %s: %w", name, err)
+		}
+	}
 	// Apply directory modes and timestamps only after all children exist.
 	slices.Reverse(dirs)
-	for _, name := range dirs {
+	for _, original := range dirs {
+		name := outputNames[original]
 		parent, err := anchor(root, path.Dir(name), false)
 		if err != nil {
 			return err
 		}
 		dir, err := anchor(root, name, false)
 		if err == nil {
-			err = fileMetadata(parent, path.Base(name), dir, *entries[name])
+			err = fileMetadata(parent, path.Base(name), dir, *entries[original])
 			dir.Close()
 		}
 		parent.Close()
@@ -446,5 +479,8 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 		}
 	}
 	progress.finish()
+	if omittedLinks > 0 {
+		return PartialRestoreError{OmittedLinks: omittedLinks}
+	}
 	return nil
 }

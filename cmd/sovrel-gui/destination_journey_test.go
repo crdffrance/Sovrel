@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 	"gopkg.in/yaml.v3"
@@ -184,6 +185,26 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	if t.Failed() {
 		return
 	}
+	if runtime.GOOS == "windows" {
+		// The VSS integration tests exercise frozen sources. This journey also
+		// runs in Windows guests where VSS initialization can delay the first backup.
+		data, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings map[string]any
+		if err := yaml.Unmarshal(data, &settings); err != nil {
+			t.Fatal(err)
+		}
+		settings["source_snapshots"] = "off"
+		data, err = yaml.Marshal(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(config, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := app.TestDesktopPlanDestination(t.Context(), config); err != nil {
 		t.Fatalf("test configured destination: %v", err)
 	}
@@ -265,23 +286,41 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	if err := run("verify", "--full"); err != nil {
 		t.Fatal(err)
 	}
+	testExistingBackupRecovery(t, u, config, path("recovered"), destination == localDestination && cipher == "AES-256-GCM", first)
 	checkDesktopCorruption(t, u, config, run)
 }
 
 func journeyDialogButton(canvas fyne.Canvas, label string) *widget.Button {
+	object := journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
+		button, ok := object.(*widget.Button)
+		return ok && button.Text == label
+	})
+	button, _ := object.(*widget.Button)
+	return button
+}
+
+func journeyDialogObject(canvas fyne.Canvas, matches func(fyne.CanvasObject) bool) fyne.CanvasObject {
 	overlay, ok := canvas.Overlays().Top().(fyne.Widget)
 	if !ok {
 		return nil
 	}
-	var find func(fyne.CanvasObject) *widget.Button
-	find = func(item fyne.CanvasObject) *widget.Button {
+	var find func(fyne.CanvasObject) fyne.CanvasObject
+	find = func(item fyne.CanvasObject) fyne.CanvasObject {
+		if item == nil {
+			return nil
+		}
+		if matches(item) {
+			return item
+		}
 		switch obj := item.(type) {
-		case *widget.Button:
-			if obj.Text == label {
-				return obj
-			}
 		case *widget.PopUp:
 			return find(obj.Content)
+		case *container.Scroll:
+			return find(obj.Content)
+		case *container.AppTabs:
+			if tab := obj.Selected(); tab != nil {
+				return find(tab.Content)
+			}
 		case *fyne.Container:
 			for _, child := range obj.Objects {
 				if found := find(child); found != nil {
@@ -292,8 +331,8 @@ func journeyDialogButton(canvas fyne.Canvas, label string) *widget.Button {
 		return nil
 	}
 	for _, item := range test.WidgetRenderer(overlay).Objects() {
-		if button := find(item); button != nil {
-			return button
+		if object := find(item); object != nil {
+			return object
 		}
 	}
 	return nil

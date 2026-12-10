@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -49,6 +50,7 @@ type shadowCopy struct {
 
 func vssCommand(ctx context.Context, script, variable, value string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.Env = append(os.Environ(), variable+"="+value)
 	output, err := cmd.CombinedOutput()
 	if err != nil {

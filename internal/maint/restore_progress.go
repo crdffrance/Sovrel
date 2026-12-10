@@ -10,6 +10,13 @@ import (
 type RestoreProgress struct {
 	FilesDone, FilesTotal int
 	BytesDone, BytesTotal int64
+	Notice                string
+}
+
+func restoreNotice(report func(RestoreProgress), notice string) {
+	if report != nil {
+		report(RestoreProgress{Notice: notice})
+	}
 }
 
 // Restore workers can write in parallel. Serialize samples and limit their

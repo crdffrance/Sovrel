@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -83,6 +82,33 @@ func checkDesktopSourceDestination(repository store.Config, sources map[string]b
 // DesktopDestinationInputError describes invalid local form values.
 type DesktopDestinationInputError struct{ error }
 
+var (
+	ErrDesktopRecoveryNotFound = errors.New("no Sovrel repository found at the backup location")
+	ErrDesktopRecoveryKit      = errors.New("the recovery kit fingerprint could not be read")
+)
+
+// TestDesktopRecoverySource looks for a Sovrel recovery envelope without
+// creating a repository or requiring the recovery kit.
+func TestDesktopRecoverySource(ctx context.Context, request DesktopSetup) error {
+	repository, err := request.destination(request.Prefix)
+	if err != nil {
+		return DesktopDestinationInputError{err}
+	}
+	s, closeStore, err := openDesktopStore(ctx, repository, true)
+	if err == nil {
+		defer closeStore()
+		err = vault.CheckRecoveryHeader(ctx, s)
+	}
+	return desktopRecoverySourceError(err)
+}
+
+func desktopRecoverySourceError(err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("%w: %w", ErrDesktopRecoveryNotFound, err)
+	}
+	return err
+}
+
 // TestDesktopDestination checks the destination before any configuration or
 // recovery keys are written. Recovery opens the original destination read-only.
 func TestDesktopDestination(ctx context.Context, request DesktopSetup) error {
@@ -113,6 +139,44 @@ type DesktopHistory struct {
 	Recovery   *DesktopSetup
 }
 
+func openDesktopStore(ctx context.Context, repository store.Config, readOnly bool) (store.Store, func(), error) {
+	open := store.OpenExisting
+	if readOnly {
+		open = store.OpenReadOnly
+	}
+	s, err := open(ctx, repository)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s, func() {
+		if closer, ok := s.(io.Closer); ok {
+			_ = closer.Close()
+		}
+	}, nil
+}
+
+func (request DesktopSetup) recoverVault(ctx context.Context, s store.Store) (*vault.Vault, error) {
+	key, fingerprint := request.RecoveryPrivateKey, request.RecoveryFingerprint
+	if key == "" {
+		if !filepath.IsAbs(request.RecoveryKit) {
+			return nil, errors.New("choose the original recovery kit folder")
+		}
+		key = filepath.Join(request.RecoveryKit, "private.json")
+		var err error
+		fingerprint, err = vault.ReadRecoveryFingerprint(filepath.Join(request.RecoveryKit, "fingerprint.txt"))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrDesktopRecoveryKit, err)
+		}
+	} else if !filepath.IsAbs(key) {
+		return nil, errors.New("choose an absolute recovery private key path")
+	}
+	v, err := vault.Recover(ctx, s, key, fingerprint)
+	if errors.Is(err, vault.ErrRecoveryPrivateKey) {
+		return nil, err
+	}
+	return v, desktopRecoverySourceError(err)
+}
+
 func (h DesktopHistory) open(ctx context.Context) (store.Store, *vault.Vault, Config, func(), error) {
 	var c Config
 	var err error
@@ -124,46 +188,32 @@ func (h DesktopHistory) open(ctx context.Context) (store.Store, *vault.Vault, Co
 	if err != nil {
 		return nil, nil, c, nil, err
 	}
-	s, err := store.OpenExisting(ctx, c.Repository)
+	s, closeStore, err := openDesktopStore(ctx, c.Repository, h.Recovery != nil)
 	if err != nil {
+		if h.Recovery != nil {
+			err = desktopRecoverySourceError(err)
+		}
 		return nil, nil, c, nil, err
 	}
-	close := func() {
-		if closer, ok := s.(io.Closer); ok {
-			_ = closer.Close()
-		}
-	}
 	var v *vault.Vault
-	if h.Recovery == nil {
+	if h.Recovery != nil {
+		v, err = h.Recovery.recoverVault(ctx, s)
+	} else {
 		v, err = vault.Load(c.LocalVault, c.SecretFile)
 		if err == nil {
 			cipher, _ := vault.NormalizeEncryption(c.Encryption)
 			if cipher != v.Encryption() {
 				err = errors.New("the configured encryption does not match the repository")
-			}
-		}
-	} else {
-		kit := h.Recovery.RecoveryKit
-		if !filepath.IsAbs(kit) {
-			err = errors.New("choose the original recovery kit folder")
-		} else {
-			var fingerprint []byte
-			fingerprint, err = os.ReadFile(filepath.Join(kit, "fingerprint.txt"))
-			if err != nil {
-				err = fmt.Errorf("read repository fingerprint from the recovery kit: %w", err)
 			} else {
-				v, err = vault.Recover(ctx, s, filepath.Join(kit, "private.json"), strings.TrimSpace(string(fingerprint)))
+				err = vault.Validate(ctx, s, v)
 			}
 		}
-	}
-	if err == nil {
-		err = vault.Validate(ctx, s, v)
 	}
 	if err != nil {
-		close()
+		closeStore()
 		return nil, nil, c, nil, err
 	}
-	return s, v, c, close, nil
+	return s, v, c, closeStore, nil
 }
 
 func (h DesktopHistory) Snapshots(ctx context.Context) ([]model.Snapshot, error) {
@@ -219,11 +269,6 @@ func TestDesktopPlanDestination(ctx context.Context, configPath string) error {
 	return nil
 }
 
-type recoveryReader struct{ store.Store }
-
-func (recoveryReader) PutNew(context.Context, string, []byte) error { return os.ErrPermission }
-func (recoveryReader) Delete(context.Context, string) error         { return os.ErrPermission }
-
 // RestoreOffline recovers without local Sovrel state or writes to the original
 // repository. The restore still verifies every object it reads.
 func (h DesktopHistory) RestoreOffline(ctx context.Context, id, selection, destination string) error {
@@ -239,5 +284,5 @@ func (h DesktopHistory) RestoreOffline(ctx context.Context, id, selection, desti
 		return errors.New("restore to a folder outside the backup repository")
 	}
 	reportOperation(ctx, OperationProgress{Phase: PhaseRestore})
-	return maint.RestoreWithProgress(ctx, recoveryReader{s}, v, id, selection, destination, "", observeRestore(ctx, nil))
+	return maint.RestoreWithProgress(ctx, s, v, id, selection, destination, "", observeRestore(ctx, nil))
 }

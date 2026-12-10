@@ -42,6 +42,7 @@ type Config struct {
 	LegacyRetention map[string]int `yaml:"legacy_retention"`
 	Compression     string         `yaml:"compression"`
 	SourceSnapshots string         `yaml:"source_snapshots"`
+	SkipLockedFiles *bool          `yaml:"skip_locked_files,omitempty"`
 	Jobs            []model.Job    `yaml:"backups"`
 
 	encryptionDefaulted bool
@@ -294,6 +295,8 @@ func readConfig(path string) (Config, error) {
 	return c, nil
 }
 
+func (c Config) skipLockedFiles() bool { return c.SkipLockedFiles == nil || *c.SkipLockedFiles }
+
 func (c Config) options(configPath string) model.Options {
 	exclude := []string{configPath, c.CacheDir, c.LocalVault, c.SecretFile, c.PublicKey, c.Repository.LocalPath}
 	if c.Replica != nil {
@@ -320,5 +323,5 @@ func (c Config) options(configPath string) model.Options {
 			paths = append(paths, abs)
 		}
 	}
-	return model.Options{Host: c.Host, CacheDir: c.CacheDir, Compression: c.Compression, SourceSnapshots: c.SourceSnapshots, ExcludePaths: paths}
+	return model.Options{Host: c.Host, CacheDir: c.CacheDir, Compression: c.Compression, SourceSnapshots: c.SourceSnapshots, StrictLockedFiles: !c.skipLockedFiles(), ExcludePaths: paths}
 }

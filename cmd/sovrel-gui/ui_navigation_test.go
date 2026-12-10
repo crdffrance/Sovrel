@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/lang"
+	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
@@ -109,6 +111,104 @@ func TestFirstPlanButtonOffersRecoveryForExistingVault(t *testing.T) {
 		t.Fatal("existing vault did not open the first plan recovery path")
 	}
 	u.wizard.dialog.Hide()
+}
+
+func TestPlanEditorStaysOpenWhileEditingFolders(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "config.yaml")
+	t.Setenv("SOVREL_CONFIG", config)
+	initial := filepath.Join(root, "Documents")
+	photos := filepath.Join(root, "Photos")
+	projects := filepath.Join(root, "Projects")
+	repository := filepath.Join(root, "Backup disk")
+	for _, path := range []string{initial, photos, projects} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := app.SetupDesktop(t.Context(), app.DesktopSetup{
+		Host: "test", Source: initial, RepositoryType: "local", LocalPath: repository, Encryption: vault.EncryptionOff,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	u := testDesktop(t)
+	u.renderOverview(u.service.Overview())
+	test.Tap(u.editPlanButton)
+	canvas := u.window.Canvas()
+	editor := canvas.Overlays().Top()
+	if editor == nil {
+		t.Fatal("plan editor did not open")
+	}
+	tap := func(label string) {
+		t.Helper()
+		button := journeyDialogButton(canvas, label)
+		if button == nil || button.Disabled() {
+			t.Fatalf("dialog button %q is unavailable", label)
+		}
+		test.Tap(button)
+	}
+	pick := func(path, button string) {
+		t.Helper()
+		u.dispatch(func() {
+			// Start the real folder chooser at the desired path for each selection.
+			u.app.Preferences().SetString("fyne:fileDialogLastFolder", storage.NewFileURI(path).String())
+			tap("Add folder…")
+			if canvas.Overlays().Top() == editor {
+				t.Fatal("folder chooser did not open")
+			}
+			tap(lang.L(button))
+		})
+	}
+	findLabel := func(text string) bool {
+		return journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
+			label, ok := object.(*widget.Label)
+			return ok && label.Visible() && strings.Contains(label.Text, text)
+		}) != nil
+	}
+	waitForChange := func(number, count int, operation, outcome string) {
+		t.Helper()
+		waitDesktop(t, u, func() bool {
+			return !u.busy && len(u.results) == number && len(u.overview.Sources) == count
+		})
+		u.dispatch(func() {
+			if canvas.Overlays().Top() != editor {
+				t.Fatal("editing folders closed or replaced the plan editor")
+			}
+			if result := u.results[0]; result.Operation != operation || result.Outcome != outcome {
+				t.Fatalf("unexpected folder operation result: %+v", result)
+			}
+		})
+	}
+	pick(photos, "Open")
+	waitForChange(1, 2, "Add folder", "Completed")
+	pick(repository, "Open")
+	waitForChange(2, 2, "Add folder", "Needs attention")
+	u.dispatch(func() {
+		if !findLabel("source cannot be inside the local repository") {
+			t.Fatal("the editor did not show the folder error")
+		}
+	})
+	pick(projects, "Cancel")
+	u.dispatch(func() {
+		if canvas.Overlays().Top() != editor || u.busy || findLabel(projects) {
+			t.Fatal("cancelling the folder picker changed the plan editor")
+		}
+	})
+	pick(projects, "Open")
+	waitForChange(3, 3, "Add folder", "Completed")
+	u.dispatch(func() {
+		if !findLabel(photos) || !findLabel(projects) {
+			t.Fatal("both folders should be visible in the open editor")
+		}
+		tap("Remove")
+		tap("Remove folder")
+	})
+	waitForChange(4, 2, "Remove folder", "Completed")
+	u.dispatch(func() { tap("Done") })
+	state, err := app.ReadDesktopPlan(config)
+	if err != nil || len(state.Sources) != 2 || state.Sources[0].Path != photos || state.Sources[1].Path != projects {
+		t.Fatalf("unexpected persisted folders: %+v (%v)", state.Sources, err)
+	}
 }
 
 func TestDestinationCheckDiscardsResultAfterEdit(t *testing.T) {

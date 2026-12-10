@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/color"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -20,8 +21,9 @@ import (
 )
 
 const (
-	quickVerification = "Quick verification"
-	fullVerification  = "Full verification"
+	quickVerification    = "Quick verification"
+	fullVerification     = "Full verification"
+	skipLockedFilesLabel = "Continue when a file stays locked"
 )
 
 type planRow struct {
@@ -237,10 +239,14 @@ func (u *desktopUI) renderOverview(data Overview) {
 	}
 
 	latest := data.LastSuccess
+	skipped := data.SkippedLockedFiles + data.SkippedSourceEntries
 	if snapshot := u.latest[data.Config]; snapshot.Created.After(latest) {
 		latest = snapshot.Created
+		skipped = snapshot.OmittedEntries()
 	}
 	switch {
+	case !latest.IsZero() && skipped > 0:
+		u.lastBackup.SetText(dateTime(latest) + " · Partial")
 	case !latest.IsZero():
 		u.lastBackup.SetText(dateTime(latest))
 	case u.latestObserved[data.Config]:
@@ -371,30 +377,79 @@ func (u *desktopUI) showPlanEditor() {
 	editor.Show()
 }
 
-func (u *desktopUI) editSources(data Overview, closeEditor func()) fyne.CanvasObject {
-	folders := container.NewVBox()
-	for _, source := range data.Sources {
-		caption := readout()
-		caption.SetText(source.Path)
-		remove := widget.NewButtonWithIcon("Remove", theme.DeleteIcon(), func() {
-			dialog.ShowConfirm("Stop backing up this folder?", "Its existing restore points stay available.", func(yes bool) {
-				if yes {
-					closeEditor()
-					u.action("Remove folder", func() (string, error) { return u.service.RemoveDirectory(source.Path) })
+func (u *desktopUI) editPlanFolders(data Overview) fyne.CanvasObject {
+	rows := container.NewVBox()
+	message := readout()
+	message.Hide()
+	add := widget.NewButtonWithIcon("Add folder…", theme.ContentAddIcon(), nil)
+	var render func([]app.DesktopSource)
+	change := func(label string, save func() (string, error)) {
+		if u.busy || u.wizard != nil || u.recoveryWizard != nil {
+			return
+		}
+		add.Disable()
+		message.SetText("Saving folder changes…")
+		message.Show()
+		var sources []app.DesktopSource
+		u.actionForPlan(label, data.Plan, data.DisplayName, func() (string, error) {
+			result, err := save()
+			if err == nil {
+				state, readErr := app.ReadDesktopPlan(data.Config)
+				sources = state.Sources
+				if readErr != nil {
+					err = fmt.Errorf("folder change saved. Could not reload the plan (%w)", readErr)
 				}
-			}, u.window)
+			}
+			if err != nil {
+				detail := app.DesktopErrorMessage(data.Config, err)
+				u.dispatch(func() {
+					message.SetText(detail)
+					add.Enable()
+				})
+			}
+			return result, err
+		}, func() {
+			render(sources)
+			message.Hide()
+			add.Enable()
 		})
-		folders.Add(container.NewBorder(nil, nil, nil, remove, caption))
 	}
-	if len(data.Sources) == 0 {
-		folders.Add(widget.NewLabel("No folders added"))
+	render = func(sources []app.DesktopSource) {
+		items := make([]fyne.CanvasObject, 0, max(1, len(sources)))
+		for _, source := range sources {
+			caption := readout()
+			caption.SetText(source.Path)
+			remove := widget.NewButtonWithIcon("Remove", theme.DeleteIcon(), func() {
+				if u.busy {
+					return
+				}
+				confirm := dialog.NewConfirm("Stop backing up this folder?", "Its existing restore points stay available.", func(yes bool) {
+					if yes {
+						change("Remove folder", func() (string, error) { return u.service.removeDirectoryAt(data.Config, source.Path) })
+					}
+				}, u.window)
+				confirm.SetConfirmText("Remove folder")
+				confirm.SetDismissText("Cancel")
+				confirm.Show()
+			})
+			items = append(items, container.NewBorder(nil, nil, nil, remove, caption))
+		}
+		if len(sources) == 0 {
+			items = append(items, widget.NewLabel("No folders added"))
+		}
+		rows.Objects = items
+		rows.Refresh()
 	}
-	folders.Add(container.NewHBox(widget.NewButtonWithIcon("Add folder…", theme.ContentAddIcon(), func() {
+	add.OnTapped = func() {
 		u.chooseFolder(func(path string) {
-			closeEditor()
-			u.action("Add folder", func() (string, error) { return u.service.AddDirectory(path) })
+			change("Add folder", func() (string, error) { return u.service.addDirectoryAt(data.Config, path) })
 		})
-	})))
+	}
+	render(data.Sources)
+	return container.NewVBox(container.NewHBox(add), message, rows)
+}
+
+func (u *desktopUI) editSources(data Overview, closeEditor func()) fyne.CanvasObject {
 	databases := container.NewVBox()
 	for _, database := range data.Databases {
 		remove := widget.NewButton("Remove", func() {
@@ -418,7 +473,30 @@ func (u *desktopUI) editSources(data Overview, closeEditor func()) fyne.CanvasOb
 	})
 	databases.Add(widget.NewForm(formItem("Backup name", job), formItem("Engine", engine), formItem("Database", database), formItem("Host", host), formItem("User", user), formItem("Password", secret)))
 	databases.Add(addDatabase)
-	return container.NewPadded(container.NewVBox(section("Folders", folders), widget.NewAccordion(widget.NewAccordionItem("Databases", databases))))
+	content := container.NewVBox(section("Folders", u.editPlanFolders(data)))
+	if runtime.GOOS == "windows" {
+		content.Add(u.lockedFileSettings(data, closeEditor))
+	}
+	content.Add(widget.NewAccordion(widget.NewAccordionItem("Databases", databases)))
+	return container.NewPadded(content)
+}
+
+func (u *desktopUI) lockedFileSettings(data Overview, closeEditor func()) fyne.CanvasObject {
+	skip := widget.NewCheck(skipLockedFilesLabel, nil)
+	skip.SetChecked(data.SkipLockedFiles)
+	helper := readout()
+	helper.SetText("Locked files are skipped after a short retry. Restore points with omissions are marked Partial.")
+	save := widget.NewButton("Save file handling", func() {
+		value := "off"
+		if skip.Checked {
+			value = "on"
+		}
+		closeEditor()
+		u.action("Save file handling", func() (string, error) {
+			return u.service.runAt(context.Background(), data.Config, "config", "skip-locked-files", value)
+		})
+	})
+	return section("Files in use", container.NewVBox(skip, helper, container.NewHBox(save)))
 }
 
 func scheduleEntry(value string, choices ...string) *widget.SelectEntry {

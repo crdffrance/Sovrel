@@ -17,16 +17,18 @@ import (
 const daemonRetry = 15 * time.Minute
 
 type daemonState struct {
-	PID            int                  `json:"pid"`
-	Started        time.Time            `json:"started,omitempty"`
-	Next           time.Time            `json:"next_backup,omitempty"`
-	LastAttempt    time.Time            `json:"last_attempt,omitempty"`
-	LastSuccess    time.Time            `json:"last_success,omitempty"`
-	LastError      string               `json:"last_error,omitempty"`
-	Running        string               `json:"running,omitempty"`
-	BackupProgress *AgentBackupProgress `json:"backup_progress,omitempty"`
-	Verify         taskState            `json:"verify,omitempty"`
-	Prune          taskState            `json:"prune,omitempty"`
+	PID                  int                  `json:"pid"`
+	Started              time.Time            `json:"started,omitempty"`
+	Next                 time.Time            `json:"next_backup,omitempty"`
+	LastAttempt          time.Time            `json:"last_attempt,omitempty"`
+	LastSuccess          time.Time            `json:"last_success,omitempty"`
+	LastError            string               `json:"last_error,omitempty"`
+	SkippedLockedFiles   int64                `json:"skipped_locked_files,omitempty"`
+	SkippedSourceEntries int64                `json:"skipped_source_entries,omitempty"`
+	Running              string               `json:"running,omitempty"`
+	BackupProgress       *AgentBackupProgress `json:"backup_progress,omitempty"`
+	Verify               taskState            `json:"verify,omitempty"`
+	Prune                taskState            `json:"prune,omitempty"`
 }
 
 type taskState struct {
@@ -103,7 +105,7 @@ func saveDaemonState(cacheDir string, state daemonState) error {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), daemonStatePath(cacheDir))
+	return publishDaemonState(tmp.Name(), daemonStatePath(cacheDir))
 }
 
 func daemonLock(cacheDir string) (*os.File, error) {
@@ -366,10 +368,15 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 			}
 			state.Running, state.BackupProgress = "", nil
 			finished := time.Now()
-			if runErr == nil {
+			if partial, ok := runErr.(PartialBackupError); task == "backup" && ok {
+				state.LastSuccess, state.LastError, state.SkippedLockedFiles = finished, "", partial.SkippedLockedFiles
+				state.SkippedSourceEntries = partial.SkippedSourceEntries
+				journal.warn("Scheduled %s: %v", task, partial)
+			} else if runErr == nil {
 				switch task {
 				case "backup":
-					state.LastSuccess, state.LastError = finished, ""
+					state.LastSuccess, state.LastError, state.SkippedLockedFiles = finished, "", 0
+					state.SkippedSourceEntries = 0
 				case "verify":
 					state.Verify.LastSuccess, state.Verify.LastError = finished, ""
 				case "prune":
@@ -440,6 +447,12 @@ func daemonStatus(configPath string, out io.Writer) error {
 	}
 	if !state.LastSuccess.IsZero() {
 		fmt.Fprintf(out, "last_success=%s\n", state.LastSuccess.In(time.Local).Format(time.RFC3339))
+	}
+	if state.SkippedLockedFiles > 0 {
+		fmt.Fprintf(out, "last_backup_skipped_locked_files=%d\n", state.SkippedLockedFiles)
+	}
+	if state.SkippedSourceEntries > 0 {
+		fmt.Fprintf(out, "last_backup_skipped_source_entries=%d\n", state.SkippedSourceEntries)
 	}
 	if ready && !state.Verify.Next.IsZero() {
 		fmt.Fprintf(out, "next_verify=%s\n", state.Verify.Next.In(time.Local).Format(time.RFC3339))

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/restic/chunker"
 
@@ -221,7 +222,7 @@ func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err e
 			return nil, 0, e
 		}
 		if int64(len(data)) != size {
-			return nil, 0, errors.New("source size changed while reading")
+			return nil, 0, errSourceChanged
 		}
 		if len(data) == 0 {
 			return nil, 0, nil
@@ -271,7 +272,6 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			}
 			return entry, nil
 		}
-		b.links[linkID] = linkRecord{entry.Path, stat}
 	}
 	id := b.v.ID("cache-path", []byte(b.opt.Host+"\x00"+filepath.Clean(i.Abs)))
 	if !i.Cautious && stat.Inode != 0 {
@@ -281,17 +281,20 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	}
 	// O_NOFOLLOW rejects a symlink substitution between Lstat and open, and
 	// NONBLOCK avoids getting stuck on a FIFO substituted for a regular file.
-	f, e := openSource(i.Root, i.Rel)
+	f, e := retrySourceLock(b.ctx, func() (*os.File, error) {
+		return openSource(i.Root, i.Rel)
+	})
 	if e != nil {
-		return entry, e
+		return entry, sourceFilesystemError(e)
 	}
 	defer f.Close()
 	opened, e := f.Stat()
 	if e != nil {
-		return entry, e
+		return entry, sourceFilesystemError(e)
 	}
-	if !opened.Mode().IsRegular() || !os.SameFile(i.Info, opened) || stamp(opened) != stat {
-		return entry, errors.New("file replaced before backup")
+	mode := opened.Mode()
+	if (!mode.IsRegular() && !(i.Cloud && mode.Type() == os.ModeIrregular)) || !os.SameFile(i.Info, opened) || stamp(opened) != stat {
+		return entry, errSourceChanged
 	}
 	cacheStat := stat
 	if !i.Cautious && stat.Inode == 0 {
@@ -308,20 +311,21 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			return entry, e
 		}
 	}
-	chunks, n, e := b.read(f, i.Info.Size())
+	chunks, n, e := b.read(sourceReader{ctx: b.ctx, file: f}, i.Info.Size())
 	if e != nil {
 		return entry, e
 	}
 	end, e := f.Stat()
 	if e != nil {
-		return entry, e
+		return entry, sourceFilesystemError(e)
 	}
 	atPath, e := i.Root.Lstat(i.Rel)
 	if e != nil {
-		return entry, e
+		return entry, sourceFilesystemError(e)
 	}
-	if n != entry.Size || !atPath.Mode().IsRegular() || !os.SameFile(i.Info, end) || !os.SameFile(i.Info, atPath) || stamp(end) != stat || stamp(atPath) != stat {
-		return entry, errors.New("file changed during backup")
+	mode = atPath.Mode()
+	if n != entry.Size || (!mode.IsRegular() && !(i.Cloud && mode.Type() == os.ModeIrregular)) || !os.SameFile(i.Info, end) || !os.SameFile(i.Info, atPath) || stamp(end) != stat || stamp(atPath) != stat {
+		return entry, errSourceChanged
 	}
 	entry.Chunks = chunks
 	if cacheStat.Inode != 0 && stat.Inode == 0 && !i.Frozen {
@@ -332,7 +336,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			release()
 		}
 		if current.Inode != 0 && current != cacheStat {
-			return entry, errors.New("file changed during backup")
+			return entry, errSourceChanged
 		}
 		cacheStat = current
 	}
@@ -366,6 +370,12 @@ func (b *writer) entry(i sourceItem) error {
 		entry, e = b.regular(i)
 		if e != nil {
 			return fmt.Errorf("%s: %w", i.Entry.Path, e)
+		}
+		if entry.Kind == "file" && hardlinkCount(i.Info) > 1 {
+			stat := stamp(i.Info)
+			if stat.Inode != 0 {
+				b.links[[2]uint64{stat.Device, stat.Inode}] = linkRecord{entry.Path, stat}
+			}
 		}
 		b.stats.Files++
 	}
@@ -446,10 +456,50 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		p, e = protect(append(append([]string{}, opt.ExcludePaths...), opt.CacheDir))
 		if e == nil {
 			w := walker{protected: p, emit: b.entry}
+			w.skipUnavailable = func(name string, reason error) {
+				b.stats.SkippedSourceEntries++
+				if len(b.snap.SkippedSourcePaths) < 50 {
+					label := name
+					if !utf8.ValidString(label) {
+						label = fmt.Sprintf("%q", name)
+					}
+					b.snap.SkippedSourcePaths = append(b.snap.SkippedSourcePaths, label)
+				}
+				if opt.Warning != nil {
+					opt.Warning(fmt.Sprintf("Skipped unavailable source entry %q: %v", name, reason))
+				}
+			}
+			if !opt.StrictLockedFiles {
+				w.skipLocked = func(name string) {
+					b.stats.SkippedLockedFiles++
+					// Store a bounded list for offline recovery and retain the full
+					// list in the backup log.
+					if len(b.snap.SkippedLockedPaths) < 50 {
+						b.snap.SkippedLockedPaths = append(b.snap.SkippedLockedPaths, name)
+					}
+					if opt.Warning != nil {
+						opt.Warning(fmt.Sprintf("Skipped locked source file %q", name))
+					}
+				}
+			}
+			if opt.Warning != nil {
+				w.note = func(name, reason string) error {
+					if reason == codexMaintenanceLock || reason == windowsDirectoryJunction || reason == systemSpecialEntry {
+						opt.Warning(fmt.Sprintf("Excluded %q (%s)", name, reason))
+					}
+					return nil
+				}
+			}
+			var unavailable []error
 			for _, r := range job.Roots {
 				beforeFiles := b.stats.Files
 				b.debugf("Scanning source %q at %q", r.Name, r.Path)
 				if e = w.walk(ctx, r); e != nil {
+					if w.skipSourceRoot(r.Name, e) {
+						unavailable = append(unavailable, e)
+						e = nil
+						continue
+					}
 					break
 				}
 				processed := b.stats.Files - beforeFiles
@@ -458,6 +508,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 					suffix = ""
 				}
 				b.debugf("Source %q complete; %d file%s processed", r.Name, processed, suffix)
+			}
+			if len(unavailable) > 0 && len(unavailable) == len(job.Roots) {
+				e = fmt.Errorf("no source folder could be read: %w", errors.Join(unavailable...))
 			}
 		}
 	}
@@ -479,6 +532,8 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		if opt.BeforeCommit != nil {
 			opt.BeforeCommit()
 		}
+		b.snap.SkippedLockedFiles = b.stats.SkippedLockedFiles
+		b.snap.SkippedSourceEntries = b.stats.SkippedSourceEntries
 		b.debugf("Publishing snapshot manifest...")
 		e = publish(ctx, s, v, &b.snap, &b.stats, opt.Compression != "off")
 		if e == nil {
