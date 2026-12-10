@@ -16,8 +16,9 @@ import (
 )
 
 type DesktopTargets struct {
-	CLI string
-	GUI string
+	CLI        string
+	GUI        string
+	BundleInfo string
 }
 
 func InstalledDesktopTargets() (DesktopTargets, error) {
@@ -25,7 +26,11 @@ func InstalledDesktopTargets() (DesktopTargets, error) {
 	case "linux":
 		return DesktopTargets{CLI: "/usr/local/bin/sovrel", GUI: "/usr/local/bin/sovrel-gui"}, nil
 	case "darwin":
-		return DesktopTargets{CLI: "/usr/local/bin/sovrel", GUI: "/Applications/Sovrel.app/Contents/MacOS/Sovrel"}, nil
+		return DesktopTargets{
+			CLI:        "/usr/local/bin/sovrel",
+			GUI:        "/Applications/Sovrel.app/Contents/MacOS/Sovrel",
+			BundleInfo: "/Applications/Sovrel.app/Contents/Info.plist",
+		}, nil
 	case "windows":
 		programFiles, err := desktopProgramFiles()
 		if err != nil {
@@ -218,7 +223,7 @@ func restoreDesktopTargets(targets, backups DesktopTargets, indexes []int) error
 	for _, i := range indexes {
 		link, err := pendingLink(backupList[i], ".sovrel-desktop-restore-")
 		if err == nil {
-			err = os.Rename(link, targetsList[i])
+			err = replaceDesktopExecutable(link, targetsList[i])
 			_ = os.Remove(link)
 		}
 		if err != nil {
@@ -238,25 +243,40 @@ func replaceDesktopPair(ctx context.Context, targets, staged DesktopTargets, wan
 			return err
 		}
 	}
+	var bundleStage string
+	if targets.BundleInfo != "" {
+		var err error
+		bundleStage, err = stageDesktopBundleInfo(ctx, targets.BundleInfo, wantVersion)
+		if err != nil {
+			return fmt.Errorf("prepare desktop bundle version: %w", err)
+		}
+		defer os.Remove(bundleStage)
+	}
 	for i, path := range paths {
 		link, err := pendingLink(path, ".sovrel-desktop-previous-")
 		if err != nil {
 			return err
 		}
-		if err := os.Rename(link, backupPaths[i]); err != nil {
+		if err := replaceDesktopExecutable(link, backupPaths[i]); err != nil {
 			_ = os.Remove(link)
 			return err
 		}
 	}
 	var replaced []int
 	for i, path := range paths {
-		if err := os.Rename(stages[i], path); err != nil {
+		if err := replaceDesktopExecutable(stages[i], path); err != nil {
 			return errors.Join(fmt.Errorf("replace %s: %w", path, err), restoreDesktopTargets(targets, backups, replaced))
 		}
 		replaced = append(replaced, i)
 	}
 	if err := checkDesktopPair(ctx, targets, wantVersion); err != nil {
 		return errors.Join(err, restoreDesktopTargets(targets, backups, replaced))
+	}
+	if bundleStage != "" {
+		if err := os.Rename(bundleStage, targets.BundleInfo); err != nil {
+			return errors.Join(fmt.Errorf("install desktop bundle version: %w", err), restoreDesktopTargets(targets, backups, replaced))
+		}
+		syncDirectory(filepath.Dir(targets.BundleInfo))
 	}
 	syncDirectory(filepath.Dir(targets.CLI))
 	syncDirectory(filepath.Dir(targets.GUI))
