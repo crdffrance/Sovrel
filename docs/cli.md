@@ -1,0 +1,166 @@
+# CLI operations
+
+Use `sovrel help` for the installed version's options. The CLI is available on Windows, macOS, Linux and Synology DSM. Replace the examples' paths, plan names and snapshot IDs with your own values.
+
+[README](../README.md) · [Repositories](repositories.md) · [Tests](testing.md)
+
+## Install on Debian
+
+Use the [signed installer and setup assistant](../README.md#quick-start-on-debian) for a new server. Setup creates the local vault and uses one protected `config.yaml` for the destination, S3 credentials, sources and schedules. The local unlock secret is stored separately. Choose `phrase` in setup to use a private phrase saved in `/etc/sovrel/secret`.
+
+Use the matching Linux archive for manual installation. Save a private configuration next to the extracted installer, based on the archive's `config.example.yaml`. Check that it uses the standard paths and an empty bucket prefix before initializing a new repository.
+
+```sh
+sudo ./install.sh --config ./config.yaml --init
+```
+
+The installer creates the `sovrel` account, installs the CLI and desktop app in `/usr/local/bin`, and puts the public key in `/etc/sovrel`. A new recovery kit is normally created under `/root/sovrel-recovery-kit`. Keep the private key and the fingerprint printed by `init` off the server. Pass `--public-key FILE` to preserve an existing recovery identity. For `secret_mode: phrase`, use `--secret FILE` with a private passphrase file. File mode generates a 32-byte secret if it is missing. To add the desktop component to an older CLI-only install, rerun the Linux installer.
+
+Use the backup account for manual operations. For the standard service account, use `sudo -u sovrel /usr/local/bin/sovrel --config /etc/sovrel/config.yaml COMMAND`. The account needs read and directory traversal access to every configured source. Where root access is required, the assistant can configure root mode. For an existing installation use `sudo sovrel agent enable --user root`. That mode gives the service access to the host as root.
+
+### Resume or recover setup
+
+`sudo sovrel setup` resumes an unfinished setup. `sudo sovrel init --wizard` opens the assistant. With a complete configuration, `init` can initialize a new repository non-interactively as the backup account.
+
+If the original vault exists but `/etc/sovrel/config.yaml` or `/etc/sovrel/secret` is missing, use `sudo sovrel setup --recover` with the original destination and recovery kit. The assistant checks the offline identity and repository before replacing local setup files. For an external kit, use `sudo sovrel setup --recover --kit DIR`. When reinstalling the extracted archive with an external kit, pass `--recover --recovery-kit DIR` to `install.sh`.
+
+## Install on Synology DSM
+
+Choose `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` from the [latest stable release](https://github.com/crdffrance/Sovrel/releases/latest). These are CLI archives. Run `./install.sh` as the account that will run backups. For an installation using a prepared configuration, run `./install.sh --config ./config.yaml --init`.
+
+The standard layout is `/volume1/sovrel-admin`, with the CLI in `bin/sovrel`, settings in `config.yaml`, and the offline identity in `recovery-kit`. Copy the kit and fingerprint away from the NAS. Run a backup and test a restore as the task account before enabling automation.
+
+In DSM Task Scheduler, create one triggered user-defined script at boot for the same account. Use `/volume1/sovrel-admin/daemon-task.sh` as the command. Run it once from the scheduler and check `/volume1/sovrel-admin/bin/sovrel agent status`. Restart the task after updating the executable. If you use the supplied daily `backup-task.sh` instead, disable the boot-up daemon task. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
+
+## Verify a download
+
+Release assets include `SHA256SUMS` and `install-debian.sh`, each with a detached `.sig` SSH signature. Get the [release signing public key](../packaging/release-signing.pub) from a trusted copy of the repository. Its fingerprint is `SHA256:XaL127LPF6xLoUpMZNYUqD2ZbFw63WqZAlCH1JdoEXs`.
+
+From the directory containing the public key, manifest, signature and chosen archive, the following verifies the manifest and a single Linux archive. Set `archive` to its exact filename.
+
+```sh
+archive=sovrel-v0.1.37-linux-amd64.tar.gz
+sed 's/^/sovrel-release /' release-signing.pub > allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I sovrel-release -n file \
+  -s SHA256SUMS.sig < SHA256SUMS &&
+  awk -v file="$archive" '$2 == file { print }' SHA256SUMS | sha256sum --check
+```
+
+With the GitHub CLI you can also verify provenance using `gh attestation verify "$archive" --repo crdffrance/Sovrel`. On Linux and DSM, `x86_64` corresponds to `amd64`, and `aarch64` to `arm64`.
+
+## Day-to-day commands
+
+| Task | Command |
+| --- | --- |
+| Preview a folder | `sovrel backup files --path /srv/photos --dry-run` |
+| Save and back up a folder | `sovrel backup files --path /srv/photos --name photos` |
+| Save a folder for a later run | `sovrel backup files --path /srv/photos --configure` |
+| List configured folders | `sovrel list files` |
+| Stop scheduling a folder | `sovrel delete files --name photos` or `sovrel delete files --path /srv/photos` |
+| Back up all folders | `sovrel backup files --all` |
+| Back up all folders and database jobs | `sovrel backup --all` |
+| List committed restore points by date | `sovrel restore list` |
+| Restore the most recent point for a source | `sovrel restore files --name photos --path /tmp/sovrel-restore --latest` |
+| Restore part of a specific point | `sovrel restore FULL_ID --to /tmp/sovrel-restore --path photos/Album` |
+| Restore the latest point containing an original absolute file path | `sovrel restore --path /etc/hosts --to /tmp/sovrel-restore` |
+| Run a rolling or full integrity check | `sovrel verify` or `sovrel verify --full` |
+| Preview or apply retention | `sovrel prune --dry-run` or `sovrel prune --apply` |
+
+Use a new restore destination. Sovrel preserves existing files at the destination. In a restore request, an original absolute file path is resolved from the configured source. A path within an explicit snapshot starts with its source alias. Removing a source stops future backups and leaves its existing restore points in the repository.
+
+Use `--include` or `--exclude` with `backup files --path DIR` for comma-separated, source-relative paths or patterns. Quote shell glob patterns, for example `--exclude '**/*.tmp'`. A dry run previews source selection without editing YAML or contacting S3.
+
+Create separate plans with `sovrel plan create photos`. Use `sovrel plan list` to see destinations and schedules. Put `--plan photos` before a command to use that plan. The default configuration continues to be the `default` plan. A named plan can be reconnected using `sovrel plan recover photos --kit DIR`. Use `--config FILE` or the `SOVREL_CONFIG` environment variable when an installation uses a custom configuration path.
+
+## Schedule and monitor
+
+After a successful restore test, enable the Debian service and set the intervals. Administrative commands below target the default installation.
+
+```sh
+sudo sovrel agent enable
+sudo sovrel agent schedule --backup 6h --verify 24h --prune off
+sudo sovrel agent status
+sudo journalctl -u sovrel-daemon.service -n 50
+```
+
+To enable scheduled retention, set a cleanup interval such as `--prune 7d` and give the configured repository identity deletion rights. Review `sovrel prune --dry-run` first. The agent serializes backup, verification and retention under the repository lock. Scheduled pruning verifies the repository before deleting. `sudo sovrel agent disable` stops the service. `daemon` is an alias for `agent`. The installed agent detects new plans within a minute. Enable it once from the default plan.
+
+The CLI displays progress when run interactively and writes periodic status to redirected logs. First backups use an indeterminate bar; later runs use an estimate from previous runs. `backup --all --estimate` performs a fresh pre-scan. Backup results include a JSON line on stdout for each saved snapshot. Commands that also configure a source can write a status line to stdout. Logs and progress are on stderr. Pass `--debug`, or set `SOVREL_DEBUG=1` or `SOVREL_LOG_LEVEL=debug`, for details about files, cache, pack verification and publication. Configured credentials are redacted.
+
+If a lock remains after an abrupt stop, confirm the operation named by the lock is no longer running, then use `sovrel unlock --token TOKEN`. `sovrel status` reports verification state and the latest snapshot per source. After an integrity failure, correct the underlying problem and run a full verification before resuming pruning.
+
+## Configure S3 and sources
+
+Use an existing bucket and a dedicated empty prefix for the first `init`. The endpoint must support AWS Signature v4, object pagination and conditional writes with `If-None-Match: *` and `If-Match`. For an S3-compatible service, set the HTTPS `endpoint` and enable `path_style` when the service requires it.
+
+```yaml
+repository:
+  bucket: YOUR_BUCKET
+  region: eu-west-1
+  prefix: sovrel/YOUR_HOST
+  access_key_id: YOUR_ACCESS_KEY_ID
+  secret_access_key: YOUR_SECRET_ACCESS_KEY
+  # session_token: YOUR_OPTIONAL_SESSION_TOKEN
+```
+
+Keep this file private. The Debian installer uses mode `0640` and ownership `root:sovrel`; the DSM configuration uses `0600`. When both inline key fields are absent, existing AWS profile or environment credentials still work. Inline keys take precedence. After migrating keys into YAML, test `sovrel snapshots` before removing the old credential source. The backup identity needs list access to the prefix and permission to read and create objects. CLI restore also needs permission to write `control/lock-v1` to prevent concurrent pruning. Scheduled pruning requires delete permission. You can run pruning separately with a maintenance identity that has deletion rights.
+
+See the complete [Debian](../examples/debian.yaml) and [DSM](../examples/dsm.yaml) examples. A folder entry needs only `path: /absolute/directory`. `name` overrides the generated job name; `alias` sets its top-level name in a restore. Retention groups restore points by `host` and job name, so keep those values stable. Use `retention_days` or `keep_forever` for per-folder history. Older grouped jobs still interpret `retention_days: 0` as unlimited history.
+
+An empty `include` selects the whole source. Patterns are source-relative; `exclude` takes precedence. Examples are `"**/@eaDir"` and `"**/#recycle"`. `protected_paths` adds absolute exclusions to every job. Sovrel also excludes its configuration, secrets and cache. For a mounted source whose metadata can hide changes, use `cautious: true` and put the configured `marker` file inside the mount so an empty mount point is detected.
+
+`backup_interval: 6h` sets an elapsed interval, `backup_time: "02:15"` sets the local time for daily runs, and `backup_interval: off` disables scheduled backups. Use `verify_interval` and `prune_interval` for maintenance or set either to `off`. Intervals accept minutes, hours and whole days from one minute to 365 days. New agents run their first backup when started, catch up on missed runs and retry failures after 15 minutes. Maintenance begins after its first interval. Daily `verify` runs spread checks over `verify_days`, which defaults to 30. `compression: auto` keeps the smaller representation of each chunk; `off` disables compression on new writes.
+
+## Recover from another machine
+
+Copy the original offline private identity and fingerprint to the recovery machine. The CLI accepts a minimal configuration containing the original `repository` block, an absolute `cache_dir`, and a separate `host`. Without an explicit `encryption` field, offline recovery takes the cipher from the authenticated repository. An explicit cipher must match.
+
+```sh
+sovrel --config recovery.yaml --identity recovery-private.json --fingerprint FINGERPRINT snapshots
+sovrel --config recovery.yaml --identity recovery-private.json --fingerprint FINGERPRINT restore FULL_ID --to /tmp/sovrel-restore
+```
+
+Compare restored files with known originals. You can use the offline kit without the original computer's local vault, secret or cache. The repository location and access remain necessary. Desktop **Open backup…** can also recover from read-only connections. See [restore compatibility](repositories.md#backup-and-restore-compatibility).
+
+## Existing installations and local secrets
+
+Test an existing repository as the usual backup account with `sovrel --config /path/to/config.yaml snapshots`. Preserve its keys, prefix, host name and mount markers. The repository format remains readable. `sovrel config simplify` converts grouped legacy `roots` to individual paths while preserving earlier snapshot IDs and their retention rules. The first `backup files --path DIR` or `backup files --all` can also migrate that configuration.
+
+Run `sovrel secret convert` as an authorized backup administrator to convert a 32-byte local secret into a passphrase. Enter a unique phrase of at least 24 characters twice. The command keeps the repository key, fingerprint and snapshots, verifies the destination, then updates the vault, secret and `secret_mode`. If interrupted, rerun it with the same phrase. Leave the old secret file and its mode in place until the command succeeds.
+
+### Initialize a repository without the assistant
+
+Generate the offline identity in a private directory on a trusted device with `sovrel keygen --private recovery-private.json --public recovery-public.json`. Place only the public key at the configured `recovery_public_key` path. Set `local_vault`, `secret_file` and an absolute `cache_dir` outside the source trees. For file mode, create exactly 32 random bytes, for example `(umask 077; set -C; head -c 32 /dev/urandom > /path/to/secret)`. For phrase mode, use a private file containing the phrase and set `secret_mode: phrase`. Give only the backup account access to the secret using `0600` or `0400`. Run `sovrel init` as that account, then record the printed fingerprint with the offline private identity.
+
+## Uninstall
+
+- **Windows.** Uninstall from Settings or run `sovrel uninstall` in an elevated PowerShell terminal. Use `--keep-data` to preserve local state.
+- **macOS.** From the desktop account that owns Sovrel's files, run `sudo sovrel uninstall`. The optional `--keep-data` flag preserves local state.
+- **Debian.** Run `sudo sovrel uninstall`. This stops the daemon and timers and removes standard paths under `/etc/sovrel`, `/var/lib/sovrel` and `/root/sovrel-recovery-kit`. It also removes the invoking desktop account's managed personal data. Other users can run `sovrel-gui --remove-personal-data` from their own accounts before removing the application. Use `--keep-data` to retain local state.
+- **DSM.** Remove the boot-up or daily scheduled task first. Run `/volume1/sovrel-admin/bin/sovrel uninstall`. This removes the administration directory and the standard local repository at `/volume1/sovrel-repository`. Use `--keep-data` to retain local state.
+
+Store a copy of the offline kit elsewhere before uninstalling if you need to restore later. Remote S3 and SMB repositories remain available. When starting fresh, use an empty repository directory or S3 prefix.
+
+## MariaDB and MySQL databases
+
+The commented SQL section in the [Debian configuration](../examples/debian.yaml) defines a separate `application-db` job. Choose `engine: mariadb` or `engine: mysql`, then install `mariadb` and `mariadb-dump`, or `mysql` and `mysqldump`, in the backup account's `PATH`.
+
+On systems with Unix sockets, omitting `defaults_file` uses the backup account's local socket identity. Configure the corresponding database user with `unix_socket` for MariaDB or `auth_socket` for MySQL. Test MariaDB with `sudo -u sovrel mariadb --no-defaults --protocol=socket -e 'SELECT CURRENT_USER()'`. Use `mysql --no-defaults --no-login-paths` for the equivalent MySQL test. Use a matching client `defaults_file` when connecting remotely, using a nonstandard socket or authenticating with a password. The file must have mode `0600` or `0400` and belong to the backup account.
+
+```ini
+[client]
+host=127.0.0.1
+user=sovrel_backup
+password=REPLACE_ME
+```
+
+Grant the SQL account access to its tables and definitions, including views, routines, triggers and events. Sovrel runs a consistent transaction for InnoDB outside DDL migrations. If a database uses other storage engines, produce a consistent external dump and back up that file instead. SQL output uses the same deduplication and encryption as file backups.
+
+Restore a SQL snapshot, then import the dump into an isolated instance and an empty test database. For MariaDB, for example:
+
+```sh
+sovrel restore SQL_SNAPSHOT_ID --to /tmp/sql-restore-test
+mariadb --defaults-file=/private/path/test-instance.cnf --database=application_test < /tmp/sql-restore-test/application-db.sql
+```
+
+Use the MySQL client for a MySQL test instance. Check row counts, table contents and stored definitions against known reference values.

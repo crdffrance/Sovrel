@@ -37,6 +37,13 @@ func TestDocumentationScreenshots(t *testing.T) {
 	if err := os.MkdirAll(output, 0700); err != nil {
 		t.Fatal(err)
 	}
+	trayFrames, err := buildTrayFrames(appIcon())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(output, "tray-backup.png"), trayFrames[0].Content(), 0644); err != nil {
+		t.Fatal(err)
+	}
 	variant := theme.VariantLight
 	if os.Getenv("SOVREL_SCREENSHOT_DARK") == "1" {
 		variant = theme.VariantDark
