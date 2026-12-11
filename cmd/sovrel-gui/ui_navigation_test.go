@@ -21,8 +21,14 @@ import (
 
 func testDesktop(t *testing.T) *desktopUI {
 	t.Helper()
+	return testDesktopWithTheme(t, sovrelTheme{})
+}
+
+func testDesktopWithTheme(t *testing.T, desktopTheme fyne.Theme) *desktopUI {
+	t.Helper()
 	a := test.NewApp()
 	t.Cleanup(a.Quit)
+	a.Settings().SetTheme(desktopTheme)
 	window := a.NewWindow("Sovrel")
 	ui := newDesktopUI(a, window)
 	// The Fyne test driver invokes Do inline on the caller's goroutine.
@@ -36,6 +42,37 @@ func testDesktop(t *testing.T) *desktopUI {
 	window.SetContent(ui.content())
 	window.Resize(fyne.NewSize(1100, 760))
 	return ui
+}
+
+func TestSettingsTabsKeepPreferencesAndUpdateActions(t *testing.T) {
+	u := testDesktop(t)
+	u.window.Resize(fyne.NewSize(800, 600))
+	u.showPreferences()
+	canvas := u.window.Canvas()
+	if journeyDialogButton(canvas, "About Sovrel") == nil {
+		t.Fatal("Desktop settings should include About Sovrel")
+	}
+	u.preferences.SelectIndex(1)
+	control, ok := journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
+		check, ok := object.(*widget.Check)
+		return ok && check.Text == "Enable system notifications"
+	}).(*widget.Check)
+	if !ok || !control.Checked {
+		t.Fatal("Notifications settings should show the enabled preference")
+	}
+	test.Tap(control)
+	if loadDesktopPreferences(u.app.Preferences()).Notifications {
+		t.Fatal("Notifications setting was not saved")
+	}
+	if button := journeyDialogButton(canvas, "Send test notification"); button == nil || !button.Disabled() {
+		t.Fatal("Test notification should be disabled when notifications are off")
+	}
+	u.preferences.SelectIndex(2)
+	for _, label := range []string{"Check now", installUpdateAction, rollbackUpdateAction} {
+		if journeyDialogButton(canvas, label) == nil {
+			t.Errorf("Updates settings should include %q", label)
+		}
+	}
 }
 
 func waitDesktop(t *testing.T, ui *desktopUI, predicate func() bool) {

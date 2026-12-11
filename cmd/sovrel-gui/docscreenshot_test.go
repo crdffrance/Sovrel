@@ -37,16 +37,15 @@ func TestDocumentationScreenshots(t *testing.T) {
 	if err := os.MkdirAll(output, 0700); err != nil {
 		t.Fatal(err)
 	}
-	u := testDesktop(t)
-	u.tabs.OnSelected = nil
-	previousVersion := app.Version
-	app.Version = "v0.1.31"
-	t.Cleanup(func() { app.Version = previousVersion })
 	variant := theme.VariantLight
 	if os.Getenv("SOVREL_SCREENSHOT_DARK") == "1" {
 		variant = theme.VariantDark
 	}
-	u.app.Settings().SetTheme(screenshotTheme{Theme: sovrelTheme{}, variant: variant})
+	u := testDesktopWithTheme(t, screenshotTheme{Theme: sovrelTheme{}, variant: variant})
+	u.tabs.OnSelected = nil
+	if os.Getenv("SOVREL_SCREENSHOT_COMPACT") == "1" {
+		u.window.Resize(fyne.NewSize(800, 600))
+	}
 	u.window.Show()
 	canvas := u.window.Canvas()
 	capture := func(name string) {
@@ -110,8 +109,14 @@ func TestDocumentationScreenshots(t *testing.T) {
 	u.restore.tree.Select("Documents/Reports/December.pdf")
 	u.restore.destination.SetText("/Users/alex/Restores/December report")
 	capture("restore.png")
+	u.tabs.SelectIndex(activityView)
+	u.recordActivity(activityResult{When: last, Plan: "Work documents", Operation: "Backup", Outcome: "Completed", Detail: "1 restore point saved"})
+	u.recordActivity(activityResult{When: last.Add(-time.Hour), Plan: "Photos", Operation: "Scheduled backup", Outcome: "Partial", Detail: "1 file was in use. All other files were saved."})
+	u.recordActivity(activityResult{When: last.Add(-24 * time.Hour), Plan: "Work documents", Operation: "Full verification", Outcome: "Completed", Detail: "All stored backup data verified."})
+	capture("activity.png")
 	u.tabs.SelectIndex(plansView)
-	u.updateText.SetText("Sovrel v0.1.31 is up to date.")
+	u.updateText.SetText("Sovrel v" + app.Version + " is up to date.")
+	u.preferences.SelectIndex(2)
 	u.showPreferences()
 	capture("maintenance.png")
 	dismiss()

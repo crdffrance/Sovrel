@@ -52,53 +52,66 @@ func (b *planRowButton) TappedSecondary(event *fyne.PointEvent) {
 func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.planRows = container.NewVBox()
 	u.newPlanButton = widget.NewButtonWithIcon("New plan", theme.ContentAddIcon(), u.startNewPlan)
-	u.offlineButton = widget.NewButton("Restore from an existing backup", u.startOfflineRecovery)
+	u.offlineButton = widget.NewButtonWithIcon("Restore from an existing backup", theme.FolderOpenIcon(), u.startOfflineRecovery)
+	u.offlineButton.Importance = widget.LowImportance
 	sidebar := container.NewBorder(container.NewVBox(title("Backup plans"), u.newPlanButton), nil, nil, nil, container.NewVScroll(u.planRows))
 
-	u.planTitle, u.destination, u.sourceCount = headline("Backup plans"), readout(), readout()
+	u.planTitle, u.destination, u.sourceCount = headline("Backup plans"), readout(), caption("")
+	u.sourceCount.Wrapping = fyne.TextWrapOff
 	u.lastBackup, u.nextBackup, u.integrity = readout(), readout(), readout()
+	for _, value := range []*widget.Label{u.lastBackup, u.nextBackup, u.integrity} {
+		value.TextStyle.Bold = true
+		value.SizeName = theme.SizeNameSubHeadingText
+	}
 	u.protectionDetail = readout()
 	u.backupButton = widget.NewButtonWithIcon("Back up now", theme.MediaPlayIcon(), u.backupNow)
 	u.backupButton.Importance = widget.HighImportance
-	u.restorePlanButton = widget.NewButton("Restore files", func() { u.tabs.SelectIndex(restoreView) })
-	u.editPlanButton = widget.NewButton("Edit plan", u.showPlanEditor)
+	u.restorePlanButton = widget.NewButtonWithIcon("Restore files", theme.HistoryIcon(), func() { u.tabs.SelectIndex(restoreView) })
+	u.editPlanButton = widget.NewButtonWithIcon("Edit plan", theme.SettingsIcon(), u.showPlanEditor)
 	u.quickVerifyButton = widget.NewButton(quickVerification, func() { u.verifyPlan(false) })
 	u.fullVerifyButton = widget.NewButton(fullVerification, func() { u.verifyPlan(true) })
 	u.fixPlanButton = widget.NewButton("", nil)
 	u.fixPlanButton.Hide()
 	u.scheduledPhase, u.scheduledSpeed = readout(), readout()
 	u.scheduledProgress = widget.NewProgressBar()
+	u.scheduledProgress.TextFormatter = func() string { return "" }
 	u.scheduledWaiting = widget.NewProgressBarInfinite()
 	u.scheduledWaiting.Hide()
-	u.scheduledPanel = container.NewVBox(title("Scheduled backup in progress"), u.scheduledPhase, u.scheduledSpeed,
-		u.scheduledProgress, u.scheduledWaiting, widget.NewSeparator())
+	u.scheduledPanel = card(container.NewVBox(iconTitle(theme.MediaPlayIcon(), "Scheduled backup in progress"), u.scheduledPhase, u.scheduledSpeed,
+		progressTrack(u.scheduledProgress, u.scheduledWaiting)))
 	u.scheduledPanel.Hide()
-	verificationHelp := readout()
-	verificationHelp.SetText("Quick checks metadata and any backup data due today. Full reads and verifies all stored backup data.")
+	verificationHelp := accentLabel(caption("Quick checks metadata and data due today. Full verifies all stored backup data."), mutedTextColor)
+	metadata := container.NewBorder(nil, nil, widget.NewIcon(theme.StorageIcon()),
+		container.NewHBox(widget.NewIcon(theme.FolderIcon()), u.sourceCount), u.destination)
+	hero := container.NewThemeOverride(surface(inset(container.NewVBox(
+		u.planTitle, metadata,
+		inset(container.NewHBox(u.backupButton, u.restorePlanButton, u.editPlanButton), 4, 0),
+	), 15, 19), heroSurfaceColor, 16, false), heroTheme{})
+	backupDates := container.NewGridWithColumns(2,
+		card(container.NewVBox(iconTitle(theme.HistoryIcon(), "Last successful backup"), u.lastBackup)),
+		card(container.NewVBox(iconTitle(theme.CalendarIcon(), "Next backup"), u.nextBackup)),
+	)
 	u.planSummary = container.NewVBox(
-		u.planTitle, u.destination, u.sourceCount,
-		container.NewHBox(u.backupButton, u.restorePlanButton, u.editPlanButton),
-		widget.NewSeparator(),
+		hero,
 		u.scheduledPanel,
-		section("Last successful backup", u.lastBackup),
-		section("Next backup", u.nextBackup),
-		section("Integrity", container.NewVBox(u.integrity, container.NewHBox(u.quickVerifyButton, u.fullVerifyButton),
-			verificationHelp, u.protectionDetail, container.NewHBox(u.fixPlanButton))),
+		backupDates,
+		card(container.NewVBox(iconTitle(theme.ConfirmIcon(), "Integrity"), u.integrity,
+			container.NewHBox(u.quickVerifyButton, u.fullVerifyButton, u.fixPlanButton), verificationHelp, u.protectionDetail)),
 	)
 	u.planSummary.Hide()
 	u.firstPlanButton = widget.NewButtonWithIcon("Create a backup plan", theme.ContentAddIcon(), u.startNewPlan)
 	u.firstPlanButton.Importance = widget.HighImportance
-	u.firstPlan = container.NewVBox(
+	u.firstPlan = card(container.NewVBox(
 		headline("Back up your folders"),
-		widget.NewLabel("Choose the folders to protect and where to store their backups."),
+		accentLabel(caption("Choose the folders to protect and where to store their backups."), mutedTextColor),
 		container.NewHBox(u.firstPlanButton),
-	)
+	))
 	u.offline = container.NewHBox(u.offlineButton)
-	content := container.NewVScroll(container.NewPadded(container.NewVBox(u.firstPlan, u.planSummary, u.offline)))
+	content := container.NewVScroll(inset(container.NewVBox(u.firstPlan, u.planSummary, u.offline), 2, 4))
 	width := canvas.NewRectangle(color.Transparent)
-	width.SetMinSize(fyne.NewSize(268, 0))
-	rail := container.NewBorder(nil, nil, nil, widget.NewSeparator(), container.NewPadded(container.NewStack(width, sidebar)))
-	return container.NewBorder(nil, nil, rail, nil, content)
+	width.SetMinSize(fyne.NewSize(225, 0))
+	rail := card(container.NewStack(width, sidebar))
+	return inset(container.NewBorder(nil, nil, rail, nil, content), 5, 4)
 }
 
 func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
@@ -126,22 +139,28 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 		}
 		label.ExtendBaseWidget(label)
 		label.Alignment = widget.ButtonAlignLeading
+		label.Importance = widget.LowImportance
+		label.SetIcon(theme.FolderIcon())
+		fill := surfaceColor
 		if plan.Name == u.overview.Plan {
-			label.Importance = widget.MediumImportance
+			fill = selectedSurfaceColor
 			label.SetIcon(theme.ConfirmIcon())
 		}
 		if u.busy {
 			label.Disable()
 		}
-		detail := widget.NewLabel(state)
+		detail := caption(state)
+		detail.Wrapping = fyne.TextWrapOff
 		detail.Truncation = fyne.TextTruncateEllipsis
-		location := widget.NewLabel(plan.DestinationLabel)
+		location := caption(plan.DestinationLabel)
+		location.Wrapping = fyne.TextWrapOff
 		location.Truncation = fyne.TextTruncateEllipsis
+		locationStyle := accentLabel(location, mutedTextColor)
 		if plan.DestinationLabel == "" {
-			location.Hide()
+			locationStyle.Hide()
 		}
 		row := &planRow{
-			content: container.NewVBox(label, location, detail, widget.NewSeparator()),
+			content: surface(container.NewVBox(label, inset(container.NewVBox(locationStyle, accentLabel(detail, mutedTextColor)), 0, 7)), fill, 10, true),
 			onMenu:  showMenu,
 		}
 		row.ExtendBaseWidget(row)
@@ -215,10 +234,13 @@ func (u *desktopUI) renderOverview(data Overview) {
 	if len(data.Databases) > 0 {
 		sources = append(sources, countLabel(int64(len(data.Databases)), "database"))
 	}
-	if len(sources) == 0 {
-		u.sourceCount.SetText("No sources configured")
-	} else {
-		u.sourceCount.SetText(strings.Join(sources, " · "))
+	sourceCount := strings.Join(sources, " · ")
+	if sourceCount == "" {
+		sourceCount = "No sources configured"
+	}
+	if u.sourceCount.Text != sourceCount {
+		u.sourceCount.SetText(sourceCount)
+		u.planSummary.Refresh()
 	}
 	if u.busy || data.ActiveTask == "backup" || len(sources) == 0 {
 		u.backupButton.Disable()
@@ -478,7 +500,7 @@ func (u *desktopUI) editSources(data Overview, closeEditor func()) fyne.CanvasOb
 		content.Add(u.lockedFileSettings(data, closeEditor))
 	}
 	content.Add(widget.NewAccordion(widget.NewAccordionItem("Databases", databases)))
-	return container.NewPadded(content)
+	return inset(content, 4, 8)
 }
 
 func (u *desktopUI) lockedFileSettings(data Overview, closeEditor func()) fyne.CanvasObject {
