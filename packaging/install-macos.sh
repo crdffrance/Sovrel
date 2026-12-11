@@ -38,6 +38,10 @@ if [ "$already_installed" -eq 0 ]; then
   install -m 0755 "$package_dir/sovrel" /usr/local/bin/sovrel
   install -m 0755 "$package_dir/sovrel-gui" "$app/Contents/MacOS/Sovrel"
   install -m 0644 "$package_dir/Info.plist" "$app/Contents/Info.plist"
+  if [ -f "$package_dir/InfoPlist.strings" ]; then
+    install -d -m 0755 "$app/Contents/Resources/en.lproj"
+    install -m 0644 "$package_dir/InfoPlist.strings" "$app/Contents/Resources/en.lproj/InfoPlist.strings"
+  fi
   if [ -f "$package_dir/Sovrel.icns" ]; then
     install -d -m 0755 "$app/Contents/Resources"
     install -m 0644 "$package_dir/Sovrel.icns" "$app/Contents/Resources/Sovrel.icns"
@@ -63,9 +67,9 @@ if [ "$existing_vault" -eq 0 ] && [ ! -e "$admin/secret" ]; then
   chown "$account" "$admin/secret"
   chmod 0600 "$admin/secret"
 fi
-printf 'Installed Sovrel CLI and desktop app. The recovery kit path is %s.\n' "$kit"
+printf 'Installed the CRDF Sovrel desktop app and CLI. The recovery kit path is %s.\n' "$kit"
 if [ "$recover" -eq 1 ]; then
-  printf 'Existing vault detected with missing local setup. Open Sovrel.app and choose Recover, or run sovrel setup --recover with the original kit.\n'
+  printf 'Existing vault detected with missing local setup. Open CRDF Sovrel and choose Recover, or run sovrel setup --recover with the original kit.\n'
   exit 0
 fi
 if [ "$existing_vault" -eq 1 ]; then
@@ -75,7 +79,7 @@ if [ "$existing_vault" -eq 1 ]; then
 fi
 printf 'Copy the recovery kit off this Mac and keep it private.\n'
 if [ "$no_setup" -eq 1 ]; then
-  printf 'Run sovrel setup or open Sovrel.app to finish configuration.\n'
+  printf 'Run sovrel setup or open CRDF Sovrel to finish configuration.\n'
   exit 0
 fi
 printf 'Starting first-time configuration...\n'

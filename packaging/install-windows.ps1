@@ -99,13 +99,19 @@ if (-not $AlreadyStaged) {
     Copy-Item -LiteralPath (Join-Path $package 'uninstall.ps1') -Destination (Join-Path $install 'uninstall.ps1') -Force
 }
 Set-InstallAcl $install
-$startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Sovrel.lnk'
-$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
-$shortcut.TargetPath = Join-Path $install 'Sovrel-GUI.exe'
+$programs = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
+$shell = New-Object -ComObject WScript.Shell
+$guiTarget = Join-Path $install 'Sovrel-GUI.exe'
+$shortcut = $shell.CreateShortcut((Join-Path $programs 'CRDF Sovrel.lnk'))
+$shortcut.TargetPath = $guiTarget
 $shortcut.WorkingDirectory = $install
 $shortcut.IconLocation = (Join-Path $install 'Sovrel.ico') + ',0'
-$shortcut.Description = 'Sovrel backups'
+$shortcut.Description = 'CRDF Sovrel backups'
 $shortcut.Save()
+$oldShortcut = Join-Path $programs 'Sovrel.lnk'
+if ((Test-Path -LiteralPath $oldShortcut -PathType Leaf) -and $shell.CreateShortcut($oldShortcut).TargetPath -ieq $guiTarget) {
+    Remove-Item -LiteralPath $oldShortcut -Force
+}
 $privateKey = Join-Path $kit 'private.json'
 $publicKey = Join-Path $kit 'public.json'
 if (-not $existingSetup -and -not (Test-Path -LiteralPath $privateKey) -and -not (Test-Path -LiteralPath $publicKey)) {
@@ -131,9 +137,9 @@ if (-not $existingSetup -and -not (Test-Path -LiteralPath $secret)) {
     [Array]::Clear($bytes, 0, $bytes.Length)
 }
 if (-not $existingSetup) { Set-PrivateAcl $secret $desktopSid }
-Write-Host "Installed Sovrel. The recovery kit path is $kit."
+Write-Host "Installed CRDF Sovrel. The recovery kit path is $kit."
 if ($recover) {
-    Write-Host 'Existing vault detected with missing local setup. Open Sovrel and choose Recover, or run sovrel setup --recover with the original kit.'
+    Write-Host 'Existing vault detected with missing local setup. Open CRDF Sovrel and choose Recover, or run sovrel setup --recover with the original kit.'
     return
 }
 if ($existingVault) {
@@ -146,5 +152,5 @@ if ($existingVault) {
 Write-Host "Copy $kit off this computer and keep it private."
 if (-not $NoSetup) {
     & (Join-Path $install 'sovrel.exe') setup
-    if ($LASTEXITCODE -ne 0) { throw 'Setup did not finish. Run Sovrel setup after correcting the issue.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Setup did not finish. Run sovrel setup after correcting the issue.' }
 }

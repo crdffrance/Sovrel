@@ -116,6 +116,7 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 
 func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 	u.planRows.Objects = nil
+	now := time.Now()
 	for _, plan := range plans {
 		state := "Automatic backups off"
 		switch {
@@ -124,9 +125,11 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 		case plan.Name == u.overview.Plan && u.overview.ActiveTask == "backup":
 			state = "Backing up"
 		case plan.LastError != "":
-			state = "Needs attention"
+			state = needsAttentionOutcome
 		case plan.Running && plan.Schedule != "" && plan.Schedule != "off" && plan.NextBackup.IsZero():
 			state = "Waiting for schedule"
+		case plan.Running && plan.Schedule != "" && plan.Schedule != "off" && !plan.NextBackup.After(now):
+			state = "Due now"
 		case plan.Running && plan.Schedule != "" && plan.Schedule != "off":
 			state = "Next " + dateTime(plan.NextBackup)
 		case plan.Schedule != "" && plan.Schedule != "off":
@@ -160,7 +163,7 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 			locationStyle.Hide()
 		}
 		row := &planRow{
-			content: surface(container.NewVBox(label, inset(container.NewVBox(locationStyle, accentLabel(detail, mutedTextColor)), 0, 7)), fill, 10, true),
+			content: surface(container.NewVBox(label, inset(container.NewVBox(locationStyle, accentLabel(detail, outcomeColor(state, mutedTextColor))), 0, 7)), fill, 10, true),
 			onMenu:  showMenu,
 		}
 		row.ExtendBaseWidget(row)
@@ -180,7 +183,7 @@ func (u *desktopUI) showPlanMenu(plan app.PlanInfo, position fyne.Position) {
 
 func (u *desktopUI) confirmRemovePlan(plan app.PlanInfo) {
 	name := displayPlan(plan.Name, plan.DisplayName)
-	message := fmt.Sprintf("Remove %q from Sovrel and stop future scheduled runs? Existing backups and the recovery kit stay available.", name)
+	message := fmt.Sprintf("Remove %q from "+productName+" and stop future scheduled runs? Existing backups and the recovery kit stay available.", name)
 	confirm := dialog.NewConfirm("Remove backup plan?", message, func(yes bool) {
 		if !yes {
 			return
@@ -276,20 +279,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 	default:
 		u.lastBackup.SetText("Checking backup history…")
 	}
-	if data.BackupInterval == "off" {
-		u.nextBackup.SetText("Automatic backups are paused for this plan")
-	} else if data.AgentRunning && !data.NextBackup.IsZero() {
-		u.nextBackup.SetText(dateTime(data.NextBackup))
-	} else if data.AgentRunning {
-		u.nextBackup.SetText("Waiting for the next scheduled run")
-	} else {
-		u.nextBackup.SetText("Background agent is off")
-	}
-	if data.ActiveTask == "backup" {
-		u.nextBackup.SetText("Rescheduled after the current backup")
-	} else if data.ActiveTask != "" {
-		u.nextBackup.SetText("Background agent is running " + data.ActiveTask)
-	}
+	u.nextBackup.SetText(nextBackupText(data.DesktopPlanState, time.Now()))
 	u.fixPlanButton.Hide()
 	u.protectionDetail.SetText("")
 	switch {
@@ -382,6 +372,29 @@ func nonEmpty(values ...string) []string {
 	return result
 }
 
+func nextBackupText(state app.DesktopPlanState, now time.Time) string {
+	switch {
+	case state.BackupInterval == "off":
+		return "Automatic backups are paused for this plan"
+	case state.ActiveTask == "backup":
+		return "Rescheduled after the current backup"
+	case !state.AgentRunning:
+		return "Background agent is off"
+	case state.NextBackup.IsZero():
+		return "Waiting for the next scheduled run"
+	case state.NextBackupIsRetry && state.NextBackup.After(now):
+		return "Retry at " + dateTime(state.NextBackup)
+	case state.NextBackup.After(now):
+		return dateTime(state.NextBackup)
+	case state.ActiveTask != "":
+		return "Due after the current agent task"
+	case state.NextBackupIsRetry:
+		return "Retry due now"
+	default:
+		return "Due now"
+	}
+}
+
 func (u *desktopUI) showPlanEditor() {
 	if u.busy || u.overview.NeedsSetup || u.overview.Config == "" {
 		return
@@ -390,10 +403,12 @@ func (u *desktopUI) showPlanEditor() {
 	var editor *dialog.CustomDialog
 	closeEditor := func() { editor.Hide() }
 	sources := container.NewVScroll(u.editSources(data, closeEditor))
-	schedule := container.NewVScroll(u.editSchedule(data, closeEditor))
+	scheduleContent, flushSchedule := u.editSchedule(data)
+	schedule := container.NewVScroll(scheduleContent)
 	tools := container.NewVScroll(u.planTools(data, closeEditor))
 	tabs := container.NewAppTabs(container.NewTabItem("Sources", sources), container.NewTabItem("Schedule", schedule), container.NewTabItem("Maintenance", tools))
 	editor = dialog.NewCustom("Edit "+displayPlan(data.Plan, data.DisplayName), "Done", tabs, u.window)
+	editor.SetOnClosed(flushSchedule)
 	size := u.window.Canvas().Size()
 	editor.Resize(fyne.NewSize(min(size.Width-44, 680), min(size.Height-50, 600)))
 	editor.Show()
@@ -507,7 +522,7 @@ func (u *desktopUI) lockedFileSettings(data Overview, closeEditor func()) fyne.C
 	skip := widget.NewCheck(skipLockedFilesLabel, nil)
 	skip.SetChecked(data.SkipLockedFiles)
 	helper := readout()
-	helper.SetText("Sovrel retries locked files and folders, then saves the available entries. Restore points with omissions are marked Partial.")
+	helper.SetText(productName + " retries locked files and folders, then saves the available entries. Restore points with omissions are marked Partial.")
 	save := widget.NewButton("Save file handling", func() {
 		value := "off"
 		if skip.Checked {
@@ -527,68 +542,27 @@ func scheduleEntry(value string, choices ...string) *widget.SelectEntry {
 	return entry
 }
 
-func (u *desktopUI) editSchedule(data Overview, closeEditor func()) fyne.CanvasObject {
-	automatic := widget.NewCheck("Back up this plan automatically", nil)
-	automatic.SetChecked(data.BackupInterval != "off")
-	interval := data.BackupInterval
-	if interval == "off" || interval == "" {
-		interval = "daily"
+func (u *desktopUI) startAgentIfStopped(config string) error {
+	state, _ := app.ReadDesktopPlan(config)
+	if state.AgentRunning {
+		return nil
 	}
-	cadence := scheduleEntry(interval, "daily", "6h", "12h", "24h", "7d")
-	clock := field(data.BackupTime)
-	verify := scheduleEntry(data.VerifyInterval, "24h", "7d", "30d", "off")
-	prune := scheduleEntry(data.PruneInterval, "24h", "7d", "30d", "off")
-	toggle := func(enabled bool) {
-		if enabled {
-			cadence.Enable()
-		} else {
-			cadence.Disable()
-		}
-		if enabled && cadence.Text == "daily" {
-			clock.Enable()
-		} else {
-			clock.Disable()
+	plans, err := u.service.PlanInfo()
+	if err != nil {
+		return err
+	}
+	for _, plan := range plans {
+		if plan.Running {
+			return nil
 		}
 	}
-	automatic.OnChanged = toggle
-	cadence.OnChanged = func(string) { toggle(automatic.Checked) }
-	toggle(automatic.Checked)
-	save := widget.NewButton("Save schedule", func() {
-		every, timeOfDay, check, cleanup := cadence.Text, clock.Text, verify.Text, prune.Text
-		enabled := automatic.Checked
-		if !enabled {
-			every = "off"
-		}
-		closeEditor()
-		u.action("Save schedule", func() (string, error) {
-			result, err := u.service.Schedule(every, check, cleanup, timeOfDay)
-			if err == nil && enabled {
-				err = u.ensureAgent(data.Config)
-			}
-			return result, err
-		})
-	})
-	save.Importance = widget.HighImportance
-	return container.NewPadded(container.NewVBox(automatic,
-		widget.NewForm(formItem("Frequency", cadence), formItem("Daily at", clock)),
-		widget.NewAccordion(widget.NewAccordionItem("Integrity and retention schedules", widget.NewForm(formItem("Verify", verify), formItem("Clean up", prune)))),
-		container.NewHBox(save),
-	))
+	_, err = u.service.AgentEnable()
+	return err
 }
 
 func (u *desktopUI) ensureAgent(config string) error {
-	state, _ := app.ReadDesktopPlan(config)
-	if !state.AgentRunning {
-		plans, _ := u.service.PlanInfo()
-		running := false
-		for _, plan := range plans {
-			running = running || plan.Running
-		}
-		if !running {
-			if _, err := u.service.AgentEnable(); err != nil {
-				return fmt.Errorf("schedule saved. Sovrel could not start the background agent: %w", err)
-			}
-		}
+	if err := u.startAgentIfStopped(config); err != nil {
+		return fmt.Errorf("schedule saved. "+productName+" could not start the background agent: %w", err)
 	}
 	// An existing supervisor discovers new plans on its next one-minute pass.
 	for attempt := 0; attempt < 130; attempt++ {
@@ -606,7 +580,7 @@ func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObje
 		return widget.NewButton(label, func() { closeEditor(); u.action(label, work) })
 	}
 	prune := widget.NewButton("Apply retention", func() {
-		dialog.ShowConfirm("Delete expired restore points?", "Sovrel applies this plan's retention policy.", func(yes bool) {
+		dialog.ShowConfirm("Delete expired restore points?", productName+" applies this plan's retention policy.", func(yes bool) {
 			if yes {
 				closeEditor()
 				u.action("Retention cleanup", func() (string, error) { return u.service.Prune(true) })

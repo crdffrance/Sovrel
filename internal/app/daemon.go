@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
+
 	"sovrel.local/sovrel/internal/filelock"
 	"sovrel.local/sovrel/internal/privatefile"
-	"time"
 )
 
 const daemonRetry = 15 * time.Minute
+const daemonConfigPoll = time.Second
 
 type daemonState struct {
 	PID                  int                  `json:"pid"`
@@ -22,10 +25,12 @@ type daemonState struct {
 	Next                 time.Time            `json:"next_backup,omitempty"`
 	LastAttempt          time.Time            `json:"last_attempt,omitempty"`
 	LastSuccess          time.Time            `json:"last_success,omitempty"`
+	LastCancelled        time.Time            `json:"last_cancelled,omitempty"`
 	LastError            string               `json:"last_error,omitempty"`
 	SkippedLockedFiles   int64                `json:"skipped_locked_files,omitempty"`
 	SkippedSourceEntries int64                `json:"skipped_source_entries,omitempty"`
 	Running              string               `json:"running,omitempty"`
+	BackupID             string               `json:"backup_id,omitempty"`
 	BackupProgress       *AgentBackupProgress `json:"backup_progress,omitempty"`
 	Verify               taskState            `json:"verify,omitempty"`
 	Prune                taskState            `json:"prune,omitempty"`
@@ -168,23 +173,31 @@ func sameDay(a, b time.Time) bool {
 	return a.Year() == b.Year() && a.YearDay() == b.YearDay()
 }
 
+func (s daemonState) lastHandledBackup() time.Time {
+	if s.LastCancelled.After(s.LastSuccess) {
+		return s.LastCancelled
+	}
+	return s.LastSuccess
+}
+
 func nextDaemonBackup(now time.Time, state daemonState, backupTime string) time.Time {
-	if state.LastAttempt.After(state.LastSuccess) {
+	last := state.lastHandledBackup()
+	if state.LastAttempt.After(last) {
 		retry := state.LastAttempt.Add(daemonRetry)
 		if now.Before(retry) {
 			return retry
 		}
 		return now
 	}
-	if state.LastSuccess.IsZero() {
+	if last.IsZero() {
 		return now
 	}
-	if sameDay(state.LastSuccess, now) || state.LastSuccess.After(now) {
+	if sameDay(last, now) || last.After(now) {
 		return dailyAt(now.AddDate(0, 0, 1), backupTime)
 	}
 	today := dailyAt(now, backupTime)
 	yesterday := now.AddDate(0, 0, -1)
-	if sameDay(state.LastSuccess, yesterday) && now.Before(today) {
+	if sameDay(last, yesterday) && now.Before(today) {
 		return today
 	}
 	return now // catch up after a missed backup
@@ -198,13 +211,27 @@ func plannedBackup(now time.Time, state daemonState, c Config) time.Time {
 		return nextDaemonBackup(now, state, c.BackupTime)
 	}
 	interval, _ := parseScheduleInterval(c.BackupInterval) // validated by readConfig
-	if state.LastAttempt.After(state.LastSuccess) {
+	last := state.lastHandledBackup()
+	if state.LastAttempt.After(last) {
 		return state.LastAttempt.Add(daemonRetry)
 	}
-	if state.LastSuccess.IsZero() {
+	if last.IsZero() {
 		return now
 	}
-	return state.LastSuccess.Add(interval)
+	return last.Add(interval)
+}
+
+// Compute against the current configuration even if the agent has not yet
+// published a fresh state file after a schedule edit.
+func scheduledBackupStatus(now time.Time, state daemonState, c Config) (next time.Time, retry bool) {
+	if state.PID == 0 || state.Running == "backup" || backupScheduleLabel(c) == "off" {
+		return time.Time{}, false
+	}
+	next = plannedBackup(now, state, c)
+	if next.Equal(now) && !state.Next.IsZero() && !state.Next.After(now) {
+		next = state.Next // Keep an already-due time stable across status reads.
+	}
+	return next, state.LastAttempt.After(state.lastHandledBackup())
 }
 
 func plannedMaintenance(now time.Time, state taskState, period string) taskState {
@@ -247,10 +274,34 @@ func validateAgentTasks(c Config) error {
 	if len(c.Jobs) == 0 && backupScheduleLabel(c) != "off" {
 		return errors.New("configure at least one backup before starting the agent, or set backup_interval: off")
 	}
-	if backupScheduleLabel(c) == "off" && maintenanceScheduleLabel(c.VerifyInterval) == "off" && maintenanceScheduleLabel(c.PruneInterval) == "off" {
-		return errors.New("all agent tasks are disabled")
-	}
 	return nil
+}
+
+func configFileChanged(path string, previous os.FileInfo) bool {
+	current, err := os.Stat(path)
+	if err != nil {
+		return previous != nil
+	}
+	return previous == nil || !os.SameFile(previous, current) || !previous.ModTime().Equal(current.ModTime()) || previous.Size() != current.Size()
+}
+
+func waitDaemonConfig(ctx context.Context, path string, previous os.FileInfo, wait time.Duration) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	poll := time.NewTicker(daemonConfigPoll)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			return
+		case <-poll.C:
+			if configFileChanged(path, previous) {
+				return
+			}
+		}
+	}
 }
 
 func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error {
@@ -277,7 +328,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 		return err
 	}
 	state.PID, state.Started = os.Getpid(), time.Now()
-	state.Running, state.BackupProgress = "", nil
+	state.Running, state.BackupID, state.BackupProgress = "", "", nil
 	journal := newRunLog(log)
 	journal.protect(c)
 	executable, _ := os.Executable()
@@ -285,7 +336,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 	defer func() {
 		state.PID = 0
 		state.Next = time.Time{}
-		state.Running, state.BackupProgress = "", nil
+		state.Running, state.BackupID, state.BackupProgress = "", "", nil
 		if err := saveDaemonState(c.CacheDir, state); err != nil {
 			journal.warn("Could not save final daemon state: %v", err)
 		}
@@ -302,6 +353,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 				return nil // systemd restarts the daemon with the new executable
 			}
 		}
+		configInfo, _ := os.Stat(configPath)
 		updated, err := readConfig(configPath)
 		if errors.Is(err, os.ErrNotExist) && PlanRemoved(configPath) {
 			return nil
@@ -324,22 +376,20 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 			return err
 		}
 		if configUnavailable {
-			timer := time.NewTimer(time.Minute)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil
-			case <-timer.C:
-			}
+			waitDaemonConfig(ctx, configPath, configInfo, time.Minute)
 			continue
 		}
 		now := time.Now()
 		task, next := nextDaemonTask(state)
 		if task != "" && !next.After(now) {
+			if configFileChanged(configPath, configInfo) {
+				continue
+			}
 			state.Running = task
 			switch task {
 			case "backup":
 				state.LastAttempt, state.Next = now, time.Time{}
+				state.BackupID = rand.Text()
 			case "verify":
 				state.Verify.LastAttempt, state.Verify.Next = now, time.Time{}
 			case "prune":
@@ -350,11 +400,13 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 			}
 			var command []string
 			taskCtx := ctx
+			finishTask := func() {}
 			switch task {
 			case "backup":
 				journal.info("Starting scheduled backup of all configured jobs...")
 				command = []string{"--config", configPath, "backup", "--all"}
-				taskCtx = observeDaemonBackup(ctx, c.CacheDir, &state, journal)
+				taskCtx, finishTask = watchBackupCancellation(ctx, c.CacheDir, state.BackupID)
+				taskCtx = observeDaemonBackup(taskCtx, c.CacheDir, &state, journal)
 			case "verify":
 				journal.info("Starting scheduled repository verification...")
 				command = []string{"--config", configPath, "verify"}
@@ -363,12 +415,17 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 				command = []string{"--config", configPath, "prune", "--apply"}
 			}
 			runErr := Run(taskCtx, command, out, log)
+			cancelled := errors.Is(runErr, context.Canceled) && errors.Is(context.Cause(taskCtx), errScheduledBackupCancelled)
+			finishTask()
 			if ctx.Err() != nil {
 				return nil
 			}
-			state.Running, state.BackupProgress = "", nil
+			state.Running, state.BackupID, state.BackupProgress = "", "", nil
 			finished := time.Now()
-			if partial, ok := runErr.(PartialBackupError); task == "backup" && ok {
+			if cancelled {
+				state.LastCancelled, state.LastError = finished, ""
+				journal.info("Scheduled backup cancelled. The schedule remains active.")
+			} else if partial, ok := runErr.(PartialBackupError); task == "backup" && ok {
 				state.LastSuccess, state.LastError, state.SkippedLockedFiles = finished, "", partial.SkippedLockedFiles
 				state.SkippedSourceEntries = partial.SkippedSourceEntries
 				journal.warn("Scheduled %s: %v", task, partial)
@@ -405,13 +462,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 		if wait <= 0 {
 			continue
 		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
+		waitDaemonConfig(ctx, configPath, configInfo, wait)
 	}
 }
 
@@ -442,8 +493,11 @@ func daemonStatus(configPath string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "backup_time=%s\n", c.BackupTime)
 	fmt.Fprintf(out, "backup_interval=%s\nverify_interval=%s\nprune_interval=%s\n", backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
-	if ready && !state.Next.IsZero() {
-		fmt.Fprintf(out, "next_backup=%s\n", state.Next.In(time.Local).Format(time.RFC3339))
+	if next, retry := scheduledBackupStatus(time.Now(), state, c); ready && !next.IsZero() {
+		fmt.Fprintf(out, "next_backup=%s\n", next.In(time.Local).Format(time.RFC3339))
+		if retry {
+			fmt.Fprintln(out, "next_backup_is_retry=true")
+		}
 	}
 	if !state.LastSuccess.IsZero() {
 		fmt.Fprintf(out, "last_success=%s\n", state.LastSuccess.In(time.Local).Format(time.RFC3339))

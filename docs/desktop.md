@@ -1,0 +1,44 @@
+# CRDF Sovrel desktop guide
+
+[README](../README.md) · [CLI operations](cli.md) · [Screenshots](screenshots/README.md)
+
+Install the package for your operating system and open **CRDF Sovrel** from the Windows Start menu, macOS Applications, or the Linux application menu. Follow the [first backup and restore](../README.md#first-backup-and-restore) walkthrough to create a plan and test a restore. **About**, beside **Settings**, shows the installed version and links to the CRDF website.
+
+## Schedule a plan
+
+1. Select the plan in **Plans**, then open **Edit plan → Schedule**.
+2. Turn on **Back up this plan automatically** and choose a frequency. **Daily at (local time)** appears for the `daily` frequency. Enter a time in `HH:MM`. An interval such as `6h` follows the agent's backup runs.
+3. Open **Integrity and retention schedules** to set **Verify** and **Clean up** independently. Choose `off` to pause either task.
+
+Valid changes save automatically. A short typing delay lets you finish an interval or a time before it is saved. **Done** applies a valid edit still waiting to be saved and closes the editor. If a value is invalid, the editor shows the error and keeps the previous saved settings. Starting the background agent can require system administrator approval.
+
+Turn off **Back up this plan automatically** to pause future backups for that plan. Scheduled verification and cleanup follow their own settings. The agent stays idle for a plan when all three tasks are off. **Edit plan → Maintenance → Stop background agent…** stops automatic operations for every plan on the computer. Use **Cancel backup** to stop a backup already in progress.
+
+### Read the next backup time
+
+| What the plan shows | What it means |
+| --- | --- |
+| A date and time | The next scheduled backup in the computer's local time zone. The date refreshes as soon as the schedule is saved. An idle agent picks up changes in about a second. |
+| **Retry at …** or **Retry due now** | The agent is retrying a failed backup. It waits 15 minutes after the failure. Open **Activity** for the reason, such as a repository lock held by a restore. |
+| **Due now** or **Due after the current agent task** | A backup is due. It can start once the agent is free. |
+| **Automatic backups are paused for this plan** | The backup schedule for this plan is off. |
+| **Background agent is off** | The plan has a backup schedule and needs a running agent to execute it. |
+
+On a headless system, `sovrel agent status` reports the same schedule and marks retries with `next_backup_is_retry=true`. [Schedule and monitor from the CLI](cli.md#schedule-and-monitor)
+
+## Copy logs for troubleshooting
+
+1. Open **Activity**. Select a row to inspect an operation. **Needs attention** highlights a failure in red.
+2. Click **Copy logs**. When **Logs copied** appears, paste the report into a support message or a text file.
+
+The plain-text report includes the app version and platform, up to 60 recent operations across plans, and up to 1 MiB of the current desktop session log. The history includes reported results from scheduled tasks. The report marks older session entries that were trimmed. Review any local paths or server names before sharing it.
+
+## Use the tray or menu bar
+
+The icon shows whether a backup is running or an operation needs attention. The backup badge rotates while animations are enabled. Open the menu on macOS to see the status, or hover over the icon on systems that show a tooltip.
+
+**Back up now** becomes **Cancel backup** while the desktop app or its agent is backing up. If more than one plan is running, choose the backup to cancel from the submenu. Cancellation leaves previous restore points and the schedule available. Open **Activity** to review the result.
+
+Under **Settings → Desktop**, enable **Open CRDF Sovrel when I sign in** to start the interface with your session. On macOS, enable **Show CRDF Sovrel in the Dock** to add a Dock icon to the menu-bar icon. The installed background agent runs scheduled work with the app window closed.
+
+Use **Settings → Notifications** to choose system alerts and **Send test notification** to check delivery. Use **Settings → Updates** to choose the Stable or Preview channel, check for updates, or enable automatic installation of signed updates when the app and agent are idle.

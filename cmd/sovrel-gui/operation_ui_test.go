@@ -6,11 +6,54 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
+	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
 )
+
+func TestCopyActivityLogs(t *testing.T) {
+	u := testDesktop(t)
+	u.tabs.SelectIndex(activityView)
+	clipboard := u.app.Clipboard()
+	clipboard.SetContent("existing clipboard")
+	if !u.copyLogsButton.Disabled() {
+		t.Fatal("copy should be disabled before there are logs")
+	}
+	test.Tap(u.copyLogsButton)
+	if clipboard.Content() != "existing clipboard" {
+		t.Fatal("copying an empty log changed the clipboard")
+	}
+
+	u.log("Destination test · /données")
+	if u.copyLogsButton.Disabled() {
+		t.Fatal("session output alone should enable copy")
+	}
+	u.log(strings.Repeat("progress ", 4000))
+	u.log("Verification started")
+	if strings.Contains(u.activityLog.Text, "/données") {
+		t.Fatal("the first log line should be outside the visible preview")
+	}
+	when := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	u.recordActivity(activityResult{When: when, Plan: "Photos", Operation: "Backup", Outcome: "Completed", Detail: "Restore point saved"})
+	u.recordActivity(activityResult{When: when.Add(time.Hour), Plan: "Documents", Operation: "Scheduled backup", Outcome: needsAttentionOutcome, Detail: "File was locked\nRetry is scheduled"})
+	test.Tap(u.copyLogsButton)
+	report := clipboard.Content()
+	for _, want := range []string{productName + " " + app.Version, "Recent operations", "Photos · Backup · Completed\nRestore point saved",
+		"Documents · Scheduled backup · Needs attention\nFile was locked\nRetry is scheduled", "Session log", "Destination test · /données", "Verification started"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the clipboard export is missing %q", want)
+		}
+	}
+	test.Tap(u.copyLogsButton)
+	if !strings.Contains(clipboard.Content(), "Destination test · /données") {
+		t.Fatal("copying the logs discarded the session history")
+	}
+}
 
 func TestActionFailureHintDistinguishesSourceLocks(t *testing.T) {
 	for _, test := range []struct {
@@ -29,6 +72,54 @@ func TestActionFailureHintDistinguishesSourceLocks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNeedsAttentionUsesRedStatusAndTrayAlert(t *testing.T) {
+	u := testDesktop(t)
+	u.tray = &backupTray{}
+	plan := app.PlanInfo{Name: "photos", LastError: "Backup failed"}
+	u.dispatch(func() {
+		u.renderPlans([]app.PlanInfo{plan})
+		row := u.planRows.Objects[0].(*planRow)
+		if markup := test.RenderObjectToMarkup(row.content); !strings.Contains(markup, "Needs attention") ||
+			!strings.Contains(markup, `color="error"`) {
+			t.Fatalf("the plan attention label is not red:\n%s", markup)
+		}
+		u.action("Backup", func() (string, error) { return "", os.ErrPermission })
+	})
+	waitDesktop(t, u, func() bool { return !u.busy })
+	u.dispatch(func() {
+		for _, label := range []*outcomeLabel{u.progressText, u.status} {
+			if !strings.Contains(label.Text, needsAttentionOutcome) {
+				t.Fatalf("missing attention text in %q", label.Text)
+			}
+			if markup := test.RenderObjectToMarkup(label.view); !strings.Contains(markup, `color="error"`) {
+				t.Fatalf("the attention message is not rendered using the error color:\n%s", markup)
+			}
+			for _, variant := range []fyne.ThemeVariant{theme.VariantLight, theme.VariantDark} {
+				got := label.view.Theme.Color(theme.ColorNameForeground, variant)
+				if want := u.app.Settings().Theme().Color(theme.ColorNameError, variant); got != want {
+					t.Fatalf("label color for theme %v = %v, want %v", variant, got, want)
+				}
+			}
+		}
+		if !u.tray.manualAttention {
+			t.Fatal("a failed backup did not set the tray alert")
+		}
+		row := newSummaryRow()
+		row.setOutcome("Backup · Needs attention", "Photos", needsAttentionOutcome)
+		if got := row.primary.view.Theme.Color(theme.ColorNameForeground, theme.VariantLight); got != rgb(0xa13a43) {
+			t.Errorf("activity row attention color = %v", got)
+		}
+		row.setOutcome("Backup · Completed", "Photos", "Completed")
+		if got := row.primary.view.Theme.Color(theme.ColorNameForeground, theme.VariantLight); got != rgb(0x172b2b) {
+			t.Errorf("a reused activity row kept its alert color: %v", got)
+		}
+		test.Tap(u.dismissOperation)
+		if u.tray.manualAttention || !u.operationPanel.Hidden {
+			t.Fatal("dismissing the failure did not clear the manual tray alert")
+		}
+	})
 }
 
 func TestPartialRestoreShowsOmittedFiles(t *testing.T) {

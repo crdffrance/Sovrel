@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sync/atomic"
@@ -15,6 +16,8 @@ import (
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 )
+
+const productName = "CRDF Sovrel"
 
 const (
 	plansView = iota
@@ -38,6 +41,7 @@ type desktopUI struct {
 	availableUpdate               UpdateInfo
 	updateChannel                 string
 	agentStateKnown               bool
+	startingScheduleAgent         bool
 	agentTaskActive, windowHidden bool
 	tray                          *backupTray
 
@@ -68,10 +72,10 @@ type desktopUI struct {
 	recoveryWizard                                                 *recoveryWizard
 	restore                                                        *restoreViewState
 
-	status                         *widget.Label
+	status                         *outcomeLabel
 	progress                       *widget.ProgressBar
 	indeterminate                  *widget.ProgressBarInfinite
-	progressText                   *widget.Label
+	progressText                   *outcomeLabel
 	transferText                   *widget.Label
 	transfer                       app.TransferRate
 	operationPanel                 *fyne.Container
@@ -79,12 +83,16 @@ type desktopUI struct {
 	cancelButton, operationDetails *widget.Button
 	dismissOperation               *widget.Button
 	busy, cancelRequested          bool
+	backupCancel                   context.CancelFunc
 	savedPoints                    int
 	operationPlan                  string
 	operationPlanID                string
 	operationConfig                string
 	activityLog, activityDetail    *widget.Label
 	activityList                   *widget.List
+	copyLogsButton                 *widget.Button
+	sessionLog                     bytes.Buffer
+	sessionLogTrimmed              bool
 	results                        []activityResult
 }
 
@@ -132,7 +140,7 @@ func section(label string, body fyne.CanvasObject) fyne.CanvasObject {
 }
 
 func (u *desktopUI) content() fyne.CanvasObject {
-	u.status = readout()
+	u.status = newOutcomeLabel(caption(""), mutedTextColor)
 	u.updateText = readout()
 	u.updateText.SetText("Check for a newer signed release.")
 	u.preferences = u.preferencesPage()
@@ -157,7 +165,9 @@ func (u *desktopUI) content() fyne.CanvasObject {
 			u.restore.ensureHistory()
 		}
 	}
-	brand := container.NewHBox(widget.NewIcon(fyne.NewStaticResource("sovrel.png", appIcon())), title("Sovrel"))
+	brand := container.NewHBox(widget.NewIcon(fyne.NewStaticResource("sovrel.png", appIcon())), title(productName))
+	about := widget.NewButtonWithIcon("About", theme.InfoIcon(), u.about)
+	about.Importance = widget.LowImportance
 	settings := widget.NewButtonWithIcon("Settings", theme.SettingsIcon(), u.showPreferences)
 	settings.Importance = widget.LowImportance
 	u.updateNotice = widget.NewButtonWithIcon("Update available", theme.DownloadIcon(), func() {
@@ -165,10 +175,9 @@ func (u *desktopUI) content() fyne.CanvasObject {
 		u.showPreferences()
 	})
 	u.updateNotice.Hide()
-	header := surface(inset(container.NewBorder(nil, nil, brand, container.NewHBox(u.updateNotice, settings)), 5, 12), surfaceColor, 12, true)
+	header := surface(inset(container.NewBorder(nil, nil, brand, container.NewHBox(u.updateNotice, about, settings)), 5, 12), surfaceColor, 12, true)
 	top := container.NewVBox(header, u.operationBanner())
-	u.status.SizeName = theme.SizeNameCaptionText
-	u.shell = container.NewBorder(top, accentLabel(u.status, mutedTextColor), nil, nil, u.tabs)
+	u.shell = container.NewBorder(top, u.status.view, nil, nil, u.tabs)
 	return container.NewPadded(u.shell)
 }
 
@@ -301,7 +310,7 @@ func (u *desktopUI) backupNow() {
 		u.status.SetText("The background agent is already backing up this plan.")
 		return
 	}
-	u.action("Backup", u.service.BackupNow)
+	u.startBackup()
 }
 
 func dateTime(t time.Time) string {

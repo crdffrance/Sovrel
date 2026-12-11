@@ -12,8 +12,8 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
@@ -37,12 +37,14 @@ func TestDocumentationScreenshots(t *testing.T) {
 	if err := os.MkdirAll(output, 0700); err != nil {
 		t.Fatal(err)
 	}
-	trayFrames, err := buildTrayFrames(appIcon())
+	artwork, err := buildTrayArtwork(appIcon())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(output, "tray-backup.png"), trayFrames[0].Content(), 0644); err != nil {
-		t.Fatal(err)
+	for name, icon := range map[string]fyne.Resource{"tray-backup.png": artwork.frames[0], "tray-attention.png": artwork.attentionIcon} {
+		if err := os.WriteFile(filepath.Join(output, name), icon.Content(), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	variant := theme.VariantLight
 	if os.Getenv("SOVREL_SCREENSHOT_DARK") == "1" {
@@ -80,8 +82,13 @@ func TestDocumentationScreenshots(t *testing.T) {
 			canvas.Overlays().Remove(top)
 		}
 	}
-	last := time.Date(2026, 12, 8, 10, 42, 18, 0, time.Local)
-	next := time.Date(2026, 12, 9, 2, 15, 0, 0, time.Local)
+	now := time.Now()
+	next := time.Date(now.Year(), now.Month(), now.Day(), 2, 15, 0, 0, now.Location())
+	if !next.After(now) {
+		next = next.AddDate(0, 0, 1)
+	}
+	last := next.AddDate(0, 0, -1)
+	lastPhotos := now.Add(-4 * time.Hour)
 	config := filepath.Join(t.TempDir(), "config.yaml")
 	data := Overview{Plan: "default", Config: config, DesktopPlanState: app.DesktopPlanState{
 		DisplayName: "Work documents", Destination: "s3://sovrel-backups/workstation-01", DestinationLabel: "S3 · sovrel-backups", BackupInterval: "daily", BackupTime: "02:15",
@@ -92,18 +99,30 @@ func TestDocumentationScreenshots(t *testing.T) {
 	u.health = maint.VerificationStatus{LastComplete: last.AddDate(0, 0, -1)}
 	u.lastPlans = []app.PlanInfo{
 		{Name: "default", DisplayName: "Work documents", Destination: data.Destination, DestinationLabel: data.DestinationLabel, Sources: 2, Schedule: "daily", Running: true, NextBackup: next, LastSuccess: last},
-		{Name: "photos", DisplayName: "Photos", Destination: "//nas.local/photos/sovrel", DestinationLabel: "//nas.local/photos", Sources: 1, Schedule: "6h", Running: true, NextBackup: next.Add(time.Hour), LastSuccess: last.Add(-time.Hour)},
+		{Name: "photos", DisplayName: "Photos", Destination: "//nas.local/photos/sovrel", DestinationLabel: "//nas.local/photos", Sources: 1, Schedule: "6h", Running: true, NextBackup: lastPhotos.Add(6 * time.Hour), LastSuccess: lastPhotos},
 	}
 	u.renderOverview(data)
 	capture("overview.png")
 	u.showPlanEditor()
 	capture("sources.png")
-	dismiss()
-	schedule := dialog.NewCustom("Edit Work documents", "Done", container.NewVScroll(u.editSchedule(data, func() {})), u.window)
-	schedule.Resize(fyne.NewSize(640, 490))
-	schedule.Show()
+	editor, ok := journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
+		_, ok := object.(*container.AppTabs)
+		return ok
+	}).(*container.AppTabs)
+	if !ok {
+		t.Fatal("plan editor tabs were not rendered")
+	}
+	editor.SelectIndex(1)
+	maintenance, ok := journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
+		_, ok := object.(*widget.Accordion)
+		return ok
+	}).(*widget.Accordion)
+	if !ok {
+		t.Fatal("maintenance schedules were not rendered")
+	}
+	maintenance.Open(0)
 	capture("schedule.png")
-	schedule.Hide()
+	dismiss()
 	u.tabs.SelectIndex(restoreView)
 	u.restore.selected = model.Snapshot{ID: "docs-v2", Job: "documents", Host: "workstation-01", Created: last}
 	u.restore.setSnapshots([]model.Snapshot{u.restore.selected, {ID: "docs-v1", Job: "documents", Host: "workstation-01", Created: last.AddDate(0, 0, -1)}})
@@ -120,9 +139,10 @@ func TestDocumentationScreenshots(t *testing.T) {
 	u.recordActivity(activityResult{When: last, Plan: "Work documents", Operation: "Backup", Outcome: "Completed", Detail: "1 restore point saved"})
 	u.recordActivity(activityResult{When: last.Add(-time.Hour), Plan: "Photos", Operation: "Scheduled backup", Outcome: "Partial", Detail: "1 file was in use. All other files were saved."})
 	u.recordActivity(activityResult{When: last.Add(-24 * time.Hour), Plan: "Work documents", Operation: "Full verification", Outcome: "Completed", Detail: "All stored backup data verified."})
+	u.recordActivity(activityResult{When: now.Add(-5 * time.Minute), Plan: "Photos", Operation: "Scheduled backup", Outcome: needsAttentionOutcome, Detail: "The repository is busy with a restore."})
 	capture("activity.png")
 	u.tabs.SelectIndex(plansView)
-	u.updateText.SetText("Sovrel v" + app.Version + " is up to date.")
+	u.updateText.SetText(productName + " v" + app.Version + " is up to date.")
 	u.preferences.SelectIndex(2)
 	u.showPreferences()
 	capture("maintenance.png")

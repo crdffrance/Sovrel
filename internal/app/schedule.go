@@ -62,6 +62,28 @@ func maintenanceScheduleLabel(value string) string {
 	return value
 }
 
+// AgentSchedule contains schedule changes. Empty fields leave the setting as-is.
+type AgentSchedule struct {
+	Backup, Verify, Prune, DailyTime string
+}
+
+func (s AgentSchedule) Validate() error {
+	if err := validateBackupInterval(s.Backup); err != nil {
+		return err
+	}
+	for _, setting := range []struct{ label, value string }{{"verify", s.Verify}, {"prune", s.Prune}} {
+		if _, err := parseScheduleInterval(setting.value); err != nil {
+			return fmt.Errorf("%s: %w", setting.label, err)
+		}
+	}
+	if s.DailyTime != "" {
+		if _, err := time.Parse("15:04", s.DailyTime); len(s.DailyTime) != 5 || err != nil {
+			return errors.New("daily time must be HH:MM")
+		}
+	}
+	return nil
+}
+
 func runDaemonSchedule(configPath string, args []string, out, log io.Writer) error {
 	flags := flag.NewFlagSet("agent schedule", flag.ContinueOnError)
 	flags.SetOutput(log)
@@ -75,45 +97,15 @@ func runDaemonSchedule(configPath string, args []string, out, log io.Writer) err
 	if flags.NArg() != 0 {
 		return errors.New("agent schedule accepts only --backup, --verify, --prune and --time")
 	}
-	if *backup == "" && *verify == "" && *prune == "" && *clock == "" {
+	changes := AgentSchedule{Backup: *backup, Verify: *verify, Prune: *prune, DailyTime: *clock}
+	if changes == (AgentSchedule{}) {
 		return errors.New("set at least one schedule option")
 	}
-	if err := validateBackupInterval(*backup); err != nil {
+	if err := changes.Validate(); err != nil {
 		return err
 	}
-	if *verify != "" {
-		if _, err := parseScheduleInterval(*verify); err != nil {
-			return fmt.Errorf("--verify: %w", err)
-		}
-	}
-	if *prune != "" {
-		if _, err := parseScheduleInterval(*prune); err != nil {
-			return fmt.Errorf("--prune: %w", err)
-		}
-	}
-	if *clock != "" {
-		if len(*clock) != 5 {
-			return errors.New("--time must be HH:MM")
-		}
-		if _, err := time.Parse("15:04", *clock); err != nil {
-			return errors.New("--time must be HH:MM")
-		}
-	}
-	current, err := readConfig(configPath)
-	if err != nil {
+	if _, err := readConfig(configPath); err != nil {
 		return err
-	}
-	if *backup != "" {
-		current.BackupInterval = *backup
-	}
-	if *verify != "" {
-		current.VerifyInterval = *verify
-	}
-	if *prune != "" {
-		current.PruneInterval = *prune
-	}
-	if backupScheduleLabel(current) == "off" && maintenanceScheduleLabel(current.VerifyInterval) == "off" && maintenanceScheduleLabel(current.PruneInterval) == "off" {
-		return errors.New("all agent tasks would be disabled; use agent disable to stop the service")
 	}
 	if err := editConfigYAML(configPath, func(root *yaml.Node) error {
 		for _, setting := range []struct{ name, value string }{

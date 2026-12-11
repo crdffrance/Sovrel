@@ -196,7 +196,7 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 				}
 				form.setCheckStatus(destinationHelp(err))
 			case request.RepositoryType == "smb" && !request.Recover:
-				form.setCheckStatus("Sovrel can read and write to this SMB folder.")
+				form.setCheckStatus(productName + " can read and write to this SMB folder.")
 			default:
 				form.setCheckStatus("Destination is reachable and readable.")
 			}
@@ -312,7 +312,7 @@ func (w *setupWizard) build() {
 			protectionFields.Items = secretItems[:1]
 			w.phrase.SetText("")
 			w.confirm.SetText("")
-			protection.SetText("Anyone with access to this destination can read the backup contents and metadata. Sovrel generates a local key to verify integrity.")
+			protection.SetText("Anyone with access to this destination can read the backup contents and metadata. " + productName + " generates a local key to verify integrity.")
 		}
 		w.message.SetText("")
 		protectionFields.Refresh()
@@ -638,7 +638,7 @@ func (u *desktopUI) showFirstBackup(plan string, reconnected bool) {
 	if kit != "" && !reconnected {
 		actions.Add(widget.NewButton("Open recovery kit", func() { u.openFolder(kit) }))
 	}
-	start := widget.NewButton("Back up now", func() { ready.Hide(); u.action("Backup", u.service.BackupNow) })
+	start := widget.NewButton("Back up now", func() { ready.Hide(); u.startBackup() })
 	start.Importance = widget.HighImportance
 	actions.Add(start)
 	ready = dialog.NewCustom("Backup plan ready", "Done", container.NewVBox(text, actions), u.window)

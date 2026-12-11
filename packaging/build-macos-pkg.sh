@@ -15,9 +15,9 @@ case "$package_version" in
 esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
-mkdir -p "$work/amd64" "$work/arm64" \
+mkdir -p "$work/amd64" "$work/arm64" "$work/resources" \
   "$work/root/Applications/Sovrel.app/Contents/MacOS" \
-  "$work/root/Applications/Sovrel.app/Contents/Resources" \
+  "$work/root/Applications/Sovrel.app/Contents/Resources/en.lproj" \
   "$work/root/usr/local/bin" "$work/root/usr/local/sbin"
 tar -xzf "$amd64_archive" -C "$work/amd64"
 tar -xzf "$arm64_archive" -C "$work/arm64"
@@ -40,6 +40,9 @@ install -m 0644 packaging/Info.plist "$work/root/Applications/Sovrel.app/Content
   "$work/root/Applications/Sovrel.app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $package_version" \
   "$work/root/Applications/Sovrel.app/Contents/Info.plist"
+# Keep the existing bundle filename so Finder can read its localized name.
+install -m 0644 packaging/InfoPlist.strings \
+  "$work/root/Applications/Sovrel.app/Contents/Resources/en.lproj/InfoPlist.strings"
 install -m 0644 packaging/assets/Sovrel.icns \
   "$work/root/Applications/Sovrel.app/Contents/Resources/Sovrel.icns"
 install -m 0755 packaging/install-macos.sh "$work/root/usr/local/sbin/sovrel-install"
@@ -49,4 +52,10 @@ output_dir=${SOVREL_DIST_DIR:-dist}
 mkdir -p "$output_dir"
 pkgbuild --root "$work/root" --ownership recommended --scripts packaging/macos-pkg-scripts \
   --identifier fr.crdf.sovrel --version "$package_version" --install-location / \
-  "$output_dir/sovrel-$release_label-setup-macos-universal.pkg"
+  "$work/SovrelComponent.pkg"
+
+sed "s/@VERSION@/$package_version/g" packaging/macos-installer/welcome.rtf > "$work/resources/welcome.rtf"
+install -m 0644 packaging/macos-installer/conclusion.rtf "$work/resources/conclusion.rtf"
+install -m 0644 packaging/assets/Sovrel-setup-mac.png "$work/resources/Sovrel-setup-mac.png"
+productbuild --distribution packaging/macos-installer/Distribution.xml --resources "$work/resources" \
+  --package-path "$work" "$output_dir/sovrel-$release_label-setup-macos-universal.pkg"

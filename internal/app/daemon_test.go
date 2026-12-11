@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
 
@@ -273,13 +274,16 @@ func TestDaemonRetriesFromFailureCompletion(t *testing.T) {
 	if err := os.WriteFile(secret, key, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := privatefile.Restrict(secret, 0600); err != nil {
+		t.Fatal(err)
+	}
 	public := filepath.Join(dir, "public")
 	if err := vault.Keygen(filepath.Join(dir, "private"), public); err != nil {
 		t.Fatal(err)
 	}
 	cacheDir := filepath.Join(dir, "cache")
 	configFile := filepath.Join(dir, "config.yaml")
-	config := fmt.Sprintf("host: daemon-retry\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackups:\n  - path: %q\n", filepath.Join(dir, "repo"), cacheDir, filepath.Join(dir, "vault"), secret, public, source)
+	config := fmt.Sprintf("host: daemon-retry\nsource_snapshots: off\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackups:\n  - path: %q\n", filepath.Join(dir, "repo"), cacheDir, filepath.Join(dir, "vault"), secret, public, source)
 	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -330,8 +334,12 @@ func TestDaemonRetriesFromFailureCompletion(t *testing.T) {
 }
 
 func TestAgentScheduleCommandAndIntervals(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(file, []byte("# retain this comment\nhost: test\ncache_dir: /tmp/sovrel-cache\nbackups: []\n"), 0600); err != nil {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(file, []byte(fmt.Sprintf("# retain this comment\nhost: test\ncache_dir: %q\nbackups: []\n", filepath.Join(dir, "cache"))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(file, 0600); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
@@ -368,6 +376,86 @@ func TestAgentScheduleCommandAndIntervals(t *testing.T) {
 	}
 }
 
+func TestAgentReloadsScheduleWhileIdle(t *testing.T) {
+	dir := t.TempDir()
+	config, cache, vaultPath := filepath.Join(dir, "config.yaml"), filepath.Join(dir, "cache"), filepath.Join(dir, "vault.json")
+	if err := os.Mkdir(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vaultPath, []byte("initialized"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(fmt.Sprintf("host: test\ncache_dir: %q\nlocal_vault: %q\nbackup_interval: 12h\nbackups:\n  - name: test\n    roots:\n      - name: source\n        path: %q\n", cache, vaultPath, dir)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	last := time.Now().Add(-time.Hour)
+	if err := saveDaemonState(cache, daemonState{LastSuccess: last}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runDaemon(ctx, config, io.Discard, io.Discard) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("agent failed: %v", err)
+		}
+	})
+	waitFor := func(next time.Time) daemonState {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			state, err := readDaemonState(cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.PID != 0 && state.Next.Equal(next) {
+				return state
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("agent did not apply schedule; next=%v, want %v", state.Next, next)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	started := waitFor(last.Add(12 * time.Hour)).Started
+	for _, change := range []struct {
+		interval string
+		next     time.Time
+	}{{"6h", last.Add(6 * time.Hour)}, {"off", time.Time{}}, {"24h", last.Add(24 * time.Hour)}} {
+		if err := runDaemonSchedule(config, []string{"--backup", change.interval}, io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		state, err := ReadDesktopPlan(config)
+		if err != nil || !state.AgentRunning || !state.NextBackup.Equal(change.next) {
+			t.Fatalf("desktop shows stale schedule after %s: %v, %v", change.interval, state.NextBackup, err)
+		}
+		if got := waitFor(change.next).Started; !got.Equal(started) {
+			t.Fatal("agent restarted after changing the schedule")
+		}
+	}
+}
+
+func TestScheduledBackupStatusShowsRetry(t *testing.T) {
+	now := time.Date(2026, 12, 11, 9, 33, 0, 0, time.Local)
+	last := now.Add(-6 * time.Minute)
+	state := daemonState{PID: 1, LastSuccess: last, LastAttempt: now.Add(-time.Minute), Next: last.Add(6 * time.Hour)}
+	for _, cadence := range []string{"6h", "daily"} {
+		config := Config{BackupInterval: cadence, BackupTime: "02:15"}
+		next, retry := scheduledBackupStatus(now, state, config)
+		if !retry || !next.Equal(now.Add(14*time.Minute)) {
+			t.Fatalf("%s: retry=%v next=%v", cadence, retry, next)
+		}
+	}
+	state.LastCancelled = now
+	if next, retry := scheduledBackupStatus(now, state, Config{BackupInterval: "6h"}); retry || !next.Equal(now.Add(6*time.Hour)) {
+		t.Fatalf("cancelled backup remained a retry: retry=%v next=%v", retry, next)
+	}
+}
+
 func TestAgentMaintenanceOnlyConfiguration(t *testing.T) {
 	if err := validateAgentTasks(Config{BackupInterval: "off", VerifyInterval: "24h"}); err != nil {
 		t.Fatalf("verification-only agent rejected: %v", err)
@@ -375,8 +463,8 @@ func TestAgentMaintenanceOnlyConfiguration(t *testing.T) {
 	if err := validateAgentTasks(Config{BackupInterval: "off", PruneInterval: "7d"}); err != nil {
 		t.Fatalf("retention-only agent rejected: %v", err)
 	}
-	if err := validateAgentTasks(Config{BackupInterval: "off"}); err == nil {
-		t.Fatal("agent without tasks was accepted")
+	if err := validateAgentTasks(Config{BackupInterval: "off"}); err != nil {
+		t.Fatalf("an idle agent cannot wait for scheduling to resume: %v", err)
 	}
 	if err := validateAgentTasks(Config{}); err == nil {
 		t.Fatal("scheduled backup without a source was accepted")

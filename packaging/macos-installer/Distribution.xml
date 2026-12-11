@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>CRDF Sovrel</title>
+    <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <background file="Sovrel-setup-mac.png" alignment="bottomleft" scaling="none" uti="public.png"/>
+    <welcome file="welcome.rtf" mime-type="text/rtf"/>
+    <conclusion file="conclusion.rtf" mime-type="text/rtf"/>
+    <choices-outline>
+        <line choice="sovrel"/>
+    </choices-outline>
+    <choice id="sovrel" title="CRDF Sovrel" visible="false">
+        <pkg-ref id="fr.crdf.sovrel"/>
+    </choice>
+    <pkg-ref id="fr.crdf.sovrel">SovrelComponent.pkg</pkg-ref>
+</installer-gui-script>

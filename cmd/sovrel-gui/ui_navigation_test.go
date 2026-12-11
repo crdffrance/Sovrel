@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/lang"
 	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/test"
@@ -27,17 +28,25 @@ func testDesktop(t *testing.T) *desktopUI {
 func testDesktopWithTheme(t *testing.T, desktopTheme fyne.Theme) *desktopUI {
 	t.Helper()
 	a := test.NewApp()
-	t.Cleanup(a.Quit)
 	a.Settings().SetTheme(desktopTheme)
-	window := a.NewWindow("Sovrel")
+	window := a.NewWindow(productName)
 	ui := newDesktopUI(a, window)
 	// The Fyne test driver invokes Do inline on the caller's goroutine.
-	// Serialize callbacks and test observations as the desktop event loop does.
+	// Serialize callbacks and close the dispatcher before the next test's app starts.
 	var uiLock sync.Mutex
+	closed := false
+	t.Cleanup(func() {
+		uiLock.Lock()
+		closed = true
+		uiLock.Unlock()
+		a.Quit()
+	})
 	ui.dispatch = func(callback func()) {
 		uiLock.Lock()
 		defer uiLock.Unlock()
-		callback()
+		if !closed {
+			callback()
+		}
 	}
 	window.SetContent(ui.content())
 	window.Resize(fyne.NewSize(1100, 760))
@@ -49,8 +58,8 @@ func TestSettingsTabsKeepPreferencesAndUpdateActions(t *testing.T) {
 	u.window.Resize(fyne.NewSize(800, 600))
 	u.showPreferences()
 	canvas := u.window.Canvas()
-	if journeyDialogButton(canvas, "About Sovrel") == nil {
-		t.Fatal("Desktop settings should include About Sovrel")
+	if journeyDialogButton(canvas, "About "+productName) == nil {
+		t.Fatal("Desktop settings should include About " + productName)
 	}
 	u.preferences.SelectIndex(1)
 	control, ok := journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
@@ -148,6 +157,91 @@ func TestFirstPlanButtonOffersRecoveryForExistingVault(t *testing.T) {
 		t.Fatal("existing vault did not open the first plan recovery path")
 	}
 	u.wizard.dialog.Hide()
+}
+
+func TestPlanScheduleSavesAutomatically(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "config.yaml")
+	t.Setenv("SOVREL_CONFIG", config)
+	source, destination := filepath.Join(root, "Documents"), filepath.Join(root, "Backup disk")
+	for _, path := range []string{source, destination} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := app.SetupDesktop(t.Context(), app.DesktopSetup{
+		Host: "test", Source: source, RepositoryType: "local", LocalPath: destination, Encryption: vault.EncryptionOff,
+		BackupInterval: "6h", BackupTime: "02:15", VerifyInterval: "30d", PruneInterval: "off",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	u := testDesktop(t)
+	u.renderOverview(u.service.Overview())
+	test.Tap(u.editPlanButton)
+	canvas := u.window.Canvas()
+	editor := canvas.Overlays().Top()
+	tabs, ok := journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
+		_, ok := object.(*container.AppTabs)
+		return ok
+	}).(*container.AppTabs)
+	if !ok {
+		t.Fatal("plan editor tabs did not open")
+	}
+	tabs.SelectIndex(1)
+	if journeyDialogButton(canvas, "Save schedule") != nil {
+		t.Fatal("schedule still requires a Save button")
+	}
+	form := func(label string) *widget.Form {
+		t.Helper()
+		f, ok := journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
+			f, ok := object.(*widget.Form)
+			return ok && len(f.Items) > 0 && f.Items[0].Text == label
+		}).(*widget.Form)
+		if !ok {
+			t.Fatalf("schedule is missing %q", label)
+		}
+		return f
+	}
+	cadence := form("Frequency").Items[0].Widget.(*widget.SelectEntry)
+	clockForm := form("Daily at (local time)")
+	clock := clockForm.Items[0].Widget.(*widget.Entry)
+	if clockForm.Visible() {
+		t.Fatal("a fixed-interval schedule shows a daily clock")
+	}
+	u.dispatch(func() {
+		cadence.SetText("12h")
+		cadence.SetText("7d")
+	})
+	waitDesktop(t, u, func() bool { return u.overview.BackupInterval == "7d" })
+	u.dispatch(func() { cadence.SetText("daily") })
+	waitDesktop(t, u, func() bool { return u.overview.BackupInterval == "daily" })
+	u.dispatch(func() {
+		if canvas.Overlays().Top() != editor || !clockForm.Visible() {
+			t.Fatal("schedule change closed the editor or failed to reveal the daily time")
+		}
+		clock.SetText("25:00")
+	})
+	waitDesktop(t, u, func() bool {
+		return journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
+			label, ok := object.(*widget.Label)
+			return ok && strings.Contains(label.Text, "daily time must be HH:MM")
+		}) != nil
+	})
+	if state, err := app.ReadDesktopPlan(config); err != nil || state.BackupTime != "02:15" {
+		t.Fatalf("invalid time was saved: %q, %v", state.BackupTime, err)
+	}
+	u.dispatch(func() {
+		clock.SetText("03:45")
+		maintenance := journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
+			_, ok := object.(*widget.Accordion)
+			return ok
+		}).(*widget.Accordion)
+		maintenance.Open(0)
+		verify := maintenance.Items[0].Detail.(*widget.Form).Items[0].Widget.(*widget.SelectEntry)
+		verify.SetText("7d")
+		test.Tap(journeyDialogButton(canvas, "Done"))
+	})
+	waitDesktop(t, u, func() bool { return u.overview.BackupTime == "03:45" && u.overview.VerifyInterval == "7d" })
 }
 
 func TestPlanEditorStaysOpenWhileEditingFolders(t *testing.T) {

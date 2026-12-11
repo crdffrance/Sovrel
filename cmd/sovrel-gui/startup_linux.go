@@ -29,7 +29,12 @@ func desktopStartupEntry() ([]byte, error) {
 	if strings.ContainsAny(binary, "\n\r\x00\"") {
 		return nil, errors.New("unsupported executable path for desktop startup")
 	}
-	return []byte(fmt.Sprintf("[Desktop Entry]\nType=Application\nName=Sovrel\nExec=\"%s\" --background\nIcon=sovrel\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", binary)), nil
+	return []byte(fmt.Sprintf("[Desktop Entry]\nType=Application\nName=%s\nExec=\"%s\" --background\nIcon=sovrel\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", productName, binary)), nil
+}
+
+func isSovrelStartup(data, want []byte) bool {
+	legacy := bytes.Replace(want, []byte("Name="+productName+"\n"), []byte("Name=Sovrel\n"), 1)
+	return bytes.Equal(data, want) || bytes.Equal(data, legacy)
 }
 
 func desktopStartupStatus() (bool, error) {
@@ -45,7 +50,7 @@ func desktopStartupStatus() (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return bytes.Equal(data, want), err
+	return isSovrelStartup(data, want), err
 }
 func setDesktopStartup(enabled bool) error {
 	path, err := desktopStartupPath()
@@ -64,7 +69,7 @@ func setDesktopStartup(enabled bool) error {
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(data, want) {
+		if !isSovrelStartup(data, want) {
 			return errors.New("refusing to remove a startup entry not created by Sovrel")
 		}
 		return os.Remove(path)

@@ -8,21 +8,37 @@
   #error Define ReleaseTag with /DReleaseTag=...
 #endif
 
+#define ProductName "CRDF Sovrel"
+
 [Setup]
 AppId=fr.crdf.sovrel
-AppName=Sovrel
+AppName={#ProductName}
 AppVersion={#AppVersion}
+AppVerName={#ProductName} {#AppVersion}
+VersionInfoVersion={#AppVersion}
+VersionInfoDescription={#ProductName} Setup
 AppPublisher=CRDF
 AppPublisherURL=https://www.crdf.fr/
 AppSupportURL=https://github.com/crdffrance/Sovrel/issues
 DefaultDirName={autopf}\Sovrel
-DefaultGroupName=Sovrel
+DefaultGroupName={#ProductName}
+DisableWelcomePage=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
+#if Ver >= EncodeVer(6,6,0)
+WizardStyle=modern dynamic
+#else
 WizardStyle=modern
+#endif
+WizardImageFile={#SourceRoot}\packaging\assets\Sovrel-setup.bmp
+#if Ver >= EncodeVer(6,5,2)
+WizardSmallImageFile={#SourceRoot}\packaging\assets\Sovrel.png
+#else
+WizardSmallImageFile=
+#endif
 Compression=lzma2
 SolidCompression=yes
 OutputDir={#SourceRoot}\dist
@@ -33,6 +49,16 @@ LicenseFile={#SourceRoot}\LICENSE
 CloseApplications=yes
 RestartApplications=no
 
+[Messages]
+SetupWindowTitle=Install %1
+WelcomeLabel1=Set up {#ProductName}
+WelcomeLabel2=Install [name/ver] to back up your folders to a local drive, a network share, or S3 storage.%n%nOpen {#ProductName} after setup to choose what to back up and when. If you already use {#ProductName}, your plans and recovery kit are preserved.
+ReadyLabel1=Ready to install the {#ProductName} desktop app and command-line tools.
+InstallingLabel=Installing {#ProductName} and preparing local setup.
+FinishedHeadingLabel={#ProductName} is ready
+FinishedLabel=Open {#ProductName} to create a backup plan or resume using an existing one.
+FinishedLabelNoIcons=Open {#ProductName} to create a backup plan or resume using an existing one.
+
 [Files]
 Source: "{#SourceRoot}\stage\sovrel.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\stage\sovrel-gui.exe"; DestDir: "{app}"; DestName: "Sovrel-GUI.exe"; Flags: ignoreversion
@@ -42,7 +68,7 @@ Source: "{#SourceRoot}\packaging\uninstall-windows.ps1"; DestDir: "{app}"; DestN
 Source: "{#SourceRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
-Filename: "{app}\Sovrel-GUI.exe"; Description: "Open Sovrel"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\Sovrel-GUI.exe"; Description: "Open {#ProductName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 var
@@ -70,7 +96,7 @@ begin
     PostInstallFailed := True;
     RunPowerShell('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
       ExpandConstant('{app}\install.ps1') + '" -NoSetup -AlreadyStaged',
-      'Sovrel could not finish installation');
+      '{#ProductName} could not finish installation');
     PostInstallFailed := False;
   end;
 end;
@@ -98,6 +124,6 @@ begin
       ExpandConstant('{app}\uninstall.ps1') + '" -ExternalInstaller';
     if KeepDataRequested() then
       Arguments := Arguments + ' -KeepData';
-    RunPowerShell(Arguments, 'Sovrel could not finish uninstallation');
+    RunPowerShell(Arguments, '{#ProductName} could not finish uninstallation');
   end;
 end;

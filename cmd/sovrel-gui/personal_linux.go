@@ -50,7 +50,7 @@ func removePersonalDataAt(home string) error {
 		return err
 	}
 	if content, err := os.ReadFile(startup); err == nil {
-		if !strings.Contains(string(content), "Name=Sovrel\n") {
+		if !strings.Contains(string(content), "Name="+productName+"\n") && !strings.Contains(string(content), "Name=Sovrel\n") {
 			return errors.New("refusing to remove an unmanaged startup entry")
 		}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {

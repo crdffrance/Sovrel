@@ -4,9 +4,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sovrel.local/sovrel/internal/maint"
 	"strings"
 	"time"
+
+	"sovrel.local/sovrel/internal/maint"
 )
 
 func desktopPlanLabel(vaultPath string) string {
@@ -58,8 +59,10 @@ type DesktopPlanState struct {
 	Compression          string
 	AgentRunning         bool
 	ActiveTask           string
+	BackupID             string
 	BackupProgress       *AgentBackupProgress
 	NextBackup           time.Time
+	NextBackupIsRetry    bool
 	LastSuccess          time.Time
 	LastAttempt          time.Time
 	LastVerify           time.Time
@@ -104,9 +107,10 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	}
 	result.AgentRunning, err = daemonRunning(c.CacheDir)
 	if result.AgentRunning {
-		result.ActiveTask, result.NextBackup = state.Running, state.Next
+		result.ActiveTask = state.Running
+		result.NextBackup, result.NextBackupIsRetry = scheduledBackupStatus(time.Now(), state, c)
 		if state.Running == "backup" {
-			result.BackupProgress = state.BackupProgress
+			result.BackupID, result.BackupProgress = state.BackupID, state.BackupProgress
 		}
 	}
 	result.LastSuccess, result.BackupError = state.LastSuccess, state.LastError

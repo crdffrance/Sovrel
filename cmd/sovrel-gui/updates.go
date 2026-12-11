@@ -54,7 +54,7 @@ func (s *Service) InstallUpdate(rollback bool, channel string, background bool) 
 	if err := launchElevatedDesktopUpdate(targets.CLI, rollback, os.Getpid(), channel, background); err != nil {
 		return "", err
 	}
-	return "Sovrel is restarting to finish installation.", nil
+	return productName + " is restarting to finish installation.", nil
 }
 
 func (u *desktopUI) showUpdateOutcome(request string) {
@@ -69,20 +69,21 @@ func (u *desktopUI) showUpdateOutcome(request string) {
 	}
 	status, err := update.ReadDesktopUpdateStatus(targets.CLI)
 	if err != nil || status.Request != request || (status.State != "complete" && status.State != "failed") {
-		u.status.SetText("Sovrel reopened. The update result could not be read.")
+		u.status.SetText(productName + " reopened. The update result could not be read.")
 		return
 	}
 	outcome := "Completed"
 	message := status.Message
 	if status.State == "failed" {
-		outcome = "Needs attention"
+		outcome = needsAttentionOutcome
 		message = "The desktop update failed. Open Activity for details."
-		_ = u.service.notifyFor("update", "Update failed", "Open Sovrel to see the result.")
+		_ = u.service.notifyFor("update", "Update failed", "Open "+productName+" to see the result.")
 	} else {
-		_ = u.service.notifyFor("update", "Sovrel updated", status.Message)
+		_ = u.service.notifyFor("update", productName+" updated", status.Message)
 	}
-	u.recordActivity(activityResult{When: status.Time, Plan: "Sovrel", Operation: "Desktop update", Outcome: outcome, Detail: status.Message})
-	u.status.SetText(message)
+	u.recordActivity(activityResult{When: status.Time, Plan: productName, Operation: "Desktop update", Outcome: outcome, Detail: status.Message})
+	u.status.setOutcome(message, outcome)
+	u.setManualAttention(outcome == needsAttentionOutcome)
 	u.updateText.SetText(message)
 }
 
@@ -93,7 +94,7 @@ func (s *Service) DownloadUpdate() (string, error) {
 		return "", err
 	}
 	if candidate == nil {
-		return "", errors.New("Sovrel is already up to date")
+		return "", errors.New(productName + " is already up to date")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -103,5 +104,5 @@ func (s *Service) DownloadUpdate() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "Verified Sovrel " + candidate.Tag + " archive saved to " + path + ". Close Sovrel, extract the archive, and run its installer to keep your current repository.", nil
+	return "Verified " + productName + " " + candidate.Tag + " archive saved to " + path + ". Close " + productName + ", extract the archive, and run its installer to keep your current repository.", nil
 }

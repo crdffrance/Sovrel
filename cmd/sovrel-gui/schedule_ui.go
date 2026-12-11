@@ -1,0 +1,205 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/widget"
+	"sovrel.local/sovrel/internal/app"
+)
+
+const scheduleInputDelay = 350 * time.Millisecond
+
+func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
+	saved := app.AgentSchedule{Backup: data.BackupInterval, Verify: data.VerifyInterval, Prune: data.PruneInterval, DailyTime: data.BackupTime}
+	if saved.Backup == "" {
+		saved.Backup = "daily"
+	}
+	if saved.Verify == "" {
+		saved.Verify = "off"
+	}
+	if saved.Prune == "" {
+		saved.Prune = "off"
+	}
+	if saved.DailyTime == "" {
+		saved.DailyTime = "02:15"
+	}
+	automatic := widget.NewCheck("Back up this plan automatically", nil)
+	automatic.SetChecked(saved.Backup != "off")
+	interval := saved.Backup
+	if interval == "off" {
+		interval = "daily"
+	}
+	cadence := scheduleEntry(interval, "daily", "6h", "12h", "24h", "7d")
+	clock := field(saved.DailyTime)
+	clockRow := widget.NewForm(formItem("Daily at (local time)", clock))
+	verify := scheduleEntry(saved.Verify, "24h", "7d", "30d", "off")
+	prune := scheduleEntry(saved.Prune, "24h", "7d", "30d", "off")
+	message := readout()
+	message.SetText("Changes are saved automatically.")
+	retry := widget.NewButton("Retry", nil)
+	retry.Hide()
+
+	draft := func() (app.AgentSchedule, error) {
+		next := app.AgentSchedule{Backup: "off", Verify: strings.TrimSpace(verify.Text), Prune: strings.TrimSpace(prune.Text), DailyTime: saved.DailyTime}
+		if automatic.Checked {
+			next.Backup = strings.TrimSpace(cadence.Text)
+			if next.Backup == "" || next.Backup == "off" {
+				return next, errors.New("enter a backup frequency such as daily or 6h")
+			}
+		}
+		if next.Backup == "daily" {
+			next.DailyTime = strings.TrimSpace(clock.Text)
+			if next.DailyTime == "" {
+				return next, errors.New("enter a daily time in HH:MM")
+			}
+		}
+		if next.Verify == "" || next.Prune == "" {
+			return next, errors.New("enter a verification and cleanup interval or choose off")
+		}
+		return next, next.Validate()
+	}
+
+	var timer *time.Timer
+	var revision uint64
+	var saving, pending, closed bool
+	var save func()
+	save = func() {
+		if saving || !pending {
+			return
+		}
+		pending = false
+		next, err := draft()
+		if err != nil {
+			message.SetText("Schedule not saved · " + err.Error())
+			if closed {
+				u.status.SetText(message.Text)
+			}
+			return
+		}
+		if next == saved {
+			message.SetText("Changes are saved automatically.")
+			return
+		}
+		var changes app.AgentSchedule
+		if next.Backup != saved.Backup {
+			changes.Backup = next.Backup
+		}
+		if next.DailyTime != saved.DailyTime {
+			changes.DailyTime = next.DailyTime
+		}
+		if next.Verify != saved.Verify {
+			changes.Verify = next.Verify
+		}
+		if next.Prune != saved.Prune {
+			changes.Prune = next.Prune
+		}
+		startAgent := saved.Backup == "off" && next.Backup != "off" ||
+			saved.Verify == "off" && next.Verify != "off" || saved.Prune == "off" && next.Prune != "off"
+		saving = true
+		message.SetText("Saving schedule…")
+		go func() {
+			result, err := u.service.scheduleAt(data.Config, changes)
+			if err == nil {
+				if state, readErr := app.ReadDesktopPlan(data.Config); readErr == nil {
+					u.onAgentStatus(app.Plan{Name: data.Plan, Config: data.Config}, state)
+				}
+			}
+			entry := activityResult{When: time.Now(), Plan: displayPlan(data.Plan, data.DisplayName), PlanID: data.Plan, Operation: "Update schedule", Outcome: "Completed", Detail: result}
+			if err != nil {
+				entry.Outcome, entry.Detail = needsAttentionOutcome, app.DesktopErrorMessage(data.Config, err)
+			}
+			u.dispatch(func() {
+				saving = false
+				u.recordActivity(entry)
+				if err != nil {
+					message.SetText("Schedule not saved · " + entry.Detail)
+					retry.Show()
+					if closed {
+						u.status.SetText(message.Text)
+					}
+				} else {
+					saved = next
+					message.SetText("Schedule saved")
+					u.log("Schedule · " + result)
+					if startAgent {
+						u.startScheduleAgent(data.Config)
+					}
+				}
+				save()
+			})
+		}()
+	}
+	request := func(delay time.Duration) {
+		revision++
+		current := revision
+		if timer != nil {
+			timer.Stop()
+		}
+		pending = false
+		retry.Hide()
+		if delay == 0 {
+			pending = true
+			save()
+			return
+		}
+		timer = time.AfterFunc(delay, func() {
+			u.dispatch(func() {
+				if current == revision {
+					pending = true
+					save()
+				}
+			})
+		})
+	}
+	updateControls := func() {
+		if automatic.Checked {
+			cadence.Enable()
+		} else {
+			cadence.Disable()
+		}
+		if automatic.Checked && strings.TrimSpace(cadence.Text) == "daily" {
+			clockRow.Show()
+		} else {
+			clockRow.Hide()
+		}
+	}
+	updateControls()
+	automatic.OnChanged = func(bool) { updateControls(); request(0) }
+	cadence.OnChanged = func(string) { updateControls(); request(scheduleInputDelay) }
+	clock.OnChanged = func(string) { request(scheduleInputDelay) }
+	verify.OnChanged = func(string) { request(scheduleInputDelay) }
+	prune.OnChanged = func(string) { request(scheduleInputDelay) }
+	retry.OnTapped = func() { request(0) }
+	return container.NewPadded(container.NewVBox(automatic,
+			widget.NewForm(formItem("Frequency", cadence)), clockRow,
+			container.NewBorder(nil, nil, nil, retry, message),
+		widget.NewAccordion(widget.NewAccordionItem("Integrity and retention schedules", widget.NewForm(formItem("Verify", verify), formItem("Clean up", prune)))),
+		)), func() {
+			closed = true
+			if revision != 0 {
+				request(0)
+			}
+		}
+}
+
+func (u *desktopUI) startScheduleAgent(config string) {
+	if u.startingScheduleAgent {
+		return
+	}
+	u.startingScheduleAgent = true
+	go func() {
+		err := u.startAgentIfStopped(config)
+		u.dispatch(func() {
+			u.startingScheduleAgent = false
+			if err != nil {
+				detail := "Schedule saved · Could not start the background agent · " + app.DesktopErrorMessage(config, err)
+				u.status.SetText(detail)
+				u.log(detail)
+			}
+		})
+	}()
+}

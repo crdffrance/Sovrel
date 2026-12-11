@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,41 +15,49 @@ func (s *Service) monitorAgent(ctx context.Context) {
 	defer timer.Stop()
 	last := make(map[string]*agentNoticeState)
 	allInterval := 45 * time.Second
-	if s.onBackupActivity != nil || s.onAgentActivity != nil {
+	if s.onBackupActivity != nil || s.onAgentActivity != nil || s.onAgentAttention != nil {
 		allInterval = 2 * time.Second
 	}
-	var backupActive, agentActive, agentObserved bool
+	var backups []scheduledBackup
+	var agentActive, agentObserved, needsAttention bool
 	var nextAll time.Time
-	poll := func(plan app.Plan) string {
+	poll := func(plan app.Plan) app.DesktopPlanState {
 		if setup, _ := setupState(plan.Config); setup {
-			return ""
+			return app.DesktopPlanState{}
 		}
 		data, err := app.ReadDesktopPlan(plan.Config)
 		if err != nil {
-			return ""
+			return app.DesktopPlanState{}
 		}
 		s.handleAgentStatus(plan.Name, data, last)
 		if s.onAgentStatus != nil {
 			s.onAgentStatus(plan, data)
 		}
-		if !data.AgentRunning {
-			return ""
-		}
-		return data.ActiveTask
+		return data
 	}
 	for {
 		if now := time.Now(); !now.Before(nextAll) {
 			nextAll = now.Add(allInterval)
 			if plans, err := s.Plans(); err == nil {
-				var backup, anyTask bool
+				var activeBackups []scheduledBackup
+				var anyTask, anyProblem bool
 				for _, plan := range plans {
-					task := poll(plan)
-					backup = backup || task == "backup"
-					anyTask = anyTask || task != ""
+					data := poll(plan)
+					anyProblem = anyProblem || agentProblemText(data) != ""
+					if data.AgentRunning && data.ActiveTask == "backup" {
+						activeBackups = append(activeBackups, scheduledBackup{
+							config: plan.Config, id: data.BackupID, label: displayPlan(plan.Name, data.DisplayName),
+						})
+					}
+					anyTask = anyTask || data.AgentRunning && data.ActiveTask != ""
 				}
-				if s.onBackupActivity != nil && backup != backupActive {
-					backupActive = backup
-					s.onBackupActivity(backup)
+				if s.onBackupActivity != nil && !slices.Equal(backups, activeBackups) {
+					backups = activeBackups
+					s.onBackupActivity(activeBackups)
+				}
+				if s.onAgentAttention != nil && needsAttention != anyProblem {
+					needsAttention = anyProblem
+					s.onAgentAttention(anyProblem)
 				}
 				if s.onAgentActivity != nil && (!agentObserved || anyTask != agentActive) {
 					agentObserved, agentActive = true, anyTask
@@ -77,6 +86,10 @@ type agentNoticeState struct {
 	maintenanceNotice string
 }
 
+func agentProblemText(state app.DesktopPlanState) string {
+	return strings.Join(nonEmpty(state.BackupError, state.VerifyError, state.PruneError), "\n")
+}
+
 func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, last map[string]*agentNoticeState) {
 	state := last[plan]
 	if state == nil {
@@ -85,7 +98,7 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 	}
 	opts := s.currentNotificationOptions()
 	planLabel := displayPlan(plan, status.DisplayName)
-	problems := strings.Join(nonEmpty(status.BackupError, status.VerifyError, status.PruneError), "\n")
+	problems := agentProblemText(status)
 	if problems != state.lastLogged {
 		if problems != "" && s.onLine != nil {
 			s.onLine("Scheduled plan " + plan + ": " + problems)
@@ -180,7 +193,7 @@ func (s *Service) SetStartup(enabled bool) (string, error) {
 		return "", err
 	}
 	if enabled {
-		return "Sovrel will open in the system tray when you sign in.", nil
+		return productName + " will open in the system tray when you sign in.", nil
 	}
-	return "Sovrel will no longer open when you sign in. The scheduled backup agent is unchanged.", nil
+	return productName + " will no longer open when you sign in. The scheduled backup agent is unchanged.", nil
 }

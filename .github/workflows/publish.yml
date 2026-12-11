@@ -153,7 +153,7 @@ jobs:
             fi
           else
             cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          Sovrel $TAG includes a one-file Windows installer and a universal macOS installer for the native desktop app and CLI. Linux uses the signed Debian installer, and Synology DSM remains CLI-only. Windows ARM64 users should run the x64 installer through Windows emulation; the native ARM64 GUI package is withheld pending a graphics fix. The desktop setup assistant configures backups on first launch. Existing ZIP and tar archives remain available for the signed updater, which replaces the CLI and desktop app together with rollback. The release checksums have an SSH signature. Desktop applications are not operating-system code signed, and DSM archives are not .spk packages. Windows uses VSS for local sources when available; macOS reads sources directly.
+          CRDF Sovrel $TAG includes a one-file Windows installer and a universal macOS installer for the native desktop app and CLI. Linux uses the signed Debian installer, and Synology DSM remains CLI-only. Windows ARM64 users should run the x64 installer through Windows emulation; the native ARM64 GUI package is withheld pending a graphics fix. The desktop setup assistant configures backups on first launch. Existing ZIP and tar archives remain available for the signed updater, which replaces the CLI and desktop app together with rollback. The release checksums have an SSH signature. Desktop applications are not operating-system code signed, and DSM archives are not .spk packages. Windows uses VSS for local sources when available; macOS reads sources directly.
 
           Verify SHA256SUMS and the GitHub provenance attestation with \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`. Keep your original data until you have tested a restore. [Installation guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/README.md)
           EOF
@@ -166,7 +166,7 @@ jobs:
             created=false
             for attempt in {1..12}; do
               if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-                "${create_flags[@]}" --title "Sovrel $TAG" \
+                "${create_flags[@]}" --title "CRDF Sovrel $TAG" \
                 --notes-file "$RUNNER_TEMP/release-notes.md"; then
                 created=true
                 break

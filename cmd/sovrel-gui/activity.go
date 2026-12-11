@@ -1,11 +1,17 @@
 package main
 
 import (
+	"fmt"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
+
+	"sovrel.local/sovrel/internal/app"
 )
 
 const maxActivityText = 128 << 10
+const maxSessionLog = 1 << 20
 
 type activityWriter struct {
 	mu      sync.Mutex
@@ -42,4 +48,27 @@ func (w *activityWriter) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.text
+}
+
+func (u *desktopUI) activityReport() string {
+	var report strings.Builder
+	fmt.Fprintf(&report, "%s %s (%s/%s)\nExported %s\n", productName, app.Version, runtime.GOOS, runtime.GOARCH, time.Now().Format(time.RFC3339))
+	if len(u.results) > 0 {
+		report.WriteString("\nRecent operations\n")
+		for _, event := range u.results {
+			fields := nonEmpty(event.When.Local().Format(time.RFC3339), event.Plan, event.Operation, event.Outcome)
+			report.WriteString(strings.Join(fields, " · ") + "\n")
+			if event.Detail != "" {
+				report.WriteString(event.Detail + "\n")
+			}
+		}
+	}
+	if u.sessionLog.Len() > 0 {
+		report.WriteString("\nSession log\n")
+		if u.sessionLogTrimmed {
+			report.WriteString("[Earlier session entries omitted]\n")
+		}
+		report.Write(u.sessionLog.Bytes())
+	}
+	return strings.ToValidUTF8(report.String(), "\uFFFD")
 }
