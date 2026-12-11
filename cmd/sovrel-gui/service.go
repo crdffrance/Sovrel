@@ -35,7 +35,8 @@ type Service struct {
 	onProgress          func(app.OperationProgress)
 	onAgentStatus       func(app.Plan, app.DesktopPlanState)
 	onAgentActivity     func(bool)
-	onBackupActivity    func(bool)
+	onAgentAttention    func(bool)
+	onBackupActivity    func([]scheduledBackup)
 	onNotify            func(string, string) error
 	notificationOptions atomic.Pointer[notificationOptions]
 }
@@ -162,6 +163,9 @@ func (s *Service) run(ctx context.Context, args ...string) (string, error) {
 func (s *Service) runAt(ctx context.Context, config string, args ...string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if longOperation(args) {
 		var finish func()
 		ctx, finish = s.operationContext(ctx)
@@ -210,6 +214,8 @@ func (s *Service) operationContext(ctx context.Context) (context.Context, func()
 	}
 }
 
+const cancellationMessage = "Cancellation requested. " + productName + " will finish the current safe step and release its repository lock."
+
 func (s *Service) CancelOperation() (string, error) {
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
@@ -217,7 +223,7 @@ func (s *Service) CancelOperation() (string, error) {
 		return "", errors.New("no operation is running")
 	}
 	s.operationStop()
-	return "Cancellation requested. Sovrel will finish the current safe step and release its repository lock.", nil
+	return cancellationMessage, nil
 }
 
 func (s *Service) Overview() Overview {
@@ -304,7 +310,11 @@ func (s *Service) removeDirectoryAt(config, name string) (string, error) {
 	return s.runAt(context.Background(), config, "source", "remove", filepath.Clean(name))
 }
 
-func (s *Service) BackupNow() (string, error) { return s.run(context.Background(), "backup", "--all") }
+func (s *Service) BackupNow() (string, error) { return s.backupNow(context.Background()) }
+
+func (s *Service) backupNow(ctx context.Context) (string, error) {
+	return s.run(ctx, "backup", "--all")
+}
 func (s *Service) Verify(full bool) (string, error) {
 	if full {
 		return s.run(context.Background(), "verify", "--full")
@@ -346,23 +356,22 @@ func (s *Service) RestoreOffline(history app.DesktopHistory, snapshot, selection
 	return "Files restored to " + destination, nil
 }
 func (s *Service) Schedule(backup, verify, prune, clock string) (string, error) {
+	return s.scheduleAt(s.configPath(), app.AgentSchedule{Backup: backup, Verify: verify, Prune: prune, DailyTime: clock})
+}
+
+func (s *Service) scheduleAt(config string, changes app.AgentSchedule) (string, error) {
 	args := []string{"agent", "schedule"}
-	if backup != "" {
-		args = append(args, "--backup", backup)
-	}
-	if verify != "" {
-		args = append(args, "--verify", verify)
-	}
-	if prune != "" {
-		args = append(args, "--prune", prune)
-	}
-	if clock != "" {
-		args = append(args, "--time", clock)
+	for _, option := range []struct{ flag, value string }{
+		{"--backup", changes.Backup}, {"--verify", changes.Verify}, {"--prune", changes.Prune}, {"--time", changes.DailyTime},
+	} {
+		if option.value != "" {
+			args = append(args, option.flag, option.value)
+		}
 	}
 	if len(args) == 2 {
 		return "", errors.New("choose at least one schedule setting")
 	}
-	return s.run(context.Background(), args...)
+	return s.runAt(context.Background(), config, args...)
 }
 func (s *Service) AgentEnable() (string, error) {
 	return changeAgent("enable")

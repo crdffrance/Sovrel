@@ -62,21 +62,21 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 			w.form.prefix.SetText("")
 			test.Tap(w.form.test)
 		})
-		waitForError(0, "No Sovrel backup was found here")
+		waitForError(0, "No "+productName+" backup was found here")
 		if entries, err := os.ReadDir(empty); err != nil || len(entries) != 0 {
 			t.Fatalf("test backup location wrote to an empty directory: %v", err)
 		}
 		u.dispatch(func() { w.prefill(location) })
 	}
 	u.dispatch(func() { test.Tap(w.form.test) })
-	waitForError(0, "Sovrel backup found")
+	waitForError(0, productName+" backup found")
 	if testErrors {
 		// A changed path invalidates the previously successful source test.
 		u.dispatch(func() {
 			w.form.prefix.SetText("missing-prefix")
 			test.Tap(w.next)
 		})
-		waitForError(0, "No Sovrel backup was found here")
+		waitForError(0, "No "+productName+" backup was found here")
 		u.dispatch(func() { w.prefill(location) })
 	}
 	u.dispatch(func() { test.Tap(w.next) })

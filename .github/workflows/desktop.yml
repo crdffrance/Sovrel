@@ -100,8 +100,11 @@ jobs:
         if: matrix.platform == 'macos'
         shell: bash
         run: |
-          sh -n packaging/install-macos.sh packaging/uninstall-macos.sh
-          plutil -lint packaging/Info.plist
+          for script in packaging/install-macos.sh packaging/uninstall-macos.sh packaging/build-macos-pkg.sh; do
+            sh -n "$script"
+          done
+          xmllint --nonet --noout packaging/macos-installer/Distribution.xml
+          plutil -lint packaging/Info.plist packaging/InfoPlist.strings
       - name: Test all Go packages on macOS
         if: matrix.platform == 'macos'
         run: go test -mod=readonly -count=1 ./...
@@ -109,7 +112,7 @@ jobs:
         if: matrix.platform == 'windows'
         env:
           SOVREL_TEST_VSS: ${{ matrix.arch == 'amd64' && '1' || '0' }}
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestWindowsDaemonStateSurvivesConcurrentReader|TestWindowsVSSIncrementalRoundTrip|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestDesktopAgentControlKeepsProfilesSeparate|TestPlanSetupAndRestoreNavigation|TestPlanEditorStaysOpenWhileEditingFolders|TestSettingsTabsKeepPreferencesAndUpdateActions|TestTrayTracksOverlappingBackups|TestTrayFramesKeepLogoAndRotateBadge|TestMonitorReportsScheduledBackupOnOtherPlan|TestFirstPlanButtonUsesDefaultWithoutConfiguration|TestFirstPlanButtonOffersRecoveryForExistingVault|TestRestoreTreeFiltersFileAndPreservesFolders|TestProgressPanelFollowsBackupAndVerification|TestProgressPanelShowsThroughputAndRemainingTime|TestScheduledBackupProgressFollowsSelectedPlan|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback|TestWindowsBackupLockedSourceFiles|TestWindowsSourceLockRetry|TestWindowsBackupDirectoryJunctions|TestBackupContinuesWhenAFileDisappears|TestBackupContinuesWhenAnotherSourceIsUnavailable|TestSkipLockedFilesConfigSwitch|TestPlanMaintenanceCanSaveAndPreviewRetention|TestCalendarRetention|TestRollingS3MetadataCache|TestCompressionProfilesRoundTrip|TestSimpleBackupAndRestorePaths|TestRestorePreservesFilesWithCrossPlatformNames|TestPortableRestoreNamePolicy|TestActionFailureHintDistinguishesSourceLocks' ./...
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestWindowsDaemonStateSurvivesConcurrentReader|TestWindowsVSSIncrementalRoundTrip|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestDesktopAgentControlKeepsProfilesSeparate|TestPlanSetupAndRestoreNavigation|TestCopyActivityLogs|TestPlanScheduleSavesAutomatically|TestAgentReloadsScheduleWhileIdle|TestScheduledBackupStatusShowsRetry|TestAgentScheduleCommandAndIntervals|TestDaemonRetriesFromFailureCompletion|TestPlanEditorStaysOpenWhileEditingFolders|TestSettingsTabsKeepPreferencesAndUpdateActions|TestTrayTracksOverlappingBackups|TestTrayCancelActionTargetsTheActiveBackup|TestCancelScheduledBackupKeepsItsScheduleAndPreviousSnapshot|TestTrayFramesKeepLogoAndRotateBadge|TestTrayAttentionBadgeRemainsVisibleDuringBackup|TestNeedsAttentionUsesRedStatusAndTrayAlert|TestMonitorReportsScheduledBackupOnOtherPlan|TestFirstPlanButtonUsesDefaultWithoutConfiguration|TestFirstPlanButtonOffersRecoveryForExistingVault|TestRestoreTreeFiltersFileAndPreservesFolders|TestProgressPanelFollowsBackupAndVerification|TestProgressPanelShowsThroughputAndRemainingTime|TestScheduledBackupProgressFollowsSelectedPlan|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestVSSVolumeAndDeviceValidation|TestVSSSourceSnapshotIntegration|TestWindowsDesktopPairUpdateRollback|TestWindowsBackupLockedSourceFiles|TestWindowsSourceLockRetry|TestWindowsBackupDirectoryJunctions|TestBackupContinuesWhenAFileDisappears|TestBackupContinuesWhenAnotherSourceIsUnavailable|TestSkipLockedFilesConfigSwitch|TestPlanMaintenanceCanSaveAndPreviewRetention|TestCalendarRetention|TestRollingS3MetadataCache|TestCompressionProfilesRoundTrip|TestSimpleBackupAndRestorePaths|TestRestorePreservesFilesWithCrossPlatformNames|TestPortableRestoreNamePolicy|TestActionFailureHintDistinguishesSourceLocks' ./...
       - name: Test Windows SMB backup and restore
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh
@@ -255,7 +258,7 @@ jobs:
           fi
           cp packaging/install-macos.sh stage/install.sh
           cp packaging/uninstall-macos.sh stage/uninstall.sh
-          cp packaging/Info.plist stage/Info.plist
+          cp packaging/Info.plist packaging/InfoPlist.strings stage/
           if [[ $SOVREL_VERSION =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta)\.[0-9]+)?$ ]]; then
             bundle_version=${BASH_REMATCH[1]}
           else
@@ -340,6 +343,7 @@ jobs:
           sudo installer -pkg "$package" -target /
           test "$(/usr/local/bin/sovrel version)" = "sovrel ${SOVREL_VERSION:-$version}"
           test "$(/Applications/Sovrel.app/Contents/MacOS/Sovrel --version)" = "${SOVREL_VERSION:-$version}"
+          test "$(plutil -extract CFBundleDisplayName raw '/Applications/Sovrel.app/Contents/Resources/en.lproj/InfoPlist.strings')" = 'CRDF Sovrel'
           for key in CFBundleShortVersionString CFBundleVersion; do
             test "$(plutil -extract "$key" raw /Applications/Sovrel.app/Contents/Info.plist)" = "$version"
           done

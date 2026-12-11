@@ -1,10 +1,10 @@
 # Repository reference
 
-[README](../README.md) · [CLI operations](cli.md) · [Tests](testing.md)
+[README](../README.md) · [Desktop guide](desktop.md) · [CLI operations](cli.md) · [Tests](testing.md)
 
 ## Storage and access
 
-Sovrel supports local folders and S3-compatible buckets on Windows, macOS, Linux and Synology DSM. On Windows and macOS, the built-in SMB client also supports SMB 3.1.1 and requires message signing. Use a server account with access to the share. Sovrel accepts a UNC path, `//server/share/folder`, or `smb://server/share/folder`, and accepts `DOMAIN\username` or a separate domain. A subfolder in the address becomes part of the repository location. **Find connected shares** in the desktop setup lists the computer's existing SMB connections.
+CRDF Sovrel supports local folders and S3-compatible buckets on Windows, macOS, Linux and Synology DSM. On Windows and macOS, the built-in SMB client also supports SMB 3.1.1 and requires message signing. Use a server account with access to the share. Sovrel accepts a UNC path, `//server/share/folder`, or `smb://server/share/folder`, and accepts `DOMAIN\username` or a separate domain. A subfolder in the address becomes part of the repository location. **Find connected shares** in the desktop setup lists the computer's existing SMB connections.
 
 Test a destination before creating the plan. For SMB, the backup test checks write access with a temporary file set to delete on close. A desktop recovery session checks read access, and **Edit plan → Maintenance → Test destination** authenticates the saved repository identity. Dedicated backup destinations should start empty. To reconnect an existing repository, use the original location and identity, or open it in the recovery assistant.
 
@@ -32,7 +32,7 @@ A backup reads back newly uploaded objects before committing the snapshot. `veri
 
 The verifier keeps a locally authenticated record of observed snapshots. Retention writes an authenticated expiration receipt to the repository. These records can detect the unexplained loss of a known generation and block pruning. On a new machine the verifier checks the available repository. Keep verification history separately if you need to detect the loss of entire previously observed generations after a machine is replaced.
 
-Preview with `sovrel prune --dry-run` before applying retention. `sovrel prune --apply` verifies before deleting and retains the most recent complete point until a newer complete point exists. An active backup, verification or CLI restore holds a repository lock to keep pruning from racing it. Coordinate read-only desktop recovery with maintenance on the same repository.
+Preview with `sovrel prune --dry-run` before applying retention. `sovrel prune --apply` verifies before deleting and retains the most recent complete point until a newer complete point exists. An active backup, verification or CLI restore holds a repository lock to keep pruning from racing it. If a scheduled backup fails because another operation holds that lock, the next run is shown as a retry. Coordinate read-only desktop recovery with maintenance on the same repository. [Read the next backup time](desktop.md#read-the-next-backup-time)
 
 ## Backup and restore compatibility
 

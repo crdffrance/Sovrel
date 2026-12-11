@@ -48,7 +48,7 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	w.form = w.ui.destinationForm(true)
 	w.form.test.SetText("Test backup location")
 	w.form.test.OnTapped = func() { w.checkSource(false) }
-	w.form.local.SetPlaceHolder("Folder containing the existing Sovrel backup")
+	w.form.local.SetPlaceHolder("Folder containing the existing " + productName + " backup")
 	w.form.prefix.SetPlaceHolder("Optional. Enter the original prefix if one was used.")
 	w.kit, w.key, w.fingerprint = field(""), field(""), field("")
 	w.kit.SetPlaceHolder("Folder containing private.json and fingerprint.txt")
@@ -91,8 +91,8 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 		w.prefill(*prior)
 	}
 	locationHelp, kitHelp := readout(), readout()
-	locationHelp.SetText("Choose where the backup is stored. Sovrel will open it with read-only access.")
-	kitHelp.SetText("Choose the recovery kit saved with this backup. Sovrel will verify that it matches and load the available restore points.")
+	locationHelp.SetText("Choose where the backup is stored. " + productName + " will open it with read-only access.")
+	kitHelp.SetText("Choose the recovery kit saved with this backup. " + productName + " will verify that it matches and load the available restore points.")
 	w.pages = [2]fyne.CanvasObject{
 		container.NewVBox(locationHelp, w.form.object),
 		container.NewVBox(kitHelp, kitForm, w.separate, keyForm),
@@ -196,7 +196,7 @@ func (w *recoveryWizard) checkSource(advance bool) {
 		if advance {
 			w.showStep(1)
 		} else {
-			w.message.SetText("Sovrel backup found. Continue with the recovery kit.")
+			w.message.SetText(productName + " backup found. Continue with the recovery kit.")
 		}
 	})
 }
@@ -277,7 +277,7 @@ func (w *recoveryWizard) run(request app.DesktopSetup, timeout time.Duration, me
 func recoveryHelp(err error, unlocking bool) string {
 	switch {
 	case errors.Is(err, app.ErrDesktopRecoveryNotFound):
-		return "No Sovrel backup was found here. Check the folder, share, bucket or original prefix."
+		return "No " + productName + " backup was found here. Check the folder, share, bucket or original prefix."
 	case errors.Is(err, vault.ErrRecoveryEnvelope):
 		return "The backup header is damaged or unsupported. Check that you selected the original backup location."
 	case errors.Is(err, app.ErrDesktopRecoveryKit):

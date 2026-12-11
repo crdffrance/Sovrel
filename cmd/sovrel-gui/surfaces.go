@@ -57,8 +57,40 @@ func card(content fyne.CanvasObject) *fyne.Container {
 	return surface(inset(content, 14, 16), surfaceColor, 14, true)
 }
 
-func accentLabel(label *widget.Label, colorName fyne.ThemeColorName) fyne.CanvasObject {
+func accentLabel(label *widget.Label, colorName fyne.ThemeColorName) *container.ThemeOverride {
 	return container.NewThemeOverride(label, labelTheme{Theme: sovrelTheme{}, textColor: colorName})
+}
+
+func outcomeColor(outcome string, normal fyne.ThemeColorName) fyne.ThemeColorName {
+	if outcome == needsAttentionOutcome {
+		return theme.ColorNameError
+	}
+	return normal
+}
+
+type outcomeLabel struct {
+	*widget.Label
+	view   *container.ThemeOverride
+	normal fyne.ThemeColorName
+}
+
+func newOutcomeLabel(label *widget.Label, normal fyne.ThemeColorName) *outcomeLabel {
+	return &outcomeLabel{Label: label, view: accentLabel(label, normal), normal: normal}
+}
+
+func (l *outcomeLabel) SetText(text string) {
+	l.setOutcome(text, "")
+}
+
+func (l *outcomeLabel) setOutcome(text, outcome string) {
+	styling := l.view.Theme.(labelTheme)
+	colorName := outcomeColor(outcome, l.normal)
+	if styling.textColor != colorName {
+		styling.textColor = colorName
+		l.view.Theme = styling
+		l.view.Refresh()
+	}
+	l.Label.SetText(text)
 }
 
 func caption(text string) *widget.Label {
@@ -95,12 +127,13 @@ func progressTrack(bars ...fyne.CanvasObject) *fyne.Container {
 
 type summaryRow struct {
 	widget.BaseWidget
-	primary, secondary *widget.Label
+	primary   *outcomeLabel
+	secondary *widget.Label
 }
 
 func newSummaryRow() *summaryRow {
-	row := &summaryRow{primary: title(""), secondary: caption("")}
-	for _, label := range []*widget.Label{row.primary, row.secondary} {
+	row := &summaryRow{primary: newOutcomeLabel(title(""), theme.ColorNameForeground), secondary: caption("")}
+	for _, label := range []*widget.Label{row.primary.Label, row.secondary} {
 		label.Wrapping = fyne.TextWrapOff
 		label.Truncation = fyne.TextTruncateEllipsis
 	}
@@ -109,11 +142,15 @@ func newSummaryRow() *summaryRow {
 }
 
 func (r *summaryRow) CreateRenderer() fyne.WidgetRenderer {
-	details := container.NewVBox(r.primary, accentLabel(r.secondary, mutedTextColor))
+	details := container.NewVBox(r.primary.view, accentLabel(r.secondary, mutedTextColor))
 	return widget.NewSimpleRenderer(inset(details, 1, 3))
 }
 
 func (r *summaryRow) set(primary, secondary string) {
-	r.primary.SetText(primary)
+	r.setOutcome(primary, secondary, "")
+}
+
+func (r *summaryRow) setOutcome(primary, secondary, outcome string) {
+	r.primary.setOutcome(primary, outcome)
 	r.secondary.SetText(secondary)
 }

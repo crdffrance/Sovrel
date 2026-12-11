@@ -1,6 +1,6 @@
 # Reproduce the tests
 
-[README](../README.md) · [CLI operations](cli.md) · [Repositories](repositories.md)
+[README](../README.md) · [Desktop guide](desktop.md) · [CLI operations](cli.md) · [Repositories](repositories.md)
 
 Use the Go version in [go.mod](../go.mod). For a Linux build with UI tests, install the OpenGL, X11, Wayland and xkbcommon development libraries used by the [build workflow](../.github/workflows/build.yml). `make release` builds Linux amd64 and arm64 CLI binaries under `dist/` and writes `SHA256SUMS` for those local builds. The [desktop workflow](../.github/workflows/desktop.yml) covers Windows and macOS packaging, native startup and installers. Its Linux job covers the native desktop build.
 
@@ -18,6 +18,15 @@ The desktop journey exercises creation, destination testing, backup, quick verif
 - Run `SOVREL_LARGE_TEST=1 go test -timeout 10m -run TestOneGiBRecovery -v ./internal/engine` to verify deduplication after an insertion into a 1 GiB file and recover both versions.
 - Run `SOVREL_STRESS_TEST=1 go test -timeout 15m -run TestThousandsOfFilesRoundTrip -v ./internal/app` to check two generations of 3,200 files with filters, additions, updates, deletions, links, full verification and selective restore.
 
+## Schedule changes and activity export
+
+```sh
+go test -mod=readonly -count=1 -run '^(TestAgentReloadsScheduleWhileIdle|TestScheduledBackupStatusShowsRetry|TestDaemonRetriesFromFailureCompletion)$' ./internal/app
+go test -mod=readonly -count=1 -run '^(TestPlanScheduleSavesAutomatically|TestCopyActivityLogs|TestTrayCancelActionTargetsTheActiveBackup)$' ./cmd/sovrel-gui
+```
+
+These tests exercise live agent reloads, pausing and resuming a plan, retry status, automatic saves in the plan editor, clipboard export across plans, and the tray cancellation action. They use local fixtures and the desktop test driver.
+
 ## Remote destinations
 
 Use disposable credentials, an isolated S3 bucket or SMB share, and test files created for the run.
@@ -33,6 +42,6 @@ The [SQL integration script](../tests/sql-integration.sh) dumps and imports a da
 
 ## Installed UI and screenshots
 
-On a test machine, open Sovrel in the signed-in desktop session. Create a local plan and turn on its agent. Observe the status icon during a backup, restore from an earlier point into a fresh directory, and compare the restored bytes. Confirm the same snapshots appear in the CLI. For Parallels, the [Windows input helper](../tests/gui-windows-input.ps1) can send input to the installed Sovrel window from the interactive guest session. Take a screenshot with `prlctl capture <vm> --file <image>` before selecting coordinates relative to the window's client area.
+On a test machine, open CRDF Sovrel in the signed-in desktop session. Create a local plan and turn on its agent. Change the frequency under **Edit plan → Schedule** and confirm **Next backup** refreshes. Observe the tray icon during a backup, restore an earlier point into a fresh directory, and compare the restored bytes. Confirm the same snapshots appear in the CLI. Use **Activity → Copy logs** and paste the report into a text editor. For Parallels, the [Windows input helper](../tests/gui-windows-input.ps1) can send input to the installed window from the interactive guest session. Take a screenshot with `prlctl capture <vm> --file <image>` before selecting coordinates relative to the window's client area.
 
 The [screenshot gallery](screenshots/README.md) describes the documentation renderer and its sample data. The renderer runs without a display server. Native installation, notification delivery and tray behavior should be checked in a real desktop session.

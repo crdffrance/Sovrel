@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Sovrel</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleName</key><string>CRDF Sovrel</string>
 <key>CFBundleDisplayName</key><string>Sovrel</string>
 <key>CFBundleIdentifier</key><string>fr.crdf.sovrel</string>
 <key>CFBundleExecutable</key><string>Sovrel</string>
 <key>CFBundleIconFile</key><string>Sovrel.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSHasLocalizedDisplayName</key><true/>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

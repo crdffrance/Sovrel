@@ -62,7 +62,7 @@ func main() {
 	a.Settings().SetTheme(sovrelTheme{})
 	icon := fyne.NewStaticResource("sovrel.png", appIcon())
 	a.SetIcon(icon)
-	window := a.NewWindow("Sovrel")
+	window := a.NewWindow(productName)
 	ui := newDesktopUI(a, window)
 	ui.windowHidden = background
 	desk, hasTray := a.(desktop.App)
@@ -114,7 +114,9 @@ func main() {
 	} else {
 		// Keep the smoke test independent of network and user preferences.
 		time.AfterFunc(250*time.Millisecond, func() { fyne.Do(func() { ui.setManualTrayBackup(true) }) })
+		time.AfterFunc(800*time.Millisecond, func() { fyne.Do(func() { ui.setManualAttention(true) }) })
 		time.AfterFunc(1500*time.Millisecond, func() { fyne.Do(func() { ui.setManualTrayBackup(false) }) })
+		time.AfterFunc(1800*time.Millisecond, func() { fyne.Do(func() { ui.setManualAttention(false) }) })
 		time.AfterFunc(2*time.Second, func() { fyne.Do(a.Quit) })
 	}
 	if background {

@@ -2,7 +2,7 @@
 
 Use `sovrel help` for the installed version's options. The CLI is available on Windows, macOS, Linux and Synology DSM. Replace the examples' paths, plan names and snapshot IDs with your own values.
 
-[README](../README.md) · [Repositories](repositories.md) · [Tests](testing.md)
+[README](../README.md) · [Desktop guide](desktop.md) · [Repositories](repositories.md) · [Tests](testing.md)
 
 ## Install on Debian
 
@@ -39,7 +39,7 @@ Release assets include `SHA256SUMS` and `install-debian.sh`, each with a detache
 From the directory containing the public key, manifest, signature and chosen archive, the following verifies the manifest and a single Linux archive. Set `archive` to its exact filename.
 
 ```sh
-archive=sovrel-v0.1.39-linux-amd64.tar.gz
+archive=sovrel-v0.1.40-linux-amd64.tar.gz
 sed 's/^/sovrel-release /' release-signing.pub > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I sovrel-release -n file \
   -s SHA256SUMS.sig < SHA256SUMS &&
@@ -75,16 +75,28 @@ Create separate plans with `sovrel plan create photos`. Use `sovrel plan list` t
 
 ## Schedule and monitor
 
-After a successful restore test, enable the Debian service and set the intervals. Administrative commands below target the default installation.
+After a successful restore test, set the intervals and enable the Debian service. These administrative commands target the default plan.
 
 ```sh
-sudo sovrel agent enable
 sudo sovrel agent schedule --backup 6h --verify 24h --prune off
+sudo sovrel agent enable
 sudo sovrel agent status
 sudo journalctl -u sovrel-daemon.service -n 50
 ```
 
-To enable scheduled retention, set a cleanup interval such as `--prune 7d` and give the configured repository identity deletion rights. Review `sovrel prune --dry-run` first. The agent serializes backup, verification and retention under the repository lock. Scheduled pruning verifies the repository before deleting. `sudo sovrel agent disable` stops the service. `daemon` is an alias for `agent`. The installed agent detects new plans within a minute. Enable it once from the default plan.
+| To change the `photos` plan | Command |
+| --- | --- |
+| Back up every six hours | `sudo sovrel --plan photos agent schedule --backup 6h` |
+| Back up daily at 02:15 local time | `sudo sovrel --plan photos agent schedule --backup daily --time 02:15` |
+| Pause future backups and keep the maintenance schedule | `sudo sovrel --plan photos agent schedule --backup off` |
+| Pause all scheduled tasks for the plan | `sudo sovrel --plan photos agent schedule --backup off --verify off --prune off` |
+| See the current schedule and recent results | `sudo sovrel --plan photos agent status` |
+
+Each schedule command updates only the options supplied. Intervals range from one minute to 365 days. In YAML, the equivalent keys are `backup_interval`, `backup_time`, `verify_interval` and `prune_interval`. An idle agent picks up changes to an existing plan in about a second. A running operation completes before the agent schedules its next task. The installed agent discovers new plans within a minute.
+
+The agent runs a plan's first backup when it starts with backups enabled and catches up on missed runs. It retries failed backups after 15 minutes. `agent status` shows the next run as `next_backup` and marks a retry with `next_backup_is_retry=true`. Verification and cleanup start after their first interval. A plan with all three tasks off idles until its schedule changes. Run `sudo sovrel agent disable` to stop the service for all plans. `daemon` is an alias for `agent`.
+
+To enable scheduled cleanup, review `sovrel prune --dry-run`, give the repository identity deletion rights, and set an interval such as `--prune 7d`. The agent serializes backup, verification and retention. Scheduled pruning verifies the repository before deleting.
 
 The CLI displays progress when run interactively and writes periodic status to redirected logs. First backups use an indeterminate bar; later runs use an estimate from previous runs. `backup --all --estimate` performs a fresh pre-scan. Backup results include a JSON line on stdout for each saved snapshot. Commands that also configure a source can write a status line to stdout. Logs and progress are on stderr. Pass `--debug`, or set `SOVREL_DEBUG=1` or `SOVREL_LOG_LEVEL=debug`, for details about files, cache, pack verification and publication. Configured credentials are redacted.
 
@@ -110,7 +122,7 @@ See the complete [Debian](../examples/debian.yaml) and [DSM](../examples/dsm.yam
 
 An empty `include` selects the whole source. Patterns are source-relative; `exclude` takes precedence. Examples are `"**/@eaDir"` and `"**/#recycle"`. `protected_paths` adds absolute exclusions to every job. Sovrel also excludes its configuration, secrets and cache. For a mounted source whose metadata can hide changes, use `cautious: true` and put the configured `marker` file inside the mount so an empty mount point is detected.
 
-`backup_interval: 6h` sets an elapsed interval, `backup_time: "02:15"` sets the local time for daily runs, and `backup_interval: off` disables scheduled backups. Use `verify_interval` and `prune_interval` for maintenance or set either to `off`. Intervals accept minutes, hours and whole days from one minute to 365 days. New agents run their first backup when started, catch up on missed runs and retry failures after 15 minutes. Maintenance begins after its first interval. Daily `verify` runs spread checks over `verify_days`, which defaults to 30. On S3, quick verification lists the current repository objects and reuses authenticated metadata only when the listing matches the cached ETag, size and modification time. The cache re-fetches metadata after at most seven days on the next quick check. Providers that omit revision metadata use direct reads. `verify --full` always downloads metadata and packs to check their contents.
+Daily `verify` runs spread checks over `verify_days`, which defaults to 30. On S3, quick verification lists the current repository objects and reuses authenticated metadata only when the listing matches the cached ETag, size and modification time. The cache re-fetches metadata after at most seven days on the next quick check. Providers that omit revision metadata use direct reads. `verify --full` always downloads metadata and packs to check their contents.
 
 ## Retention and compression
 
@@ -157,7 +169,7 @@ Generate the offline identity in a private directory on a trusted device with `s
 ## Uninstall
 
 - **Windows.** Uninstall from Settings or run `sovrel uninstall` in an elevated PowerShell terminal. Use `--keep-data` to preserve local state.
-- **macOS.** From the desktop account that owns Sovrel's files, run `sudo sovrel uninstall`. The optional `--keep-data` flag preserves local state.
+- **macOS.** From the desktop account that owns CRDF Sovrel's files, run `sudo sovrel uninstall`. The optional `--keep-data` flag preserves local state.
 - **Debian.** Run `sudo sovrel uninstall`. This stops the daemon and timers and removes standard paths under `/etc/sovrel`, `/var/lib/sovrel` and `/root/sovrel-recovery-kit`. It also removes the invoking desktop account's managed personal data. Other users can run `sovrel-gui --remove-personal-data` from their own accounts before removing the application. Use `--keep-data` to retain local state.
 - **DSM.** Remove the boot-up or daily scheduled task first. Run `/volume1/sovrel-admin/bin/sovrel uninstall`. This removes the administration directory and the standard local repository at `/volume1/sovrel-repository`. Use `--keep-data` to retain local state.
 

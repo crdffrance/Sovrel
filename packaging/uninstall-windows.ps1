@@ -19,10 +19,12 @@ if ($startupValue -ieq ('"' + $startupPath + '" --background')) {
 }
 Get-Process -Name 'sovrel-gui' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $install = Join-Path $env:ProgramFiles 'Sovrel'
-$startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Sovrel.lnk'
-if (Test-Path -LiteralPath $startMenu -PathType Leaf) {
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
-    if ($shortcut.TargetPath -ieq (Join-Path $install 'Sovrel-GUI.exe')) {
+$programs = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
+$shell = New-Object -ComObject WScript.Shell
+$guiTarget = Join-Path $install 'Sovrel-GUI.exe'
+foreach ($name in @('CRDF Sovrel.lnk', 'Sovrel.lnk')) {
+    $startMenu = Join-Path $programs $name
+    if ((Test-Path -LiteralPath $startMenu -PathType Leaf) -and $shell.CreateShortcut($startMenu).TargetPath -ieq $guiTarget) {
         Remove-Item -LiteralPath $startMenu -Force
     }
 }
@@ -38,5 +40,5 @@ if (-not $KeepData) {
     Remove-SovrelTree (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')
 }
 if (-not $ExternalInstaller) { Remove-SovrelTree $install }
-Write-Host 'Sovrel removed. Remote backups remain.'
+Write-Host 'CRDF Sovrel removed. Remote backups remain.'
 if ($MyInvocation.MyCommand.Path -like "*$env:TEMP*sovrel-uninstall-*.ps1") { Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue }

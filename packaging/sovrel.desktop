@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Sovrel
+Name=CRDF Sovrel
 Comment=Back up and restore your files
 Exec=/usr/local/bin/sovrel-gui
 Icon=sovrel

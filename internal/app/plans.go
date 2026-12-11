@@ -60,11 +60,20 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 			}
 		}
 		info.Schedule = backupScheduleLabel(config)
+		info.Running, _ = daemonRunning(config.CacheDir)
 		state, err := readDaemonState(config.CacheDir)
 		if err == nil {
-			info.LastSuccess, info.NextBackup, info.LastError = state.LastSuccess, state.Next, state.LastError
+			info.LastSuccess = state.LastSuccess
+			if info.Running {
+				info.NextBackup, _ = scheduledBackupStatus(time.Now(), state, config)
+			}
+			for _, problem := range []string{state.LastError, state.Verify.LastError, state.Prune.LastError} {
+				if problem != "" {
+					info.LastError = problem
+					break
+				}
+			}
 		}
-		info.Running, _ = daemonRunning(config.CacheDir)
 		infos = append(infos, info)
 	}
 	return infos, nil

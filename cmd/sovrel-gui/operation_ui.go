@@ -24,6 +24,7 @@ import (
 
 const activityPreference = "desktop.recentOperations"
 const activityLimit = 60
+const needsAttentionOutcome = "Needs attention"
 
 type activityResult struct {
 	When      time.Time `json:"when"`
@@ -42,7 +43,8 @@ func decodeActivity(value string, results *[]activityResult) error {
 }
 
 func (u *desktopUI) operationBanner() fyne.CanvasObject {
-	u.operationTitle, u.progressText = title(""), readout()
+	u.operationTitle = title("")
+	u.progressText = newOutcomeLabel(readout(), theme.ColorNameForeground)
 	u.transferText = readout()
 	u.transferText.Hide()
 	u.progress = widget.NewProgressBar()
@@ -50,36 +52,60 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 	u.progress.Hide()
 	u.indeterminate = widget.NewProgressBarInfinite()
 	u.indeterminate.Hide()
-	u.cancelButton = widget.NewButton("Cancel", func() {
-		if result, err := u.service.CancelOperation(); err == nil {
-			u.cancelRequested = true
-			u.progressText.SetText("Cancelling safely…")
-			u.showTransfer("")
-			u.cancelButton.Disable()
-			u.log(result)
-		} else {
-			u.status.SetText(err.Error())
-		}
-		u.shell.Refresh()
-	})
+	u.cancelButton = widget.NewButton("Cancel", u.requestOperationCancel)
 	u.operationDetails = widget.NewButtonWithIcon("Activity", theme.ListIcon(), func() { u.tabs.SelectIndex(activityView) })
 	u.operationDetails.Importance = widget.LowImportance
 	u.dismissOperation = widget.NewButton("Dismiss", func() {
 		u.operationPanel.Hide()
+		u.status.SetText("")
+		u.setManualAttention(false)
 		u.shell.Refresh()
 	})
 	u.dismissOperation.Hide()
 	u.operationPanel = card(container.NewVBox(
-		container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(u.cancelButton, u.operationDetails, u.dismissOperation)), container.NewVBox(u.operationTitle, u.progressText, u.transferText)),
+		container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(u.cancelButton, u.operationDetails, u.dismissOperation)), container.NewVBox(u.operationTitle, u.progressText.view, u.transferText)),
 		progressTrack(u.progress, u.indeterminate),
 	))
 	u.operationPanel.Hide()
 	return u.operationPanel
 }
 
+func (u *desktopUI) requestOperationCancel() {
+	if u.cancelRequested {
+		return
+	}
+	if u.backupCancel != nil {
+		u.backupCancel()
+	} else if _, err := u.service.CancelOperation(); err != nil {
+		u.status.SetText(err.Error())
+		return
+	}
+	u.cancelRequested = true
+	u.progressText.SetText("Cancelling safely…")
+	u.showTransfer("")
+	u.cancelButton.Disable()
+	u.log(cancellationMessage)
+	if u.tray != nil {
+		u.tray.refresh()
+	}
+	u.shell.Refresh()
+}
+
+func (u *desktopUI) startBackup() {
+	if u.busy || u.wizard != nil || u.recoveryWizard != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	u.backupCancel = cancel
+	u.action("Backup", func() (string, error) {
+		defer cancel()
+		return u.service.backupNow(ctx)
+	})
+}
+
 func actionFailureHint(label string, err error) string {
 	if label == installUpdateAction || label == rollbackUpdateAction {
-		return "Sovrel could not finish the update. Open Activity for details."
+		return productName + " could not finish the update. Open Activity for details."
 	}
 	var networkError *net.OpError
 	var requestError *url.Error
@@ -107,7 +133,8 @@ func actionFailureHint(label string, err error) string {
 func (u *desktopUI) activityPage() fyne.CanvasObject {
 	u.activityLog, u.activityDetail = readout(), readout()
 	u.activityDetail.SetText("Select an operation to see its result.")
-	detailTitle, detailMeta := title("Operation details"), caption("")
+	detailTitle := newOutcomeLabel(title("Operation details"), theme.ColorNameForeground)
+	detailMeta := caption("")
 	detailTitle.SizeName = theme.SizeNameSubHeadingText
 	detailMetadata := accentLabel(detailMeta, mutedTextColor)
 	detailMetadata.Hide()
@@ -115,21 +142,30 @@ func (u *desktopUI) activityPage() fyne.CanvasObject {
 		func() fyne.CanvasObject { return newSummaryRow() },
 		func(index int, object fyne.CanvasObject) {
 			event := u.results[index]
-			object.(*summaryRow).set(event.Operation+" · "+event.Outcome, strings.Join(nonEmpty(dateTime(event.When), event.Plan), " · "))
+			object.(*summaryRow).setOutcome(event.Operation+" · "+event.Outcome, strings.Join(nonEmpty(dateTime(event.When), event.Plan), " · "), event.Outcome)
 		},
 	)
 	u.activityList.OnSelected = func(index int) {
 		event := u.results[index]
-		detailTitle.SetText(event.Operation + " · " + event.Outcome)
+		detailTitle.setOutcome(event.Operation+" · "+event.Outcome, event.Outcome)
 		detailMeta.SetText(strings.Join(nonEmpty(dateTime(event.When), event.Plan), " · "))
 		detailMetadata.Show()
 		u.activityDetail.SetText(event.Detail)
 	}
-	details := container.NewVScroll(container.NewVBox(detailTitle, detailMetadata, u.activityDetail,
+	details := container.NewVScroll(container.NewVBox(detailTitle.view, detailMetadata, u.activityDetail,
 		widget.NewAccordion(widget.NewAccordionItem("Session log", u.activityLog))))
 	body := container.NewHSplit(card(u.activityList), card(details))
 	body.SetOffset(0.43)
-	heading := headline("Recent operations")
+	copyFeedback := caption("")
+	u.copyLogsButton = widget.NewButtonWithIcon("Copy logs", theme.ContentCopyIcon(), func() {
+		u.app.Clipboard().SetContent(u.activityReport())
+		copyFeedback.SetText("Logs copied")
+	})
+	u.copyLogsButton.Importance = widget.LowImportance
+	if len(u.results) == 0 && u.sessionLog.Len() == 0 {
+		u.copyLogsButton.Disable()
+	}
+	heading := container.NewBorder(nil, nil, nil, container.NewHBox(copyFeedback, u.copyLogsButton), headline("Recent operations"))
 	return container.NewPadded(container.NewBorder(heading, nil, nil, nil, body))
 }
 
@@ -150,6 +186,7 @@ func (u *desktopUI) recordActivity(event activityResult) {
 	if data, err := json.Marshal(u.results); err == nil {
 		u.app.Preferences().SetString(activityPreference, string(data))
 	}
+	u.copyLogsButton.Enable()
 	u.activityList.UnselectAll()
 	u.activityList.Refresh()
 	u.activityList.Select(0)
@@ -179,11 +216,23 @@ func (u *desktopUI) onAgentStatus(plan app.Plan, data app.DesktopPlanState) {
 			case !data.AgentRunning && task.problem == "":
 				continue
 			case task.problem != "":
-				event.When, event.Outcome, event.Detail = task.attempt, "Needs attention", task.problem
+				event.When, event.Outcome, event.Detail = task.attempt, needsAttentionOutcome, task.problem
 			default:
 				continue
 			}
 			u.recordActivity(event)
+		}
+		changedPlan := false
+		problem := agentProblemText(data)
+		for i := range u.lastPlans {
+			if u.lastPlans[i].Name == plan.Name {
+				info := &u.lastPlans[i]
+				changedPlan = (info.LastError == "") != (problem == "") || info.Schedule != data.BackupInterval ||
+					info.Running != data.AgentRunning || !info.NextBackup.Equal(data.NextBackup)
+				info.LastError, info.Schedule, info.Running = problem, data.BackupInterval, data.AgentRunning
+				info.NextBackup, info.LastSuccess = data.NextBackup, data.LastSuccess
+				break
+			}
 		}
 		if plan.Name == u.overview.Plan && plan.Config == u.overview.Config && !u.overview.NeedsSetup {
 			if data.LastSuccess.After(u.overview.LastSuccess) {
@@ -192,11 +241,13 @@ func (u *desktopUI) onAgentStatus(plan app.Plan, data app.DesktopPlanState) {
 			previous := u.overview.DesktopPlanState
 			u.overview.DesktopPlanState = data
 			previous.BackupProgress, data.BackupProgress = nil, nil
-			if !reflect.DeepEqual(previous, data) {
+			if changedPlan || !reflect.DeepEqual(previous, data) {
 				u.renderOverview(u.overview)
 			} else {
 				u.renderScheduledBackup(u.overview.DesktopPlanState)
 			}
+		} else if changedPlan {
+			u.renderPlans(u.lastPlans)
 		}
 	})
 }
@@ -205,11 +256,18 @@ func (u *desktopUI) log(line string) {
 	if line == "" || u.activityLog == nil {
 		return
 	}
+	now := time.Now()
+	fmt.Fprintf(&u.sessionLog, "%s  %s\n", now.Format(time.RFC3339), line)
+	if extra := u.sessionLog.Len() - maxSessionLog; extra > 0 {
+		u.sessionLog.Next(extra)
+		u.sessionLogTrimmed = true
+	}
+	u.copyLogsButton.Enable()
 	old := u.activityLog.Text
 	if len(old) > 32<<10 {
 		old = old[:32<<10]
 	}
-	u.activityLog.SetText(time.Now().Format("15:04:05") + "  " + line + "\n" + old)
+	u.activityLog.SetText(now.Format("15:04:05") + "  " + line + "\n" + old)
 }
 
 func (u *desktopUI) onOperationLine(line string) {
@@ -345,9 +403,6 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 		return
 	}
 	u.busy, u.cancelRequested = true, false
-	if label == "Backup" {
-		u.setManualTrayBackup(true)
-	}
 	u.savedPoints = 0
 	u.operationPlanID = planID
 	u.operationConfig, _ = app.PlanConfigPath(app.DefaultConfigPath(), planID)
@@ -355,6 +410,9 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 		planLabel = u.overview.DisplayName
 	}
 	u.operationPlan = displayPlan(planID, planLabel)
+	if label == "Backup" {
+		u.setManualTrayBackup(true)
+	}
 	if label == "Restore" && u.restore.recovery != nil {
 		u.operationPlan = "Recovery kit"
 		u.operationPlanID, u.operationConfig = "", ""
@@ -406,6 +464,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	}
 	u.busy = false
 	if label == "Backup" {
+		u.backupCancel = nil
 		u.setManualTrayBackup(false)
 	}
 	u.cancelButton.Hide()
@@ -434,7 +493,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		}
 	case errors.Is(err, context.Canceled) && (u.cancelRequested || updating):
 		entry.Outcome = "Cancelled"
-		entry.Detail = "Sovrel stopped the operation."
+		entry.Detail = productName + " stopped the operation."
 	case partialBackup:
 		entry.Outcome, entry.Detail = "Partial", partial.Error()
 	case partialRestore:
@@ -443,7 +502,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 			success()
 		}
 	default:
-		entry.Outcome = "Needs attention"
+		entry.Outcome = needsAttentionOutcome
 		entry.Detail = app.DesktopErrorMessage(u.operationConfig, err)
 		if updating {
 			_ = u.service.notifyFor("update", "Update failed", "See Activity for details.")
@@ -462,7 +521,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		}
 		body := actionFailureHint(label, err)
 		if entry.Outcome == "Cancelled" {
-			body = "Sovrel stopped the operation."
+			body = productName + " stopped the operation."
 		}
 		if partialBackup {
 			body = partial.Error() + " Open Restore to see the omissions."
@@ -471,11 +530,12 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		} else if u.savedPoints != 0 {
 			body = countLabel(int64(u.savedPoints), "restore point") + " saved. " + body
 		}
-		u.progressText.SetText(entry.Outcome + " · " + body)
+		u.progressText.setOutcome(entry.Outcome+" · "+body, entry.Outcome)
 		u.dismissOperation.Show()
-		u.status.SetText(label + " · " + entry.Outcome)
+		u.status.setOutcome(label+" · "+entry.Outcome, entry.Outcome)
 	}
 	u.shell.Refresh()
+	u.setManualAttention(entry.Outcome == needsAttentionOutcome)
 	// Diagnostics are also available in the session log at full length.
 	if len(entry.Detail) > 1000 {
 		entry.Detail = entry.Detail[:1000] + "…"

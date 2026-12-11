@@ -27,7 +27,7 @@ func TestMonitorReportsScheduledBackupOnOtherPlan(t *testing.T) {
 	}
 	data := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nverify_days: 30\nbackups: []\n",
 		filepath.Join(root, "repository"), cache, vault, secret, public)
-	for path, value := range map[string]string{config: data, vault: "{}", secret: "test", public: "{}", filepath.Join(cache, "daemon-state.json"): `{"running":"backup","pid":1}`} {
+	for path, value := range map[string]string{config: data, vault: "{}", secret: "test", public: "{}", filepath.Join(cache, "daemon-state.json"): `{"running":"backup","pid":1,"backup_id":"FIRST"}`} {
 		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -43,28 +43,76 @@ func TestMonitorReportsScheduledBackupOnOtherPlan(t *testing.T) {
 	if state, err := app.ReadDesktopPlan(config); err != nil || !state.AgentRunning || state.ActiveTask != "backup" {
 		t.Fatalf("test agent is not ready: %+v (%v)", state, err)
 	}
-	activity := make(chan bool, 2)
-	service := &Service{onBackupActivity: func(active bool) { activity <- active }}
+	activity := make(chan []scheduledBackup, 3)
+	attention := make(chan bool, 2)
+	service := &Service{
+		onBackupActivity: func(active []scheduledBackup) { activity <- active },
+		onAgentAttention: func(active bool) { attention <- active },
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	finished := make(chan struct{})
 	go func() { defer close(finished); service.monitorAgent(ctx) }()
 	defer func() { cancel(); <-finished }()
-	await := func(want bool) {
+	await := func(want string) []scheduledBackup {
 		t.Helper()
 		select {
 		case got := <-activity:
-			if got != want {
-				t.Fatalf("expected backup active=%v, got %v", want, got)
+			if want == "" && len(got) == 0 {
+				return nil
 			}
+			if len(got) != 1 || got[0].id != want || got[0].config != config {
+				t.Fatalf("expected backup ID %q for the photos plan, got %+v", want, got)
+			}
+			return got
 		case <-time.After(7 * time.Second):
-			t.Fatalf("missing backup active=%v notification", want)
+			t.Fatalf("missing backup activity for ID %q", want)
+			return nil
 		}
 	}
-	await(true)
+	u := testDesktop(t)
+	u.tray = &backupTray{scheduled: await("FIRST")}
+	u.dispatch(func() {
+		cancel := u.trayBackupAction()
+		if cancel.Label != trayCancelBackup || cancel.Action == nil {
+			t.Fatalf("no cancellation action for the scheduled backup: %+v", cancel)
+		}
+		cancel.Action()
+	})
+	waitDesktop(t, u, func() bool { return u.status.Text == "Backup cancellation requested." })
+	if _, err := os.Stat(filepath.Join(cache, "cancel-backup-FIRST")); err != nil {
+		t.Fatalf("tray did not target the scheduled backup of the other plan: %v", err)
+	}
+	replacement := filepath.Join(cache, "next-state")
+	if err := os.WriteFile(replacement, []byte(`{"running":"backup","pid":1,"backup_id":"SECOND","verify":{"last_error":"integrity check failed"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, filepath.Join(cache, "daemon-state.json")); err != nil {
+		t.Fatal(err)
+	}
+	await("SECOND")
+	awaitAttention := func(want bool) {
+		t.Helper()
+		select {
+		case got := <-attention:
+			if got != want {
+				t.Fatalf("agent attention = %v, want %v", got, want)
+			}
+		case <-time.After(7 * time.Second):
+			t.Fatalf("missing agent attention=%v", want)
+		}
+	}
+	awaitAttention(true)
+	if err := os.WriteFile(replacement, []byte(`{"running":"backup","pid":1,"backup_id":"SECOND"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, filepath.Join(cache, "daemon-state.json")); err != nil {
+		t.Fatal(err)
+	}
+	awaitAttention(false)
 	if err := filelock.Unlock(lock); err != nil {
 		t.Fatal(err)
 	}
-	await(false)
+	await("")
 }
 
 func TestAgentNotificationsRespectCategoriesAndChanges(t *testing.T) {
@@ -110,7 +158,7 @@ func TestAgentNotificationsRespectCategoriesAndChanges(t *testing.T) {
 func TestUpdateNotificationsAreDeduplicatedAndOptional(t *testing.T) {
 	a := test.NewApp()
 	defer a.Quit()
-	u := newDesktopUI(a, a.NewWindow("Sovrel"))
+	u := newDesktopUI(a, a.NewWindow(productName))
 	var notices []string
 	u.service.onNotify = func(title, body string) error {
 		notices = append(notices, title+": "+body)
@@ -130,7 +178,7 @@ func TestUpdateNotificationsAreDeduplicatedAndOptional(t *testing.T) {
 	a.Preferences().SetBool(prefNotifications, true)
 	a.Preferences().SetBool(prefUpdateInstall, true)
 	u.notifyAvailableUpdate(info, "preview")
-	if len(notices) != 2 || !strings.Contains(notices[1], "will be installed when Sovrel is idle") {
+	if len(notices) != 2 || !strings.Contains(notices[1], "will be installed when "+productName+" is idle") {
 		t.Fatalf("automatic update did not announce the pending installation: %v", notices)
 	}
 	a.Preferences().SetBool(prefUpdateInstall, false)
@@ -146,7 +194,7 @@ func TestAvailableUpdateStaysVisibleWhileWorkIsRunning(t *testing.T) {
 	u.busy = true
 	u.presentUpdateCheck(UpdateInfo{Available: true, Tag: "v0.1.39"}, "stable")
 	if u.updateNotice.Hidden || u.updateNotice.Text != "Update v0.1.39" || u.updateInstall.Disabled() ||
-		!strings.Contains(u.updateText.Text, "when Sovrel is idle") || u.app.Preferences().String(prefLastAutoUpdateAttempt) != "" {
+		!strings.Contains(u.updateText.Text, "when "+productName+" is idle") || u.app.Preferences().String(prefLastAutoUpdateAttempt) != "" {
 		t.Fatalf("update was hidden or started during a desktop operation: %q, %q", u.updateNotice.Text, u.updateText.Text)
 	}
 	u.busy = false

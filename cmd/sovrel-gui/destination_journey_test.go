@@ -150,7 +150,7 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 		w := u.wizard
 		wantStatus := "Destination is reachable and readable."
 		if destination == smbDestination {
-			wantStatus = "Sovrel can read and write to this SMB folder."
+			wantStatus = productName + " can read and write to this SMB folder."
 		}
 		if w.step != 1 || w.destination.checkStatus.Text != wantStatus {
 			t.Errorf("unexpected explicit test result: %s", w.destination.checkStatus.Text)
