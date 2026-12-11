@@ -13,25 +13,37 @@ func (s *Service) monitorAgent(ctx context.Context) {
 	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
 	last := make(map[string]*agentNoticeState)
+	allInterval := 45 * time.Second
+	if s.onBackupActivity != nil {
+		allInterval = 2 * time.Second
+	}
+	var backupActive bool
 	var nextAll time.Time
-	poll := func(plan app.Plan) {
+	poll := func(plan app.Plan) bool {
 		if setup, _ := setupState(plan.Config); setup {
-			return
+			return false
 		}
 		data, err := app.ReadDesktopPlan(plan.Config)
-		if err == nil {
-			s.handleAgentStatus(plan.Name, data, last)
-			if s.onAgentStatus != nil {
-				s.onAgentStatus(plan, data)
-			}
+		if err != nil {
+			return false
 		}
+		s.handleAgentStatus(plan.Name, data, last)
+		if s.onAgentStatus != nil {
+			s.onAgentStatus(plan, data)
+		}
+		return data.AgentRunning && data.ActiveTask == "backup"
 	}
 	for {
 		if now := time.Now(); !now.Before(nextAll) {
-			nextAll = now.Add(45 * time.Second)
+			nextAll = now.Add(allInterval)
 			if plans, err := s.Plans(); err == nil {
+				active := false
 				for _, plan := range plans {
-					poll(plan)
+					active = poll(plan) || active
+				}
+				if s.onBackupActivity != nil && active != backupActive {
+					backupActive = active
+					s.onBackupActivity(active)
 				}
 			}
 		} else {

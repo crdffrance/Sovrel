@@ -80,15 +80,7 @@ func main() {
 	window.Resize(fyne.NewSize(1100, 760))
 	window.SetCloseIntercept(window.Hide)
 	if hasTray {
-		quit := fyne.NewMenuItem("Quit Sovrel", a.Quit)
-		quit.IsQuit = true // Fyne otherwise appends its own localized Quit item.
-		menu := fyne.NewMenu("Sovrel",
-			fyne.NewMenuItem("Open Sovrel", func() { window.Show(); window.RequestFocus() }),
-			fyne.NewMenuItem("Back up now", func() { ui.backupNow() }),
-			fyne.NewMenuItemSeparator(),
-			quit,
-		)
-		desk.SetSystemTrayMenu(menu)
+		ui.configureTray(desk, icon)
 	} else {
 		window.SetCloseIntercept(nil)
 	}
@@ -111,7 +103,9 @@ func main() {
 		ui.refresh()
 	} else {
 		// Keep the smoke test independent of network and user preferences.
-		time.AfterFunc(time.Second, func() { fyne.Do(a.Quit) })
+		time.AfterFunc(250*time.Millisecond, func() { fyne.Do(func() { ui.setManualTrayBackup(true) }) })
+		time.AfterFunc(1500*time.Millisecond, func() { fyne.Do(func() { ui.setManualTrayBackup(false) }) })
+		time.AfterFunc(2*time.Second, func() { fyne.Do(a.Quit) })
 	}
 	if background {
 		window.Hide()
