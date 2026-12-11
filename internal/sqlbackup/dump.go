@@ -1,4 +1,4 @@
-// Package sqlbackup streams a logical dump straight into the file backup engine.
+// Package sqlbackup exports logical dumps for the backup engine.
 package sqlbackup
 
 import (
@@ -17,7 +17,15 @@ import (
 	"sovrel.local/sovrel/internal/privatefile"
 )
 
-func Dump(ctx context.Context, cacheDir string, job model.Job, consume func(io.Reader) error) error {
+// Progress reports the dump client's activity. Table may run concurrently with
+// the reader of the SQL stream. Exported is called only after a successful dump.
+type Progress struct {
+	Started  func()
+	Table    func(string)
+	Exported func(time.Duration)
+}
+
+func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress, consume func(io.Reader) error) error {
 	db := job.Database
 	if db == nil {
 		return fmt.Errorf("job %q has no database", job.Name)
@@ -83,19 +91,42 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, consume func(io.R
 	if db.Engine == "mysql" {
 		args = append(args, "--set-gtid-purged=OFF", "--no-tablespaces")
 	}
+	stderr := io.Writer(os.Stderr)
+	var log *dumpLog
+	if progress.Table != nil {
+		args = append(args, "--verbose")
+		log = &dumpLog{table: progress.Table, diagnostics: stderr}
+		stderr = log
+		defer log.flush()
+	}
+	if progress.Started != nil {
+		progress.Started()
+	}
+	start := time.Now()
+	exported := func() {
+		if log != nil {
+			log.flush()
+		}
+		if progress.Exported != nil {
+			progress.Exported(time.Since(start))
+		}
+	}
 	if locked {
 		args = append(args, "--skip-force", "--lock-all-tables", db.Name)
 		timeout := db.LockTimeout
 		if timeout == 0 {
 			timeout = model.DefaultSQLLockTimeout
 		}
-		return captureLockedDump(ctx, cacheDir, tool, args, timeout, consume)
+		return captureLockedDump(ctx, cacheDir, tool, args, stderr, timeout, func(r io.Reader) error {
+			exported()
+			return consume(r)
+		})
 	}
 	args = append(args, "--single-transaction", db.Name)
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(child, tool, args...)
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = stderr
 	r, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -115,12 +146,13 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, consume func(io.R
 	if waitErr != nil {
 		return fmt.Errorf("%s failed, dump discarded: %w", tool, waitErr)
 	}
+	exported()
 	return nil
 }
 
 // Finish the export and close its SQL connection before repository I/O can
 // delay the consumer. The dump program owns the global read lock.
-func captureLockedDump(ctx context.Context, cacheDir, tool string, args []string, timeout time.Duration, consume func(io.Reader) error) error {
+func captureLockedDump(ctx context.Context, cacheDir, tool string, args []string, stderr io.Writer, timeout time.Duration, consume func(io.Reader) error) error {
 	file, err := os.CreateTemp(cacheDir, ".sovrel-sql-*")
 	if err != nil {
 		return fmt.Errorf("create private SQL staging file: %w", err)
@@ -145,7 +177,7 @@ func captureLockedDump(ctx context.Context, cacheDir, tool string, args []string
 	dumpCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(dumpCtx, tool, args...)
-	cmd.Stdout, cmd.Stderr = file, os.Stderr
+	cmd.Stdout, cmd.Stderr = file, stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

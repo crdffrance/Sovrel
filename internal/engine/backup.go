@@ -52,6 +52,36 @@ type packResult struct {
 	stats model.Stats
 	err   error
 }
+
+// uploadTiming counts time with at least one repository write in flight, so
+// parallel writes are not counted twice and idle time between writes is excluded.
+type uploadTiming struct {
+	store.Store
+	mu      sync.Mutex
+	active  int
+	start   time.Time
+	elapsed time.Duration
+}
+
+func (u *uploadTiming) PutNew(ctx context.Context, key string, data []byte) error {
+	u.mu.Lock()
+	if u.active == 0 {
+		u.start = time.Now()
+	}
+	u.active++
+	u.mu.Unlock()
+
+	err := u.Store.PutNew(ctx, key, data)
+
+	u.mu.Lock()
+	u.active--
+	if u.active == 0 {
+		u.elapsed += time.Since(u.start)
+	}
+	u.mu.Unlock()
+	return err
+}
+
 type linkRecord struct {
 	Path string
 	Stat fileStamp
@@ -435,6 +465,11 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	defer c.close()
 	b.cache = c
+	var uploads *uploadTiming
+	if job.Database != nil {
+		uploads = &uploadTiming{Store: s}
+		b.s = uploads
+	}
 	b.debugf("Local deduplication cache ready.")
 	b.startPacks(opt.Workers)
 	defer b.stopPacks()
@@ -520,8 +555,11 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		b.snap.SkippedLockedFiles = b.stats.SkippedLockedFiles
 		b.snap.SkippedSourceEntries = b.stats.SkippedSourceEntries
 		b.debugf("Publishing snapshot manifest...")
-		e = publish(ctx, s, v, &b.snap, &b.stats, opt.Compression)
+		e = publish(ctx, b.s, v, &b.snap, &b.stats, opt.Compression)
 		if e == nil {
+			if uploads != nil {
+				b.stats.UploadTime = uploads.elapsed
+			}
 			b.debugf("Snapshot manifest published as %s", b.snap.ID)
 		}
 	}

@@ -62,7 +62,11 @@ backups:
     retention_days: 7
 CONFIG
 "$sovrel" init
-"$sovrel" backup threatcenter
+"$sovrel" backup threatcenter 2>backup.log
+cat backup.log >&2
+grep -F 'Exporting threatcenter table "example"...' backup.log
+grep -F 'Database export complete for threatcenter in ' backup.log
+grep -F 'Repository uploads for threatcenter took ' backup.log
 original=$("$sovrel" snapshots | cut -f1)
 if [ "$tables" = mixed ]; then
   db "$src" <<'SQL'
@@ -78,7 +82,12 @@ SQL
   grep -F 'non-InnoDB tables' transaction.log
   test "$("$sovrel" snapshots | cut -f1)" = "$original"
   "$sovrel" database set --consistency locked --lock-timeout 30s threatcenter
-  "$sovrel" backup threatcenter
+  "$sovrel" backup threatcenter 2>locked.log
+  cat locked.log >&2
+  grep -F 'Exporting threatcenter table "archived"...' locked.log
+  grep -F 'Exporting threatcenter table "live"...' locked.log
+  grep -F 'Database export complete for threatcenter in ' locked.log
+  grep -F 'Repository uploads for threatcenter took ' locked.log
   db "$src" -e 'INSERT INTO archived VALUES (3, 0xAA); DELETE FROM live WHERE id=2;'
 fi
 "$sovrel" verify --full

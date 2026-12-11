@@ -190,6 +190,8 @@ password=REPLACE_ME
 
 Grant the SQL account access to its tables and definitions, including views, routines, triggers and events. The default `transaction` mode uses a consistent transaction for InnoDB. Run SQL backups outside schema migrations. SQL output uses the same deduplication and encryption as file backups.
 
+The CLI and agent log each table as the dump client starts exporting it. After a successful backup, the log reports the SQL export duration and the time spent writing content and metadata to the repository. Transactional exports stream to the repository, so the two timings can overlap. Repository write time counts overlapping writes once and excludes separate verification reads.
+
 For a database containing MyISAM or MEMORY tables, opt in to `locked` consistency when creating the job.
 
 ```sh

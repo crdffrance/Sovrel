@@ -5,11 +5,13 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
 // runLog keeps operational messages on stderr, away from JSON on stdout.
 type runLog struct {
+	mu       sync.Mutex // serializes journal lines and the terminal progress display
 	out      io.Writer
 	start    time.Time
 	debug    bool
@@ -52,6 +54,12 @@ func (l *runLog) write(level, format string, args ...any) {
 	if level == "DEBU" && !l.debug {
 		return
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.writeLocked(level, format, args...)
+}
+
+func (l *runLog) writeLocked(level, format string, args ...any) {
 	message := l.redact(fmt.Sprintf(format, args...))
 	message = strings.ReplaceAll(message, "\r", "\\r")
 	message = strings.ReplaceAll(message, "\x1b", "\\x1b")
