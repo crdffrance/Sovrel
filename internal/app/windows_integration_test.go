@@ -53,6 +53,30 @@ func TestWindowsDaemonStateSurvivesConcurrentReader(t *testing.T) {
 	}
 }
 
+func TestWindowsDaemonStateReadWaitsForSharingLock(t *testing.T) {
+	cacheDir := t.TempDir()
+	if err := saveDaemonState(cacheDir, daemonState{PID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(daemonStatePath(cacheDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan error, 1)
+	time.AfterFunc(100*time.Millisecond, func() { released <- windows.CloseHandle(writer) })
+	state, readErr := readDaemonState(cacheDir)
+	if err := errors.Join(readErr, <-released); err != nil {
+		t.Fatal(err)
+	}
+	if state.PID != 1 {
+		t.Fatalf("expected the last published state, got %+v", state)
+	}
+}
+
 func TestWindowsVSSIncrementalRoundTrip(t *testing.T) {
 	if os.Getenv("SOVREL_TEST_VSS") != "1" {
 		t.Skip("set SOVREL_TEST_VSS=1 on an elevated disposable Windows machine")
