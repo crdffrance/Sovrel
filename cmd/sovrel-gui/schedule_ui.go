@@ -177,7 +177,7 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	return container.NewPadded(container.NewVBox(automatic,
 			widget.NewForm(formItem("Frequency", cadence)), clockRow,
 			container.NewBorder(nil, nil, nil, retry, message),
-		widget.NewAccordion(widget.NewAccordionItem("Integrity and retention schedules", widget.NewForm(formItem("Verify", verify), formItem("Clean up", prune)))),
+			widget.NewAccordion(widget.NewAccordionItem("Integrity and retention schedules", widget.NewForm(formItem("Verify", verify), formItem("Clean up", prune)))),
 		)), func() {
 			closed = true
 			if revision != 0 {
