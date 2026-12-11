@@ -345,6 +345,9 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 		return
 	}
 	u.busy, u.cancelRequested = true, false
+	if label == "Backup" {
+		u.setManualTrayBackup(true)
+	}
 	u.savedPoints = 0
 	u.operationPlanID = planID
 	u.operationConfig, _ = app.PlanConfigPath(app.DefaultConfigPath(), planID)
@@ -402,6 +405,9 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		return
 	}
 	u.busy = false
+	if label == "Backup" {
+		u.setManualTrayBackup(false)
+	}
 	u.cancelButton.Hide()
 	u.indeterminate.Stop()
 	u.indeterminate.Hide()

@@ -35,6 +35,7 @@ type desktopUI struct {
 	updateInstall, updateRollback *widget.Button
 	checkingUpdate                atomic.Bool
 	startInBackground             bool
+	tray                          *backupTray
 
 	planRows       *fyne.Container
 	overview       Overview

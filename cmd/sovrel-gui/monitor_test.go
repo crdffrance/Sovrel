@@ -1,12 +1,70 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2/test"
 	"sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/filelock"
 )
+
+func TestMonitorReportsScheduledBackupOnOtherPlan(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "plans", "photos", "config.yaml")
+	cache, vault := filepath.Join(root, "cache"), filepath.Join(root, "vault.json")
+	secret, public := filepath.Join(root, "secret"), filepath.Join(root, "public.json")
+	t.Setenv("SOVREL_CONFIG", filepath.Join(root, "config.yaml"))
+	for _, dir := range []string{cache, filepath.Dir(config)} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nverify_days: 30\nbackups: []\n",
+		filepath.Join(root, "repository"), cache, vault, secret, public)
+	for path, value := range map[string]string{config: data, vault: "{}", secret: "test", public: "{}", filepath.Join(cache, "daemon-state.json"): `{"running":"backup","pid":1}`} {
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := os.Create(filepath.Join(cache, "daemon.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := filelock.Lock(lock); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := app.ReadDesktopPlan(config); err != nil || !state.AgentRunning || state.ActiveTask != "backup" {
+		t.Fatalf("test agent is not ready: %+v (%v)", state, err)
+	}
+	activity := make(chan bool, 2)
+	service := &Service{onBackupActivity: func(active bool) { activity <- active }}
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() { defer close(finished); service.monitorAgent(ctx) }()
+	defer func() { cancel(); <-finished }()
+	await := func(want bool) {
+		t.Helper()
+		select {
+		case got := <-activity:
+			if got != want {
+				t.Fatalf("expected backup active=%v, got %v", want, got)
+			}
+		case <-time.After(7 * time.Second):
+			t.Fatalf("missing backup active=%v notification", want)
+		}
+	}
+	await(true)
+	if err := filelock.Unlock(lock); err != nil {
+		t.Fatal(err)
+	}
+	await(false)
+}
 
 func TestAgentNotificationsRespectCategoriesAndChanges(t *testing.T) {
 	var notices []string

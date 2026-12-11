@@ -18,16 +18,16 @@ Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or 
 
 ## Download
 
-Download **v0.1.36** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.36). Windows and macOS each have one installer that includes the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
+Download **v0.1.37** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.37). Windows and macOS each have one installer that includes the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
 
 | Platform | Intel / AMD 64-bit | ARM 64-bit | Install |
 | --- | --- | --- | --- |
-| Windows 11 | [One-file Windows installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-setup-windows-amd64.exe) | Run the x64 installer through Windows emulation | Double-click the installer |
-| macOS 13+ | [Universal macOS installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-setup-macos-universal.pkg) | The same package runs on Apple silicon | Double-click the package |
-| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
-| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
+| Windows 11 | [One-file Windows installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.37/sovrel-v0.1.37-setup-windows-amd64.exe) | Run the x64 installer through Windows emulation | Double-click the installer |
+| macOS 13+ | [Universal macOS installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.37/sovrel-v0.1.37-setup-macos-universal.pkg) | The same package runs on Apple silicon | Double-click the package |
+| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.37/sovrel-v0.1.37-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.37/sovrel-v0.1.37-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
+| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.37/sovrel-v0.1.37-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.37/sovrel-v0.1.37-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
 
-The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.36) remain available for the updater and manual installations. All release files are covered by signed checksums and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The Windows and macOS installers and applications are not signed with Authenticode or Apple Developer ID.
+The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.37) remain available for the updater and manual installations. All release files are covered by signed checksums and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The Windows and macOS installers and applications are not signed with Authenticode or Apple Developer ID.
 
 ## Native desktop app
 
@@ -63,6 +63,8 @@ Restore adapts names when the destination filesystem cannot represent them or tr
 On local NTFS volumes, Windows backups can reuse unchanged content using the file ID and change time. During a live backup, files open for writing are read again. SMB sources and sources configured with `cautious: true` continue to read the file contents and deduplicate matching chunks.
 
 Desktop and update preferences are saved per operating-system user. Regular update checks run while Sovrel is open or in the system tray; launch at sign-in keeps them active after login. Backup schedules remain in each plan's configuration and continue running when the window is closed if the background agent is enabled. The CLI accepts `sovrel update --check --channel preview` for a signed preview release; the default channel is stable.
+
+Hover over the Sovrel tray icon for backup status or open its menu to see the same status. A rotating badge marks manual backups started in the app and scheduled backups across your plans. When animations are disabled, the badge stays visible without rotating.
 
 On Windows, **Install update** downloads and verifies the signed release while Sovrel stays open. Windows may ask for administrator approval. When the verified files are ready, Sovrel restarts and shows the result in the app.
 
