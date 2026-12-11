@@ -16,6 +16,9 @@ import (
 )
 
 func TestDumpUsesSocketWithoutAClientConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell fixtures")
+	}
 	for _, engine := range []string{"mariadb", "mysql"} {
 		t.Run(engine, func(t *testing.T) {
 			dir := t.TempDir()
@@ -30,7 +33,7 @@ func TestDumpUsesSocketWithoutAClientConfig(t *testing.T) {
 			for _, name := range []string{client, tool} {
 				script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SOVREL_SQL_TEST_LOG/" + name + "\"\n"
 				if name == tool {
-					script += "printf 'SELECT 1;\\n'\n"
+					script += "printf '%s\\n' '-- Retrieving table structure for table example...' >&2\nprintf 'SELECT 1;\\n'\n"
 				}
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
 					t.Fatal(err)
@@ -40,7 +43,18 @@ func TestDumpUsesSocketWithoutAClientConfig(t *testing.T) {
 			t.Setenv("SOVREL_SQL_TEST_LOG", logs)
 			job := model.Job{Database: &model.Database{Engine: engine, Name: "application"}}
 			var dump string
-			if err := Dump(context.Background(), dir, job, func(r io.Reader) error {
+			var progress []string
+			callbacks := Progress{
+				Started: func() { progress = append(progress, "started") },
+				Table:   func(table string) { progress = append(progress, table) },
+				Exported: func(elapsed time.Duration) {
+					if elapsed <= 0 {
+						t.Errorf("invalid export duration %s", elapsed)
+					}
+					progress = append(progress, "exported")
+				},
+			}
+			if err := Dump(context.Background(), dir, job, callbacks, func(r io.Reader) error {
 				b, err := io.ReadAll(r)
 				dump = string(b)
 				return err
@@ -50,12 +64,18 @@ func TestDumpUsesSocketWithoutAClientConfig(t *testing.T) {
 			if dump != "SELECT 1;\n" {
 				t.Fatalf("unexpected dump: %q", dump)
 			}
+			if !slices.Equal(progress, []string{"started", "example", "exported"}) {
+				t.Fatalf("unexpected export progress: %q", progress)
+			}
 			for _, name := range []string{client, tool} {
 				data, err := os.ReadFile(filepath.Join(logs, name))
 				if err != nil {
 					t.Fatal(err)
 				}
 				args := strings.Fields(string(data))
+				if slices.Contains(args, "--verbose") != (name == tool) {
+					t.Fatalf("unexpected verbosity of %s: %q", name, args)
+				}
 				if len(args) < 4 || args[0] != "--no-defaults" || !slices.Contains(args, "--protocol=socket") || !slices.Contains(args, "--host=localhost") || !slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "--user=") }) {
 					t.Fatalf("%s did not use an isolated local socket: %q", name, args)
 				}
@@ -95,8 +115,13 @@ func TestLockedDumpStagesOnlySuccessfulExports(t *testing.T) {
 			}
 			job := model.Job{Database: &model.Database{Engine: "mariadb", Name: "application", Consistency: model.SQLLocked, LockTimeout: scenario.timeout}}
 			consumed := false
-			err := Dump(t.Context(), dir, job, func(r io.Reader) error {
+			exported := false
+			progress := Progress{Exported: func(time.Duration) { exported = true }}
+			err := Dump(t.Context(), dir, job, progress, func(r io.Reader) error {
 				consumed = true
+				if !exported {
+					t.Error("locked dump reached the consumer before export completed")
+				}
 				if _, err := os.Stat(done); err != nil {
 					return err
 				}
@@ -110,7 +135,7 @@ func TestLockedDumpStagesOnlySuccessfulExports(t *testing.T) {
 				if err != nil || !consumed {
 					t.Fatalf("complete export was not consumed: %v", err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), scenario.failure) || consumed {
+			} else if err == nil || !strings.Contains(err.Error(), scenario.failure) || consumed || exported {
 				t.Fatalf("failed export unexpectedly reached the consumer: %v, consumed=%v", err, consumed)
 			}
 			if scenario.name == "timed-out" && !errors.Is(err, context.DeadlineExceeded) {

@@ -594,10 +594,22 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		journal.debugf("Using %d repository workers", workers)
 	}
 	opt.Dump = func(ctx context.Context, job model.Job, consume func(io.Reader) error) error {
-		if job.Database.Consistency == model.SQLLocked {
-			journal.info("Exporting database %s with a global SQL read lock.", job.Database.Name)
+		progress := sqlbackup.Progress{
+			Started: func() {
+				if job.Database.Consistency == model.SQLLocked {
+					journal.info("Exporting database %q with a global SQL read lock.", job.Database.Name)
+				} else {
+					journal.info("Exporting database %q in a consistent transaction.", job.Database.Name)
+				}
+			},
+			Table: func(table string) {
+				journal.info("Exporting %s table %q...", job.Name, table)
+			},
+			Exported: func(elapsed time.Duration) {
+				journal.info("Database export complete for %s in %s.", job.Name, elapsed.Round(time.Millisecond))
+			},
 		}
-		return sqlbackup.Dump(ctx, c.CacheDir, job, consume)
+		return sqlbackup.Dump(ctx, c.CacheDir, job, progress, consume)
 	}
 	if journal.debug {
 		opt.Debug = func(message string) { journal.debugf("%s", message) }
@@ -834,7 +846,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			progress := newBackupProgress(log, j.Name, count, total)
 			progress.approx = cachedEstimate
 			progress.redact = journal.redact
-			progress.logLine = journal.info
+			progress.logLine = func(format string, args ...any) {
+				journal.writeLocked("INFO", format, args...)
+			}
 			journal.progress = progress
 			lastSample := time.Now()
 			if observer != nil {
@@ -846,15 +860,19 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				reportOperation(ctx, OperationProgress{Phase: PhaseCommit, Job: j.Name})
 			}
 			opt.Progress = func(stats model.Stats) {
+				journal.mu.Lock()
 				progress.update(stats)
+				journal.mu.Unlock()
 				if observer != nil && !committing && time.Since(lastSample) >= 500*time.Millisecond {
 					lastSample = time.Now()
 					observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
 				}
 			}
 			snap, stats, e = engine.Backup(ctx, s, v, opt, j)
+			journal.mu.Lock()
 			progress.finish(e == nil, stats)
 			journal.progress = nil
+			journal.mu.Unlock()
 			if attempt > 0 || committing || j.Database != nil || c.Repository.SMB == nil || replica != nil ||
 				ctx.Err() != nil || !store.IsSMBConnectionError(e) {
 				break
@@ -885,6 +903,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		if e := saveProgressEstimate(cache, j.Name, stats.Files, stats.ProcessedBytes); e != nil {
 			journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
+		}
+		if j.Database != nil {
+			journal.info("Repository uploads for %s took %s (%s content, %s metadata).", j.Name, stats.UploadTime.Round(time.Millisecond), readableBytes(stats.UploadedBytes), readableBytes(stats.MetadataBytes))
 		}
 		journal.info("Snapshot saved: %s (%d file%s, %s read, %s reused, %s uploaded, %s verified).", snap.ID, stats.Files, pluralSuffix(stats.Files), readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.UploadedBytes), readableBytes(stats.VerifiedBytes))
 		if snap.OmittedEntries() > 0 {

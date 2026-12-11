@@ -73,6 +73,8 @@ type Stats struct {
 	UploadedBytes        int64  `json:"uploaded_content_bytes"`
 	MetadataBytes        int64  `json:"uploaded_metadata_bytes"`
 	VerifiedBytes        int64  `json:"downloaded_verification_bytes"`
+
+	UploadTime time.Duration `json:"-"`
 }
 type Snapshot struct {
 	Version              int       `json:"version"`
