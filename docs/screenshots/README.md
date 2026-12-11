@@ -1,13 +1,30 @@
-# Native desktop screenshots
+# Sovrel desktop gallery
 
-The PNG files in this directory are rendered by Sovrel's Fyne desktop interface with disposable sample data. They are documentation illustrations, not recordings of a backup account or evidence of an operating-system integration test. The sample host, paths, timestamps and snapshot IDs are fictional; no credentials are used.
+[README](../../README.md) · [CLI operations](https://github.com/crdffrance/Sovrel/blob/main/docs/cli.md) · [Tests](https://github.com/crdffrance/Sovrel/blob/main/docs/testing.md)
 
-From the repository root, regenerate them with:
+These images come from Sovrel's Fyne desktop renderer. The host, paths, timestamps and restore points are sample data.
+
+| Plans | Restore |
+| --- | --- |
+| ![Plans with destinations, next runs and integrity checks](overview.png) | ![Dated restore points and a searchable file tree](restore.png) |
+| **Backup in progress** | **Activity** |
+| ![Backup progress with rate and estimated time](backup-progress.png) | ![Recent operations and their results](activity.png) |
+| **Create a plan** | **Schedule** |
+| ![Plan setup wizard](setup.png) | ![Per-plan backup and maintenance schedule](schedule.png) |
+| **Sources** | **Settings** |
+| ![Folder and database configuration](sources.png) | ![Desktop update settings](maintenance.png) |
+| **Dark appearance** | **About Sovrel** |
+| ![Plans view in dark appearance](overview-dark.png) | ![About dialog with version and project site](about.png) |
+
+## Regenerate the images
+
+From the repository root, render a set of light screenshots and the active tray badge into a review directory.
 
 ```sh
-SOVREL_SCREENSHOT_DIR="$PWD/docs/screenshots" go test -tags docscreenshot ./cmd/sovrel-gui -run '^TestDocumentationScreenshots$' -count=1
+output=$(mktemp -d)
+SOVREL_SCREENSHOT_DIR="$output" go test -mod=readonly -tags docscreenshot ./cmd/sovrel-gui -run '^TestDocumentationScreenshots$' -count=1
 ```
 
-The tagged [screenshot test](../../cmd/sovrel-gui/docscreenshot_test.go) uses Fyne's software test renderer, so it does not need a display server. Review all images after changing the GUI. A screenshot cannot replace an interactive install, backup, restore or notification test on each operating system.
+Compare the new images with this gallery and copy the updated files after review. The renderer uses Fyne's software test driver and the same tray artwork as the app. [Screenshot source](https://github.com/crdffrance/Sovrel/blob/main/cmd/sovrel-gui/docscreenshot_test.go)
 
-Set `SOVREL_SCREENSHOT_DARK=1` and use a separate output directory to preview the dark appearance without replacing the light images. Its `overview.png` is the source for `overview-dark.png`. Set `SOVREL_SCREENSHOT_COMPACT=1` to render at 800 × 600 for layout checks.
+Use a separate output directory and set `SOVREL_SCREENSHOT_DARK=1` to render dark mode. Its `overview.png` is the source for `overview-dark.png`. Set `SOVREL_SCREENSHOT_COMPACT=1` to render at 800 × 600 for layout checks.

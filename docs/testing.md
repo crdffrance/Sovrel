@@ -1,0 +1,38 @@
+# Reproduce the tests
+
+[README](../README.md) · [CLI operations](cli.md) · [Repositories](repositories.md)
+
+Use the Go version in [go.mod](../go.mod). For a Linux build with UI tests, install the OpenGL, X11, Wayland and xkbcommon development libraries used by the [build workflow](../.github/workflows/build.yml). `make release` builds Linux amd64 and arm64 CLI binaries under `dist/` and writes `SHA256SUMS` for those local builds. The [desktop workflow](../.github/workflows/desktop.yml) covers Windows and macOS packaging, native startup and installers. Its Linux job covers the native desktop build.
+
+## Local repository
+
+```sh
+go test -mod=readonly ./...
+go test -mod=readonly -race -count=1 ./...
+go test -mod=readonly -count=1 -run 'TestDesktopDestinationJourney/local-' ./cmd/sovrel-gui
+```
+
+The desktop journey exercises creation, destination testing, backup, quick verification, snapshot selection, and restore with a real local repository. It includes AES-256-GCM, XChaCha20-Poly1305 and encryption off.
+
+- Run the [file benchmark](../tests/benchmark-files.py) with an empty temporary directory to measure the initial pass, an unchanged pass and a 1% change across 100,000 files. It writes duration, peak memory and upload metrics to `results.json`.
+- Run `SOVREL_LARGE_TEST=1 go test -timeout 10m -run TestOneGiBRecovery -v ./internal/engine` to verify deduplication after an insertion into a 1 GiB file and recover both versions.
+- Run `SOVREL_STRESS_TEST=1 go test -timeout 15m -run TestThousandsOfFilesRoundTrip -v ./internal/app` to check two generations of 3,200 files with filters, additions, updates, deletions, links, full verification and selective restore.
+
+## Remote destinations
+
+Use disposable credentials, an isolated S3 bucket or SMB share, and test files created for the run.
+
+- **S3 CLI.** Set `SOVREL_TEST_S3_BUCKET` and normal AWS credentials. For an S3-compatible provider, set `SOVREL_TEST_S3_ENDPOINT` and `AWS_REGION`. Run `go test -count=1 -run '^TestS3Recovery$' -v ./internal/app`. It performs backup, restore and repository integrity checks in a random test prefix and cleans up that prefix.
+- **S3 desktop.** Set `SOVREL_TEST_GUI_S3_ENDPOINT` to the isolated HTTPS endpoint, `SOVREL_TEST_S3_BUCKET` to the test bucket, and `AWS_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Run `go test -count=1 -run 'TestDesktopDestinationJourney/s3' -v ./cmd/sovrel-gui`.
+- **SMB CLI on Windows or macOS.** Set `SOVREL_TEST_SMB_SHARE`, `SOVREL_TEST_SMB_PORT`, `SOVREL_TEST_SMB_USER` and `SOVREL_TEST_SMB_PASSWORD`. Run `go test -count=1 -run '^TestSMBBackupRestoreIntegration$' -v ./internal/app`.
+- **SMB desktop on Windows or macOS.** Set `SOVREL_TEST_SMB_SHARE`, `SOVREL_TEST_SMB_USER` and `SOVREL_TEST_SMB_PASSWORD`. Run `go test -count=1 -run 'TestDesktopDestinationJourney/smb' -v ./cmd/sovrel-gui`. Set `SOVREL_TEST_SMB_READ_ONLY` as well for `TestDesktopSMBDestinationFeedback` to exercise read-only restore access and rejected write access.
+
+## SQL integration
+
+The [SQL integration script](../tests/sql-integration.sh) dumps and imports a database. Run it in a disposable MariaDB or MySQL container with the server, matching client and Linux `sovrel` binary available. The third argument selects `defaults` or `socket`. Run the socket case as a Linux account with matching database authentication. See [the database setup guide](cli.md#mariadb-and-mysql-databases).
+
+## Installed UI and screenshots
+
+On a test machine, open Sovrel in the signed-in desktop session. Create a local plan and turn on its agent. Observe the status icon during a backup, restore from an earlier point into a fresh directory, and compare the restored bytes. Confirm the same snapshots appear in the CLI. For Parallels, the [Windows input helper](../tests/gui-windows-input.ps1) can send input to the installed Sovrel window from the interactive guest session. Take a screenshot with `prlctl capture <vm> --file <image>` before selecting coordinates relative to the window's client area.
+
+The [screenshot gallery](screenshots/README.md) describes the documentation renderer and its sample data. The renderer runs without a display server. Native installation, notification delivery and tray behavior should be checked in a real desktop session.
