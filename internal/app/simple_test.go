@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
 
@@ -27,12 +29,27 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	specialFolder := "données [2026] # & 📁"
+	specialFile := "été [1] + %.txt"
+	if runtime.GOOS != "windows" {
+		specialFile = "été *?[] : \\ \t\n.txt "
+	}
+	if err := os.Mkdir(filepath.Join(first, specialFolder), 0700); err != nil {
+		t.Fatal(err)
+	}
+	specialPath := filepath.Join(first, specialFolder, specialFile)
+	if err := os.WriteFile(specialPath, []byte("literal filename contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		t.Fatal(err)
 	}
 	secret := filepath.Join(dir, "secret")
 	if err := os.WriteFile(secret, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(secret, 0600); err != nil {
 		t.Fatal(err)
 	}
 	public := filepath.Join(dir, "public")
@@ -42,6 +59,9 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 	configFile := filepath.Join(dir, "config.yaml")
 	config := fmt.Sprintf("# keep comment\nhost: test\nrepository: {local_path: %q}\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\ncache_dir: %q\nbackups: []\n", filepath.Join(dir, "repo"), filepath.Join(dir, "vault"), secret, public, filepath.Join(dir, "cache"))
 	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(configFile, 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out, log bytes.Buffer
@@ -99,6 +119,16 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 	}
 	if restored, err := os.ReadFile(filepath.Join(toSelected, "etc", "note.txt")); err != nil || string(restored) != first {
 		t.Fatalf("selected file content: %q, %v", restored, err)
+	}
+	toSpecial := filepath.Join(dir, "restore-special")
+	if runtime.GOOS != "windows" {
+		toSpecial += " "
+	}
+	if err := run("restore", "files", "--name", generatedBackupName(first), "--path", toSpecial, "--include", specialFolder+"/"+specialFile, "--latest"); err != nil {
+		t.Fatalf("restore a literal path: %v\n%s", err, log.String())
+	}
+	if restored, err := os.ReadFile(filepath.Join(toSpecial, "etc", specialFolder, specialFile)); err != nil || string(restored) != "literal filename contents" {
+		t.Fatalf("literal filename did not round-trip: %q, %v", restored, err)
 	}
 	if err := run("delete", "files", "--path", second); err != nil {
 		t.Fatal(err)

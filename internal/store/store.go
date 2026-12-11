@@ -226,7 +226,7 @@ func open(ctx context.Context, c Config, mode repositoryOpenMode) (Store, error)
 			}
 			if err != nil {
 				root.Close()
-				return nil, err
+				return nil, fmt.Errorf("open private repository directory %q: %w", checkPath, err)
 			}
 		}
 		return &localStore{root}, nil

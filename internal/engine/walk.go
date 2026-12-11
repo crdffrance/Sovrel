@@ -159,6 +159,19 @@ type walker struct {
 	dirs            []sourceItem
 }
 
+// WalkDir reports directory listing failures after it visits the directory.
+// Retry a share or file lock there just as we do when opening file contents.
+type sourceDirectoryFS struct {
+	fs.FS
+	ctx context.Context
+}
+
+func (s sourceDirectoryFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	return retrySourceLock(s.ctx, func() ([]fs.DirEntry, error) {
+		return fs.ReadDir(s.FS, name)
+	})
+}
+
 // unavailableRoot is reported when the contents of a source cannot be listed.
 type unavailableRoot struct{ error }
 
@@ -179,7 +192,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	logical := real
 	var e error
 	if r.OriginalPath == "" {
-		real, e = filepath.EvalSymlinks(r.Path)
+		real, e = retrySourceLock(ctx, func() (string, error) { return filepath.EvalSymlinks(r.Path) })
 		logical = real
 	} else {
 		if !filepath.IsAbs(r.OriginalPath) {
@@ -190,12 +203,12 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	if e != nil {
 		return unavailableRoot{fmt.Errorf("%s: %w", r.Name, e)}
 	}
-	root, e := os.OpenRoot(real)
+	root, e := retrySourceLock(ctx, func() (*os.Root, error) { return os.OpenRoot(real) })
 	if e != nil {
 		return unavailableRoot{fmt.Errorf("open source %s: %w", r.Name, e)}
 	}
 	defer root.Close()
-	start, e := root.Stat(".")
+	start, e := retrySourceLock(ctx, func() (os.FileInfo, error) { return root.Stat(".") })
 	if e != nil {
 		return unavailableRoot{fmt.Errorf("inspect source %s: %w", r.Name, e)}
 	}
@@ -216,7 +229,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 	}
 	w.dirs = nil
-	e = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+	e = fs.WalkDir(sourceDirectoryFS{FS: root.FS(), ctx: ctx}, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -270,6 +283,17 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 			return nil
 		}
+		// A path with undecodable bytes cannot be represented in a v1 manifest.
+		// Check before stat so the omission carries the actual reason.
+		if !utf8.ValidString(name) {
+			if rel != "." && w.skipSourceIssue(name, errSourceEncoding) {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			return fmt.Errorf("%q: %w", name, errSourceEncoding)
+		}
 		info, e := retrySourceLock(ctx, d.Info)
 		if e != nil {
 			if rel != "." && w.skipSourceIssue(name, sourceFilesystemError(e)) {
@@ -291,16 +315,24 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 			return nil
 		}
-		reparse, e := sourceReparseType(real, rel, info)
+		reparse, e := retrySourceLock(ctx, func() (sourceReparse, error) { return sourceReparseType(real, rel, info) })
 		if e != nil {
 			if w.skipSourceIssue(name, sourceFilesystemError(&os.PathError{Op: "read reparse attributes", Path: abs, Err: e})) {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
 				return nil
 			}
 			return fmt.Errorf("read reparse attributes for %s: %w", name, e)
 		}
 		if reparse == junctionSource {
 			if w.note != nil {
-				return w.note(name, windowsDirectoryJunction)
+				if err := w.note(name, windowsDirectoryJunction); err != nil {
+					return err
+				}
+			}
+			if d.IsDir() {
+				return fs.SkipDir
 			}
 			return nil
 		}
@@ -320,7 +352,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			entry.Size = info.Size()
 		case info.Mode()&fs.ModeSymlink != 0:
 			entry.Kind = "symlink"
-			entry.Target, e = root.Readlink(rel)
+			entry.Target, e = retrySourceLock(ctx, func() (string, error) { return root.Readlink(rel) })
 			if e != nil {
 				if w.skipSourceIssue(name, sourceFilesystemError(e)) {
 					return nil
@@ -341,9 +373,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 			return fmt.Errorf("%s: %w; exclude it explicitly", name, ErrUnsupportedSourceType)
 		}
-		// JSON would otherwise silently replace invalid Linux filename bytes
-		// with U+FFFD. Prefer an actionable error to a lossy restore.
-		if !utf8.ValidString(entry.Path) || !utf8.ValidString(entry.Target) {
+		if !utf8.ValidString(entry.Target) {
 			if rel != "." && w.skipSourceIssue(name, errSourceEncoding) {
 				if info.IsDir() {
 					return fs.SkipDir
@@ -372,7 +402,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	if e != nil {
 		return fmt.Errorf("scan %s: %w", r.Name, e)
 	}
-	end, e := os.Stat(r.Path)
+	end, e := retrySourceLock(ctx, func() (os.FileInfo, error) { return os.Stat(r.Path) })
 	if e != nil {
 		return e
 	}
@@ -406,8 +436,11 @@ func (w *walker) skipSourceIssue(name string, err error) bool {
 
 func (w *walker) skipSourceRoot(name string, err error) bool {
 	var unavailable unavailableRoot
-	if w.skipUnavailable == nil || !errors.As(err, &unavailable) {
+	if w.skipUnavailable == nil || !errors.As(err, &unavailable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
+	}
+	if errors.Is(err, ErrSourceFileLocked) {
+		return w.skipSourceIssue(name, err)
 	}
 	w.skipUnavailable(name, err)
 	return true

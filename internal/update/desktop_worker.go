@@ -121,7 +121,7 @@ func desktopWorkerPath(target string) (string, error) {
 
 // StartDesktopWorker runs a protected copy of the installed CLI after this
 // process exits, so Windows can replace both original executables.
-func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int, channel string) error {
+func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int, channel, request string) error {
 	if err := requireDesktopElevation(); err != nil {
 		return err
 	}
@@ -147,6 +147,9 @@ func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int, channel 
 		return err
 	}
 	args := []string{"update", "--desktop-worker", "--wait-pid", fmt.Sprint(guiPID), "--channel", channel}
+	if request != "" {
+		args = append(args, "--desktop-request", request)
+	}
 	if rollback {
 		args = append(args, "--rollback")
 	}
@@ -159,13 +162,8 @@ func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int, channel 
 	}
 	defer logFile.Close()
 	command.Stdout, command.Stderr = logFile, logFile
-	if err := writeDesktopUpdateStatus(targets.CLI, DesktopUpdateStatus{State: "running", Message: "Verified update is being installed. Reopen Sovrel shortly.", Time: time.Now().UTC()}); err != nil {
-		_ = os.Remove(worker)
-		return err
-	}
 	if err := command.Start(); err != nil {
 		_ = os.Remove(worker)
-		_ = writeDesktopUpdateStatus(targets.CLI, DesktopUpdateStatus{State: "failed", Message: err.Error(), Time: time.Now().UTC()})
 		return err
 	}
 	_ = command.Process.Release()
@@ -173,7 +171,7 @@ func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int, channel 
 }
 
 // RunDesktopWorker is invoked only by the protected helper copy.
-func RunDesktopWorker(ctx context.Context, rollback bool, guiPID int, currentVersion, channel string, out io.Writer) (err error) {
+func RunDesktopWorker(ctx context.Context, rollback bool, guiPID int, currentVersion, channel, request string, out io.Writer) (err error) {
 	if err := requireDesktopElevation(); err != nil {
 		return err
 	}
@@ -189,26 +187,43 @@ func RunDesktopWorker(ctx context.Context, rollback bool, guiPID int, currentVer
 		return errors.New("desktop update worker must run from the protected installation directory")
 	}
 	defer cleanupDesktopWorker(self)
+	lock, err := lockUpdate(targets.CLI)
+	if err != nil {
+		return err
+	}
+	defer unlockUpdate(lock)
+	report := func(state, message string) error {
+		return writeDesktopUpdateStatus(targets.CLI, DesktopUpdateStatus{
+			Request: request, State: state, Version: currentVersion, Message: message, Time: time.Now().UTC(),
+		})
+	}
 	defer func() {
-		message := "Desktop update completed. Open Sovrel again."
+		message := "Sovrel was updated to " + currentVersion + "."
 		if rollback {
-			message = "Desktop rollback completed. Open Sovrel again."
+			message = "Sovrel was restored to " + currentVersion + "."
 		}
-		state := DesktopUpdateStatus{State: "complete", Version: currentVersion, Message: message, Time: time.Now().UTC()}
+		state := "complete"
 		if err != nil {
-			state.State, state.Message = "failed", err.Error()
+			state, message = "failed", err.Error()
 		}
-		if statusErr := writeDesktopUpdateStatus(targets.CLI, state); statusErr != nil {
+		if statusErr := report(state, message); statusErr != nil {
 			fmt.Fprintf(out, "Could not save update status: %v\n", statusErr)
 		}
 	}()
-	if guiPID > 0 {
-		if err := waitForDesktopProcess(ctx, guiPID); err != nil {
+	if err := report("running", "Preparing the signed desktop update."); err != nil {
+		return err
+	}
+	beforeSwap := func() error {
+		if guiPID == 0 {
+			return nil
+		}
+		if err := report("ready", "Verified files are ready. Sovrel will restart to finish installation."); err != nil {
 			return err
 		}
+		return waitForDesktopProcess(ctx, guiPID)
 	}
 	if rollback {
-		version, rollbackErr := RollbackDesktopPair(ctx, targets)
+		version, rollbackErr := rollbackDesktopPair(ctx, targets, beforeSwap)
 		if rollbackErr != nil {
 			return rollbackErr
 		}
@@ -224,7 +239,7 @@ func RunDesktopWorker(ctx context.Context, rollback bool, guiPID int, currentVer
 	if candidate == nil {
 		return errors.New("no newer desktop release is available on the selected channel")
 	}
-	if err := client.ApplyDesktopPair(ctx, candidate, targets); err != nil {
+	if err := client.applyDesktopPair(ctx, candidate, targets, beforeSwap); err != nil {
 		return err
 	}
 	currentVersion = candidate.Tag

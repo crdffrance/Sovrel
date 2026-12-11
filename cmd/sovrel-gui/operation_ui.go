@@ -86,7 +86,7 @@ func actionFailureHint(label string, err error) string {
 	var apiError interface{ ErrorCode() string }
 	switch {
 	case errors.Is(err, engine.ErrSourceFileLocked):
-		return "Another application locked a source file. See Activity for the file, then close the application and retry or use a Windows volume snapshot (VSS)."
+		return "Another application locked a source file or folder. See Activity for its path, then close the application and retry or use a Windows volume snapshot (VSS)."
 	case errors.Is(err, engine.ErrUnsupportedSourceType):
 		return "A source contains an unsupported file type. Open Activity for the path to exclude from the backup."
 	case errors.As(err, &apiError):
@@ -487,4 +487,5 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	u.renderOverview(u.overview)
 	u.restore.updateButtons()
 	u.refresh()
+	u.maybeInstallUpdate()
 }

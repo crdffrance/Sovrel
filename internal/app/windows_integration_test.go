@@ -153,6 +153,19 @@ func testWindowsIncrementalRoundTrip(t *testing.T, consistency string) {
 	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
+	if consistency == "required" {
+		// Keep the live file locked through the next backup and both restores.
+		// A successful second snapshot must read the updated bytes through VSS.
+		locked, err := os.OpenFile(file, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer locked.Close()
+		if err := filelock.Lock(locked); err != nil {
+			t.Fatal(err)
+		}
+		defer filelock.Unlock(locked)
+	}
 	latest, changed := backup()
 	if changed.ReadBytes != int64(len(updated)) || changed.UploadedBytes == 0 {
 		t.Fatalf("backup after a same-size edit with preserved last-write time: %+v", changed)
@@ -198,7 +211,7 @@ func checkWindowsPartialBackup(t *testing.T, configPath, cacheDir, lockedPath st
 	if err := run("backup", "--all", "--skip-locked-files=false"); !errors.Is(err, engine.ErrSourceFileLocked) {
 		t.Fatalf("strict override accepted a locked file: %v", err)
 	}
-	if result, ok := run("backup", "--all").(PartialBackupError); !ok || result.SkippedLockedFiles != 1 || !strings.Contains(log.String(), `Skipped locked source file "source/file.txt"`) {
+	if result, ok := run("backup", "--all").(PartialBackupError); !ok || result.SkippedLockedFiles != 1 || !strings.Contains(log.String(), `Skipped locked source entry "source/file.txt"`) {
 		t.Fatalf("expected a partial backup with a warning: %v\n%s", result, log.String())
 	}
 	points, err := (DesktopHistory{ConfigPath: configPath}).Snapshots(t.Context())

@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// ErrSourceFileLocked is returned when another application keeps a source file
+// ErrSourceFileLocked is returned when another application keeps a source entry
 // locked through the bounded read retries.
-var ErrSourceFileLocked = errors.New("source file locked by another application")
+var ErrSourceFileLocked = errors.New("source file or folder locked by another application")
 
 var (
 	errSourceChanged  = errors.New("file changed or was replaced during backup")

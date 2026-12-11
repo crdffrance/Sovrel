@@ -41,7 +41,11 @@ func (u *desktopUI) configureTray(desk desktop.App, icon fyne.Resource) {
 	quit := fyne.NewMenuItem("Quit Sovrel", u.app.Quit)
 	quit.IsQuit = true // Fyne otherwise appends its own localized Quit item.
 	menu := fyne.NewMenu("Sovrel", status, fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("Open Sovrel", func() { u.window.Show(); u.window.RequestFocus() }),
+		fyne.NewMenuItem("Open Sovrel", func() {
+			u.windowHidden = false
+			u.window.Show()
+			u.window.RequestFocus()
+		}),
 		fyne.NewMenuItem("Back up now", u.backupNow),
 		fyne.NewMenuItemSeparator(), quit,
 	)

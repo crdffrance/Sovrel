@@ -39,7 +39,7 @@ func TestPartialRestoreShowsOmittedFiles(t *testing.T) {
 	}
 	r.selected = model.Snapshot{ID: "partial", SkippedLockedFiles: 1, SkippedLockedPaths: []string{"documents/in-use.txt"}}
 	r.updateButtons()
-	if r.omittedFiles.Hidden || !strings.Contains(r.snapshotText(r.selected), "Partial (1 locked file omitted)") {
+	if r.omittedFiles.Hidden || !strings.Contains(r.snapshotText(r.selected), "Partial (1 locked item omitted)") {
 		t.Fatal("partial restore point is not clearly marked")
 	}
 	test.Tap(r.omittedFiles)

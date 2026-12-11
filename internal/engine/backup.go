@@ -478,7 +478,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 						b.snap.SkippedLockedPaths = append(b.snap.SkippedLockedPaths, name)
 					}
 					if opt.Warning != nil {
-						opt.Warning(fmt.Sprintf("Skipped locked source file %q", name))
+						opt.Warning(fmt.Sprintf("Skipped locked source entry %q", name))
 					}
 				}
 			}

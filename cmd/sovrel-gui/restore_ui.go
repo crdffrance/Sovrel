@@ -309,7 +309,7 @@ func (r *restoreViewState) snapshotLabel(snapshot model.Snapshot) string {
 	if snapshot.SkippedSourceEntries > 0 {
 		label += " · Partial (" + countLabel(snapshot.OmittedEntries(), "source entry") + " omitted)"
 	} else if snapshot.SkippedLockedFiles > 0 {
-		label += " · Partial (" + countLabel(snapshot.SkippedLockedFiles, "locked file") + " omitted)"
+		label += " · Partial (" + countLabel(snapshot.SkippedLockedFiles, "locked item") + " omitted)"
 	}
 	return label
 }
@@ -463,7 +463,7 @@ func (r *restoreViewState) updateButtons() {
 			connection.Enable()
 		}
 	}
-	if r.ui.busy || !r.entriesReady || r.selected.ID == "" || !filepath.IsAbs(strings.TrimSpace(r.destination.Text)) {
+	if r.ui.busy || !r.entriesReady || r.selected.ID == "" || !filepath.IsAbs(r.destination.Text) {
 		r.restore.Disable()
 	} else {
 		r.restore.Enable()
@@ -531,7 +531,7 @@ func (r *restoreViewState) confirmRestore() {
 	if r.restore.Disabled() {
 		return
 	}
-	destination := filepath.Clean(strings.TrimSpace(r.destination.Text))
+	destination := filepath.Clean(r.destination.Text)
 	if err := confirmEmptyFolder(destination); err != nil {
 		r.setMessage(err.Error())
 		return

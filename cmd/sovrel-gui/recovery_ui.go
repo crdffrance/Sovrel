@@ -204,14 +204,14 @@ func (w *recoveryWizard) checkSource(advance bool) {
 func (w *recoveryWizard) unlock() {
 	request := w.form.request()
 	if w.separate.Checked {
-		request.RecoveryPrivateKey = strings.TrimSpace(w.key.Text)
+		request.RecoveryPrivateKey = w.key.Text
 		request.RecoveryFingerprint = strings.TrimSpace(w.fingerprint.Text)
 		if !filepath.IsAbs(request.RecoveryPrivateKey) {
 			w.message.SetText("Choose the original recovery private key file.")
 			return
 		}
 	} else {
-		request.RecoveryKit = strings.TrimSpace(w.kit.Text)
+		request.RecoveryKit = w.kit.Text
 		if !filepath.IsAbs(request.RecoveryKit) {
 			w.message.SetText("Choose the folder containing private.json and fingerprint.txt.")
 			return
