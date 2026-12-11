@@ -6,15 +6,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to publish.
-        required: true
+        description: Optional check that must match the selected version tag.
+        required: false
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -35,13 +35,18 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ inputs.tag || github.ref }}
       - id: tag
         name: Require a version tag on main
         shell: bash
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ github.ref_name }}
+          EVENT_REF: ${{ github.ref }}
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
+          if [[ $EVENT_REF != "refs/tags/$TAG" || ( -n $REQUESTED_TAG && $REQUESTED_TAG != "$TAG" ) ]]; then
+            echo 'Run the release workflow on the version tag itself.' >&2
+            exit 1
+          fi
           if [[ ! $TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta)\.[1-9][0-9]*)?$ ]]; then
             echo 'Use vX.Y.Z, vX.Y.Z-alpha.N or vX.Y.Z-beta.N.' >&2
             exit 1
@@ -68,7 +73,6 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       version: ${{ needs.validate.outputs.tag }}
-      source_ref: ${{ needs.validate.outputs.commit }}
 
   desktop:
     name: Build Windows and macOS archives
@@ -78,7 +82,6 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       version: ${{ needs.validate.outputs.tag }}
-      source_ref: ${{ needs.validate.outputs.commit }}
 
   publish:
     name: Publish release
@@ -88,7 +91,8 @@ jobs:
       attestations: write
       id-token: write
     uses: ./.github/workflows/publish.yml
-    secrets: inherit
+    secrets:
+      SOVREL_RELEASE_SIGNING_KEY: ${{ secrets.SOVREL_RELEASE_SIGNING_KEY }}
     with:
       tag: ${{ needs.validate.outputs.tag }}
       source_ref: ${{ needs.validate.outputs.commit }}

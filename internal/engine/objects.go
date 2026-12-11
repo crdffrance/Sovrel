@@ -51,6 +51,9 @@ func initCodecs() error {
 
 // frame encodes the clear length and codec before wrapping the object in AEAD.
 func frame(data []byte, profile string) ([]byte, int, error) {
+	if len(data) > maxManifest {
+		return nil, 0, errors.New("frame exceeds size limit")
+	}
 	if err := initCodecs(); err != nil {
 		return nil, 0, err
 	}
@@ -73,10 +76,9 @@ func frame(data []byte, profile string) ([]byte, int, error) {
 			body = b
 		}
 	}
-	out := make([]byte, 5, len(body)+5)
-	out[0] = codec
-	binary.BigEndian.PutUint32(out[1:], uint32(len(data)))
-	return append(out, body...), len(data) - len(body), nil
+	header := [5]byte{codec}
+	binary.BigEndian.PutUint32(header[1:], uint32(len(data)))
+	return append(header[:], body...), len(data) - len(body), nil
 }
 
 func unframe(b []byte, limit int) ([]byte, error) {

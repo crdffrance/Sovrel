@@ -17,7 +17,6 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       version: main-${{ github.sha }}
-      source_ref: ${{ github.sha }}
 
   desktop:
     name: Build Windows and macOS
@@ -27,7 +26,6 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       version: main-${{ github.sha }}
-      source_ref: ${{ github.sha }}
 
   publish-main:
     name: Publish main prerelease
@@ -38,7 +36,8 @@ jobs:
       attestations: write
       id-token: write
     uses: ./.github/workflows/publish.yml
-    secrets: inherit
+    secrets:
+      SOVREL_RELEASE_SIGNING_KEY: ${{ secrets.SOVREL_RELEASE_SIGNING_KEY }}
     with:
       tag: main-${{ github.sha }}
       source_ref: ${{ github.sha }}

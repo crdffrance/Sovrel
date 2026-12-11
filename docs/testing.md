@@ -4,6 +4,8 @@
 
 Use the Go version in [go.mod](../go.mod). For a Linux build with UI tests, install the OpenGL, X11, Wayland and xkbcommon development libraries used by the [build workflow](../.github/workflows/build.yml). `make release` builds Linux amd64 and arm64 CLI binaries under `dist/` and writes `SHA256SUMS` for those local builds. The [desktop workflow](../.github/workflows/desktop.yml) covers Windows and macOS packaging, native startup and installers. Its Linux job covers the native desktop build.
 
+To rerun a failed tagged release, rerun its existing Actions job. To dispatch the workflow again, select the version tag itself with `gh workflow run release.yml --ref vX.Y.Z`. The builds use the commit selected by the GitHub event. The release workflow checks that the tag points to that commit and is reachable from `main`.
+
 ## Local repository
 
 ```sh
