@@ -53,10 +53,10 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 	u.progress.Hide()
 	u.indeterminate = widget.NewProgressBarInfinite()
 	u.indeterminate.Hide()
-	u.cancelButton = widget.NewButton("Cancel", u.requestOperationCancel)
-	u.operationDetails = widget.NewButtonWithIcon("Activity", theme.ListIcon(), func() { u.tabs.SelectIndex(activityView) })
+	u.cancelButton = widget.NewButton(tr("Cancel"), u.requestOperationCancel)
+	u.operationDetails = widget.NewButtonWithIcon(tr("Activity"), theme.ListIcon(), func() { u.tabs.SelectIndex(activityView) })
 	u.operationDetails.Importance = widget.LowImportance
-	u.dismissOperation = widget.NewButton("Dismiss", func() {
+	u.dismissOperation = widget.NewButton(tr("Dismiss"), func() {
 		u.operationPanel.Hide()
 		u.status.SetText("")
 		u.setManualAttention(false)
@@ -82,7 +82,7 @@ func (u *desktopUI) requestOperationCancel() {
 		return
 	}
 	u.cancelRequested = true
-	u.progressText.SetText("Cancelling safely…")
+	u.progressText.SetText(tr("Cancelling safely…"))
 	u.showTransfer("")
 	u.cancelButton.Disable()
 	u.log(cancellationMessage)
@@ -106,39 +106,39 @@ func (u *desktopUI) startBackup() {
 
 func actionFailureHint(label string, err error) string {
 	if label == installUpdateAction || label == rollbackUpdateAction {
-		return productName + " could not finish the update. Open Activity for details."
+		return tr("%s could not finish the update. Open Activity for details.", productName)
 	}
 	var networkError *net.OpError
 	var requestError *url.Error
 	var apiError interface{ ErrorCode() string }
 	switch {
 	case errors.Is(err, app.ErrRepositoryBusy):
-		return "Another operation is using this repository. Try again when it finishes."
+		return tr("Another operation is using this repository. Try again when it finishes.")
 	case errors.Is(err, store.ErrSMBHostNotFound), errors.Is(err, store.ErrSMBLogon), errors.Is(err, store.ErrSMBShareNotFound):
 		return destinationHelp(err)
 	case errors.Is(err, engine.ErrSourceFileLocked):
-		return "Another application locked a source file or folder. See Activity for its path, then close the application and retry."
+		return tr("Another application locked a source file or folder. See Activity for its path, then close the application and retry.")
 	case errors.Is(err, engine.ErrUnsupportedSourceType):
-		return "A source contains an unsupported file type. Open Activity for the path to exclude from the backup."
+		return tr("A source contains an unsupported file type. Open Activity for the path to exclude from the backup.")
 	case errors.As(err, &apiError):
 		return destinationHelp(err)
 	case errors.As(err, &networkError), errors.As(err, &requestError), errors.Is(err, context.DeadlineExceeded):
-		return "The destination could not be reached. Check the connection and try again."
+		return tr("The destination could not be reached. Check the connection and try again.")
 	case errors.Is(err, os.ErrPermission):
-		return "Access was denied. Check the folder or destination permissions."
+		return tr("Access was denied. Check the folder or destination permissions.")
 	case errors.Is(err, os.ErrNotExist):
-		return "A required file or folder is missing. Check the source and destination."
+		return tr("A required file or folder is missing. Check the source and destination.")
 	case label == "Restore":
-		return "The restore could not finish. Open Activity for details."
+		return tr("The restore could not finish. Open Activity for details.")
 	default:
-		return "Open Activity for the error and try again after fixing it."
+		return tr("Open Activity for the error and try again after fixing it.")
 	}
 }
 
 func (u *desktopUI) activityPage() fyne.CanvasObject {
 	u.activityLog, u.activityDetail = readout(), readout()
-	u.activityDetail.SetText("Select an operation to see its result.")
-	detailTitle := newOutcomeLabel(title("Operation details"), theme.ColorNameForeground)
+	u.activityDetail.SetText(tr("Select an operation to see its result."))
+	detailTitle := newOutcomeLabel(title(tr("Operation details")), theme.ColorNameForeground)
 	detailMeta := caption("")
 	detailTitle.SizeName = theme.SizeNameSubHeadingText
 	detailMetadata := accentLabel(detailMeta, mutedTextColor)
@@ -147,30 +147,30 @@ func (u *desktopUI) activityPage() fyne.CanvasObject {
 		func() fyne.CanvasObject { return newSummaryRow() },
 		func(index int, object fyne.CanvasObject) {
 			event := u.results[index]
-			object.(*summaryRow).setOutcome(event.Operation+" · "+event.Outcome, strings.Join(nonEmpty(dateTime(event.When), event.Plan), " · "), event.Outcome)
+			object.(*summaryRow).setOutcome(tr(event.Operation)+" · "+tr(event.Outcome), strings.Join(nonEmpty(dateTime(event.When), event.Plan), " · "), event.Outcome)
 		},
 	)
 	u.activityList.OnSelected = func(index int) {
 		event := u.results[index]
-		detailTitle.setOutcome(event.Operation+" · "+event.Outcome, event.Outcome)
+		detailTitle.setOutcome(tr(event.Operation)+" · "+tr(event.Outcome), event.Outcome)
 		detailMeta.SetText(strings.Join(nonEmpty(dateTime(event.When), event.Plan), " · "))
 		detailMetadata.Show()
 		u.activityDetail.SetText(event.Detail)
 	}
 	details := container.NewVScroll(container.NewVBox(detailTitle.view, detailMetadata, u.activityDetail,
-		widget.NewAccordion(widget.NewAccordionItem("Session log", u.activityLog))))
+		widget.NewAccordion(widget.NewAccordionItem(tr("Session log"), u.activityLog))))
 	body := container.NewHSplit(card(u.activityList), card(details))
 	body.SetOffset(0.43)
 	copyFeedback := caption("")
-	u.copyLogsButton = widget.NewButtonWithIcon("Copy logs", theme.ContentCopyIcon(), func() {
+	u.copyLogsButton = widget.NewButtonWithIcon(tr("Copy logs"), theme.ContentCopyIcon(), func() {
 		u.app.Clipboard().SetContent(u.activityReport())
-		copyFeedback.SetText("Logs copied")
+		copyFeedback.SetText(tr("Logs copied"))
 	})
 	u.copyLogsButton.Importance = widget.LowImportance
 	if len(u.results) == 0 && u.sessionLog.Len() == 0 {
 		u.copyLogsButton.Disable()
 	}
-	heading := container.NewBorder(nil, nil, nil, container.NewHBox(copyFeedback, u.copyLogsButton), headline("Recent operations"))
+	heading := container.NewBorder(nil, nil, nil, container.NewHBox(copyFeedback, u.copyLogsButton), headline(tr("Recent operations")))
 	return container.NewPadded(container.NewBorder(heading, nil, nil, nil, body))
 }
 
@@ -360,7 +360,7 @@ func (u *desktopUI) watchTransfer(finished <-chan struct{}) {
 }
 
 func progressPresentation(progress app.OperationProgress) (string, float64, bool) {
-	text := string(progress.Phase)
+	text := tr(string(progress.Phase))
 	done, total := progress.Done, progress.Total
 	if progress.Job != "" {
 		text += " · " + snapshotJobLabel(progress.Job, nil)
@@ -369,10 +369,10 @@ func progressPresentation(progress app.OperationProgress) (string, float64, bool
 	case app.PhaseBackup, app.PhaseSaved:
 		text += " · " + countLabel(progress.Stats.Files, "file") + " · " + displayBytes(progress.Stats.ProcessedBytes)
 		if progress.Estimated && progress.Total > 0 {
-			text += " of about " + displayBytes(progress.Total)
+			text += " " + tr("of about %s", displayBytes(progress.Total))
 		}
 		if progress.Stats.UploadedBytes > 0 {
-			text += " · " + displayBytes(progress.Stats.UploadedBytes) + " uploaded"
+			text += " · " + tr("%s uploaded", displayBytes(progress.Stats.UploadedBytes))
 		}
 	case app.PhaseRestore, app.PhaseVerify:
 		if progress.Total > 0 {
@@ -380,7 +380,7 @@ func progressPresentation(progress app.OperationProgress) (string, float64, bool
 			if progress.Phase == app.PhaseVerify {
 				unit = "packs"
 			}
-			text += fmt.Sprintf(" · %d / %d %s", progress.Done, progress.Total, unit)
+			text += fmt.Sprintf(" · %d / %d %s", progress.Done, progress.Total, tr(unit))
 		}
 		if progress.Phase == app.PhaseRestore && progress.BytesTotal > 0 {
 			done, total = progress.BytesDone, progress.BytesTotal
@@ -430,9 +430,9 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 	u.offlineButton.Disable()
 	u.renderOverview(u.overview)
 	u.restore.updateButtons()
-	u.operationTitle.SetText(label + " · " + u.operationPlan)
+	u.operationTitle.SetText(tr(label) + " · " + u.operationPlan)
 	u.dismissOperation.Hide()
-	u.progressText.SetText("Preparing…")
+	u.progressText.SetText(tr("Preparing…"))
 	u.transfer = app.TransferRate{}
 	u.showTransfer("")
 	u.progress.Hide()
@@ -489,16 +489,16 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 			if u.savedPoints > 0 {
 				entry.Detail = countLabel(int64(u.savedPoints), "restore point") + " saved"
 			}
-			_ = u.service.notifyFor("backup-success", "Backup completed", entry.Plan+" · New restore point saved.")
+			_ = u.service.notifyFor("backup-success", "Backup completed", entry.Plan+" · "+tr("New restore point saved."))
 		}
 		u.operationPanel.Hide()
-		u.status.SetText(label + " completed")
+		u.status.SetText(tr("%s completed", tr(label)))
 		if success != nil {
 			success()
 		}
 	case errors.Is(err, context.Canceled) && (u.cancelRequested || updating):
 		entry.Outcome = "Cancelled"
-		entry.Detail = productName + " stopped the operation."
+		entry.Detail = tr("%s stopped the operation.", productName)
 	case partialBackup:
 		entry.Outcome, entry.Detail = "Partial", partial.Error()
 	case partialRestore:
@@ -516,9 +516,9 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	if err != nil {
 		if updating {
 			if entry.Outcome == "Cancelled" {
-				u.updateText.SetText("Update cancelled.")
+				u.updateText.SetText(tr("Update cancelled."))
 			} else {
-				u.updateText.SetText("Update failed. Open Activity for details.")
+				u.updateText.SetText(tr("Update failed. Open Activity for details."))
 			}
 		}
 		if u.savedPoints != 0 && !partialBackup {
@@ -526,18 +526,18 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		}
 		body := actionFailureHint(label, err)
 		if entry.Outcome == "Cancelled" {
-			body = productName + " stopped the operation."
+			body = tr("%s stopped the operation.", productName)
 		}
 		if partialBackup {
-			body = partial.Error() + " Open Restore to see the omissions."
+			body = partial.Error() + " " + tr("Open Restore to see the omissions.")
 		} else if partialRestore {
-			body = partialFiles.Error() + " Open Activity for details."
+			body = partialFiles.Error() + " " + tr("Open Activity for details.")
 		} else if u.savedPoints != 0 {
 			body = countLabel(int64(u.savedPoints), "restore point") + " saved. " + body
 		}
-		u.progressText.setOutcome(entry.Outcome+" · "+body, entry.Outcome)
+		u.progressText.setOutcome(tr(entry.Outcome)+" · "+body, entry.Outcome)
 		u.dismissOperation.Show()
-		u.status.setOutcome(label+" · "+entry.Outcome, entry.Outcome)
+		u.status.setOutcome(tr(label)+" · "+tr(entry.Outcome), entry.Outcome)
 	}
 	u.shell.Refresh()
 	u.setManualAttention(entry.Outcome == needsAttentionOutcome)

@@ -27,7 +27,7 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	if saved.DailyTime == "" {
 		saved.DailyTime = "02:15"
 	}
-	automatic := widget.NewCheck("Back up this plan automatically", nil)
+	automatic := widget.NewCheck(tr("Back up this plan automatically"), nil)
 	automatic.SetChecked(saved.Backup != "off")
 	interval := saved.Backup
 	if interval == "off" {
@@ -35,12 +35,12 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	}
 	cadence := scheduleEntry(interval, "daily", "6h", "12h", "24h", "7d")
 	clock := field(saved.DailyTime)
-	clockRow := widget.NewForm(formItem("Daily at (local time)", clock))
+	clockRow := widget.NewForm(formItem(tr("Daily at (local time)"), clock))
 	verify := scheduleEntry(saved.Verify, "24h", "7d", "30d", "off")
 	prune := scheduleEntry(saved.Prune, "24h", "7d", "30d", "off")
 	message := readout()
-	message.SetText("Changes are saved automatically.")
-	retry := widget.NewButton("Retry", nil)
+	message.SetText(tr("Changes are saved automatically."))
+	retry := widget.NewButton(tr("Retry"), nil)
 	retry.Hide()
 
 	draft := func() (app.AgentSchedule, error) {
@@ -48,17 +48,17 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 		if automatic.Checked {
 			next.Backup = strings.TrimSpace(cadence.Text)
 			if next.Backup == "" || next.Backup == "off" {
-				return next, errors.New("enter a backup frequency such as daily or 6h")
+				return next, errors.New(tr("enter a backup frequency such as daily or 6h"))
 			}
 		}
 		if next.Backup == "daily" {
 			next.DailyTime = strings.TrimSpace(clock.Text)
 			if next.DailyTime == "" {
-				return next, errors.New("enter a daily time in HH:MM")
+				return next, errors.New(tr("enter a daily time in HH:MM"))
 			}
 		}
 		if next.Verify == "" || next.Prune == "" {
-			return next, errors.New("enter a verification and cleanup interval or choose off")
+			return next, errors.New(tr("enter a verification and cleanup interval or choose off"))
 		}
 		return next, next.Validate()
 	}
@@ -74,14 +74,14 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 		pending = false
 		next, err := draft()
 		if err != nil {
-			message.SetText("Schedule not saved · " + err.Error())
+			message.SetText(tr("Schedule not saved · %s", err.Error()))
 			if closed {
 				u.status.SetText(message.Text)
 			}
 			return
 		}
 		if next == saved {
-			message.SetText("Changes are saved automatically.")
+			message.SetText(tr("Changes are saved automatically."))
 			return
 		}
 		var changes app.AgentSchedule
@@ -100,7 +100,7 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 		startAgent := saved.Backup == "off" && next.Backup != "off" ||
 			saved.Verify == "off" && next.Verify != "off" || saved.Prune == "off" && next.Prune != "off"
 		saving = true
-		message.SetText("Saving schedule…")
+		message.SetText(tr("Saving schedule…"))
 		go func() {
 			result, err := u.service.scheduleAt(data.Config, changes)
 			if err == nil {
@@ -116,14 +116,14 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 				saving = false
 				u.recordActivity(entry)
 				if err != nil {
-					message.SetText("Schedule not saved · " + entry.Detail)
+					message.SetText(tr("Schedule not saved · %s", entry.Detail))
 					retry.Show()
 					if closed {
 						u.status.SetText(message.Text)
 					}
 				} else {
 					saved = next
-					message.SetText("Schedule saved")
+					message.SetText(tr("Schedule saved"))
 					u.log("Schedule · " + result)
 					if startAgent {
 						u.startScheduleAgent(data.Config)
@@ -175,9 +175,9 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	prune.OnChanged = func(string) { request(scheduleInputDelay) }
 	retry.OnTapped = func() { request(0) }
 	return container.NewPadded(container.NewVBox(automatic,
-			widget.NewForm(formItem("Frequency", cadence)), clockRow,
+			widget.NewForm(formItem(tr("Frequency"), cadence)), clockRow,
 			container.NewBorder(nil, nil, nil, retry, message),
-			widget.NewAccordion(widget.NewAccordionItem("Integrity and retention schedules", widget.NewForm(formItem("Verify", verify), formItem("Clean up", prune)))),
+			widget.NewAccordion(widget.NewAccordionItem(tr("Integrity and retention schedules"), widget.NewForm(formItem(tr("Verify"), verify), formItem(tr("Clean up"), prune)))),
 		)), func() {
 			closed = true
 			if revision != 0 {
@@ -196,7 +196,7 @@ func (u *desktopUI) startScheduleAgent(config string) {
 		u.dispatch(func() {
 			u.startingScheduleAgent = false
 			if err != nil {
-				detail := "Schedule saved · Could not start the background agent · " + app.DesktopErrorMessage(config, err)
+				detail := tr("Schedule saved · Could not start the background agent") + " · " + app.DesktopErrorMessage(config, err)
 				u.status.SetText(detail)
 				u.log(detail)
 			}

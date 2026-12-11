@@ -109,7 +109,7 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 	if backupError == "" {
 		state.backupNotice = ""
 	} else if backupError != state.backupNotice && opts.Enabled && opts.BackupFailures {
-		if s.notify("Backup failed", planLabel+" · See Activity for details.") == nil {
+		if s.notify("Backup failed", planLabel+" · "+tr("See Activity for details.")) == nil {
 			state.backupNotice = backupError
 		}
 	}
@@ -117,7 +117,7 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 	if strings.TrimSpace(maintenanceError) == "" {
 		state.maintenanceNotice = ""
 	} else if maintenanceError != state.maintenanceNotice && opts.Enabled && opts.MaintenanceFailures {
-		if s.notify("Maintenance failed", planLabel+" · See Activity for details.") == nil {
+		if s.notify("Maintenance failed", planLabel+" · "+tr("See Activity for details.")) == nil {
 			state.maintenanceNotice = maintenanceError
 		}
 	}
@@ -125,9 +125,9 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 	if state.seen && success.After(state.lastSuccess) && opts.Enabled {
 		omitted := status.SkippedLockedFiles + status.SkippedSourceEntries
 		if omitted > 0 && opts.BackupFailures {
-			_ = s.notify("Partial backup saved", planLabel+" · See Restore for omitted entries.")
+			_ = s.notify("Partial backup saved", planLabel+" · "+tr("See Restore for omitted entries."))
 		} else if omitted == 0 && opts.BackupSuccess {
-			_ = s.notify("Backup completed", planLabel+" · New restore point saved.")
+			_ = s.notify("Backup completed", planLabel+" · "+tr("New restore point saved."))
 		}
 	}
 	state.lastSuccess, state.seen = success, true
@@ -176,14 +176,14 @@ func (s *Service) notify(title, body string) error {
 	if s.onNotify == nil {
 		return fmt.Errorf("system notifications are unavailable")
 	}
-	return s.onNotify(title, body)
+	return s.onNotify(tr(title), tr(body))
 }
 
 func (s *Service) EnableNotifications() (string, error) {
 	if err := s.notify("Test notification", "Backup and maintenance alerts will appear here."); err != nil {
 		return "", fmt.Errorf("could not deliver a test notification: %w", err)
 	}
-	return "Test notification submitted. Check the operating system's notification settings if it does not appear.", nil
+	return tr("Test notification submitted. Check the operating system's notification settings if it does not appear."), nil
 }
 
 func (s *Service) StartupStatus() (bool, error) { return desktopStartupStatus() }

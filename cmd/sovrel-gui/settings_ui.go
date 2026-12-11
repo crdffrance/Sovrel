@@ -20,21 +20,21 @@ const rollbackUpdateAction = "Restore previous version"
 
 func (u *desktopUI) preferencesPage() *container.AppTabs {
 	prefs := loadDesktopPreferences(u.app.Preferences())
-	u.updateInstall = widget.NewButton(installUpdateAction, func() {
+	u.updateInstall = widget.NewButton(tr(installUpdateAction), func() {
 		channel := loadDesktopPreferences(u.app.Preferences()).Channel
 		if runtime.GOOS == "windows" {
 			u.installDesktopUpdate(false, channel, false)
 			return
 		}
-		dialog.ShowConfirm("Install update?", productName+" will verify the downloaded update and reopen when it is installed. Your system may ask for administrator approval.", func(yes bool) {
+		showConfirmation(tr("Install update?"), tr("%s will verify the downloaded update and reopen when it is installed. Your system may ask for administrator approval.", productName), func(yes bool) {
 			if yes {
 				u.installDesktopUpdate(false, channel, false)
 			}
 		}, u.window)
 	})
-	u.updateRollback = widget.NewButton(rollbackUpdateAction, func() {
+	u.updateRollback = widget.NewButton(tr(rollbackUpdateAction), func() {
 		message := productName + " will reopen after restoring the previous version. Your system may ask for administrator approval."
-		dialog.ShowConfirm("Restore previous version?", message, func(yes bool) {
+		showConfirmation(tr("Restore previous version?"), message, func(yes bool) {
 			if yes {
 				u.installDesktopUpdate(true, "stable", false)
 			}
@@ -42,7 +42,7 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 	})
 	u.updateInstall.Disable()
 	u.updateRollback.Disable()
-	startup := widget.NewCheck("Open "+productName+" when I sign in", nil)
+	startup := widget.NewCheck(tr("Open %s when I sign in", productName), nil)
 	if enabled, err := u.service.StartupStatus(); err == nil {
 		startup.SetChecked(enabled)
 	}
@@ -57,7 +57,7 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 					startup.OnChanged = nil
 					startup.SetChecked(!enabled)
 					startup.OnChanged = onStartupChanged
-					u.message("Startup setting", err)
+					u.message(tr("Startup setting"), err)
 					return
 				}
 				u.log(result)
@@ -65,9 +65,12 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 		}()
 	}
 	startup.OnChanged = onStartupChanged
-	desktopControls := container.NewVBox(startup)
+	languageNotice := accentLabel(caption(tr("Quit and reopen Sovrel to apply the selected language.")), mutedTextColor)
+	languageNotice.Hide()
+	language := desktopLanguageSelect(u.app.Preferences(), languageNotice.Show)
+	desktopControls := container.NewVBox(widget.NewForm(formItem(tr("Language"), language)), languageNotice, startup)
 	if u.setDockIcon != nil {
-		showDock := widget.NewCheck("Show "+productName+" in the Dock", nil)
+		showDock := widget.NewCheck(tr("Show %s in the Dock", productName), nil)
 		showDock.SetChecked(u.app.Preferences().Bool(prefShowDockIcon))
 		showDock.OnChanged = func(visible bool) {
 			if err := u.setDockIcon(visible); err != nil {
@@ -76,15 +79,15 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 				showDock.OnChanged = nil
 				showDock.SetChecked(!visible)
 				showDock.OnChanged = onChanged
-				u.message("Dock icon", err)
+				u.message(tr("Dock icon"), err)
 				return
 			}
 			u.app.Preferences().SetBool(prefShowDockIcon, visible)
 		}
 		desktopControls.Add(showDock)
 	}
-	desktopControls.Add(container.NewHBox(widget.NewButton("About "+productName, u.about)))
-	notifications := widget.NewCheck("Enable system notifications", nil)
+	desktopControls.Add(container.NewHBox(widget.NewButton(tr("About %s", productName), u.about)))
+	notifications := widget.NewCheck(tr("Enable system notifications"), nil)
 	notifications.SetChecked(prefs.Notifications)
 	notificationSetting := func(label, key string, enabled bool) *widget.Check {
 		check := widget.NewCheck(label, nil)
@@ -95,18 +98,18 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 		}
 		return check
 	}
-	backupFailures := notificationSetting("Backup or restore failures", prefNotifyBackupFailures, prefs.NotifyBackupFailures)
-	maintenanceFailures := notificationSetting("Verification or cleanup failures", prefNotifyMaintenanceFailures, prefs.NotifyMaintenanceFailures)
-	backupSuccess := notificationSetting("Successful backups", prefNotifyBackupSuccess, prefs.NotifyBackupSuccess)
-	updateAlerts := notificationSetting("New version available", prefNotifyUpdates, prefs.NotifyUpdates)
-	notificationTest := widget.NewButton("Send test notification", func() {
+	backupFailures := notificationSetting(tr("Backup or restore failures"), prefNotifyBackupFailures, prefs.NotifyBackupFailures)
+	maintenanceFailures := notificationSetting(tr("Verification or cleanup failures"), prefNotifyMaintenanceFailures, prefs.NotifyMaintenanceFailures)
+	backupSuccess := notificationSetting(tr("Successful backups"), prefNotifyBackupSuccess, prefs.NotifyBackupSuccess)
+	updateAlerts := notificationSetting(tr("New version available"), prefNotifyUpdates, prefs.NotifyUpdates)
+	notificationTest := widget.NewButton(tr("Send test notification"), func() {
 		result, err := u.service.EnableNotifications()
 		if err != nil {
-			u.message("Test notification", err)
+			u.message(tr("Test notification"), err)
 			return
 		}
 		u.log(result)
-		u.status.SetText("Test requested. Check your system notifications.")
+		u.status.SetText(tr("Test requested. Check your system notifications."))
 	})
 	notificationControls := []*widget.Check{backupFailures, maintenanceFailures, backupSuccess, updateAlerts}
 	setNotificationControls := func(enabled bool) {
@@ -129,11 +132,11 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 		u.service.setNotificationOptions(loadDesktopPreferences(u.app.Preferences()).notificationOptions())
 		setNotificationControls(enabled)
 	}
-	checkAtStartup := widget.NewCheck("Check for updates when "+productName+" opens", func(enabled bool) {
+	checkAtStartup := widget.NewCheck(tr("Check for updates when %s opens", productName), func(enabled bool) {
 		u.app.Preferences().SetBool(prefUpdateStartup, enabled)
 	})
 	checkAtStartup.SetChecked(prefs.CheckAtStartup)
-	autoInstall := widget.NewCheck("Install signed updates automatically", func(enabled bool) {
+	autoInstall := widget.NewCheck(tr("Install signed updates automatically"), func(enabled bool) {
 		u.app.Preferences().SetBool(prefUpdateInstall, enabled)
 		if enabled {
 			u.app.Preferences().SetString(prefLastAutoUpdateAttempt, "")
@@ -143,37 +146,37 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 				u.checkUpdate()
 			}
 		} else if u.availableUpdate.Available && !u.busy {
-			u.updateText.SetText(productName + " " + u.availableUpdate.Tag + " is available.")
+			u.updateText.SetText(tr("%s %s is available.", productName, u.availableUpdate.Tag))
 		}
 	})
 	autoInstall.SetChecked(prefs.AutoInstall)
-	interval := widget.NewSelect([]string{"Never", "Every 6 hours", "Daily", "Weekly"}, func(value string) {
+	interval := newLocalizedSelect([]string{"Never", "Every 6 hours", "Daily", "Weekly"}, func(value string) {
 		u.app.Preferences().SetString(prefUpdateCadence, updateIntervalValue(value))
 	})
 	interval.SetSelected(updateIntervalLabel(prefs.CheckInterval))
-	channel := widget.NewSelect([]string{"Stable", "Preview"}, nil)
+	channel := newLocalizedSelect([]string{"Stable", "Preview"}, nil)
 	channel.SetSelected(updateChannelLabel(prefs.Channel))
-	channel.OnChanged = func(value string) {
+	channel.setOnChanged(func(value string) {
 		u.app.Preferences().SetString(prefUpdateChannel, strings.ToLower(value))
 		u.availableUpdate = UpdateInfo{}
 		u.updateNotice.Hide()
 		u.updateInstall.Disable()
-		u.updateText.SetText("Checking the " + strings.ToLower(value) + " channel…")
+		u.updateText.SetText(tr("Checking for updates…"))
 		u.checkUpdate()
-	}
+	})
 	alerts := container.NewVBox(notifications, backupFailures, maintenanceFailures, backupSuccess, updateAlerts,
 		container.NewHBox(notificationTest))
 	updates := container.NewVBox(
-		widget.NewForm(formItem("Release channel", channel), formItem("Check regularly", interval)),
+		widget.NewForm(formItem(tr("Release channel"), channel.Select), formItem(tr("Check regularly"), interval.Select)),
 		checkAtStartup, autoInstall,
-		accentLabel(caption("Automatic updates wait for "+productName+" to be idle. Your system may ask for administrator approval."), mutedTextColor),
-		accentLabel(caption("Regular checks run while "+productName+" is open or in the system tray."), mutedTextColor), u.updateText,
-		container.NewHBox(widget.NewButton("Check now", u.checkUpdate), u.updateInstall, u.updateRollback),
+		accentLabel(caption(tr("Automatic updates wait for %s to be idle. Your system may ask for administrator approval.", productName)), mutedTextColor),
+		accentLabel(caption(tr("Regular checks run while %s is open or in the system tray.", productName)), mutedTextColor), u.updateText,
+		container.NewHBox(widget.NewButton(tr("Check now"), u.checkUpdate), u.updateInstall, u.updateRollback),
 	)
 	return container.NewAppTabs(
-		container.NewTabItemWithIcon("Desktop", theme.ComputerIcon(), container.NewVScroll(inset(desktopControls, 10, 10))),
-		container.NewTabItemWithIcon("Notifications", theme.InfoIcon(), container.NewVScroll(inset(alerts, 10, 10))),
-		container.NewTabItemWithIcon("Updates", theme.DownloadIcon(), container.NewVScroll(inset(updates, 10, 10))),
+		container.NewTabItemWithIcon(tr("Desktop"), theme.ComputerIcon(), container.NewVScroll(inset(desktopControls, 10, 10))),
+		container.NewTabItemWithIcon(tr("Notifications"), theme.InfoIcon(), container.NewVScroll(inset(alerts, 10, 10))),
+		container.NewTabItemWithIcon(tr("Updates"), theme.DownloadIcon(), container.NewVScroll(inset(updates, 10, 10))),
 	)
 }
 
@@ -206,18 +209,18 @@ func (u *desktopUI) presentUpdateCheck(info UpdateInfo, channel string) {
 		u.updateRollback.Disable()
 	}
 	if info.Error != "" {
-		u.updateText.SetText("Update check failed. " + info.Error)
+		u.updateText.SetText(tr("Update check failed. %s", info.Error))
 		u.log("Update check · " + info.Error)
 		return
 	}
 	u.availableUpdate, u.updateChannel = info, channel
 	if info.Available {
-		u.updateText.SetText(productName + " " + info.Tag + " is available.")
-		u.updateNotice.SetText("Update " + info.Tag)
+		u.updateText.SetText(tr("%s %s is available.", productName, info.Tag))
+		u.updateNotice.SetText(tr("Update %s", info.Tag))
 		u.updateNotice.Show()
 		u.updateInstall.Enable()
 	} else {
-		u.updateText.SetText(productName + " " + info.Current + " is up to date.")
+		u.updateText.SetText(tr("%s %s is up to date.", productName, info.Current))
 		u.updateNotice.Hide()
 		u.updateInstall.Disable()
 	}
@@ -236,7 +239,7 @@ func (u *desktopUI) maybeInstallUpdate() {
 		return
 	}
 	if u.busy || !u.agentStateKnown || u.agentTaskActive || u.wizard != nil || u.recoveryWizard != nil || u.window.Canvas().Overlays().Top() != nil {
-		u.updateText.SetText(productName + " " + info.Tag + " is available. Automatic installation will start when " + productName + " is idle.")
+		u.updateText.SetText(tr("%s %s is available. Automatic installation will start when %s is idle.", productName, info.Tag, productName))
 		return
 	}
 	// An unsuccessful or declined attempt leaves the manual action available.
@@ -246,7 +249,7 @@ func (u *desktopUI) maybeInstallUpdate() {
 
 func (u *desktopUI) installDesktopUpdate(rollback bool, channel string, background bool) {
 	if u.busy || u.agentTaskActive || u.wizard != nil || u.recoveryWizard != nil {
-		u.updateText.SetText("An operation is running. Install the update once " + productName + " is idle.")
+		u.updateText.SetText(tr("An operation is running. Install the update once %s is idle.", productName))
 		return
 	}
 	label, message := installUpdateAction, "Preparing the signed update…"
@@ -255,7 +258,7 @@ func (u *desktopUI) installDesktopUpdate(rollback bool, channel string, backgrou
 	} else if u.availableUpdate.Available && channel == u.updateChannel && loadDesktopPreferences(u.app.Preferences()).AutoInstall {
 		u.app.Preferences().SetString(prefLastAutoUpdateAttempt, channel+":"+u.availableUpdate.Tag)
 	}
-	u.updateText.SetText(message)
+	u.updateText.SetText(tr(message))
 	u.actionWithCompletion(label, func() (string, error) {
 		return u.service.InstallUpdate(rollback, channel, background)
 	}, u.app.Quit)
@@ -270,9 +273,9 @@ func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {
 	if u.app.Preferences().String(prefLastNotifiedUpdate) == key {
 		return
 	}
-	message := info.Tag + " is ready to install in Settings."
+	message := tr("%s is ready to install in Settings.", info.Tag)
 	if prefs.AutoInstall {
-		message = info.Tag + " will be installed when " + productName + " is idle."
+		message = tr("%s will be installed when %s is idle.", info.Tag, productName)
 	}
 	if u.service.notifyFor("update", "Update available", message) == nil {
 		u.app.Preferences().SetString(prefLastNotifiedUpdate, key)
@@ -285,10 +288,10 @@ func (u *desktopUI) about() {
 	logo.FillMode = canvas.ImageFillContain
 	logo.SetMinSize(fyne.NewSquareSize(52))
 	name := headline(productName)
-	version := caption("Version " + strings.TrimPrefix(sovrelapp.Version, "v"))
+	version := caption(tr("Version %s", strings.TrimPrefix(sovrelapp.Version, "v")))
 	identity := container.NewHBox(logo, container.NewVBox(name, accentLabel(version, mutedTextColor)))
-	links := container.NewHBox(widget.NewHyperlink("www.crdf.fr", website), widget.NewHyperlink("Releases and source code", releases))
-	dialog.NewCustom("About "+productName, "Close", card(container.NewVBox(identity,
-		widget.NewLabel("Incremental, verifiable backups for your computers and servers."),
-		links, accentLabel(caption("Apache-2.0"), mutedTextColor))), u.window).Show()
+	links := container.NewHBox(widget.NewHyperlink("www.crdf.fr", website), widget.NewHyperlink(tr("Releases and source code"), releases))
+	dialog.NewCustom(tr("About %s", productName), tr("Close"), card(container.NewVBox(identity,
+		widget.NewLabel(tr("Incremental, verifiable backups for your computers and servers.")),
+		links, accentLabel(caption(tr("Apache-2.0")), mutedTextColor))), u.window).Show()
 }

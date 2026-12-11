@@ -29,7 +29,7 @@ const (
 
 type destinationForm struct {
 	object                                                                                    *fyne.Container
-	kind                                                                                      *widget.Select
+	kind                                                                                      *localizedSelect
 	local, bucket, region, endpoint, access, secret, share, user, smbPassword, domain, prefix *widget.Entry
 	test                                                                                      *widget.Button
 	checkStatus                                                                               *widget.Label
@@ -47,40 +47,40 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 	}
 	form.checkStatus = readout()
 	form.checkStatus.Hide()
-	form.test = widget.NewButton("Test destination", func() { form.checkAccess(u, form.request(), nil) })
+	form.test = widget.NewButton(tr("Test destination"), func() { form.checkAccess(u, form.request(), nil) })
 	options := []string{localDestination, s3Destination}
 	if runtime.GOOS != "linux" {
 		options = append(options, smbDestination)
 	}
-	form.kind = widget.NewSelect(options, nil)
-	local := widget.NewForm(formItem("Folder", container.NewBorder(nil, nil, nil, widget.NewButton("Choose…", func() { u.chooseFolder(form.local.SetText) }), form.local)))
-	form.local.SetPlaceHolder("Choose where backups are stored")
+	form.kind = newLocalizedSelect(options, nil)
+	local := widget.NewForm(formItem(tr("Folder"), container.NewBorder(nil, nil, nil, widget.NewButton(tr("Choose…"), func() { u.chooseFolder(form.local.SetText) }), form.local)))
+	form.local.SetPlaceHolder(tr("Choose where backups are stored"))
 	form.share.SetPlaceHolder("smb://server/share/folder")
 	if runtime.GOOS == "windows" {
 		form.share.SetPlaceHolder(`\\server\share\folder`)
 	}
-	form.user.SetPlaceHolder(`username or DOMAIN\username`)
-	form.endpoint.SetPlaceHolder("Optional HTTPS endpoint")
-	s3 := widget.NewForm(formItem("Bucket", form.bucket), formItem("Region", form.region), formItem("Access key ID", form.access), formItem("Secret access key", form.secret), formItem("Endpoint", form.endpoint))
-	smb := widget.NewForm(formItem("Share path", form.share), formItem("Username", form.user), formItem("Password", form.smbPassword), formItem("Domain (optional)", form.domain))
+	form.user.SetPlaceHolder(tr(`username or DOMAIN\username`))
+	form.endpoint.SetPlaceHolder(tr("Optional HTTPS endpoint"))
+	s3 := widget.NewForm(formItem(tr("Bucket"), form.bucket), formItem(tr("Region"), form.region), formItem(tr("Access key ID"), form.access), formItem(tr("Secret access key"), form.secret), formItem(tr("Endpoint"), form.endpoint))
+	smb := widget.NewForm(formItem(tr("Share path"), form.share), formItem(tr("Username"), form.user), formItem(tr("Password"), form.smbPassword), formItem(tr("Domain (optional)"), form.domain))
 	discovery := widget.NewSelect(nil, form.share.SetText)
-	discovery.PlaceHolder = "Select a connected share"
+	discovery.PlaceHolder = tr("Select a connected share")
 	discovery.Hide()
 	var discover *widget.Button
-	discover = widget.NewButton("Find connected shares", func() {
+	discover = widget.NewButton(tr("Find connected shares"), func() {
 		discover.Disable()
-		discover.SetText("Finding connected shares…")
+		discover.SetText(tr("Finding connected shares…"))
 		go func() {
 			shares, err := u.service.DiscoverShares()
 			u.dispatch(func() {
-				discover.SetText("Find connected shares")
+				discover.SetText(tr("Find connected shares"))
 				discover.Enable()
 				if err != nil {
-					u.message("Find shares", err)
+					u.message(tr("Find shares"), err)
 					return
 				}
 				if len(shares) == 0 {
-					u.message("Find shares", errors.New("no connected shares were found. Enter the share address to connect"))
+					u.message(tr("Find shares"), errors.New(tr("no connected shares were found. Enter the share address to connect")))
 					return
 				}
 				discovery.SetOptions(shares)
@@ -90,7 +90,7 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 	})
 	smbSection := container.NewVBox(smb, container.NewHBox(discover), discovery)
 	inputs := container.NewVBox(local, s3, smbSection)
-	form.kind.OnChanged = func(value string) {
+	form.kind.setOnChanged(func(value string) {
 		form.invalidateCheck()
 		local.Hide()
 		s3.Hide()
@@ -104,15 +104,15 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 			smbSection.Show()
 		}
 		inputs.Refresh()
-	}
+	})
 	for _, entry := range []*widget.Entry{form.local, form.bucket, form.region, form.endpoint, form.access, form.secret, form.share, form.user, form.smbPassword, form.domain, form.prefix} {
 		entry.OnChanged = func(string) { form.invalidateCheck() }
 	}
 	form.kind.SetSelected(localDestination)
-	form.object = container.NewVBox(widget.NewForm(formItem("Storage", form.kind)), inputs)
+	form.object = container.NewVBox(widget.NewForm(formItem(tr("Storage"), form.kind.Select)), inputs)
 	if recovering {
-		form.prefix.SetPlaceHolder("Original prefix, if separate from the folder or share")
-		form.object.Add(widget.NewForm(formItem("Repository prefix", form.prefix)))
+		form.prefix.SetPlaceHolder(tr("Original prefix, if separate from the folder or share"))
+		form.object.Add(widget.NewForm(formItem(tr("Repository prefix"), form.prefix)))
 	}
 	form.object.Add(container.NewHBox(form.test))
 	form.object.Add(form.checkStatus)
@@ -121,7 +121,7 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 
 func (form *destinationForm) request() app.DesktopSetup {
 	request := app.DesktopSetup{Prefix: strings.TrimSpace(form.prefix.Text), Recover: form.recovering}
-	switch form.kind.Selected {
+	switch form.kind.selectedKey() {
 	case localDestination:
 		request.RepositoryType = "local"
 		request.LocalPath = form.local.Text
@@ -173,7 +173,7 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	form.cancelCheck = cancel
 	form.test.Disable()
-	form.test.SetText("Testing…")
+	form.test.SetText(tr("Testing…"))
 	form.setCheckStatus("")
 	go func() {
 		defer cancel()
@@ -183,7 +183,7 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 				return // The form was closed while the check was running.
 			}
 			form.cancelCheck = nil
-			form.test.SetText("Test destination")
+			form.test.SetText(tr("Test destination"))
 			form.test.Enable()
 			unchanged := revision == form.revision
 			switch {
@@ -224,7 +224,7 @@ type setupWizard struct {
 	folders                                            *fyne.Container
 	name, host, phrase, confirm, clock, retention, kit *widget.Entry
 	destination                                        *destinationForm
-	cipher, cadence                                    *widget.Select
+	cipher, cadence                                    *localizedSelect
 	automatic, skipLocked                              *widget.Check
 	verify, prune                                      *widget.SelectEntry
 	summary                                            *widget.Label
@@ -273,12 +273,12 @@ func (w *setupWizard) build() {
 	w.heading, w.message, w.summary = title(""), readout(), readout()
 	w.steps = widget.NewProgressBar()
 	w.steps.TextFormatter = func() string { return "" }
-	w.folders = container.NewVBox(widget.NewLabel("Add at least one folder."))
+	w.folders = container.NewVBox(widget.NewLabel(tr("Add at least one folder.")))
 	sourcePath := field("")
-	sourcePath.SetPlaceHolder("Folder path")
+	sourcePath.SetPlaceHolder(tr("Folder path"))
 	addPath := func(path string) {
 		if !filepath.IsAbs(path) {
-			w.message.SetText("Enter an absolute folder path or choose a folder.")
+			w.message.SetText(tr("Enter an absolute folder path or choose a folder."))
 			return
 		}
 		w.addFolder(path)
@@ -286,40 +286,40 @@ func (w *setupWizard) build() {
 		w.message.SetText("")
 	}
 	sourcePath.OnSubmitted = addPath
-	add := widget.NewButtonWithIcon("Add folder…", theme.ContentAddIcon(), func() { w.ui.chooseFolder(w.addFolder) })
-	typePath := container.NewBorder(nil, nil, nil, widget.NewButton("Add path", func() { addPath(sourcePath.Text) }), sourcePath)
-	folders := container.NewVBox(container.NewHBox(add), typePath, w.folders, widget.NewForm(formItem("Plan name", w.name)))
+	add := widget.NewButtonWithIcon(tr("Add folder…"), theme.ContentAddIcon(), func() { w.ui.chooseFolder(w.addFolder) })
+	typePath := container.NewBorder(nil, nil, nil, widget.NewButton(tr("Add path"), func() { addPath(sourcePath.Text) }), sourcePath)
+	folders := container.NewVBox(container.NewHBox(add), typePath, w.folders, widget.NewForm(formItem(tr("Plan name"), w.name)))
 	destination := w.destination.object
 	if w.replacement {
-		kit := widget.NewButton("Choose kit…", func() { w.ui.chooseFolder(w.kit.SetText) })
-		destination.Add(widget.NewForm(formItem("Recovery kit", container.NewBorder(nil, nil, nil, kit, w.kit))))
+		kit := widget.NewButton(tr("Choose kit…"), func() { w.ui.chooseFolder(w.kit.SetText) })
+		destination.Add(widget.NewForm(formItem(tr("Recovery kit"), container.NewBorder(nil, nil, nil, kit, w.kit))))
 	}
-	w.cipher = widget.NewSelect([]string{"AES-256-GCM", "XChaCha20-Poly1305", "Off (no file encryption)"}, nil)
+	w.cipher = newLocalizedSelect([]string{"AES-256-GCM", "XChaCha20-Poly1305", "Off (no file encryption)"}, nil)
 	w.cipher.SetSelected("AES-256-GCM")
-	w.phrase.SetPlaceHolder("At least 24 characters")
-	w.confirm.SetPlaceHolder("Repeat the phrase")
+	w.phrase.SetPlaceHolder(tr("At least 24 characters"))
+	w.confirm.SetPlaceHolder(tr("Repeat the phrase"))
 	protection := readout()
-	secretItems := []*widget.FormItem{formItem("Secret phrase", w.phrase), formItem("Confirm phrase", w.confirm)}
+	secretItems := []*widget.FormItem{formItem(tr("Secret phrase"), w.phrase), formItem(tr("Confirm phrase"), w.confirm)}
 	if !w.replacement {
-		secretItems = append([]*widget.FormItem{formItem("Encryption", w.cipher)}, secretItems...)
+		secretItems = append([]*widget.FormItem{formItem(tr("Encryption"), w.cipher.Select)}, secretItems...)
 	}
 	protectionFields := widget.NewForm(secretItems...)
 	w.cipher.OnChanged = func(string) {
 		if w.requiresPhrase() {
 			protectionFields.Items = secretItems
-			protection.SetText("Keep your phrase and recovery kit somewhere separate from this computer.")
+			protection.SetText(tr("Keep your phrase and recovery kit somewhere separate from this computer."))
 		} else {
 			protectionFields.Items = secretItems[:1]
 			w.phrase.SetText("")
 			w.confirm.SetText("")
-			protection.SetText("Anyone with access to this destination can read the backup contents and metadata. " + productName + " generates a local key to verify integrity.")
+			protection.SetText(tr("Anyone with access to this destination can read the backup contents and metadata. %s generates a local key to verify integrity.", productName))
 		}
 		w.message.SetText("")
 		protectionFields.Refresh()
 	}
 	w.cipher.OnChanged(w.cipher.Selected)
-	w.automatic = widget.NewCheck("Back up automatically", nil)
-	w.cadence = widget.NewSelect([]string{"Daily", "Every 6 hours", "Every 12 hours", "Weekly"}, nil)
+	w.automatic = widget.NewCheck(tr("Back up automatically"), nil)
+	w.cadence = newLocalizedSelect([]string{"Daily", "Every 6 hours", "Every 12 hours", "Weekly"}, nil)
 	w.cadence.SetSelected("Daily")
 	toggle := func(enabled bool) {
 		if enabled {
@@ -327,7 +327,7 @@ func (w *setupWizard) build() {
 		} else {
 			w.cadence.Disable()
 		}
-		if enabled && w.cadence.Selected == "Daily" {
+		if enabled && w.cadence.selectedKey() == "Daily" {
 			w.clock.Enable()
 		} else {
 			w.clock.Disable()
@@ -336,29 +336,29 @@ func (w *setupWizard) build() {
 	w.automatic.OnChanged = toggle
 	w.cadence.OnChanged = func(string) { toggle(w.automatic.Checked) }
 	toggle(false)
-	advancedFields := container.NewVBox(widget.NewForm(formItem("Computer name", w.host), formItem("Keep backups for (days)", w.retention), formItem("Verify", w.verify), formItem("Clean up", w.prune)))
-	w.skipLocked = widget.NewCheck(skipLockedFilesLabel, nil)
+	advancedFields := container.NewVBox(widget.NewForm(formItem(tr("Computer name"), w.host), formItem(tr("Keep backups for (days)"), w.retention), formItem(tr("Verify"), w.verify), formItem(tr("Clean up"), w.prune)))
+	w.skipLocked = widget.NewCheck(tr(skipLockedFilesLabel), nil)
 	w.skipLocked.SetChecked(true)
 	if runtime.GOOS == "windows" {
 		advancedFields.Add(w.skipLocked)
 	}
-	advanced := widget.NewAccordion(widget.NewAccordionItem("Advanced settings", advancedFields))
+	advanced := widget.NewAccordion(widget.NewAccordionItem(tr("Advanced settings"), advancedFields))
 	w.pages = []fyne.CanvasObject{
 		folders, destination,
 		container.NewVBox(w.summary, protectionFields, protection, widget.NewSeparator(), w.automatic,
-			widget.NewForm(formItem("Frequency", w.cadence), formItem("Daily at", w.clock)), advanced),
+			widget.NewForm(formItem(tr("Frequency"), w.cadence.Select), formItem(tr("Daily at"), w.clock)), advanced),
 	}
 	w.content = container.NewStack(w.pages...)
-	w.back = widget.NewButton("Back", func() { w.render(w.step - 1) })
-	w.next = widget.NewButton("Continue", w.advance)
+	w.back = widget.NewButton(tr("Back"), func() { w.render(w.step - 1) })
+	w.next = widget.NewButton(tr("Continue"), w.advance)
 	w.next.Importance = widget.HighImportance
-	heading := "Create a backup plan"
+	heading := tr("Create a backup plan")
 	if w.replacement {
-		heading = "Reconnect existing plan"
+		heading = tr("Reconnect existing plan")
 	}
 	w.dialog = dialog.NewCustomWithoutButtons(heading, container.NewBorder(container.NewVBox(w.heading, progressTrack(w.steps)),
 		w.message, nil, nil, container.NewVScroll(inset(w.content, 4, 3))), w.ui.window)
-	w.dialog.SetButtons([]fyne.CanvasObject{widget.NewButton("Cancel", w.dialog.Hide), w.back, w.next})
+	w.dialog.SetButtons([]fyne.CanvasObject{widget.NewButton(tr("Cancel"), w.dialog.Hide), w.back, w.next})
 	w.dialog.SetOnClosed(func() {
 		w.destination.stopCheck()
 		if w.ui.wizard == w {
@@ -396,7 +396,7 @@ func (w *setupWizard) renderFolders() {
 	for index, path := range w.sources {
 		caption := readout()
 		caption.SetText(path)
-		remove := widget.NewButton("Remove", func() {
+		remove := widget.NewButton(tr("Remove"), func() {
 			w.sources = append(w.sources[:index], w.sources[index+1:]...)
 			w.renderFolders()
 		})
@@ -420,10 +420,10 @@ func (w *setupWizard) render(step int) {
 		}
 	}
 	w.content.Refresh()
-	w.heading.SetText([]string{"1 of 3 · Folders", "2 of 3 · Destination", "3 of 3 · Protection and schedule"}[step])
+	w.heading.SetText([]string{tr("1 of 3 · Folders"), tr("2 of 3 · Destination"), tr("3 of 3 · Protection and schedule")}[step])
 	w.steps.SetValue(float64(step+1) / float64(len(w.pages)))
 	w.message.SetText("")
-	w.next.SetText("Continue")
+	w.next.SetText(tr("Continue"))
 	if step == 0 {
 		w.back.Disable()
 		w.destination.invalidateCheck()
@@ -432,9 +432,9 @@ func (w *setupWizard) render(step int) {
 	}
 	if step == 2 {
 		if w.replacement {
-			w.next.SetText("Reconnect plan")
+			w.next.SetText(tr("Reconnect plan"))
 		} else {
-			w.next.SetText("Create plan")
+			w.next.SetText(tr("Create plan"))
 		}
 		w.summary.SetText(strings.TrimSpace(w.name.Text) + " · " + countLabel(int64(len(w.sources)), "folder") + " · " + w.destination.kind.Selected)
 	}
@@ -447,7 +447,7 @@ func (w *setupWizard) advance() {
 	switch w.step {
 	case 0:
 		if len(w.sources) == 0 || strings.TrimSpace(w.name.Text) == "" {
-			w.message.SetText("Add a folder and enter a plan name.")
+			w.message.SetText(tr("Add a folder and enter a plan name."))
 			return
 		}
 		w.render(1)
@@ -466,11 +466,11 @@ func (w *setupWizard) checkDestination(advance bool) {
 	request.Sources = append([]string(nil), w.sources...)
 	if advance && w.replacement {
 		if !filepath.IsAbs(w.kit.Text) {
-			w.message.SetText("Choose the original recovery kit folder.")
+			w.message.SetText(tr("Choose the original recovery kit folder."))
 			return
 		}
 		if request.Prefix == "" && request.RepositoryType != "smb" {
-			w.message.SetText("Enter the original repository prefix.")
+			w.message.SetText(tr("Enter the original repository prefix."))
 			return
 		}
 	}
@@ -495,35 +495,35 @@ func destinationHelp(err error) string {
 	}
 	switch {
 	case errors.Is(err, store.ErrSMBHostNotFound):
-		return "Windows or macOS could not resolve the SMB server name. Check the network, or use the NAS's fully qualified name or stable IP address."
+		return tr("Windows or macOS could not resolve the SMB server name. Check the network, or use the NAS's fully qualified name or stable IP address.")
 	case errors.Is(err, store.ErrSMBLogon):
 		return `The SMB server rejected the sign-in. Check the server username and password. Use DOMAIN\username if the account requires a domain.`
 	case errors.Is(err, store.ErrSMBShareNotFound):
-		return "The server could not find this SMB share. Check the share name in the path."
+		return tr("The server could not find this SMB share. Check the share name in the path.")
 	case errors.Is(err, store.ErrSMBWrite):
-		return "This SMB folder did not accept writing and deleting backup data. Check the account's permissions or choose another folder."
+		return tr("This SMB folder did not accept writing and deleting backup data. Check the account's permissions or choose another folder.")
 	}
 	var apiError interface{ ErrorCode() string }
 	if errors.As(err, &apiError) {
 		switch apiError.ErrorCode() {
 		case "SignatureDoesNotMatch", "InvalidAccessKeyId", "AccessDenied", "ExpiredToken", "InvalidToken", "InvalidTokenId":
-			return "S3 refused access. Check the access keys, region and bucket permissions."
+			return tr("S3 refused access. Check the access keys, region and bucket permissions.")
 		case "NoSuchBucket", "NotFound":
-			return "S3 could not find this bucket. Check the bucket name and endpoint."
+			return tr("S3 could not find this bucket. Check the bucket name and endpoint.")
 		case "AuthorizationHeaderMalformed", "PermanentRedirect", "IncorrectEndpoint":
-			return "This bucket uses a different region or endpoint. Check the destination settings."
+			return tr("This bucket uses a different region or endpoint. Check the destination settings.")
 		}
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		return "The destination folder does not exist. Choose an existing folder."
+		return tr("The destination folder does not exist. Choose an existing folder.")
 	}
 	if errors.Is(err, os.ErrPermission) {
-		return "Access was denied. Check the destination permissions."
+		return tr("Access was denied. Check the destination permissions.")
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "The destination did not respond. Check the connection and try again."
+		return tr("The destination did not respond. Check the connection and try again.")
 	}
-	return "Could not access the destination. Check the settings and see Activity for details."
+	return tr("Could not access the destination. Check the settings and see Activity for details.")
 }
 
 func destinationError(request app.DesktopSetup, err error) string {
@@ -537,18 +537,18 @@ func destinationError(request app.DesktopSetup, err error) string {
 }
 
 func (w *setupWizard) requiresPhrase() bool {
-	return w.replacement || encryptionMode(w.cipher.Selected) != vault.EncryptionOff
+	return w.replacement || encryptionMode(w.cipher.selectedKey()) != vault.EncryptionOff
 }
 
 func (w *setupWizard) submit() {
 	requiresPhrase := w.requiresPhrase()
 	if requiresPhrase && (len(w.phrase.Text) < 24 || w.phrase.Text != w.confirm.Text) {
-		w.message.SetText("Enter the same secret phrase twice. Use at least 24 characters.")
+		w.message.SetText(tr("Enter the same secret phrase twice. Use at least 24 characters."))
 		return
 	}
 	days, err := strconv.Atoi(strings.TrimSpace(w.retention.Text))
 	if err != nil || days < 1 || days > 36500 {
-		w.message.SetText("Choose retention between 1 and 36500 days.")
+		w.message.SetText(tr("Choose retention between 1 and 36500 days."))
 		return
 	}
 	request := w.destination.request()
@@ -564,7 +564,7 @@ func (w *setupWizard) submit() {
 	}
 	request.Host, request.Sources = strings.TrimSpace(w.host.Text), append([]string(nil), w.sources...)
 	request.Recover, request.RecoveryKit = w.replacement, w.kit.Text
-	request.Encryption = encryptionMode(w.cipher.Selected)
+	request.Encryption = encryptionMode(w.cipher.selectedKey())
 	if requiresPhrase {
 		request.Phrase = w.phrase.Text
 	}
@@ -576,12 +576,12 @@ func (w *setupWizard) submit() {
 	request.VerifyInterval, request.PruneInterval, request.RetentionDays = w.verify.Text, w.prune.Text, days
 	automatic := w.automatic.Checked
 	if automatic {
-		request.BackupInterval = map[string]string{"Daily": "daily", "Every 6 hours": "6h", "Every 12 hours": "12h", "Weekly": "7d"}[w.cadence.Selected]
+		request.BackupInterval = map[string]string{"Daily": "daily", "Every 6 hours": "6h", "Every 12 hours": "12h", "Weekly": "7d"}[w.cadence.selectedKey()]
 	}
 	w.working = true
 	w.next.Disable()
 	w.back.Disable()
-	w.message.SetText("Creating the backup plan…")
+	w.message.SetText(tr("Creating the backup plan…"))
 	go func() {
 		result, err := w.ui.service.Setup(request)
 		request.Phrase, request.SecretAccessKey, request.SMBPassword = "", "", ""
@@ -592,7 +592,7 @@ func (w *setupWizard) submit() {
 				scheduleError = pathErr
 			} else {
 				w.ui.dispatch(func() {
-					w.message.SetText("Waiting for the background agent. Approve the system prompt if it appears.")
+					w.message.SetText(tr("Waiting for the background agent. Approve the system prompt if it appears."))
 				})
 				scheduleError = w.ui.ensureAgent(config)
 			}
@@ -605,7 +605,7 @@ func (w *setupWizard) submit() {
 					w.back.Enable()
 					w.message.SetText(destinationError(w.destination.request(), err))
 					if config, pathErr := app.PlanConfigPath(app.DefaultConfigPath(), request.PlanName); pathErr == nil && app.DesktopSetupPending(config) {
-						w.next.SetText("Retry setup")
+						w.next.SetText(tr("Retry setup"))
 						w.back.Disable()
 					}
 				}
@@ -619,7 +619,7 @@ func (w *setupWizard) submit() {
 			w.ui.healthKnown, w.ui.healthError = false, ""
 			w.ui.refresh()
 			if scheduleError != nil {
-				w.ui.message("Enable automatic backups", scheduleError)
+				w.ui.message(tr("Enable automatic backups"), scheduleError)
 				return
 			}
 			w.ui.showFirstBackup(request.PlanName, request.Recover)
@@ -631,19 +631,19 @@ func (u *desktopUI) showFirstBackup(plan string, reconnected bool) {
 	text := readout()
 	kit, _ := app.DesktopRecoveryKit(plan)
 	if reconnected {
-		text.SetText("Your existing restore points are available.")
+		text.SetText(tr("Your existing restore points are available."))
 	} else {
-		text.SetText("Copy your recovery kit to a safe place outside this computer. Run your first backup when you're ready.")
+		text.SetText(tr("Copy your recovery kit to a safe place outside this computer. Run your first backup when you're ready."))
 	}
 	var ready *dialog.CustomDialog
 	actions := container.NewHBox()
 	if kit != "" && !reconnected {
-		actions.Add(widget.NewButton("Open recovery kit", func() { u.openFolder(kit) }))
+		actions.Add(widget.NewButton(tr("Open recovery kit"), func() { u.openFolder(kit) }))
 	}
-	start := widget.NewButton("Back up now", func() { ready.Hide(); u.startBackup() })
+	start := widget.NewButton(tr("Back up now"), func() { ready.Hide(); u.startBackup() })
 	start.Importance = widget.HighImportance
 	actions.Add(start)
-	ready = dialog.NewCustom("Backup plan ready", "Done", container.NewVBox(text, actions), u.window)
+	ready = dialog.NewCustom(tr("Backup plan ready"), tr("Done"), container.NewVBox(text, actions), u.window)
 	ready.Resize(fyne.NewSize(460, 190))
 	ready.Show()
 }

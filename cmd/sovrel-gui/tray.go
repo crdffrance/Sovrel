@@ -57,13 +57,13 @@ type backupTray struct {
 }
 
 func (u *desktopUI) configureTray(desk desktop.App, icon fyne.Resource) {
-	status := fyne.NewMenuItem(trayIdleText, nil)
+	status := fyne.NewMenuItem(tr(trayIdleText), nil)
 	status.Disabled = true
-	backup := fyne.NewMenuItem(trayStartBackup, nil)
-	quit := fyne.NewMenuItem("Quit "+productName, u.app.Quit)
+	backup := fyne.NewMenuItem(tr(trayStartBackup), nil)
+	quit := fyne.NewMenuItem(tr("Quit %s", productName), u.app.Quit)
 	quit.IsQuit = true // Fyne otherwise appends its own localized Quit item.
 	menu := fyne.NewMenu(productName, status, fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("Open "+productName, func() {
+		fyne.NewMenuItem(tr("Open %s", productName), func() {
 			u.windowHidden = false
 			u.window.Show()
 			u.window.RequestFocus()
@@ -77,7 +77,7 @@ func (u *desktopUI) configureTray(desk desktop.App, icon fyne.Resource) {
 	}
 	tray := &backupTray{trayArtwork: artwork, idle: icon, setIcon: desk.SetSystemTrayIcon, setText: systray.SetTooltip, frame: -1}
 	tray.refreshMenu = func() {
-		status.Label = tray.text
+		status.Label = tr(tray.text)
 		*backup = *u.trayBackupAction()
 		menu.Refresh()
 	}
@@ -134,7 +134,7 @@ func (u *desktopUI) trayBackupAction() *fyne.MenuItem {
 	var choices []*fyne.MenuItem
 	if t.manual {
 		generation := t.manualGeneration
-		item := fyne.NewMenuItem(displayPlan(u.operationPlanID, u.operationPlan)+" (manual)", func() {
+		item := fyne.NewMenuItem(tr("%s (manual)", displayPlan(u.operationPlanID, u.operationPlan)), func() {
 			if t.manual && t.manualGeneration == generation {
 				u.requestOperationCancel()
 			}
@@ -143,26 +143,26 @@ func (u *desktopUI) trayBackupAction() *fyne.MenuItem {
 		choices = append(choices, item)
 	}
 	for _, backup := range t.scheduled {
-		item := fyne.NewMenuItem(backup.label+" (scheduled)", func() { u.cancelTrayScheduledBackup(backup) })
+		item := fyne.NewMenuItem(tr("%s (scheduled)", backup.label), func() { u.cancelTrayScheduledBackup(backup) })
 		item.Disabled = t.cancelling[backup]
 		choices = append(choices, item)
 	}
 	switch len(choices) {
 	case 0:
-		return fyne.NewMenuItem(trayStartBackup, func() {
+		return fyne.NewMenuItem(tr(trayStartBackup), func() {
 			if !t.manual && len(t.scheduled) == 0 {
 				u.backupNow()
 			}
 		})
 	case 1:
 		item := choices[0]
-		item.Label = trayCancelBackup
+		item.Label = tr(trayCancelBackup)
 		if item.Disabled {
-			item.Label = "Cancelling backup…"
+			item.Label = tr("Cancelling backup…")
 		}
 		return item
 	default:
-		item := fyne.NewMenuItem(trayCancelBackup, nil)
+		item := fyne.NewMenuItem(tr(trayCancelBackup), nil)
 		item.ChildMenu = fyne.NewMenu("", choices...)
 		return item
 	}
@@ -177,18 +177,18 @@ func (u *desktopUI) cancelTrayScheduledBackup(backup scheduledBackup) {
 		t.cancelling = make(map[scheduledBackup]bool)
 	}
 	t.cancelling[backup] = true
-	u.status.SetText("Requesting backup cancellation…")
+	u.status.SetText(tr("Requesting backup cancellation…"))
 	t.refresh()
 	go func() {
 		err := app.RequestScheduledBackupCancellation(backup.config, backup.id)
 		u.dispatch(func() {
 			if err != nil {
 				delete(t.cancelling, backup)
-				u.status.SetText("Could not cancel backup. " + err.Error())
+				u.status.SetText(tr("Could not cancel backup. %s", err.Error()))
 				t.refresh()
 				return
 			}
-			u.status.SetText("Backup cancellation requested.")
+			u.status.SetText(tr("Backup cancellation requested."))
 			u.log(backup.label + " · " + cancellationMessage)
 		})
 	}()
@@ -212,7 +212,7 @@ func (t *backupTray) refresh() {
 	previous := t.text
 	if text != previous {
 		t.text = text
-		t.setText(text)
+		t.setText(tr(text))
 	}
 	if t.refreshMenu != nil {
 		t.refreshMenu()

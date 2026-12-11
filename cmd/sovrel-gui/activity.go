@@ -54,9 +54,9 @@ func (u *desktopUI) activityReport() string {
 	var report strings.Builder
 	fmt.Fprintf(&report, "%s %s (%s/%s)\nExported %s\n", productName, app.Version, runtime.GOOS, runtime.GOARCH, time.Now().Format(time.RFC3339))
 	if len(u.results) > 0 {
-		report.WriteString("\nRecent operations\n")
+		report.WriteString("\n" + tr("Recent operations") + "\n")
 		for _, event := range u.results {
-			fields := nonEmpty(event.When.Local().Format(time.RFC3339), event.Plan, event.Operation, event.Outcome)
+			fields := nonEmpty(event.When.Local().Format(time.RFC3339), event.Plan, tr(event.Operation), tr(event.Outcome))
 			report.WriteString(strings.Join(fields, " · ") + "\n")
 			if event.Detail != "" {
 				report.WriteString(event.Detail + "\n")
@@ -64,9 +64,9 @@ func (u *desktopUI) activityReport() string {
 		}
 	}
 	if u.sessionLog.Len() > 0 {
-		report.WriteString("\nSession log\n")
+		report.WriteString("\n" + tr("Session log") + "\n")
 		if u.sessionLogTrimmed {
-			report.WriteString("[Earlier session entries omitted]\n")
+			report.WriteString("[" + tr("Earlier session entries omitted") + "]\n")
 		}
 		report.Write(u.sessionLog.Bytes())
 	}

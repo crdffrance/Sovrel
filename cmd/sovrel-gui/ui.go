@@ -142,15 +142,15 @@ func section(label string, body fyne.CanvasObject) fyne.CanvasObject {
 func (u *desktopUI) content() fyne.CanvasObject {
 	u.status = newOutcomeLabel(caption(""), mutedTextColor)
 	u.updateText = readout()
-	u.updateText.SetText("Check for a newer signed release.")
+	u.updateText.SetText(tr("Check for a newer signed release."))
 	u.preferences = u.preferencesPage()
 	plans := u.plansPage()
 	restore := u.restorePage()
 	activity := u.activityPage()
 	u.tabs = container.NewAppTabs(
-		container.NewTabItemWithIcon("Plans", theme.FolderIcon(), plans),
-		container.NewTabItemWithIcon("Restore", theme.HistoryIcon(), restore),
-		container.NewTabItemWithIcon("Activity", theme.ListIcon(), activity),
+		container.NewTabItemWithIcon(tr("Plans"), theme.FolderIcon(), plans),
+		container.NewTabItemWithIcon(tr("Restore"), theme.HistoryIcon(), restore),
+		container.NewTabItemWithIcon(tr("Activity"), theme.ListIcon(), activity),
 	)
 	u.tabs.OnSelected = func(tab *container.TabItem) {
 		if tab != u.tabs.Items[restoreView] {
@@ -166,11 +166,11 @@ func (u *desktopUI) content() fyne.CanvasObject {
 		}
 	}
 	brand := container.NewHBox(widget.NewIcon(fyne.NewStaticResource("sovrel.png", appIcon())), title(productName))
-	about := widget.NewButtonWithIcon("About", theme.InfoIcon(), u.about)
+	about := widget.NewButtonWithIcon(tr("About"), theme.InfoIcon(), u.about)
 	about.Importance = widget.LowImportance
-	settings := widget.NewButtonWithIcon("Settings", theme.SettingsIcon(), u.showPreferences)
+	settings := widget.NewButtonWithIcon(tr("Settings"), theme.SettingsIcon(), u.showPreferences)
 	settings.Importance = widget.LowImportance
-	u.updateNotice = widget.NewButtonWithIcon("Update available", theme.DownloadIcon(), func() {
+	u.updateNotice = widget.NewButtonWithIcon(tr("Update available"), theme.DownloadIcon(), func() {
 		u.preferences.SelectIndex(2)
 		u.showPreferences()
 	})
@@ -182,7 +182,7 @@ func (u *desktopUI) content() fyne.CanvasObject {
 }
 
 func (u *desktopUI) showPreferences() {
-	box := dialog.NewCustom("Settings", "Done", u.preferences, u.window)
+	box := dialog.NewCustom(tr("Settings"), tr("Done"), u.preferences, u.window)
 	box.SetOnClosed(u.maybeInstallUpdate)
 	size := u.window.Canvas().Size()
 	box.Resize(fyne.NewSize(min(size.Width-44, 660), min(size.Height-50, 500)))
@@ -190,19 +190,25 @@ func (u *desktopUI) showPreferences() {
 }
 
 func (u *desktopUI) chooseFolder(selected func(string)) {
-	dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
+	chooser := dialog.NewFolderOpen(func(uri fyne.ListableURI, err error) {
 		if err != nil {
-			u.message("Choose folder", err)
+			u.message(tr("Choose folder"), err)
 		} else if uri != nil {
 			selected(uri.Path())
 		}
 	}, u.window)
+	chooser.SetTitleText(tr("Choose folder"))
+	chooser.SetConfirmText(tr("Open"))
+	chooser.SetDismissText(tr("Cancel"))
+	chooser.Show()
 }
 
 func (u *desktopUI) message(label string, err error) {
 	if err != nil {
 		u.log(label + " · " + err.Error())
-		dialog.ShowError(err, u.window)
+		failure := dialog.NewError(err, u.window)
+		failure.SetDismissText(tr("Close"))
+		failure.Show()
 	}
 }
 
@@ -225,7 +231,7 @@ func (u *desktopUI) refresh() {
 				return
 			}
 			if planErr != nil {
-				u.status.SetText("Could not read the backup plans · " + planErr.Error())
+				u.status.SetText(tr("Could not read the backup plans · %s", planErr.Error()))
 			} else {
 				u.lastPlans = plans
 			}
@@ -291,7 +297,7 @@ func (u *desktopUI) selectPlan(name string) {
 		return
 	}
 	if err := u.service.SelectPlan(name); err != nil {
-		u.message("Select plan", err)
+		u.message(tr("Select plan"), err)
 		return
 	}
 	u.healthKnown, u.healthError = false, ""
@@ -303,11 +309,11 @@ func (u *desktopUI) selectPlan(name string) {
 
 func (u *desktopUI) backupNow() {
 	if u.overview.Config == "" || u.overview.NeedsSetup || len(u.overview.Sources)+len(u.overview.Databases) == 0 {
-		u.status.SetText("Create a plan and add a source to back up.")
+		u.status.SetText(tr("Create a plan and add a source to back up."))
 		return
 	}
 	if u.overview.ActiveTask == "backup" {
-		u.status.SetText("The background agent is already backing up this plan.")
+		u.status.SetText(tr("The background agent is already backing up this plan."))
 		return
 	}
 	u.startBackup()
@@ -325,7 +331,7 @@ func displayPlan(name, label string) string {
 	case label != "":
 		return label
 	case name == "default":
-		return "My backup"
+		return tr("My backup")
 	default:
 		return name
 	}
@@ -333,7 +339,11 @@ func displayPlan(name, label string) string {
 
 func countLabel(count int64, singular string) string {
 	if count == 1 {
-		return fmt.Sprintf("%d %s", count, singular)
+		return fmt.Sprintf("%d %s", count, tr(singular))
 	}
-	return fmt.Sprintf("%d %ss", count, singular)
+	plural := singular + "s"
+	if singular == "source entry" {
+		plural = "source entries"
+	}
+	return fmt.Sprintf("%d %s", count, tr(plural))
 }
