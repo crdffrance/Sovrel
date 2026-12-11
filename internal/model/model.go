@@ -17,10 +17,19 @@ type Root struct {
 	Marker       string   `yaml:"marker"`
 	Cautious     bool     `yaml:"cautious"`
 }
+
+const (
+	SQLTransaction        = "transaction"
+	SQLLocked             = "locked"
+	DefaultSQLLockTimeout = 5 * time.Minute
+)
+
 type Database struct {
-	Engine       string `yaml:"engine"`
-	Name         string `yaml:"name"`
-	DefaultsFile string `yaml:"defaults_file"`
+	Engine       string        `yaml:"engine"`
+	Name         string        `yaml:"name"`
+	DefaultsFile string        `yaml:"defaults_file"`
+	Consistency  string        `yaml:"consistency,omitempty"`
+	LockTimeout  time.Duration `yaml:"lock_timeout,omitempty"`
 }
 type Job struct {
 	Name          string    `yaml:"name"`

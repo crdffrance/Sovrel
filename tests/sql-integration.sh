@@ -1,16 +1,21 @@
 #!/bin/sh
 # Run only inside a dedicated, network-isolated SQL test container.
-# Usage: tests/sql-integration.sh mariadb|mysql /path/to/sovrel [defaults|socket]
+# Usage: tests/sql-integration.sh mariadb|mysql /path/to/sovrel [defaults|socket] [innodb|mixed]
 set -eu
 engine=${1:?}
 sovrel=${2:?}
 mode=${3:-defaults}
+tables=${4:-innodb}
 case "$engine" in
   mysql|mariadb) ;;
   *) exit 2 ;;
 esac
 case "$mode" in
   defaults|socket) ;;
+  *) exit 2 ;;
+esac
+case "$tables" in
+  innodb|mixed) ;;
   *) exit 2 ;;
 esac
 umask 077
@@ -52,19 +57,50 @@ local_vault: $work/local
 secret_file: $work/secret
 recovery_public_key: $work/recipient
 backups:
-  - name: database
+  - name: threatcenter
     $db_spec
     retention_days: 7
 CONFIG
 "$sovrel" init
-"$sovrel" backup --all
+"$sovrel" backup threatcenter
+original=$("$sovrel" snapshots | cut -f1)
+if [ "$tables" = mixed ]; then
+  db "$src" <<'SQL'
+CREATE TABLE archived (id INTEGER PRIMARY KEY, payload VARBINARY(32)) ENGINE=MyISAM;
+INSERT INTO archived VALUES (1, X'00FF10'), (2, X'FADE');
+CREATE TABLE live (id INTEGER PRIMARY KEY, payload VARBINARY(32)) ENGINE=MEMORY;
+INSERT INTO live VALUES (1, X'001122'), (2, X'FF80FF');
+SQL
+  if "$sovrel" backup threatcenter > transaction.log 2>&1; then
+    printf '%s\n' 'The transaction-only backup unexpectedly accepted non-InnoDB tables.' >&2
+    exit 1
+  fi
+  grep -F 'non-InnoDB tables' transaction.log
+  test "$("$sovrel" snapshots | cut -f1)" = "$original"
+  "$sovrel" database set --consistency locked --lock-timeout 30s threatcenter
+  "$sovrel" backup threatcenter
+  db "$src" -e 'INSERT INTO archived VALUES (3, 0xAA); DELETE FROM live WHERE id=2;'
+fi
 "$sovrel" verify --full
-snapshot=$("$sovrel" snapshots | cut -f1)
+snapshot=$("$sovrel" snapshots | sed -n '1s/[[:space:]].*//p')
 "$sovrel" restore "$snapshot" --to "$work/files"
-db "$restored" < "$work/files/database.sql"
+db "$restored" < "$work/files/threatcenter.sql"
 test "$(db "$restored" -e 'SELECT GROUP_CONCAT(HEX(payload) ORDER BY id) FROM example')" = '0001FF80,DEADBEEF'
 test "$(db "$restored" -e 'CALL count_rows()')" = 2
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM visible')" = 2
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()')" = 1
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE()')" = 1
-printf '%s\n' "$engine $mode dump and fresh import verified"
+if [ "$tables" = mixed ]; then
+  test "$(db "$restored" -e 'SELECT GROUP_CONCAT(HEX(payload) ORDER BY id) FROM archived')" = '00FF10,FADE'
+  test "$(db "$restored" -e 'SELECT GROUP_CONCAT(HEX(payload) ORDER BY id) FROM live')" = '001122,FF80FF'
+  test "$(db "$restored" -e "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='archived'")" = MyISAM
+  test "$(db "$restored" -e "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='live'")" = MEMORY
+  "$sovrel" restore "$original" --to "$work/previous"
+  previous="sovrel_previous_$suffix"
+  db -e "CREATE DATABASE $previous;"
+  db "$previous" < "$work/previous/threatcenter.sql"
+  test "$(db "$previous" -e 'SELECT GROUP_CONCAT(HEX(payload) ORDER BY id) FROM example')" = '0001FF80,DEADBEEF'
+  test "$(db "$previous" -e 'SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE="BASE TABLE"')" = 1
+  test -z "$(find "$work/cache" -name '.sovrel-sql-*' -print)"
+fi
+printf '%s\n' "$engine $mode $tables dump and fresh import verified"

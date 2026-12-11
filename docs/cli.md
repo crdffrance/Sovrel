@@ -188,7 +188,20 @@ user=sovrel_backup
 password=REPLACE_ME
 ```
 
-Grant the SQL account access to its tables and definitions, including views, routines, triggers and events. Sovrel runs a consistent transaction for InnoDB outside DDL migrations. If a database uses other storage engines, produce a consistent external dump and back up that file instead. SQL output uses the same deduplication and encryption as file backups.
+Grant the SQL account access to its tables and definitions, including views, routines, triggers and events. The default `transaction` mode uses a consistent transaction for InnoDB. Run SQL backups outside schema migrations. SQL output uses the same deduplication and encryption as file backups.
+
+For a database containing MyISAM or MEMORY tables, opt in to `locked` consistency when creating the job.
+
+```sh
+sovrel database add --engine mariadb --database threatcenter --consistency locked threatcenter
+sovrel backup threatcenter
+```
+
+For an existing SQL job, run `sovrel database set --consistency locked threatcenter`. In YAML, set `consistency: locked` inside the job's `database` mapping. Use a private `--defaults-file` if the account requires one.
+
+Locked mode supports InnoDB, MyISAM and MEMORY. It takes a **global SQL read lock** that blocks writes across the instance while the client exports the database. Grant the account permission to acquire that lock, typically the global `RELOAD` privilege. Use a maintenance window or a dedicated replica for workloads that cannot pause writes.
+
+The export uses a private staging file under `cache_dir` and needs free space for the uncompressed SQL. Sovrel finishes the export and releases the SQL lock before copying the dump into the repository. The acquisition and export together have a five-minute deadline. Set `--lock-timeout 10m` with `database add` or `database set` to change it, or use `lock_timeout: 10m` in YAML. A timeout or failed dump leaves previous snapshots available. A database with any other engine still requires a consistent external dump.
 
 Restore a SQL snapshot, then import the dump into an isolated instance and an empty test database. For MariaDB, for example:
 
