@@ -178,7 +178,7 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 		return
 	}
 	waitDesktop(t, u, func() bool {
-		return u.wizard == nil && !u.backupButton.Disabled() || u.wizard != nil && !u.wizard.working
+		return u.wizard == nil && u.overview.Config == config && !u.backupButton.Disabled() || u.wizard != nil && !u.wizard.working
 	})
 	u.dispatch(func() {
 		if u.wizard != nil {
@@ -233,6 +233,8 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	}
 	u.dispatch(func() { tapDialog("Back up now") })
 	waitAction("Backup", "Completed")
+	// The result can arrive before the first plan overview has refreshed.
+	waitDesktop(t, u, func() bool { return u.overview.Config == config && !u.quickVerifyButton.Disabled() })
 	u.dispatch(func() { test.Tap(u.quickVerifyButton) })
 	waitAction(quickVerification, "Completed")
 	history := app.DesktopHistory{ConfigPath: config}
