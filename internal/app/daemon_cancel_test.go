@@ -41,6 +41,13 @@ func TestCancelScheduledBackupKeepsItsScheduleAndPreviousSnapshot(t *testing.T) 
 	if err := run(t.Context(), io.Discard, "backup", "--all"); err != nil {
 		t.Fatal(err)
 	}
+	c, err := readConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveManualBackup(c.CacheDir, time.Now().Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	var snapshots bytes.Buffer
 	if err := run(t.Context(), &snapshots, "snapshots"); err != nil || snapshots.Len() == 0 {
 		t.Fatalf("previous snapshot: %s (%v)", &snapshots, err)
@@ -82,10 +89,6 @@ func TestCancelScheduledBackupKeepsItsScheduleAndPreviousSnapshot(t *testing.T) 
 	}
 	if err := RequestScheduledBackupCancellation(config, "OTHERBACKUP"); err == nil {
 		t.Fatal("the agent accepted a cancellation for a different backup")
-	}
-	c, err := readConfig(config)
-	if err != nil {
-		t.Fatal(err)
 	}
 	if err := RequestScheduledBackupCancellation(config, state.BackupID); err != nil {
 		t.Fatal(err)

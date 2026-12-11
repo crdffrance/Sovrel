@@ -34,6 +34,7 @@ var (
 	ErrSMBLogon         = errors.New("SMB sign-in failed")
 	ErrSMBShareNotFound = errors.New("SMB share was not found on the server")
 	ErrSMBWrite         = errors.New("SMB destination does not allow creating and removing backup data")
+	ErrSMBHostNotFound  = errors.New("SMB server name could not be resolved")
 )
 
 // NTSTATUS codes returned in the SMB session setup and tree connect responses.
@@ -53,6 +54,30 @@ func smbHasStatus(err error, code uint32) bool {
 	return errors.As(err, &status) && status.Code == code
 }
 
+// IsSMBConnectionError identifies failures for which a fresh SMB session can help.
+func IsSMBConnectionError(err error) bool {
+	var transport *protocol.TransportError
+	var network *net.OpError
+	var lookup *net.DNSError
+	return errors.As(err, &transport) || errors.As(err, &network) || errors.As(err, &lookup)
+}
+
+func dialSMB(ctx context.Context, dial func(context.Context, string) (*smb2.Session, error), server string) (*smb2.Session, error) {
+	for attempt := 0; ; attempt++ {
+		session, err := dial(ctx, server)
+		if !IsSMBConnectionError(err) || attempt == 2 || ctx.Err() != nil {
+			return session, err
+		}
+		timer := time.NewTimer(time.Second << attempt)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func newSMB(ctx context.Context, c Config, create bool) (Store, error) {
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		return nil, errors.New("integrated SMB repositories are supported on Windows and macOS")
@@ -70,10 +95,14 @@ func newSMB(ctx context.Context, c Config, create bool) (Store, error) {
 		credential.Domain = &config.Domain
 	}
 	dialer := smb2.Dialer{Credentials: credential, RequireMessageSigning: true, SpecifiedDialects: []smb2.Dialect{smb2.SMB311}, TransportDialer: smb2.TCPDialer{Port: config.Port, Dialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}}}
-	session, err := dialer.Dial(ctx, server)
+	session, err := dialSMB(ctx, dialer.Dial, server)
 	if err != nil {
 		if smbHasStatus(err, smbLogonFailure) || errors.Is(err, os.ErrPermission) {
 			return nil, fmt.Errorf("%w: %w", ErrSMBLogon, err)
+		}
+		var lookup *net.DNSError
+		if errors.As(err, &lookup) {
+			return nil, fmt.Errorf("%w: %w; check the network or use the NAS's fully qualified name or stable IP address", ErrSMBHostNotFound, err)
 		}
 		return nil, fmt.Errorf("connect to SMB share: %w", err)
 	}

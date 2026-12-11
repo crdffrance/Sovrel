@@ -26,7 +26,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.41"
+var Version = "0.1.42"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -113,7 +113,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		case PartialBackupError, maint.PartialRestoreError:
 			journal.warn("%v", err)
 		default:
-			if err != nil {
+			if err != nil && !errors.Is(err, errAgentRestart) && !(isScheduledTask(ctx) && errors.Is(err, ErrRepositoryBusy)) {
 				journal.errorf("%v", err)
 			}
 		}
@@ -636,9 +636,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	closeRepository := func() {}
 	if closer, ok := s.(io.Closer); ok {
-		defer closer.Close()
+		closeRepository = func() { _ = closer.Close() }
 	}
+	defer func() { closeRepository() }()
 	var replica *store.Replica
 	if c.Replica != nil && (cmd == "init" || cmd == "backup" || (cmd == "prune" && apply)) {
 		var closeReplica func()
@@ -692,15 +694,22 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	// A single CAS-protected lock also prevents prune racing a reader on another host.
 	journal.debugf("Acquiring repository lock...")
-	release, err := acquire(ctx, s, v, c.Host, cmd, c.Repository)
+	lock, err := acquire(ctx, s, v, c.Host, cmd, c.Repository)
 	if err != nil {
 		return err
 	}
+	release := lock.release
+	recordCompleteBackup := cmd == "backup" && all && len(jobs) == len(c.Jobs) && *identity == "" && !isScheduledTask(ctx)
 	defer func() {
 		if e := release(); e != nil {
 			err = errors.Join(err, fmt.Errorf("release repository lock: %w", e))
 		} else {
 			journal.debugf("Repository lock released.")
+		}
+		if recordCompleteBackup && err == nil {
+			if e := saveManualBackup(c.CacheDir, time.Now()); e != nil {
+				journal.warn("Could not save manual backup status: %v", e)
+			}
 		}
 	}()
 	cache := filepath.Join(c.CacheDir, v.Fingerprint())
@@ -813,34 +822,60 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 		}
 		journal.info("Preparing cache and backing up %s...", j.Name)
-		progress := newBackupProgress(log, j.Name, count, total)
-		progress.approx = cachedEstimate
-		progress.redact = journal.redact
-		progress.logLine = journal.info
-		journal.progress = progress
-		lastSample := time.Now()
-		if observer != nil {
-			observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Total: total, Estimated: total > 0})
-		}
-		committing := false
-		opt.BeforeCommit = func() {
-			committing = true
-			reportOperation(ctx, OperationProgress{Phase: PhaseCommit, Job: j.Name})
-		}
-		opt.Progress = func(stats model.Stats) {
-			progress.update(stats)
-			if observer != nil && !committing && time.Since(lastSample) >= 500*time.Millisecond {
-				lastSample = time.Now()
-				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
+		var snap model.Snapshot
+		var stats model.Stats
+		var e error
+		for attempt := 0; ; attempt++ {
+			progress := newBackupProgress(log, j.Name, count, total)
+			progress.approx = cachedEstimate
+			progress.redact = journal.redact
+			progress.logLine = journal.info
+			journal.progress = progress
+			lastSample := time.Now()
+			if observer != nil {
+				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Total: total, Estimated: total > 0})
+			}
+			committing := false
+			opt.BeforeCommit = func() {
+				committing = true
+				reportOperation(ctx, OperationProgress{Phase: PhaseCommit, Job: j.Name})
+			}
+			opt.Progress = func(stats model.Stats) {
+				progress.update(stats)
+				if observer != nil && !committing && time.Since(lastSample) >= 500*time.Millisecond {
+					lastSample = time.Now()
+					observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
+				}
+			}
+			snap, stats, e = engine.Backup(ctx, s, v, opt, j)
+			progress.finish(e == nil, stats)
+			journal.progress = nil
+			if attempt > 0 || committing || j.Database != nil || c.Repository.SMB == nil || replica != nil ||
+				ctx.Err() != nil || !store.IsSMBConnectionError(e) {
+				break
+			}
+			journal.warn("SMB connection interrupted while backing up %s. Reconnecting and retrying this backup before publishing a restore point.", j.Name)
+			reportOperation(ctx, OperationProgress{Phase: PhaseConnect, Job: j.Name})
+			reconnect, reconnectErr := lock.reconnectSMB(ctx)
+			if reconnectErr != nil {
+				e = errors.Join(e, fmt.Errorf("reconnect to SMB repository: %w", reconnectErr))
+				break
+			}
+			closeRepository()
+			s = reconnect
+			closeRepository = func() {
+				if closer, ok := reconnect.(io.Closer); ok {
+					_ = closer.Close()
+				}
 			}
 		}
-		snap, stats, e := engine.Backup(ctx, s, v, opt, j)
-		progress.finish(e == nil, stats)
-		journal.progress = nil
 		if e != nil {
 			msg := fmt.Errorf("%s: %w", j.Name, e)
 			journal.warn("Backup %s stopped: %v", j.Name, e)
 			failures = append(failures, msg)
+			if c.Repository.SMB != nil && store.IsSMBConnectionError(e) {
+				break // The session could not be recovered safely.
+			}
 			continue
 		}
 		if e := saveProgressEstimate(cache, j.Name, stats.Files, stats.ProcessedBytes); e != nil {

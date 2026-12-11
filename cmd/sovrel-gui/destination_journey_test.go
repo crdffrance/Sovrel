@@ -188,26 +188,6 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	if t.Failed() {
 		return
 	}
-	if runtime.GOOS == "windows" {
-		// The VSS integration tests exercise frozen sources. This journey also
-		// runs in Windows guests where VSS initialization can delay the first backup.
-		data, err := os.ReadFile(config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var settings map[string]any
-		if err := yaml.Unmarshal(data, &settings); err != nil {
-			t.Fatal(err)
-		}
-		settings["source_snapshots"] = "off"
-		data, err = yaml.Marshal(settings)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(config, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := app.TestDesktopPlanDestination(t.Context(), config); err != nil {
 		t.Fatalf("test configured destination: %v", err)
 	}

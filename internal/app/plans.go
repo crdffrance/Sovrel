@@ -63,6 +63,7 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 		info.Running, _ = daemonRunning(config.CacheDir)
 		state, err := readDaemonState(config.CacheDir)
 		if err == nil {
+			state = state.withManualBackup(config.CacheDir)
 			info.LastSuccess = state.LastSuccess
 			if info.Running {
 				info.NextBackup, _ = scheduledBackupStatus(time.Now(), state, config)

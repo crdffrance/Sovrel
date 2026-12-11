@@ -116,6 +116,11 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("second version"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Advance this plan past its next daily backup without waiting overnight.
+	last := time.Now().AddDate(0, 0, -2).UTC().Format(time.RFC3339Nano)
+	if err := os.WriteFile(path("cache/last-manual-backup"), []byte(last), 0600); err != nil {
+		t.Fatal(err)
+	}
 	testDesktopScheduledBackup(t, s, config)
 	recovered, err := vault.Load(path("vault.json"), path("secret"))
 	if err != nil {

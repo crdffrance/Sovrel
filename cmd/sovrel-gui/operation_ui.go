@@ -20,6 +20,7 @@ import (
 	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/maint"
+	"sovrel.local/sovrel/internal/store"
 )
 
 const activityPreference = "desktop.recentOperations"
@@ -111,8 +112,12 @@ func actionFailureHint(label string, err error) string {
 	var requestError *url.Error
 	var apiError interface{ ErrorCode() string }
 	switch {
+	case errors.Is(err, app.ErrRepositoryBusy):
+		return "Another operation is using this repository. Try again when it finishes."
+	case errors.Is(err, store.ErrSMBHostNotFound), errors.Is(err, store.ErrSMBLogon), errors.Is(err, store.ErrSMBShareNotFound):
+		return destinationHelp(err)
 	case errors.Is(err, engine.ErrSourceFileLocked):
-		return "Another application locked a source file or folder. See Activity for its path, then close the application and retry or use a Windows volume snapshot (VSS)."
+		return "Another application locked a source file or folder. See Activity for its path, then close the application and retry."
 	case errors.Is(err, engine.ErrUnsupportedSourceType):
 		return "A source contains an unsupported file type. Open Activity for the path to exclude from the backup."
 	case errors.As(err, &apiError):
@@ -198,7 +203,7 @@ func (u *desktopUI) onAgentStatus(plan app.Plan, data app.DesktopPlanState) {
 			label, id, problem string
 			attempt, success   time.Time
 		}{
-			{"Scheduled backup", "backup", data.BackupError, data.LastAttempt, data.LastSuccess},
+			{"Scheduled backup", "backup", data.BackupError, data.LastAttempt, data.LastScheduledSuccess},
 			{"Scheduled verification", "verify", data.VerifyError, data.LastVerify, data.VerifySuccess},
 			{"Scheduled retention", "prune", data.PruneError, data.LastPrune, data.PruneSuccess},
 		} {

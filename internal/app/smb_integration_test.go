@@ -7,9 +7,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +78,99 @@ func TestSMBBackupRestoreIntegration(t *testing.T) {
 		t.Fatalf("restored file: %q, %v", restored, err)
 	}
 	checkSMBLockReleaseAfterDisconnect(t, config)
+	checkSMBBackupReconnect(t, config, configPath, source)
+}
+
+func checkSMBBackupReconnect(t *testing.T, config Config, configPath, source string) {
+	t.Helper()
+	settings, folder, err := config.Repository.SMB.Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, share, _ := strings.Cut(strings.TrimPrefix(settings.Share, "//"), "/")
+	if settings.Port == 0 {
+		settings.Port = 445
+	}
+	upstream := net.JoinHostPort(host, strconv.Itoa(settings.Port))
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	accepted := make(chan net.Conn, 8)
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- client
+			go func() {
+				defer client.Close()
+				server, err := net.DialTimeout("tcp", upstream, 5*time.Second)
+				if err != nil {
+					return
+				}
+				defer server.Close()
+				done := make(chan struct{})
+				go func() {
+					_, _ = io.Copy(server, client)
+					_ = server.Close()
+					close(done)
+				}()
+				_, _ = io.Copy(client, server)
+				_ = client.Close()
+				<-done
+			}()
+		}
+	}()
+	settings.Port = listener.Addr().(*net.TCPAddr).Port
+	settings.Share = "//127.0.0.1/" + share
+	if folder != "" {
+		settings.Share += "/" + folder
+	}
+	config.Repository.SMB = &settings
+	data, err := yaml.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("Updated after a lost SMB connection\n")
+	if err := os.WriteFile(filepath.Join(source, "file.txt"), want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	dropped := false
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	ctx = WithOperationProgress(ctx, func(p OperationProgress) {
+		if p.Phase == PhaseBackup && !dropped {
+			dropped = true
+			select {
+			case client := <-accepted:
+				_ = client.Close()
+			case <-ctx.Done():
+				t.Error("did not observe the initial SMB session")
+			}
+		}
+	})
+	var out, log bytes.Buffer
+	if err := Run(ctx, []string{"--config", configPath, "backup", "--all"}, &out, &log); err != nil {
+		t.Fatalf("backup after SMB disconnect: %v\n%s\n%s", err, out.String(), log.String())
+	}
+	if !dropped || !strings.Contains(log.String(), "Reconnecting and retrying") {
+		t.Fatalf("SMB loss did not exercise the retry: %s", log.String())
+	}
+	for _, args := range [][]string{{"verify", "--full"}, {"restore", "latest", "--to", filepath.Join(filepath.Dir(source), "reconnected")}} {
+		if err := Run(ctx, append([]string{"--config", configPath}, args...), io.Discard, io.Discard); err != nil {
+			t.Fatalf("%v after SMB reconnect: %v", args, err)
+		}
+	}
+	restored, err := os.ReadFile(filepath.Join(filepath.Dir(source), "reconnected", "source", "file.txt"))
+	if err != nil || !bytes.Equal(restored, want) {
+		t.Fatalf("restored after SMB reconnect: %q, %v", restored, err)
+	}
 }
 
 func checkSMBLockReleaseAfterDisconnect(t *testing.T, config Config) {
@@ -91,14 +186,14 @@ func checkSMBLockReleaseAfterDisconnect(t *testing.T, config Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := acquire(ctx, repo, v, config.Host, "backup", config.Repository)
+	lock, err := acquire(ctx, repo, v, config.Host, "backup", config.Repository)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := closer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := release(); err != nil {
+	if err := lock.release(); err != nil {
 		t.Fatalf("release after disconnect: %v", err)
 	}
 	fresh, err := store.OpenExisting(ctx, config.Repository)
@@ -106,8 +201,8 @@ func checkSMBLockReleaseAfterDisconnect(t *testing.T, config Config) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = fresh.(io.Closer).Close() })
-	lock, _, err := readLock(ctx, fresh, v)
-	if err != nil || lock.Token != "" {
+	owner, _, err := readLock(ctx, fresh, v)
+	if err != nil || owner.Token != "" {
 		t.Fatalf("expected the recovered repository lock to be free: %v", err)
 	}
 }

@@ -411,7 +411,7 @@ func (b *writer) dump(job model.Job) error {
 	return nil
 }
 
-func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, job model.Job) (snapshot model.Snapshot, stats model.Stats, err error) {
+func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, job model.Job) (model.Snapshot, model.Stats, error) {
 	b := writer{ctx: ctx, s: s, v: v, opt: opt, pending: map[string][]byte{}, links: map[[2]uint64]linkRecord{}, snap: model.Snapshot{Version: 1, Host: opt.Host, Job: job.Name, Created: time.Now().UTC()}}
 	if opt.CacheDir == "" || opt.Host == "" || job.Name == "" {
 		return model.Snapshot{}, b.stats, errors.New("missing cache, host or backup name")
@@ -419,25 +419,14 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	if opt.Workers < 0 || opt.Workers > 16 {
 		return model.Snapshot{}, b.stats, errors.New("workers must be between 1 and 16")
 	}
-	var releaseSource func() error
 	if job.Database == nil {
-		roots, consistency, cleanup, prepareErr := prepareSourceRoots(ctx, job.Roots, opt.SourceSnapshots, opt.Warning)
-		if prepareErr != nil {
-			return model.Snapshot{}, b.stats, prepareErr
+		if opt.SourceSnapshots == "required" {
+			return model.Snapshot{}, b.stats, errors.New("automatic source snapshots are unavailable; set source_snapshots: off to allow live reads")
 		}
-		job.Roots = roots
-		b.snap.SourceConsistency = consistency
-		releaseSource = cleanup
-		defer func() {
-			if releaseSource != nil {
-				cleanupErr := releaseSource()
-				if cleanupErr == nil {
-					return
-				}
-				err = errors.Join(err, fmt.Errorf("release source snapshot: %w", cleanupErr))
-				snapshot = model.Snapshot{}
-			}
-		}()
+		if opt.SourceSnapshots == "auto" && opt.Warning != nil {
+			opt.Warning("Automatic source snapshots are unavailable; backing up live files.")
+		}
+		b.snap.SourceConsistency = "live"
 	}
 	b.debugf("Opening local deduplication cache...")
 	c, e := openCache(ctx, s, v, opt, &b.stats)
@@ -519,10 +508,6 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	for e == nil && b.inflight > 0 {
 		e = b.collectPack()
-	}
-	if e == nil && releaseSource != nil {
-		e = releaseSource()
-		releaseSource = nil
 	}
 	if e == nil {
 		b.debugf("Committing local cache index...")

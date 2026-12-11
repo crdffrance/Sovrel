@@ -24,10 +24,6 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
-func TestWindowsLocalRoundTrip(t *testing.T) {
-	testWindowsIncrementalRoundTrip(t, "off")
-}
-
 func TestWindowsDaemonStateSurvivesConcurrentReader(t *testing.T) {
 	cacheDir := t.TempDir()
 	if err := saveDaemonState(cacheDir, daemonState{PID: 1}); err != nil {
@@ -77,15 +73,7 @@ func TestWindowsDaemonStateReadWaitsForSharingLock(t *testing.T) {
 	}
 }
 
-func TestWindowsVSSIncrementalRoundTrip(t *testing.T) {
-	if os.Getenv("SOVREL_TEST_VSS") != "1" {
-		t.Skip("set SOVREL_TEST_VSS=1 on an elevated disposable Windows machine")
-	}
-	testWindowsIncrementalRoundTrip(t, "required")
-}
-
-func testWindowsIncrementalRoundTrip(t *testing.T, consistency string) {
-	t.Helper()
+func TestWindowsLocalRoundTrip(t *testing.T) {
 	root := t.TempDir()
 	source := filepath.Join(root, "source")
 	if err := os.Mkdir(source, 0700); err != nil {
@@ -110,7 +98,6 @@ func testWindowsIncrementalRoundTrip(t *testing.T, consistency string) {
 	}
 	configPath := filepath.Join(root, "config.yaml")
 	config := Config{Host: "windows-test", Repository: store.Config{LocalPath: filepath.Join(root, "repository"), Prefix: "sovrel/windows-test"}, CacheDir: filepath.Join(root, "cache"), LocalVault: filepath.Join(root, "vault.json"), SecretFile: secret, SecretMode: "phrase", PublicKey: public, Encryption: "aes-256-gcm", RetentionDays: 30}
-	config.SourceSnapshots = consistency
 	config.Jobs = []model.Job{{Path: source}}
 	data, err := yaml.Marshal(config)
 	if err != nil {
@@ -151,19 +138,17 @@ func testWindowsIncrementalRoundTrip(t *testing.T, consistency string) {
 	if warm.ReadBytes != 0 || warm.UploadedBytes != 0 || warm.ReusedBytes != int64(len(content)) {
 		t.Fatalf("unchanged backup: %+v", warm)
 	}
-	if consistency == "off" {
-		writer, err := os.OpenFile(file, os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = writer.Close() })
-		_, open := backup()
-		if err := writer.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if open.ReadBytes != int64(len(content)) || open.UploadedBytes != 0 {
-			t.Fatalf("backup while file is open for writing: %+v", open)
-		}
+	writer, err := os.OpenFile(file, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	_, open := backup()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if open.ReadBytes != int64(len(content)) || open.UploadedBytes != 0 {
+		t.Fatalf("backup while file is open for writing: %+v", open)
 	}
 	info, err := os.Stat(file)
 	if err != nil {
@@ -176,19 +161,6 @@ func testWindowsIncrementalRoundTrip(t *testing.T, consistency string) {
 	}
 	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
-	}
-	if consistency == "required" {
-		// Keep the live file locked through the next backup and both restores.
-		// A successful second snapshot must read the updated bytes through VSS.
-		locked, err := os.OpenFile(file, os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer locked.Close()
-		if err := filelock.Lock(locked); err != nil {
-			t.Fatal(err)
-		}
-		defer filelock.Unlock(locked)
 	}
 	latest, changed := backup()
 	if changed.ReadBytes != int64(len(updated)) || changed.UploadedBytes == 0 {
@@ -206,9 +178,7 @@ func testWindowsIncrementalRoundTrip(t *testing.T, consistency string) {
 			t.Fatalf("restored file: %q, %v", restored, err)
 		}
 	}
-	if consistency == "off" {
-		checkWindowsPartialBackup(t, configPath, config.CacheDir, file)
-	}
+	checkWindowsPartialBackup(t, configPath, config.CacheDir, file)
 }
 
 func checkWindowsPartialBackup(t *testing.T, configPath, cacheDir, lockedPath string) {
@@ -256,6 +226,9 @@ func checkWindowsPartialBackup(t *testing.T, configPath, cacheDir, lockedPath st
 		t.Fatalf("the partial restore included the locked file: %v", err)
 	}
 	if err := run("agent", "schedule", "--backup", "1h", "--verify", "off", "--prune", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveManualBackup(cacheDir, time.Now().Add(-2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

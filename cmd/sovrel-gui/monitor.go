@@ -121,7 +121,7 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 			state.maintenanceNotice = maintenanceError
 		}
 	}
-	success := status.LastSuccess
+	success := status.LastScheduledSuccess
 	if state.seen && success.After(state.lastSuccess) && opts.Enabled {
 		omitted := status.SkippedLockedFiles + status.SkippedSourceEntries
 		if omitted > 0 && opts.BackupFailures {

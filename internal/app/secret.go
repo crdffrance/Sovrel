@@ -50,12 +50,12 @@ func runSecretConvert(ctx context.Context, configPath string, input io.Reader, o
 	if err = vault.Validate(ctx, s, before); err != nil {
 		return err
 	}
-	release, err := acquire(ctx, s, before, c.Host, "secret convert", c.Repository)
+	lock, err := acquire(ctx, s, before, c.Host, "secret convert", c.Repository)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if e := release(); e != nil {
+		if e := lock.release(); e != nil {
 			err = errors.Join(err, fmt.Errorf("release repository lock: %w", e))
 		}
 	}()

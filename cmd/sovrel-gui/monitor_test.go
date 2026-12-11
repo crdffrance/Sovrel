@@ -124,13 +124,13 @@ func TestAgentNotificationsRespectCategoriesAndChanges(t *testing.T) {
 	options := notificationOptions{Enabled: true, BackupFailures: true, MaintenanceFailures: true, BackupSuccess: true, Updates: true}
 	s.setNotificationOptions(options)
 	state := make(map[string]*agentNoticeState)
-	initial := app.DesktopPlanState{AgentRunning: true, BackupError: "network unavailable", VerifyError: "object damaged", LastSuccess: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
+	initial := app.DesktopPlanState{AgentRunning: true, BackupError: "network unavailable", VerifyError: "object damaged", LastScheduledSuccess: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
 	s.handleAgentStatus("documents", initial, state)
 	s.handleAgentStatus("documents", initial, state)
 	if len(notices) != 2 {
 		t.Fatalf("expected one alert per distinct failure, got %v", notices)
 	}
-	s.handleAgentStatus("documents", app.DesktopPlanState{DisplayName: "Work documents", AgentRunning: true, LastSuccess: initial.LastSuccess.Add(24 * time.Hour)}, state)
+	s.handleAgentStatus("documents", app.DesktopPlanState{DisplayName: "Work documents", AgentRunning: true, LastScheduledSuccess: initial.LastScheduledSuccess.Add(24 * time.Hour)}, state)
 	if len(notices) != 3 || notices[2] != "Backup completed: Work documents · New restore point saved." {
 		t.Fatalf("new scheduled backup was not reported: %v", notices)
 	}

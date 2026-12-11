@@ -83,6 +83,26 @@ func write(t *testing.T, path string, b []byte) {
 	}
 }
 
+func TestBackupHandlesLegacySourceSnapshotModes(t *testing.T) {
+	f := setup(t)
+	write(t, filepath.Join(f.source, "document.txt"), []byte("live source"))
+	f.opt.SourceSnapshots = "required"
+	if _, _, err := Backup(t.Context(), f.store, f.vault, f.opt, f.job); err == nil || !strings.Contains(err.Error(), "source_snapshots: off") {
+		t.Fatalf("expected a required-snapshot backup to stop before using live files, got %v", err)
+	}
+	snapshots, err := ListSnapshots(t.Context(), f.store, f.vault)
+	if err != nil || len(snapshots) != 0 {
+		t.Fatalf("the refused backup left a restore point: %v, %v", snapshots, err)
+	}
+	f.opt.SourceSnapshots = "auto"
+	var warning string
+	f.opt.Warning = func(message string) { warning = message }
+	point, stats := f.backup(t)
+	if point.SourceConsistency != "live" || stats.Files != 1 || !strings.Contains(warning, "backing up live files") {
+		t.Fatalf("expected a live backup with a warning, got mode=%q files=%d warning=%q", point.SourceConsistency, stats.Files, warning)
+	}
+}
+
 func TestBackupContinuesWhenAFileDisappears(t *testing.T) {
 	f := setup(t)
 	vanished := filepath.Join(f.source, "vanished.txt")

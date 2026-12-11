@@ -2,11 +2,20 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
+
+	"sovrel.local/sovrel/internal/update"
 )
+
+// The Windows scheduled task restarts the agent after a nonzero exit.
+var errAgentRestart = errors.New("agent restarting to load the updated executable")
 
 // The service entry point stays at the default path after that plan is removed.
 func agentEnableConfig(defaultConfig string) (Config, string, error) {
@@ -45,13 +54,28 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	workers := make(map[string]worker)
 	journal := newRunLog(log)
 	executable, _ := os.Executable()
-	initialBinary, _ := os.Stat(executable)
+	initialBinary := agentBinaryInfo(executable)
+	windowsInstalled := false
+	if runtime.GOOS == "windows" {
+		if targets, err := update.InstalledDesktopTargets(); err == nil {
+			windowsInstalled = strings.EqualFold(filepath.Clean(executable), targets.CLI)
+		}
+	}
+	drain := make(chan struct{})
+	restarting := false
 	defer func() {
-		for _, w := range workers {
-			w.cancel()
+		if !restarting {
+			for _, w := range workers {
+				w.cancel()
+			}
 		}
 		for _, w := range workers {
-			<-w.done
+			select {
+			case <-w.done:
+			case <-ctx.Done():
+				w.cancel()
+				<-w.done
+			}
 		}
 	}()
 	refresh := func() error {
@@ -72,7 +96,10 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 			done := make(chan error, 1)
 			workers[plan.Config] = worker{cancel: cancel, done: done}
 			journal.info("Starting plan %s.", plan.Name)
-			go func(config string) { done <- runDaemon(workerCtx, config, out, log) }(plan.Config)
+			go func(config string) {
+				defer cancel()
+				done <- runDaemonUntilRestart(workerCtx, drain, config, out, log)
+			}(plan.Config)
 		}
 		for config, w := range workers {
 			if active[config] {
@@ -105,15 +132,36 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if executable == "/usr/local/bin/sovrel" && initialBinary != nil {
-				if current, err := os.Stat(executable); err == nil && !os.SameFile(initialBinary, current) {
-					journal.info("Installed binary changed; restarting the agent.")
-					return nil
+			if (windowsInstalled || executable == "/usr/local/bin/sovrel") && agentBinaryReplaced(executable, initialBinary) {
+				journal.info("Installed binary changed. Finishing active operations before restarting the agent.")
+				restarting = true
+				close(drain)
+				if windowsInstalled {
+					return errAgentRestart
 				}
+				return nil
 			}
 			if err := refresh(); err != nil {
 				journal.warn("Could not refresh backup plans: %v", err)
 			}
 		}
 	}
+}
+
+func agentBinaryInfo(executable string) os.FileInfo {
+	file, err := os.Open(executable)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	info, _ := file.Stat() // Capture the file ID before Windows renames the executable.
+	return info
+}
+
+func agentBinaryReplaced(executable string, initial os.FileInfo) bool {
+	if initial == nil {
+		return false
+	}
+	current := agentBinaryInfo(executable)
+	return current != nil && !os.SameFile(initial, current)
 }

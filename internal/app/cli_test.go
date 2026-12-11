@@ -310,11 +310,11 @@ func TestExclusiveRepositoryAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := acquire(ctx, s, v, "one", "backup", store.Config{})
+	lock, err := acquire(ctx, s, v, "one", "backup", store.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = acquire(ctx, s, v, "two", "prune", store.Config{}); err == nil {
+	if _, err = acquire(ctx, s, v, "two", "prune", store.Config{}); !errors.Is(err, ErrRepositoryBusy) {
 		t.Fatal("concurrent prune acquired lock")
 	}
 	if err = unlock(ctx, s, v, "wrong"); err == nil {
@@ -331,10 +331,13 @@ func TestExclusiveRepositoryAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = release(); err == nil {
+	if err = lock.useReconnectedStore(ctx, s); err == nil {
+		t.Fatal("resumed backup accepted another operation's lock")
+	}
+	if err = lock.release(); err == nil {
 		t.Fatal("late release replaced new owner's lock")
 	}
-	if err = next(); err != nil {
+	if err = next.release(); err != nil {
 		t.Fatal(err)
 	}
 }
