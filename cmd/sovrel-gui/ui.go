@@ -33,8 +33,12 @@ type desktopUI struct {
 	preferences                   *container.AppTabs
 	updateText                    *widget.Label
 	updateInstall, updateRollback *widget.Button
+	updateNotice                  *widget.Button
 	checkingUpdate                atomic.Bool
-	startInBackground             bool
+	availableUpdate               UpdateInfo
+	updateChannel                 string
+	agentStateKnown               bool
+	agentTaskActive, windowHidden bool
 	tray                          *backupTray
 
 	planRows       *fyne.Container
@@ -156,7 +160,12 @@ func (u *desktopUI) content() fyne.CanvasObject {
 	brand := container.NewHBox(widget.NewIcon(fyne.NewStaticResource("sovrel.png", appIcon())), title("Sovrel"))
 	settings := widget.NewButtonWithIcon("Settings", theme.SettingsIcon(), u.showPreferences)
 	settings.Importance = widget.LowImportance
-	header := surface(inset(container.NewBorder(nil, nil, brand, settings), 5, 12), surfaceColor, 12, true)
+	u.updateNotice = widget.NewButtonWithIcon("Update available", theme.DownloadIcon(), func() {
+		u.preferences.SelectIndex(2)
+		u.showPreferences()
+	})
+	u.updateNotice.Hide()
+	header := surface(inset(container.NewBorder(nil, nil, brand, container.NewHBox(u.updateNotice, settings)), 5, 12), surfaceColor, 12, true)
 	top := container.NewVBox(header, u.operationBanner())
 	u.status.SizeName = theme.SizeNameCaptionText
 	u.shell = container.NewBorder(top, accentLabel(u.status, mutedTextColor), nil, nil, u.tabs)
@@ -165,6 +174,7 @@ func (u *desktopUI) content() fyne.CanvasObject {
 
 func (u *desktopUI) showPreferences() {
 	box := dialog.NewCustom("Settings", "Done", u.preferences, u.window)
+	box.SetOnClosed(u.maybeInstallUpdate)
 	size := u.window.Canvas().Size()
 	box.Resize(fyne.NewSize(min(size.Width-44, 660), min(size.Height-50, 500)))
 	box.Show()

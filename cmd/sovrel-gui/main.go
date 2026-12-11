@@ -64,7 +64,7 @@ func main() {
 	a.SetIcon(icon)
 	window := a.NewWindow("Sovrel")
 	ui := newDesktopUI(a, window)
-	ui.startInBackground = background
+	ui.windowHidden = background
 	desk, hasTray := a.(desktop.App)
 	hasTray = hasTray && !noTray
 	if runtime.GOOS == "darwin" && hasTray && !smoke {
@@ -76,9 +76,19 @@ func main() {
 	ui.service.onLine = ui.onOperationLine
 	ui.service.onProgress = ui.onOperationProgress
 	ui.service.onAgentStatus = ui.onAgentStatus
+	ui.service.onAgentActivity = func(active bool) {
+		ui.dispatch(func() {
+			ui.agentStateKnown = true
+			ui.agentTaskActive = active
+			ui.maybeInstallUpdate()
+		})
+	}
 	window.SetContent(ui.content())
 	window.Resize(fyne.NewSize(1100, 760))
-	window.SetCloseIntercept(window.Hide)
+	window.SetCloseIntercept(func() {
+		ui.windowHidden = true
+		window.Hide()
+	})
 	if hasTray {
 		ui.configureTray(desk, icon)
 	} else {

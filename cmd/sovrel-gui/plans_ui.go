@@ -23,7 +23,7 @@ import (
 const (
 	quickVerification    = "Quick verification"
 	fullVerification     = "Full verification"
-	skipLockedFilesLabel = "Continue when a file stays locked"
+	skipLockedFilesLabel = "Continue when a file or folder stays locked"
 )
 
 type planRow struct {
@@ -507,7 +507,7 @@ func (u *desktopUI) lockedFileSettings(data Overview, closeEditor func()) fyne.C
 	skip := widget.NewCheck(skipLockedFilesLabel, nil)
 	skip.SetChecked(data.SkipLockedFiles)
 	helper := readout()
-	helper.SetText("Locked files are skipped after a short retry. Restore points with omissions are marked Partial.")
+	helper.SetText("Sovrel retries locked files and folders, then saves the available entries. Restore points with omissions are marked Partial.")
 	save := widget.NewButton("Save file handling", func() {
 		value := "off"
 		if skip.Checked {

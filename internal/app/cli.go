@@ -26,7 +26,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.37"
+var Version = "0.1.38"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -528,7 +528,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if len(job.Roots) != 1 {
 			return errors.New("restore files --include needs a single-path backup; run config simplify or use restore SNAPSHOT --path ARCHIVE_PATH")
 		}
-		relative := strings.TrimPrefix(strings.TrimSpace(selection), "./")
+		relative := strings.TrimPrefix(selection, "./")
 		selection = job.Roots[0].Name
 		if relative != "" && relative != "." {
 			selection += "/" + relative

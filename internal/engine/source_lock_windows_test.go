@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/windows"
 	"sovrel.local/sovrel/internal/filelock"
 	"sovrel.local/sovrel/internal/model"
 )
@@ -35,6 +36,44 @@ func lockSourceFile(t *testing.T, name string) func() {
 	}
 	t.Cleanup(unlock)
 	return unlock
+}
+
+func TestWindowsBackupLockedSourceDirectory(t *testing.T) {
+	f := setup(t)
+	directory := filepath.Join(f.source, "données 📁 [locked]")
+	write(t, filepath.Join(directory, "inside.txt"), []byte("locked folder content"))
+	write(t, filepath.Join(f.source, "sibling.txt"), []byte("regular backup data"))
+	name, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if handle != windows.InvalidHandle {
+			_ = windows.CloseHandle(handle)
+		}
+	})
+	partial, stats := f.backup(t)
+	if stats.Files != 1 || partial.SkippedLockedFiles != 1 ||
+		!slices.Equal(partial.SkippedLockedPaths, []string{"root/données 📁 [locked]"}) ||
+		!slices.ContainsFunc(partial.Entries, func(e model.Entry) bool { return e.Path == "root/sibling.txt" }) {
+		t.Fatalf("expected the sibling file and a reported directory lock: %+v, %+v", partial, stats)
+	}
+	f.opt.StrictLockedFiles = true
+	if _, _, err := Backup(t.Context(), f.store, f.vault, f.opt, f.job); !errors.Is(err, ErrSourceFileLocked) {
+		t.Fatalf("strict mode ignored a directory lock: %v", err)
+	}
+	if err := windows.CloseHandle(handle); err != nil {
+		t.Fatal(err)
+	}
+	handle = windows.InvalidHandle
+	complete, stats := f.backup(t)
+	if complete.OmittedEntries() != 0 || stats.Files != 2 {
+		t.Fatalf("backup after releasing the directory lock: %+v, %+v", complete, stats)
+	}
 }
 
 func TestWindowsBackupLockedSourceFiles(t *testing.T) {

@@ -20,6 +20,7 @@ const (
 	prefNotifyBackupSuccess       = "desktop.notifyBackupSuccess"
 	prefNotifyUpdates             = "desktop.notifyUpdates"
 	prefLastNotifiedUpdate        = "updates.lastNotifiedVersion"
+	prefLastAutoUpdateAttempt     = "updates.lastAutomaticAttempt"
 	prefLastUpdateCheck           = "updates.lastCheck"
 )
 
@@ -122,6 +123,7 @@ func (u *desktopUI) monitorUpdates(ctx context.Context, checkOnOpen bool) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+			u.dispatch(u.maybeInstallUpdate)
 			prefs = loadDesktopPreferences(u.app.Preferences())
 			if prefs.CheckInterval == 0 {
 				continue

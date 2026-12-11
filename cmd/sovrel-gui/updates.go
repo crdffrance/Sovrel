@@ -54,10 +54,7 @@ func (s *Service) InstallUpdate(rollback bool, channel string, background bool) 
 	if err := launchElevatedDesktopUpdate(targets.CLI, rollback, os.Getpid(), channel, background); err != nil {
 		return "", err
 	}
-	if runtime.GOOS == "windows" {
-		return "Sovrel is restarting to finish installation.", nil
-	}
-	return "Sovrel is closing so both desktop executables can be updated. Reopen Sovrel shortly to see the result.", nil
+	return "Sovrel is restarting to finish installation.", nil
 }
 
 func (u *desktopUI) showUpdateOutcome(request string) {
@@ -81,6 +78,8 @@ func (u *desktopUI) showUpdateOutcome(request string) {
 		outcome = "Needs attention"
 		message = "The desktop update failed. Open Activity for details."
 		_ = u.service.notifyFor("update", "Update failed", "Open Sovrel to see the result.")
+	} else {
+		_ = u.service.notifyFor("update", "Sovrel updated", status.Message)
 	}
 	u.recordActivity(activityResult{When: status.Time, Plan: "Sovrel", Operation: "Desktop update", Outcome: outcome, Detail: status.Message})
 	u.status.SetText(message)

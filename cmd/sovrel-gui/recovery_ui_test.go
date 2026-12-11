@@ -13,7 +13,7 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
-func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored string, testErrors bool, first string) {
+func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored string, testErrors bool, first, archivePath string) {
 	t.Helper()
 	before, err := os.ReadFile(config)
 	if err != nil {
@@ -121,7 +121,7 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 	}
 	waitDesktop(t, u, func() bool { return u.restore.entriesReady && u.restore.selected.ID == first })
 	u.dispatch(func() {
-		u.restore.tree.Select("source/nested/note.txt")
+		u.restore.tree.Select(archivePath)
 		u.restore.destination.SetText(restored)
 		test.Tap(u.restore.restore)
 		confirm := journeyDialogButton(u.window.Canvas(), "Restore")
@@ -135,7 +135,7 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 		t.FailNow()
 	}
 	waitDesktop(t, u, func() bool { return !u.busy && !u.restore.openResult.Hidden })
-	if data, err := os.ReadFile(filepath.Join(restored, "source", "nested", "note.txt")); err != nil || string(data) != "first version" {
+	if data, err := os.ReadFile(filepath.Join(restored, filepath.FromSlash(archivePath))); err != nil || string(data) != "first version" {
 		t.Fatalf("file recovered from the original restore point: %q, %v", data, err)
 	}
 	if after, err := os.ReadFile(config); err != nil || !bytes.Equal(before, after) {

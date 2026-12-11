@@ -101,16 +101,19 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 			t.Fatalf("%s: got %q, want %q (%v)", name, got, want, err)
 		}
 	}
-	for _, dir := range []string{"source", "source/nested", "repository", "occupied", "occupied/source", "occupied/source/nested"} {
+	const folder = "révisions [2026] 📁"
+	const file = "note [#] 📝.txt"
+	const archivePath = "source/" + folder + "/" + file
+	for _, dir := range []string{"source", "source/" + folder, "repository", "occupied", "occupied/source", "occupied/source/" + folder} {
 		if err := os.Mkdir(path(dir), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("source/nested/note.txt", "first version")
-	write("source/nested/été.txt", "same file in both snapshots")
+	write(archivePath, "first version")
+	write("source/"+folder+"/été.txt", "same file in both snapshots")
 	write("source/removed.txt", "deleted after first snapshot")
 	write("source/empty", "")
-	write("occupied/source/nested/note.txt", "must survive")
+	write("occupied/"+archivePath, "must survive")
 	config := path("config.yaml")
 	t.Setenv("SOVREL_CONFIG", config)
 	u := testDesktop(t)
@@ -241,7 +244,7 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	run := func(args ...string) error {
 		return app.Run(t.Context(), append([]string{"--config", config}, args...), io.Discard, io.Discard)
 	}
-	write("source/nested/note.txt", "second version")
+	write(archivePath, "second version")
 	if err := os.Remove(path("source/removed.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -251,34 +254,38 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	if err := run("restore", "latest", "--to", path("occupied")); err == nil {
 		t.Fatal("CLI overwrote an existing target file")
 	}
-	read("occupied/source/nested/note.txt", "must survive")
+	read("occupied/"+archivePath, "must survive")
 
 	u.dispatch(func() { u.tabs.SelectIndex(restoreView) })
 	waitDesktop(t, u, func() bool { return u.restore.loaded && len(u.restore.filtered) == 2 })
 	u.dispatch(func() { u.restore.dateFilter.SetText(first) })
 	waitDesktop(t, u, func() bool { return u.restore.selected.ID == first && u.restore.entriesReady })
+	restoreFolder := "old"
+	if runtime.GOOS != "windows" {
+		restoreFolder += " "
+	}
 	u.dispatch(func() {
-		u.restore.fileFilter.SetText("note.txt")
-		u.restore.tree.Select("source/nested/note.txt")
+		u.restore.fileFilter.SetText(file)
+		u.restore.tree.Select(archivePath)
 		u.restore.destination.SetText(path("occupied"))
 		test.Tap(u.restore.restore)
 		if !strings.Contains(u.restore.message.Text, "already contains files") || u.busy {
 			t.Error("GUI accepted an occupied destination")
 		}
-		u.restore.destination.SetText(path("old"))
+		u.restore.destination.SetText(path(restoreFolder))
 		test.Tap(u.restore.restore)
 		tapDialog("Restore")
 	})
 	waitAction("Restore", "Completed")
-	read("old/source/nested/note.txt", "first version")
-	if _, err := os.Stat(path("old/source/removed.txt")); !os.IsNotExist(err) {
+	read(restoreFolder+"/"+archivePath, "first version")
+	if _, err := os.Stat(path(restoreFolder + "/source/removed.txt")); !os.IsNotExist(err) {
 		t.Fatalf("selective restore recovered unselected files: %v", err)
 	}
 	if err := run("restore", "latest", "--to", path("latest")); err != nil {
 		t.Fatal(err)
 	}
-	read("latest/source/nested/note.txt", "second version")
-	read("latest/source/nested/été.txt", "same file in both snapshots")
+	read("latest/"+archivePath, "second version")
+	read("latest/source/"+folder+"/été.txt", "same file in both snapshots")
 	read("latest/source/empty", "")
 	if _, err := os.Stat(path("latest/source/removed.txt")); !os.IsNotExist(err) {
 		t.Fatalf("latest snapshot restored a deleted file: %v", err)
@@ -286,7 +293,7 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	if err := run("verify", "--full"); err != nil {
 		t.Fatal(err)
 	}
-	testExistingBackupRecovery(t, u, config, path("recovered"), destination == localDestination && cipher == "AES-256-GCM", first)
+	testExistingBackupRecovery(t, u, config, path("recovered"), destination == localDestination && cipher == "AES-256-GCM", first, archivePath)
 	checkDesktopCorruption(t, u, config, run)
 }
 

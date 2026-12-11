@@ -19,15 +19,15 @@ func (e PartialBackupError) OmittedEntries() int64 {
 }
 
 func (e PartialBackupError) Error() string {
+	count, description := e.OmittedEntries(), "locked"
 	if e.SkippedSourceEntries > 0 {
-		count := e.OmittedEntries()
-		word := "entries"
-		if count == 1 {
-			word = "entry"
-		}
-		return fmt.Sprintf("Partial backup saved. %d source %s omitted.", count, word)
+		description = "source"
 	}
-	return fmt.Sprintf("Partial backup saved. %d locked file%s omitted.", e.SkippedLockedFiles, pluralSuffix(e.SkippedLockedFiles))
+	word := "entries"
+	if count == 1 {
+		word = "entry"
+	}
+	return fmt.Sprintf("Partial backup saved. %d %s %s omitted.", count, description, word)
 }
 
 func runSkipLockedFilesConfig(path string, args []string, out io.Writer) error {
@@ -42,6 +42,6 @@ func runSkipLockedFilesConfig(path string, args []string, out io.Writer) error {
 	}); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(out, "Skipping locked files is %s for this backup plan.\n", args[0])
+	_, err := fmt.Fprintf(out, "Skipping locked files and folders is %s for this backup plan.\n", args[0])
 	return err
 }

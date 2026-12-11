@@ -35,6 +35,7 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 	desktop := flags.Bool("desktop", false, "update the desktop CLI and GUI together")
 	worker := flags.Bool("desktop-worker", false, "internal desktop update worker")
 	waitPID := flags.Int("wait-pid", 0, "wait for the desktop process to exit")
+	request := flags.String("desktop-request", "", "internal desktop update request ID")
 	channel := flags.String("channel", "stable", "update channel: stable or preview")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -42,8 +43,11 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 		}
 		return err
 	}
-	if flags.NArg() != 0 || (*rollback && (*check || *yes)) || (*check && *yes) || *waitPID < 0 || (*waitPID > 0 && !*desktop && !*worker) {
+	if flags.NArg() != 0 || (*rollback && (*check || *yes)) || (*check && *yes) || *waitPID < 0 || (*waitPID > 0 && !*desktop && !*worker) || (*request != "" && (*waitPID == 0 || (!*desktop && !*worker))) {
 		return errors.New("use update, update --check, update --yes, or update --rollback")
+	}
+	if *request != "" && (len(*request) < 26 || len(*request) > 64) {
+		return errors.New("invalid desktop update request ID")
 	}
 	if *channel != "stable" && *channel != "preview" {
 		return errors.New("update channel must be stable or preview")
@@ -55,16 +59,22 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 		}
 		if *worker {
 			if !*desktop && !*check && !*yes {
-				return update.RunDesktopWorker(ctx, *rollback, *waitPID, Version, *channel, out)
+				return update.RunDesktopWorker(ctx, *rollback, *waitPID, Version, *channel, *request, out)
 			}
 			return errors.New("invalid desktop worker options")
+		}
+		if *request != "" {
+			if !*yes && !*rollback || *check {
+				return errors.New("invalid desktop update request options")
+			}
+			return update.StartDesktopWorker(ctx, *rollback, *waitPID, *channel, *request)
 		}
 		targets, err := update.InstalledDesktopTargets()
 		if err != nil {
 			return err
 		}
 		if *rollback {
-			if err := update.StartDesktopWorker(ctx, true, *waitPID, *channel); err != nil {
+			if err := update.StartDesktopWorker(ctx, true, *waitPID, *channel, ""); err != nil {
 				return err
 			}
 			fmt.Fprintln(out, "Sovrel rollback started. Close the desktop app; reopen it after completion.")
@@ -94,7 +104,7 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 				return nil
 			}
 		}
-		if err := update.StartDesktopWorker(ctx, false, *waitPID, *channel); err != nil {
+		if err := update.StartDesktopWorker(ctx, false, *waitPID, *channel, ""); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Installing verified Sovrel %s in the background. Close the desktop app; reopen it after completion. Status: %s\n", candidate.Tag, targets.CLI+".update-status.json")

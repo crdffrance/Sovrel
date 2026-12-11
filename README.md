@@ -58,7 +58,7 @@ Enable or change automatic backups in **Edit plan → Schedule**. Each plan can 
 | **Activity** | See recent results and error details. A backup or restore shows its current phase, progress, processing or write rate and an estimated time remaining for the step when enough data is available. |
 | **Settings → Desktop** | Start Sovrel at sign-in and open **About Sovrel** for the installed version and CRDF website. On macOS, **Show Sovrel in the Dock** adds a Dock icon alongside the menu-bar icon. |
 | **Settings → Notifications** | Choose alerts for backup, restore or maintenance failures, successful backups and new versions. Use **Send test notification** to check delivery. |
-| **Settings → Updates** | Check on startup or at a regular interval, choose Stable or Preview, or enable automatic installation of signed updates. Use **Check now** and **Install update** for a manual update. Windows or macOS may ask for administrator approval. **Restore previous version** rolls back when a previous copy is available. |
+| **Settings → Updates** | Check on startup or at a regular interval and choose Stable or Preview. A new version appears in the main window. Enable **Install signed updates automatically** to install when the app and its agent are idle. Sovrel downloads and verifies the update before it reopens. The OS may ask for administrator approval. **Restore previous version** rolls back when a previous copy is available. |
 
 ### Backup status in the system tray
 
@@ -68,7 +68,7 @@ Enable or change automatic backups in **Edit plan → Schedule**. Each plan can 
 
 Hover over the Sovrel icon to see **Sovrel — Backup in progress** or **Sovrel — No backup running**. The tray menu also shows the current status. The badge rotates for backups launched from the desktop app or scheduled by the agent, even when another plan is selected. The normal icon returns when the last one finishes. The badge stays visible without rotating when animations are disabled.
 
-In v0.1.37 the tray status covers the desktop app and its agent. The status for commands launched directly in a terminal is shown in that terminal.
+The tray status covers the desktop app and its agent. Commands launched directly in a terminal report their status there.
 
 ### Screenshots
 

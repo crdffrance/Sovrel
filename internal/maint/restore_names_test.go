@@ -17,6 +17,7 @@ func TestRestorePreservesFilesWithCrossPlatformNames(t *testing.T) {
 	files := []string{
 		"docs/A.txt", "docs/a.txt", "docs/café.txt", "docs/cafe\u0301.txt",
 		"docs/Report:2026.txt", `docs/part\one.txt`, "docs/COM¹.txt", "docs/name. ", "docs/été 📄.txt",
+		"docs/" + strings.Repeat("界", 120) + ".txt",
 	}
 	r.chunks(t, files...)
 	entries := []model.Entry{{Path: "docs", Kind: "dir", Mode: 0700, UID: os.Getuid(), GID: os.Getgid()}}

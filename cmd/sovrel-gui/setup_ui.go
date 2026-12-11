@@ -124,7 +124,7 @@ func (form *destinationForm) request() app.DesktopSetup {
 	switch form.kind.Selected {
 	case localDestination:
 		request.RepositoryType = "local"
-		request.LocalPath = strings.TrimSpace(form.local.Text)
+		request.LocalPath = form.local.Text
 	case s3Destination:
 		request.RepositoryType = "s3"
 		request.Bucket, request.Region, request.Endpoint = form.bucket.Text, form.region.Text, form.endpoint.Text
@@ -277,7 +277,6 @@ func (w *setupWizard) build() {
 	sourcePath := field("")
 	sourcePath.SetPlaceHolder("Folder path")
 	addPath := func(path string) {
-		path = strings.TrimSpace(path)
 		if !filepath.IsAbs(path) {
 			w.message.SetText("Enter an absolute folder path or choose a folder.")
 			return
@@ -466,7 +465,7 @@ func (w *setupWizard) checkDestination(advance bool) {
 	request := w.destination.request()
 	request.Sources = append([]string(nil), w.sources...)
 	if advance && w.replacement {
-		if !filepath.IsAbs(strings.TrimSpace(w.kit.Text)) {
+		if !filepath.IsAbs(w.kit.Text) {
 			w.message.SetText("Choose the original recovery kit folder.")
 			return
 		}
@@ -562,7 +561,7 @@ func (w *setupWizard) submit() {
 		request.PlanName = availablePlanName(request.DisplayName, plans, app.DefaultConfigPath())
 	}
 	request.Host, request.Sources = strings.TrimSpace(w.host.Text), append([]string(nil), w.sources...)
-	request.Recover, request.RecoveryKit = w.replacement, strings.TrimSpace(w.kit.Text)
+	request.Recover, request.RecoveryKit = w.replacement, w.kit.Text
 	request.Encryption = encryptionMode(w.cipher.Selected)
 	if requiresPhrase {
 		request.Phrase = w.phrase.Text

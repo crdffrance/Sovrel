@@ -190,7 +190,7 @@ func rewriteRestoreFilesArgs(args []string, log io.Writer) ([]string, error) {
 		return nil, errors.New("restore files requires --path DEST and either --latest or --snapshot ID")
 	}
 	include = strings.TrimSuffix(include, "/")
-	if include != "" && include != "." && (!fs.ValidPath(include) || strings.ContainsAny(include, "*?[")) {
+	if include != "" && !fs.ValidPath(include) {
 		return nil, errors.New("restore files --include accepts one relative file or directory path")
 	}
 	if snapshot == "" {

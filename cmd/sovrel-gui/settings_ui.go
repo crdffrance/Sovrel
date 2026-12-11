@@ -26,17 +26,14 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 			u.installDesktopUpdate(false, channel, false)
 			return
 		}
-		dialog.ShowConfirm("Install update?", "Sovrel will close and ask for administrator approval.", func(yes bool) {
+		dialog.ShowConfirm("Install update?", "Sovrel will verify the downloaded update and reopen when it is installed. Your system may ask for administrator approval.", func(yes bool) {
 			if yes {
 				u.installDesktopUpdate(false, channel, false)
 			}
 		}, u.window)
 	})
 	u.updateRollback = widget.NewButton(rollbackUpdateAction, func() {
-		message := "Sovrel will close and ask for administrator approval."
-		if runtime.GOOS == "windows" {
-			message = "Windows may request administrator approval. Sovrel will reopen when the previous version is ready."
-		}
+		message := "Sovrel will reopen after restoring the previous version. Your system may ask for administrator approval."
 		dialog.ShowConfirm("Restore previous version?", message, func(yes bool) {
 			if yes {
 				u.installDesktopUpdate(true, "stable", false)
@@ -138,6 +135,16 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 	checkAtStartup.SetChecked(prefs.CheckAtStartup)
 	autoInstall := widget.NewCheck("Install signed updates automatically", func(enabled bool) {
 		u.app.Preferences().SetBool(prefUpdateInstall, enabled)
+		if enabled {
+			u.app.Preferences().SetString(prefLastAutoUpdateAttempt, "")
+			if u.availableUpdate.Available {
+				u.maybeInstallUpdate()
+			} else {
+				u.checkUpdate()
+			}
+		} else if u.availableUpdate.Available && !u.busy {
+			u.updateText.SetText("Sovrel " + u.availableUpdate.Tag + " is available.")
+		}
 	})
 	autoInstall.SetChecked(prefs.AutoInstall)
 	interval := widget.NewSelect([]string{"Never", "Every 6 hours", "Daily", "Weekly"}, func(value string) {
@@ -148,6 +155,8 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 	channel.SetSelected(updateChannelLabel(prefs.Channel))
 	channel.OnChanged = func(value string) {
 		u.app.Preferences().SetString(prefUpdateChannel, strings.ToLower(value))
+		u.availableUpdate = UpdateInfo{}
+		u.updateNotice.Hide()
 		u.updateInstall.Disable()
 		u.updateText.SetText("Checking the " + strings.ToLower(value) + " channel…")
 		u.checkUpdate()
@@ -157,6 +166,7 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 	updates := container.NewVBox(
 		widget.NewForm(formItem("Release channel", channel), formItem("Check regularly", interval)),
 		checkAtStartup, autoInstall,
+		accentLabel(caption("Automatic updates wait for Sovrel to be idle. Your system may ask for administrator approval."), mutedTextColor),
 		accentLabel(caption("Regular checks run while Sovrel is open or in the system tray."), mutedTextColor), u.updateText,
 		container.NewHBox(widget.NewButton("Check now", u.checkUpdate), u.updateInstall, u.updateRollback),
 	)
@@ -182,41 +192,68 @@ func (u *desktopUI) checkUpdate() {
 				return
 			}
 			if err != nil {
-				u.message("Update check", err)
-				return
+				info.Error = err.Error()
 			}
-			if info.Error != "" {
-				u.updateText.SetText(info.Error)
-			} else if info.Available {
-				u.updateText.SetText("Sovrel " + info.Tag + " is available.")
-			} else {
-				u.updateText.SetText("Sovrel " + info.Current + " is up to date.")
-			}
-			if info.Available {
-				u.updateInstall.Enable()
-			} else {
-				u.updateInstall.Disable()
-			}
-			if info.Previous {
-				u.updateRollback.Enable()
-			} else {
-				u.updateRollback.Disable()
-			}
-			u.notifyAvailableUpdate(info, channel)
-			if info.Available && loadDesktopPreferences(u.app.Preferences()).AutoInstall {
-				u.installDesktopUpdate(false, channel, u.startInBackground)
-			}
+			u.presentUpdateCheck(info, channel)
 		})
 	}()
 }
 
+func (u *desktopUI) presentUpdateCheck(info UpdateInfo, channel string) {
+	if info.Previous {
+		u.updateRollback.Enable()
+	} else {
+		u.updateRollback.Disable()
+	}
+	if info.Error != "" {
+		u.updateText.SetText("Update check failed. " + info.Error)
+		u.log("Update check · " + info.Error)
+		return
+	}
+	u.availableUpdate, u.updateChannel = info, channel
+	if info.Available {
+		u.updateText.SetText("Sovrel " + info.Tag + " is available.")
+		u.updateNotice.SetText("Update " + info.Tag)
+		u.updateNotice.Show()
+		u.updateInstall.Enable()
+	} else {
+		u.updateText.SetText("Sovrel " + info.Current + " is up to date.")
+		u.updateNotice.Hide()
+		u.updateInstall.Disable()
+	}
+	u.notifyAvailableUpdate(info, channel)
+	u.maybeInstallUpdate()
+}
+
+func (u *desktopUI) maybeInstallUpdate() {
+	prefs := loadDesktopPreferences(u.app.Preferences())
+	info := u.availableUpdate
+	if !info.Available || !prefs.AutoInstall || prefs.Channel != u.updateChannel {
+		return
+	}
+	key := u.updateChannel + ":" + info.Tag
+	if key == u.app.Preferences().String(prefLastAutoUpdateAttempt) {
+		return
+	}
+	if u.busy || !u.agentStateKnown || u.agentTaskActive || u.wizard != nil || u.recoveryWizard != nil || u.window.Canvas().Overlays().Top() != nil {
+		u.updateText.SetText("Sovrel " + info.Tag + " is available. Automatic installation will start when Sovrel is idle.")
+		return
+	}
+	// An unsuccessful or declined attempt leaves the manual action available.
+	// Do not reopen an approval prompt at every poll for the same version.
+	u.installDesktopUpdate(false, u.updateChannel, u.windowHidden)
+}
+
 func (u *desktopUI) installDesktopUpdate(rollback bool, channel string, background bool) {
-	if u.busy || u.wizard != nil || u.recoveryWizard != nil {
+	if u.busy || u.agentTaskActive || u.wizard != nil || u.recoveryWizard != nil {
+		u.updateText.SetText("An operation is running. Install the update once Sovrel is idle.")
 		return
 	}
 	label, message := installUpdateAction, "Preparing the signed update…"
 	if rollback {
 		label, message = rollbackUpdateAction, "Checking the previous version…"
+	} else if u.availableUpdate.Available && channel == u.updateChannel && loadDesktopPreferences(u.app.Preferences()).AutoInstall {
+		u.app.Preferences().SetString(prefLastAutoUpdateAttempt, channel+":"+u.availableUpdate.Tag)
 	}
 	u.updateText.SetText(message)
 	u.actionWithCompletion(label, func() (string, error) {
@@ -226,14 +263,18 @@ func (u *desktopUI) installDesktopUpdate(rollback bool, channel string, backgrou
 
 func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {
 	prefs := loadDesktopPreferences(u.app.Preferences())
-	if !info.Available || prefs.AutoInstall || !prefs.Notifications || !prefs.NotifyUpdates {
+	if !info.Available || !prefs.Notifications || !prefs.NotifyUpdates {
 		return
 	}
 	key := channel + ":" + info.Tag
 	if u.app.Preferences().String(prefLastNotifiedUpdate) == key {
 		return
 	}
-	if u.service.notifyFor("update", "Update available", info.Tag+" is ready to install in Settings.") == nil {
+	message := info.Tag + " is ready to install in Settings."
+	if prefs.AutoInstall {
+		message = info.Tag + " will be installed when Sovrel is idle."
+	}
+	if u.service.notifyFor("update", "Update available", message) == nil {
 		u.app.Preferences().SetString(prefLastNotifiedUpdate, key)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,12 +130,40 @@ func TestUpdateNotificationsAreDeduplicatedAndOptional(t *testing.T) {
 	a.Preferences().SetBool(prefNotifications, true)
 	a.Preferences().SetBool(prefUpdateInstall, true)
 	u.notifyAvailableUpdate(info, "preview")
-	if len(notices) != 1 {
-		t.Fatalf("automatic update generated an availability alert: %v", notices)
+	if len(notices) != 2 || !strings.Contains(notices[1], "will be installed when Sovrel is idle") {
+		t.Fatalf("automatic update did not announce the pending installation: %v", notices)
 	}
 	a.Preferences().SetBool(prefUpdateInstall, false)
 	u.notifyAvailableUpdate(info, "preview")
 	if len(notices) != 2 {
-		t.Fatalf("preview update alert was not delivered: %v", notices)
+		t.Fatalf("changing installation mode repeated the availability alert: %v", notices)
+	}
+}
+
+func TestAvailableUpdateStaysVisibleWhileWorkIsRunning(t *testing.T) {
+	u := testDesktop(t)
+	u.app.Preferences().SetBool(prefUpdateInstall, true)
+	u.busy = true
+	u.presentUpdateCheck(UpdateInfo{Available: true, Tag: "v0.1.39"}, "stable")
+	if u.updateNotice.Hidden || u.updateNotice.Text != "Update v0.1.39" || u.updateInstall.Disabled() ||
+		!strings.Contains(u.updateText.Text, "when Sovrel is idle") || u.app.Preferences().String(prefLastAutoUpdateAttempt) != "" {
+		t.Fatalf("update was hidden or started during a desktop operation: %q, %q", u.updateNotice.Text, u.updateText.Text)
+	}
+	u.busy = false
+	u.agentStateKnown = true
+	u.agentTaskActive = true
+	u.maybeInstallUpdate()
+	if u.app.Preferences().String(prefLastAutoUpdateAttempt) != "" {
+		t.Fatal("an agent operation should defer automatic installation")
+	}
+	u.agentTaskActive = false
+	u.app.Preferences().SetString(prefLastAutoUpdateAttempt, "stable:v0.1.39")
+	u.maybeInstallUpdate()
+	if u.busy {
+		t.Fatal("a previously declined or failed installation should not restart automatically")
+	}
+	u.presentUpdateCheck(UpdateInfo{Current: "v0.1.39"}, "stable")
+	if !u.updateNotice.Hidden || !u.updateInstall.Disabled() {
+		t.Fatal("an installed version should clear the update indicator")
 	}
 }

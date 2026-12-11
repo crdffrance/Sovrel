@@ -14,36 +14,45 @@ func (s *Service) monitorAgent(ctx context.Context) {
 	defer timer.Stop()
 	last := make(map[string]*agentNoticeState)
 	allInterval := 45 * time.Second
-	if s.onBackupActivity != nil {
+	if s.onBackupActivity != nil || s.onAgentActivity != nil {
 		allInterval = 2 * time.Second
 	}
-	var backupActive bool
+	var backupActive, agentActive, agentObserved bool
 	var nextAll time.Time
-	poll := func(plan app.Plan) bool {
+	poll := func(plan app.Plan) string {
 		if setup, _ := setupState(plan.Config); setup {
-			return false
+			return ""
 		}
 		data, err := app.ReadDesktopPlan(plan.Config)
 		if err != nil {
-			return false
+			return ""
 		}
 		s.handleAgentStatus(plan.Name, data, last)
 		if s.onAgentStatus != nil {
 			s.onAgentStatus(plan, data)
 		}
-		return data.AgentRunning && data.ActiveTask == "backup"
+		if !data.AgentRunning {
+			return ""
+		}
+		return data.ActiveTask
 	}
 	for {
 		if now := time.Now(); !now.Before(nextAll) {
 			nextAll = now.Add(allInterval)
 			if plans, err := s.Plans(); err == nil {
-				active := false
+				var backup, anyTask bool
 				for _, plan := range plans {
-					active = poll(plan) || active
+					task := poll(plan)
+					backup = backup || task == "backup"
+					anyTask = anyTask || task != ""
 				}
-				if s.onBackupActivity != nil && active != backupActive {
-					backupActive = active
-					s.onBackupActivity(active)
+				if s.onBackupActivity != nil && backup != backupActive {
+					backupActive = backup
+					s.onBackupActivity(backup)
+				}
+				if s.onAgentActivity != nil && (!agentObserved || anyTask != agentActive) {
+					agentObserved, agentActive = true, anyTask
+					s.onAgentActivity(anyTask)
 				}
 			}
 		} else {
