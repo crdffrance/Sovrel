@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"time"
 
@@ -37,12 +36,12 @@ func transferTimeLeft(seconds float64) string {
 	remaining := int(math.Ceil(seconds))
 	switch {
 	case remaining >= 24*3600:
-		return fmt.Sprintf("About %dd %dh left in this step", remaining/(24*3600), remaining/3600%24)
+		return tr("About %dd %dh left in this step", remaining/(24*3600), remaining/3600%24)
 	case remaining >= 3600:
-		return fmt.Sprintf("About %dh %dm left in this step", remaining/3600, remaining/60%60)
+		return tr("About %dh %dm left in this step", remaining/3600, remaining/60%60)
 	case remaining >= 60:
-		return fmt.Sprintf("About %dm %ds left in this step", remaining/60, remaining%60)
+		return tr("About %dm %ds left in this step", remaining/60, remaining%60)
 	default:
-		return fmt.Sprintf("About %ds left in this step", remaining)
+		return tr("About %ds left in this step", remaining)
 	}
 }

@@ -19,13 +19,13 @@ func (u *desktopUI) retentionSettings(data Overview, closeEditor func()) fyne.Ca
 	}
 	days := field(data.RetentionDays)
 	daily, weekly, monthly := field(7), field(4), field(12)
-	age := widget.NewForm(widget.NewFormItem("Default age limit (days)", days))
+	age := widget.NewForm(widget.NewFormItem(tr("Default age limit (days)"), days))
 	calendar := widget.NewForm(
-		widget.NewFormItem("Days", daily),
-		widget.NewFormItem("Weeks", weekly),
-		widget.NewFormItem("Months", monthly),
+		widget.NewFormItem(tr("Days"), daily),
+		widget.NewFormItem(tr("Weeks"), weekly),
+		widget.NewFormItem(tr("Months"), monthly),
 	)
-	choice := widget.NewSelect([]string{ageLabel, calendarLabel}, func(option string) {
+	choice := newLocalizedSelect([]string{ageLabel, calendarLabel}, func(option string) {
 		if option == calendarLabel {
 			age.Hide()
 			calendar.Show()
@@ -43,16 +43,16 @@ func (u *desktopUI) retentionSettings(data Overview, closeEditor func()) fyne.Ca
 		choice.SetSelected(calendarLabel)
 	}
 	hint := readout()
-	hint.SetText("Calendar periods use UTC. A count of 0 disables that tier.")
-	save := widget.NewButton("Save retention", func() {
+	hint.SetText(tr("Calendar periods use UTC. A count of 0 disables that tier."))
+	save := widget.NewButton(tr("Save retention"), func() {
 		args := []string{"--age-days", days.Text}
-		if choice.Selected == calendarLabel {
+		if choice.selectedKey() == calendarLabel {
 			args = []string{"--daily", daily.Text, "--weekly", weekly.Text, "--monthly", monthly.Text}
 		}
 		for i := 1; i < len(args); i += 2 {
 			n, err := strconv.Atoi(args[i])
 			if err != nil || n < 0 {
-				dialog.ShowInformation("Check the retention counts", "Enter whole numbers greater than or equal to zero.", u.window)
+				dialog.ShowInformation(tr("Check the retention counts"), tr("Enter whole numbers greater than or equal to zero."), u.window)
 				return
 			}
 		}
@@ -61,11 +61,11 @@ func (u *desktopUI) retentionSettings(data Overview, closeEditor func()) fyne.Ca
 			return u.service.runAt(context.Background(), data.Config, append([]string{"retention", "set"}, args...)...)
 		})
 	})
-	return container.NewVBox(choice, age, calendar, hint, container.NewHBox(save))
+	return container.NewVBox(choice.Select, age, calendar, hint, container.NewHBox(save))
 }
 
 func (u *desktopUI) retentionPreview(data Overview, closeEditor func()) *widget.Button {
-	return widget.NewButton("Retention preview", func() {
+	return widget.NewButton(tr("Retention preview"), func() {
 		closeEditor()
 		var preview string
 		u.actionWithCompletion("Retention preview", func() (string, error) {
@@ -76,7 +76,7 @@ func (u *desktopUI) retentionPreview(data Overview, closeEditor func()) *widget.
 			content := readout()
 			content.TextStyle = fyne.TextStyle{Monospace: true}
 			content.SetText(preview)
-			window := dialog.NewCustom("Retention preview", "Done", container.NewVScroll(content), u.window)
+			window := dialog.NewCustom(tr("Retention preview"), tr("Done"), container.NewVScroll(content), u.window)
 			window.Resize(fyne.NewSize(800, 500))
 			window.Show()
 		})
@@ -86,7 +86,7 @@ func (u *desktopUI) retentionPreview(data Overview, closeEditor func()) *widget.
 func (u *desktopUI) compressionSettings(data Overview, closeEditor func()) fyne.CanvasObject {
 	const fast, balanced, off = "Fast (default)", "Balanced", "Off"
 	profile := map[string]string{fast: "auto", balanced: "balanced", off: "off"}
-	choice := widget.NewSelect([]string{fast, balanced, off}, nil)
+	choice := newLocalizedSelect([]string{fast, balanced, off}, nil)
 	choice.SetSelected(fast)
 	for label, value := range profile {
 		if value == data.Compression {
@@ -94,12 +94,12 @@ func (u *desktopUI) compressionSettings(data Overview, closeEditor func()) fyne.
 			break
 		}
 	}
-	save := widget.NewButton("Save compression", func() {
-		selected := profile[choice.Selected]
+	save := widget.NewButton(tr("Save compression"), func() {
+		selected := profile[choice.selectedKey()]
 		closeEditor()
 		u.action("Save compression", func() (string, error) {
 			return u.service.runAt(context.Background(), data.Config, "config", "compression", selected)
 		})
 	})
-	return container.NewVBox(choice, container.NewHBox(save))
+	return container.NewVBox(choice.Select, container.NewHBox(save))
 }

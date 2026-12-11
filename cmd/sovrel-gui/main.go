@@ -59,6 +59,11 @@ func main() {
 		}
 	}
 	a := fyneapp.NewWithID(appID)
+	var languageErr error
+	desktopMessages, languageErr = loadDesktopMessages(selectedDesktopLanguage(a.Preferences()).code)
+	if languageErr != nil {
+		fyne.LogError("Could not load the desktop language", languageErr)
+	}
 	a.Settings().SetTheme(sovrelTheme{})
 	icon := fyne.NewStaticResource("sovrel.png", appIcon())
 	a.SetIcon(icon)

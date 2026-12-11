@@ -42,7 +42,7 @@ func (s *Service) CheckUpdate(channel string) (UpdateInfo, error) {
 
 func (s *Service) InstallUpdate(rollback bool, channel string, background bool) (string, error) {
 	if channel != "stable" && channel != "preview" {
-		return "", errors.New("update channel must be stable or preview")
+		return "", errors.New(tr("update channel must be stable or preview"))
 	}
 	targets, err := update.InstalledDesktopTargets()
 	if err != nil {
@@ -69,14 +69,14 @@ func (u *desktopUI) showUpdateOutcome(request string) {
 	}
 	status, err := update.ReadDesktopUpdateStatus(targets.CLI)
 	if err != nil || status.Request != request || (status.State != "complete" && status.State != "failed") {
-		u.status.SetText(productName + " reopened. The update result could not be read.")
+		u.status.SetText(tr("%s reopened. The update result could not be read.", productName))
 		return
 	}
 	outcome := "Completed"
 	message := status.Message
 	if status.State == "failed" {
 		outcome = needsAttentionOutcome
-		message = "The desktop update failed. Open Activity for details."
+		message = tr("The desktop update failed. Open Activity for details.")
 		_ = u.service.notifyFor("update", "Update failed", "Open "+productName+" to see the result.")
 	} else {
 		_ = u.service.notifyFor("update", productName+" updated", status.Message)

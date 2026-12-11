@@ -44,6 +44,8 @@ The icon shows whether a backup is running or an operation needs attention. The 
 
 Under **Settings → Desktop**, enable **Open CRDF Sovrel when I sign in** to start the interface with your session. On macOS, enable **Show CRDF Sovrel in the Dock** to add a Dock icon to the menu-bar icon. The installed background agent runs scheduled work with the app window closed.
 
+Choose **Language** in the same tab, then quit and reopen Sovrel. The desktop interface supports English, French, Spanish, German, Italian, Portuguese, Dutch, Polish, Swedish and Ukrainian. Command-line output and diagnostic logs are in English.
+
 Use **Settings → Notifications** to choose system alerts and **Send test notification** to check delivery. Use **Settings → Updates** to choose the Stable or Preview channel, check for updates, or enable automatic installation of signed updates when the app and agent are idle.
 
 On Windows, the agent finishes active work before restarting to use an updated executable. If the Plans view reports a legacy agent after upgrading, restart Windows once after active operations finish.

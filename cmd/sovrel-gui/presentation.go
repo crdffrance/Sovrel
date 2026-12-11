@@ -68,7 +68,7 @@ func friendlyOperationResult(output string) string {
 		}
 		if strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &result) == nil && result.Snapshot != "" {
 			bytes := result.Stats.UploadedContentBytes + result.Stats.UploadedMetadataBytes
-			snapshots = append(snapshots, fmt.Sprintf("%s saved · %d files · %s uploaded", result.Job, result.Stats.Files, displayBytes(bytes)))
+			snapshots = append(snapshots, tr("%s saved · %d files · %s uploaded", result.Job, result.Stats.Files, displayBytes(bytes)))
 			continue
 		}
 		last = cleanOperationLine(line)
@@ -79,7 +79,7 @@ func friendlyOperationResult(output string) string {
 	if last != "" {
 		return last
 	}
-	return "Finished"
+	return tr("Finished")
 }
 
 func displayBytes(value int64) string {

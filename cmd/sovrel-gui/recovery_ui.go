@@ -46,14 +46,14 @@ func (u *desktopUI) startOfflineRecovery() {
 
 func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	w.form = w.ui.destinationForm(true)
-	w.form.test.SetText("Test backup location")
+	w.form.test.SetText(tr("Test backup location"))
 	w.form.test.OnTapped = func() { w.checkSource(false) }
-	w.form.local.SetPlaceHolder("Folder containing the existing " + productName + " backup")
-	w.form.prefix.SetPlaceHolder("Optional. Enter the original prefix if one was used.")
+	w.form.local.SetPlaceHolder(tr("Folder containing the existing %s backup", productName))
+	w.form.prefix.SetPlaceHolder(tr("Optional. Enter the original prefix if one was used."))
 	w.kit, w.key, w.fingerprint = field(""), field(""), field("")
-	w.kit.SetPlaceHolder("Folder containing private.json and fingerprint.txt")
-	w.key.SetPlaceHolder("Path to the original private key file")
-	w.fingerprint.SetPlaceHolder("64-character repository fingerprint")
+	w.kit.SetPlaceHolder(tr("Folder containing private.json and fingerprint.txt"))
+	w.key.SetPlaceHolder(tr("Path to the original private key file"))
+	w.fingerprint.SetPlaceHolder(tr("64-character repository fingerprint"))
 	w.heading, w.message = title(""), readout()
 	w.progress = widget.NewProgressBarInfinite()
 	w.progress.Hide()
@@ -72,12 +72,12 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	for _, entry := range []*widget.Entry{w.kit, w.key, w.fingerprint} {
 		entry.OnChanged = func(string) { kitChanged() }
 	}
-	choose := widget.NewButton("Choose folder…", func() { w.ui.chooseFolder(w.kit.SetText) })
-	chooseKey := widget.NewButton("Choose file…", w.chooseKey)
-	kitForm := widget.NewForm(formItem("Recovery kit", container.NewBorder(nil, nil, nil, choose, w.kit)))
-	keyForm := widget.NewForm(formItem("Private key", container.NewBorder(nil, nil, nil, chooseKey, w.key)), formItem("Fingerprint", w.fingerprint))
+	choose := widget.NewButton(tr("Choose folder…"), func() { w.ui.chooseFolder(w.kit.SetText) })
+	chooseKey := widget.NewButton(tr("Choose file…"), w.chooseKey)
+	kitForm := widget.NewForm(formItem(tr("Recovery kit"), container.NewBorder(nil, nil, nil, choose, w.kit)))
+	keyForm := widget.NewForm(formItem(tr("Private key"), container.NewBorder(nil, nil, nil, chooseKey, w.key)), formItem(tr("Fingerprint"), w.fingerprint))
 	keyForm.Hide()
-	w.separate = widget.NewCheck("Use a separate private key and fingerprint", func(separate bool) {
+	w.separate = widget.NewCheck(tr("Use a separate private key and fingerprint"), func(separate bool) {
 		if separate {
 			kitForm.Hide()
 			keyForm.Show()
@@ -91,15 +91,15 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 		w.prefill(*prior)
 	}
 	locationHelp, kitHelp := readout(), readout()
-	locationHelp.SetText("Choose where the backup is stored. " + productName + " will open it with read-only access.")
-	kitHelp.SetText("Choose the recovery kit saved with this backup. " + productName + " will verify that it matches and load the available restore points.")
+	locationHelp.SetText(tr("Choose where the backup is stored. %s will open it with read-only access.", productName))
+	kitHelp.SetText(tr("Choose the recovery kit saved with this backup. %s will verify that it matches and load the available restore points.", productName))
 	w.pages = [2]fyne.CanvasObject{
 		container.NewVBox(locationHelp, w.form.object),
 		container.NewVBox(kitHelp, kitForm, w.separate, keyForm),
 	}
 	w.content = container.NewStack(w.pages[:]...)
-	w.back = widget.NewButton("Back", func() { w.showStep(0) })
-	w.next = widget.NewButton("Continue", func() {
+	w.back = widget.NewButton(tr("Back"), func() { w.showStep(0) })
+	w.next = widget.NewButton(tr("Continue"), func() {
 		if w.step == 0 {
 			w.checkSource(true)
 		} else {
@@ -108,9 +108,9 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	})
 	w.next.Importance = widget.HighImportance
 	footer := container.NewVBox(w.progress, w.message)
-	w.dialog = dialog.NewCustomWithoutButtons("Restore from an existing backup",
+	w.dialog = dialog.NewCustomWithoutButtons(tr("Restore from an existing backup"),
 		container.NewBorder(w.heading, footer, nil, nil, container.NewVScroll(w.content)), w.ui.window)
-	w.dialog.SetButtons([]fyne.CanvasObject{widget.NewButton("Cancel", w.dialog.Hide), w.back, w.next})
+	w.dialog.SetButtons([]fyne.CanvasObject{widget.NewButton(tr("Cancel"), w.dialog.Hide), w.back, w.next})
 	w.dialog.SetOnClosed(func() {
 		if w.cancel != nil {
 			w.cancel()
@@ -152,14 +152,18 @@ func (w *recoveryWizard) prefill(prior app.DesktopSetup) {
 }
 
 func (w *recoveryWizard) chooseKey() {
-	dialog.ShowFileOpen(func(file fyne.URIReadCloser, err error) {
+	chooser := dialog.NewFileOpen(func(file fyne.URIReadCloser, err error) {
 		if err != nil {
-			w.message.SetText("Could not open that key file. Check its location and permissions.")
+			w.message.SetText(tr("Could not open that key file. Check its location and permissions."))
 		} else if file != nil {
 			defer file.Close()
 			w.key.SetText(file.URI().Path())
 		}
 	}, w.ui.window)
+	chooser.SetTitleText(tr("Choose file…"))
+	chooser.SetConfirmText(tr("Open"))
+	chooser.SetDismissText(tr("Cancel"))
+	chooser.Show()
 }
 
 func (w *recoveryWizard) showStep(step int) {
@@ -169,13 +173,13 @@ func (w *recoveryWizard) showStep(step int) {
 	w.content.Refresh()
 	w.message.SetText("")
 	if step == 0 {
-		w.heading.SetText("1 of 2 · Backup location")
+		w.heading.SetText(tr("1 of 2 · Backup location"))
 		w.back.Disable()
-		w.next.SetText("Continue")
+		w.next.SetText(tr("Continue"))
 	} else {
-		w.heading.SetText("2 of 2 · Recovery kit")
+		w.heading.SetText(tr("2 of 2 · Recovery kit"))
 		w.back.Enable()
-		w.next.SetText("Open backup")
+		w.next.SetText(tr("Open backup"))
 	}
 }
 
@@ -196,7 +200,7 @@ func (w *recoveryWizard) checkSource(advance bool) {
 		if advance {
 			w.showStep(1)
 		} else {
-			w.message.SetText(productName + " backup found. Continue with the recovery kit.")
+			w.message.SetText(tr("%s backup found. Continue with the recovery kit.", productName))
 		}
 	})
 }
@@ -207,20 +211,20 @@ func (w *recoveryWizard) unlock() {
 		request.RecoveryPrivateKey = w.key.Text
 		request.RecoveryFingerprint = strings.TrimSpace(w.fingerprint.Text)
 		if !filepath.IsAbs(request.RecoveryPrivateKey) {
-			w.message.SetText("Choose the original recovery private key file.")
+			w.message.SetText(tr("Choose the original recovery private key file."))
 			return
 		}
 	} else {
 		request.RecoveryKit = w.kit.Text
 		if !filepath.IsAbs(request.RecoveryKit) {
-			w.message.SetText("Choose the folder containing private.json and fingerprint.txt.")
+			w.message.SetText(tr("Choose the folder containing private.json and fingerprint.txt."))
 			return
 		}
 	}
 	history := app.DesktopHistory{Recovery: &request}
 	w.run(request, 2*time.Minute, "Verifying the recovery key and loading restore points…", history.Snapshots, func(points []model.Snapshot) {
 		if len(points) == 0 {
-			w.message.SetText("The backup opened successfully. No restore points are available at this location yet.")
+			w.message.SetText(tr("The backup opened successfully. No restore points are available at this location yet."))
 			return
 		}
 		w.dialog.Hide()
@@ -258,7 +262,7 @@ func (w *recoveryWizard) run(request app.DesktopSetup, timeout time.Duration, me
 				w.back.Enable()
 			}
 			if locationRevision != w.form.revision || kitRevision != w.kitRevision {
-				w.message.SetText("The settings changed during the check. Try again with the current settings.")
+				w.message.SetText(tr("The settings changed during the check. Try again with the current settings."))
 				return
 			}
 			if err != nil {
@@ -277,23 +281,23 @@ func (w *recoveryWizard) run(request app.DesktopSetup, timeout time.Duration, me
 func recoveryHelp(err error, unlocking bool) string {
 	switch {
 	case errors.Is(err, app.ErrDesktopRecoveryNotFound):
-		return "No " + productName + " backup was found here. Check the folder, share, bucket or original prefix."
+		return tr("No %s backup was found here. Check the folder, share, bucket or original prefix.", productName)
 	case errors.Is(err, vault.ErrRecoveryEnvelope):
-		return "The backup header is damaged or unsupported. Check that you selected the original backup location."
+		return tr("The backup header is damaged or unsupported. Check that you selected the original backup location.")
 	case errors.Is(err, app.ErrDesktopRecoveryKit):
-		return "Could not read fingerprint.txt. Choose the recovery kit folder that contains it."
+		return tr("Could not read fingerprint.txt. Choose the recovery kit folder that contains it.")
 	case errors.Is(err, vault.ErrRecoveryPrivateKey) && errors.Is(err, os.ErrNotExist):
-		return "Could not find the private key. Choose the original private key or the recovery kit folder containing private.json."
+		return tr("Could not find the private key. Choose the original private key or the recovery kit folder containing private.json.")
 	case errors.Is(err, vault.ErrRecoveryPrivateKey):
-		return "Could not read the recovery private key. Check that it is the original key and that your account can read it securely. See Activity for details."
+		return tr("Could not read the recovery private key. Check that it is the original key and that your account can read it securely. See Activity for details.")
 	case errors.Is(err, vault.ErrRecoveryFingerprint):
-		return "Use the original fingerprint. It must contain 64 hexadecimal characters."
+		return tr("Use the original fingerprint. It must contain 64 hexadecimal characters.")
 	case errors.Is(err, vault.ErrRecoveryMismatch):
-		return "This recovery key and fingerprint do not match the backup. Choose the kit saved for this repository."
+		return tr("This recovery key and fingerprint do not match the backup. Choose the kit saved for this repository.")
 	case unlocking && errors.Is(err, context.DeadlineExceeded):
-		return "Reading the restore points timed out. Check the connection and try again."
+		return tr("Reading the restore points timed out. Check the connection and try again.")
 	case unlocking && errors.Is(err, os.ErrNotExist):
-		return "A restore point refers to missing backup data. Check the backup location and see Activity for details."
+		return tr("A restore point refers to missing backup data. Check the backup location and see Activity for details.")
 	default:
 		return destinationHelp(err)
 	}
