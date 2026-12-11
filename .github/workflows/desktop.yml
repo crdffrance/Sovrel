@@ -369,6 +369,11 @@ jobs:
             tail -40 /Library/Logs/Sovrel/desktop-agent-error.log >&2 || true
             return 1
           }
+          # The installed GUI journey already made a full manual backup.
+          # Reset its test-only cadence marker to exercise the agent's first run.
+          cache_dir=$("$cli" --config "$config" config-get cache_dir)
+          test -f "$cache_dir/last-manual-backup"
+          rm -- "$cache_dir/last-manual-backup"
           printf 'scheduled version' > "$fixture/source/sample.txt"
           "$cli" --config "$config" agent schedule --backup 1h --verify 7d --prune off
           sudo install -d -m 0700 /Library/Logs/Sovrel
