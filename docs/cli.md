@@ -39,7 +39,7 @@ Release assets include `SHA256SUMS` and `install-debian.sh`, each with a detache
 From the directory containing the public key, manifest, signature and chosen archive, the following verifies the manifest and a single Linux archive. Set `archive` to its exact filename.
 
 ```sh
-archive=sovrel-v0.1.38-linux-amd64.tar.gz
+archive=sovrel-v0.1.39-linux-amd64.tar.gz
 sed 's/^/sovrel-release /' release-signing.pub > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I sovrel-release -n file \
   -s SHA256SUMS.sig < SHA256SUMS &&
@@ -64,6 +64,7 @@ With the GitHub CLI you can also verify provenance using `gh attestation verify 
 | Restore part of a specific point | `sovrel restore FULL_ID --to /tmp/sovrel-restore --path photos/Album` |
 | Restore the latest point containing an original absolute file path | `sovrel restore --path /etc/hosts --to /tmp/sovrel-restore` |
 | Run a rolling or full integrity check | `sovrel verify` or `sovrel verify --full` |
+| Keep daily, weekly and monthly points | `sovrel retention set --daily 7 --weekly 4 --monthly 12` |
 | Preview or apply retention | `sovrel prune --dry-run` or `sovrel prune --apply` |
 
 Use a new restore destination. Sovrel preserves existing files at the destination. In a restore request, an original absolute file path is resolved from the configured source. A path within an explicit snapshot starts with its source alias. Removing a source stops future backups and leaves its existing restore points in the repository.
@@ -109,7 +110,28 @@ See the complete [Debian](../examples/debian.yaml) and [DSM](../examples/dsm.yam
 
 An empty `include` selects the whole source. Patterns are source-relative; `exclude` takes precedence. Examples are `"**/@eaDir"` and `"**/#recycle"`. `protected_paths` adds absolute exclusions to every job. Sovrel also excludes its configuration, secrets and cache. For a mounted source whose metadata can hide changes, use `cautious: true` and put the configured `marker` file inside the mount so an empty mount point is detected.
 
-`backup_interval: 6h` sets an elapsed interval, `backup_time: "02:15"` sets the local time for daily runs, and `backup_interval: off` disables scheduled backups. Use `verify_interval` and `prune_interval` for maintenance or set either to `off`. Intervals accept minutes, hours and whole days from one minute to 365 days. New agents run their first backup when started, catch up on missed runs and retry failures after 15 minutes. Maintenance begins after its first interval. Daily `verify` runs spread checks over `verify_days`, which defaults to 30. `compression: auto` keeps the smaller representation of each chunk; `off` disables compression on new writes.
+`backup_interval: 6h` sets an elapsed interval, `backup_time: "02:15"` sets the local time for daily runs, and `backup_interval: off` disables scheduled backups. Use `verify_interval` and `prune_interval` for maintenance or set either to `off`. Intervals accept minutes, hours and whole days from one minute to 365 days. New agents run their first backup when started, catch up on missed runs and retry failures after 15 minutes. Maintenance begins after its first interval. Daily `verify` runs spread checks over `verify_days`, which defaults to 30. On S3, quick verification lists the current repository objects and reuses authenticated metadata only when the listing matches the cached ETag, size and modification time. The cache re-fetches metadata after at most seven days on the next quick check. Providers that omit revision metadata use direct reads. `verify --full` always downloads metadata and packs to check their contents.
+
+## Retention and compression
+
+```sh
+sovrel --plan photos retention set --daily 7 --weekly 4 --monthly 12
+sovrel --plan photos prune --dry-run
+sovrel --plan photos retention pin FULL_ID
+sovrel --plan photos prune --apply
+```
+
+The example keeps one restore point for each eligible UTC day, Monday-based week and calendar month with backups. The counts include the current period. The most recent complete snapshot wins each period when available, and one point can cover multiple periods. Sovrel also keeps the newest snapshot, the newest complete snapshot and pinned points. Sources with unlimited retention, historical jobs with age-based rules, and snapshots from other hosts retain their existing handling. Use `retention unpin FULL_ID` to return a pinned snapshot to the policy. Run `retention set --age-days 30` to return to age-based retention with a 30-day plan default. Explicit source age limits then apply again. The desktop controls are under **Edit plan → Maintenance**. Preview the policy before enabling scheduled cleanup.
+
+Set compression for subsequent backups using `sovrel config compression auto|balanced|off` or the plan editor.
+
+| Profile | Behavior |
+| --- | --- |
+| `auto` (Fast, default) | Use the fastest Zstandard preset and keep the smaller representation for each chunk. |
+| `balanced` | Use the standard Zstandard preset and keep the smaller representation for each chunk. |
+| `off` | Store new data chunks and snapshot manifests without compression. |
+
+Switching profiles preserves deduplication and the ability to read existing snapshots. Test the encoding trade-off on deterministic sample data with `go test ./internal/engine -run '^$' -bench BenchmarkCompressionProfiles`.
 
 ## Recover from another machine
 

@@ -106,16 +106,36 @@ func newS3(ctx context.Context, c Config) (Store, error) {
 	}
 	return &s3Store{client, c.Bucket, prefix}, nil
 }
+
+// ObjectVersion describes the revision observed by one S3 response.
+type ObjectVersion struct {
+	ETag     string
+	Size     int64
+	Modified time.Time
+}
+
+type VersionedMetadata interface {
+	ListVersions(context.Context, string) (map[string]ObjectVersion, error)
+	GetVersion(context.Context, string) ([]byte, ObjectVersion, error)
+}
+
 func (s *s3Store) Get(ctx context.Context, key string) ([]byte, error) {
+	data, _, err := s.GetVersion(ctx, key)
+	return data, err
+}
+
+func (s *s3Store) GetVersion(ctx context.Context, key string) ([]byte, ObjectVersion, error) {
 	if err := validate(key); err != nil {
-		return nil, err
+		return nil, ObjectVersion{}, err
 	}
 	res, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key)})
 	if err != nil {
-		return nil, translate(err)
+		return nil, ObjectVersion{}, translate(err)
 	}
 	defer res.Body.Close()
-	return readObject(res.Body, aws.ToInt64(res.ContentLength))
+	size := aws.ToInt64(res.ContentLength)
+	data, err := readObject(res.Body, size)
+	return data, ObjectVersion{aws.ToString(res.ETag), size, aws.ToTime(res.LastModified).UTC()}, err
 }
 func (s *s3Store) PutNew(ctx context.Context, key string, value []byte) error {
 	if err := validate(key); err != nil {
@@ -140,36 +160,50 @@ func (s *s3Store) checkAccess(ctx context.Context) error {
 }
 
 func (s *s3Store) List(ctx context.Context, prefix string) ([]string, error) {
-	if err := validatePrefix(prefix); err != nil {
+	var keys []string
+	err := s.listObjects(ctx, prefix, func(key string, _ ObjectVersion) { keys = append(keys, key) })
+	if err != nil {
 		return nil, err
 	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+func (s *s3Store) ListVersions(ctx context.Context, prefix string) (map[string]ObjectVersion, error) {
+	objects := make(map[string]ObjectVersion)
+	err := s.listObjects(ctx, prefix, func(key string, version ObjectVersion) { objects[key] = version })
+	return objects, err
+}
+
+func (s *s3Store) listObjects(ctx context.Context, prefix string, visit func(string, ObjectVersion)) error {
+	if err := validatePrefix(prefix); err != nil {
+		return err
+	}
 	p := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{Bucket: &s.bucket, Prefix: aws.String(s.prefix + prefix)})
-	var keys []string
 	var previousToken string
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, obj := range page.Contents {
 			full := aws.ToString(obj.Key)
 			if !strings.HasPrefix(full, s.prefix+prefix) {
-				return nil, errors.New("S3 returned an object outside requested prefix")
+				return errors.New("S3 returned an object outside requested prefix")
 			}
 			key := strings.TrimPrefix(full, s.prefix)
 			if err = validate(key); err != nil {
-				return nil, err
+				return err
 			}
-			keys = append(keys, key)
+			visit(key, ObjectVersion{aws.ToString(obj.ETag), aws.ToInt64(obj.Size), aws.ToTime(obj.LastModified).UTC()})
 		}
 		token := aws.ToString(page.NextContinuationToken)
 		if aws.ToBool(page.IsTruncated) && (token == "" || token == previousToken) {
-			return nil, errors.New("incomplete S3 pagination")
+			return errors.New("incomplete S3 pagination")
 		}
 		previousToken = token
 	}
-	sort.Strings(keys)
-	return keys, nil
+	return nil
 }
 func translate(err error) error {
 	var api smithy.APIError

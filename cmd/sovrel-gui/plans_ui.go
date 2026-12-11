@@ -635,7 +635,8 @@ func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObje
 	return container.NewPadded(container.NewVBox(
 		section("Destination", container.NewVBox(location, container.NewHBox(testDestination))),
 		section("Repository", container.NewHBox(button(fullVerification, func() (string, error) { return u.service.Verify(true) }), button("Sync replica", u.service.ReplicaSync))),
-		section("Retention", container.NewHBox(button("Retention preview", func() (string, error) { return u.service.Prune(false) }), prune)),
+		section("Retention", container.NewVBox(u.retentionSettings(data, closeEditor), container.NewHBox(u.retentionPreview(data, closeEditor), prune))),
+		section("Compression", u.compressionSettings(data, closeEditor)),
 		container.NewHBox(stop),
 	))
 }

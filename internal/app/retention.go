@@ -1,0 +1,234 @@
+package app
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/engine"
+	"sovrel.local/sovrel/internal/maint"
+	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
+)
+
+func validSnapshotID(id string) bool {
+	_, err := hex.DecodeString(id)
+	return len(id) == 64 && id == strings.ToLower(id) && err == nil
+}
+
+func (c Config) retentionPolicy() maint.RetentionPolicy {
+	policy := maint.RetentionPolicy{
+		Days:  make(map[string]int, len(c.Jobs)+len(c.LegacyRetention)),
+		Tiers: c.Retention, Pinned: c.PinnedSnapshots,
+		TieredJobs: make(map[string]bool, len(c.Jobs)),
+	}
+	for name, days := range c.LegacyRetention {
+		policy.Days[name] = days
+	}
+	for _, job := range c.Jobs {
+		policy.Days[job.Name] = job.RetentionDays
+		policy.TieredJobs[job.Name] = job.RetentionDays > 0
+	}
+	return policy
+}
+
+// Refresh the policy under the same lock used to make or remove a pin.
+func readLockedRetention(path string, original Config) (Config, error) {
+	current, err := readConfig(path)
+	if err != nil {
+		return current, err
+	}
+	if current.Host != original.Host || !reflect.DeepEqual(current.Repository, original.Repository) ||
+		!reflect.DeepEqual(current.Replica, original.Replica) || current.LocalVault != original.LocalVault {
+		return current, errors.New("repository configuration changed; retry")
+	}
+	return current, nil
+}
+
+func runRetention(ctx context.Context, path string, args []string, out, log io.Writer) error {
+	if len(args) == 0 || len(args) == 1 && args[0] == "show" {
+		c, err := readConfig(path)
+		if err != nil {
+			return err
+		}
+		if c.Retention == nil {
+			fmt.Fprintf(out, "Retention: %d days by default\n", c.RetentionDays)
+		} else {
+			fmt.Fprintf(out, "Retention: %d daily, %d weekly, %d monthly (UTC)\n", c.Retention.Daily, c.Retention.Weekly, c.Retention.Monthly)
+		}
+		for _, id := range c.PinnedSnapshots {
+			fmt.Fprintf(out, "Pinned snapshot: %s\n", id)
+		}
+		return nil
+	}
+	switch args[0] {
+	case "set":
+		flags := flag.NewFlagSet("retention set", flag.ContinueOnError)
+		flags.SetOutput(log)
+		var tiers maint.RetentionTiers
+		flags.IntVar(&tiers.Daily, "daily", 0, "number of UTC days")
+		flags.IntVar(&tiers.Weekly, "weekly", 0, "number of Monday-based UTC weeks")
+		flags.IntVar(&tiers.Monthly, "monthly", 0, "number of UTC calendar months")
+		days := flags.Int("age-days", 0, "default age limit in days")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("unexpected retention arguments")
+		}
+		var age, tiered bool
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "age-days" {
+				age = true
+			} else {
+				tiered = true
+			}
+		})
+		if age {
+			if tiered || *days < 1 || *days > 36500 {
+				return errors.New("--age-days must be between 1 and 36500 and used by itself")
+			}
+		} else if err := tiers.Validate(); err != nil {
+			return err
+		}
+		if err := editConfigYAML(path, func(root *yaml.Node) error {
+			if age {
+				removeConfigField(root, "retention")
+				setConfigScalar(root, "retention_days", strconv.Itoa(*days))
+				yamlField(root, "retention_days").Tag = "!!int"
+				return nil
+			}
+			var node yaml.Node
+			if err := node.Encode(tiers); err != nil {
+				return err
+			}
+			if previous := yamlField(root, "retention"); previous != nil {
+				previous.Content = node.Content
+				previous.Kind, previous.Tag = node.Kind, node.Tag
+			} else {
+				root.Content = append(root.Content, yamlScalar("retention"), &node)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Retention saved. Run prune --dry-run to review the planned changes.")
+		return nil
+	case "pin", "unpin":
+		if len(args) != 2 || !validSnapshotID(args[1]) {
+			return errors.New("retention pin and unpin require the full snapshot ID")
+		}
+		return updateSnapshotPin(ctx, path, args[1], args[0] == "pin", out)
+	}
+	return errors.New("use retention show, retention set --daily N --weekly N --monthly N, or retention pin|unpin SNAPSHOT")
+}
+
+func removeConfigField(root *yaml.Node, name string) {
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == name {
+			root.Content = slices.Delete(root.Content, i, i+2)
+			return
+		}
+	}
+}
+
+func updateSnapshotPin(ctx context.Context, path, id string, pin bool, out io.Writer) (err error) {
+	c, err := readConfig(path)
+	if err != nil {
+		return err
+	}
+	s, err := store.OpenExisting(ctx, c.Repository)
+	if err != nil {
+		return err
+	}
+	if closer, ok := s.(io.Closer); ok {
+		defer closer.Close()
+	}
+	v, err := vault.Load(c.LocalVault, c.SecretFile)
+	if err != nil {
+		return err
+	}
+	if err := vault.Validate(ctx, s, v); err != nil {
+		return err
+	}
+	release, err := acquire(ctx, s, v, c.Host, "retention", c.Repository)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	if _, err := readLockedRetention(path, c); err != nil {
+		return err
+	}
+	if pin {
+		snap, err := engine.ReadSnapshot(ctx, s, v, id)
+		if err != nil {
+			return err
+		}
+		if snap.Host != c.Host {
+			return fmt.Errorf("snapshot %s belongs to host %s", id, snap.Host)
+		}
+	}
+	if err := editConfigYAML(path, func(root *yaml.Node) error {
+		pins := yamlField(root, "pinned_snapshots")
+		if pins == nil {
+			if !pin {
+				return nil
+			}
+			pins = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			root.Content = append(root.Content, yamlScalar("pinned_snapshots"), pins)
+		}
+		if pins.Kind != yaml.SequenceNode {
+			return errors.New("pinned_snapshots must be a YAML list")
+		}
+		if pin {
+			if !slices.ContainsFunc(pins.Content, func(n *yaml.Node) bool { return n.Value == id }) {
+				pins.Content = append(pins.Content, yamlScalar(id))
+			}
+		} else {
+			pins.Content = slices.DeleteFunc(pins.Content, func(n *yaml.Node) bool { return n.Value == id })
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if pin {
+		fmt.Fprintf(out, "Snapshot pinned: %s\n", id)
+	} else {
+		fmt.Fprintf(out, "Snapshot unpinned: %s\n", id)
+	}
+	return nil
+}
+
+func validateCompression(profile string) error {
+	switch profile {
+	case "auto", "balanced", "off":
+		return nil
+	default:
+		return errors.New("compression must be auto, balanced or off")
+	}
+}
+
+func runCompressionConfig(path string, args []string, out io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("use config compression auto|balanced|off")
+	}
+	if err := validateCompression(args[0]); err != nil {
+		return err
+	}
+	if err := editConfigYAML(path, func(root *yaml.Node) error {
+		setConfigScalar(root, "compression", args[0])
+		return nil
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Compression for future writes: %s\n", args[0])
+	return nil
+}

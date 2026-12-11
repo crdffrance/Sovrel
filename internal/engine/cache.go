@@ -262,7 +262,7 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 		if err != nil {
 			return result, err
 		}
-		enc, _, err := frame(data, true)
+		enc, _, err := frame(data, "auto")
 		if err != nil {
 			return result, err
 		}

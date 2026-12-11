@@ -19,12 +19,21 @@ type replacementReadError struct{ error }
 // Prune expires snapshots only for configured jobs on this host. Content is
 // traced across every host and job in the repository under the same lock.
 func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, retention map[string]int, apply bool, w io.Writer, workerLimit ...int) error {
+	return PruneWithPolicy(ctx, s, v, host, RetentionPolicy{Days: retention}, apply, w, workerLimit...)
+}
+
+// PruneWithPolicy plans snapshot retention and reclaims packs under the caller's lock.
+func PruneWithPolicy(ctx context.Context, s store.Store, v *vault.Vault, host string, policy RetentionPolicy, apply bool, w io.Writer, workerLimit ...int) error {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
 	}
 	if host == "" {
 		return errors.New("retention requires a host identity")
+	}
+	selection, err := newRetentionSelection(policy, time.Now())
+	if err != nil {
+		return err
 	}
 	bad, err := latched(ctx, s)
 	if err != nil {
@@ -37,81 +46,34 @@ func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, rete
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
-	now := time.Now().UTC()
-	latest := make(map[string]model.Snapshot)
-	latestComplete := make(map[string]model.Snapshot)
-	var expires []string
 	commits := make(map[string]bool)
 	live := make(map[string]bool)
-	// First determine which generation to retain for every configured job.
-	// Retain only chunk references in memory, never all full manifests.
-	type candidate struct{ id, job string }
-	var candidates []candidate
-	rememberLatest := func(points map[string]model.Snapshot, snap model.Snapshot) {
-		old := points[snap.Job]
-		if snap.Created.After(old.Created) || (snap.Created.Equal(old.Created) && snap.ID > old.ID) {
-			snap.Entries = nil
-			points[snap.Job] = snap
-		}
-	}
-	err = scanSnapshots(ctx, s, v, c, workers, func(snap model.Snapshot) error {
-		commits[snap.ID] = true
-		days := retention[snap.Job]
-		if days < 0 || days > 36500 {
-			return fmt.Errorf("invalid retention for %s", snap.Job)
-		}
-		configured := snap.Host == host && days > 0
-		if configured {
-			rememberLatest(latest, snap)
-			if snap.OmittedEntries() == 0 {
-				rememberLatest(latestComplete, snap)
-			}
-		}
-		if configured && snap.Created.Before(now.AddDate(0, 0, -days)) {
-			// Load its chunk references again only if this point is retained.
-			candidates = append(candidates, candidate{id: snap.ID, job: snap.Job})
-			return nil
-		}
+	markLive := func(snap model.Snapshot) {
 		for _, entry := range snap.Entries {
 			for _, id := range entry.Chunks {
 				live[id] = true
 			}
+		}
+	}
+	err = scanSnapshots(ctx, s, v, c, workers, func(snap model.Snapshot) error {
+		commits[snap.ID] = true
+		if selection.observe(host, snap) {
+			markLive(snap)
 		}
 		return nil
 	})
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
-	for _, job := range sortedKeys(latest) {
-		snapshot := latest[job]
-		cutoff := now.AddDate(0, 0, -retention[job])
-		if snapshot.Created.Before(cutoff) {
-			if _, err := fmt.Fprintf(w, "stale source %s/%s: retaining its last successful snapshot %s from %s\n", host, job, snapshot.ID, snapshot.Created.UTC().Format(time.RFC3339)); err != nil {
-				return err
-			}
-		}
-		if complete := latestComplete[job]; complete.ID != "" && complete.ID != snapshot.ID && complete.Created.Before(cutoff) {
-			if _, err := fmt.Fprintf(w, "partial source %s/%s: retaining its last complete snapshot %s from %s\n", host, job, complete.ID, complete.Created.UTC().Format(time.RFC3339)); err != nil {
-				return err
-			}
-		}
+	retained, expires, err := selection.decide(w, apply)
+	if err != nil {
+		return err
 	}
-	var retained []candidate
-	for _, candidate := range candidates {
-		if latest[candidate.job].ID != candidate.id && latestComplete[candidate.job].ID != candidate.id {
-			expires = append(expires, candidate.id)
-			continue
-		}
-		retained = append(retained, candidate)
-	}
+	// Load only the retained candidates a second time to count their chunks.
 	err = parallel.Each(ctx, min(workers, 2), len(retained), func(ctx context.Context, i int) (model.Snapshot, error) {
-		return engine.ReadSnapshot(ctx, s, v, retained[i].id)
+		return engine.ReadSnapshot(ctx, s, v, retained[i])
 	}, func(_ int, snap model.Snapshot) error {
-		for _, entry := range snap.Entries {
-			for _, id := range entry.Chunks {
-				live[id] = true
-			}
-		}
+		markLive(snap)
 		return nil
 	})
 	if err != nil {
@@ -156,11 +118,6 @@ func Prune(ctx context.Context, s store.Store, v *vault.Vault, host string, rete
 			}
 		} else {
 			retire[id] = true
-		}
-	}
-	for _, id := range expires {
-		if _, err := fmt.Fprintf(w, "expire snapshot %s\n", id); err != nil {
-			return err
 		}
 	}
 	type replacement struct {

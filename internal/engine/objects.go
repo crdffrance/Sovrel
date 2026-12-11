@@ -33,13 +33,15 @@ const (
 )
 
 var codecs sync.Once
-var encoder *zstd.Encoder
+var fastEncoder, balancedEncoder *zstd.Encoder
+var balancedOnce sync.Once
+var balancedErr error
 var decoder *zstd.Decoder
 var codecErr error
 
 func initCodecs() error {
 	codecs.Do(func() {
-		encoder, codecErr = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(2))
+		fastEncoder, codecErr = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(2))
 		if codecErr == nil {
 			decoder, codecErr = zstd.NewReader(nil, zstd.WithDecoderConcurrency(2), zstd.WithDecoderMaxMemory(maxManifest), zstd.WithDecodeAllCapLimit(true))
 		}
@@ -48,13 +50,23 @@ func initCodecs() error {
 }
 
 // frame encodes the clear length and codec before wrapping the object in AEAD.
-func frame(data []byte, compress bool) ([]byte, int, error) {
+func frame(data []byte, profile string) ([]byte, int, error) {
 	if err := initCodecs(); err != nil {
 		return nil, 0, err
 	}
 	codec := byte(0)
 	body := data
-	if compress && len(data) > 32 {
+	if profile != "off" && len(data) > 32 {
+		encoder := fastEncoder
+		if profile == "balanced" {
+			balancedOnce.Do(func() {
+				balancedEncoder, balancedErr = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderConcurrency(2))
+			})
+			if balancedErr != nil {
+				return nil, 0, balancedErr
+			}
+			encoder = balancedEncoder
+		}
 		b := encoder.EncodeAll(data, nil)
 		if len(b) < len(body) {
 			codec = 1
@@ -140,7 +152,7 @@ func putChecked(ctx context.Context, s store.Store, v *vault.Vault, key string, 
 	return uploaded, n, nil
 }
 
-func encodePack(v *vault.Vault, chunks map[string][]byte, compress bool) (pack []byte, index map[string]int64, saved int64, err error) {
+func encodePack(v *vault.Vault, chunks map[string][]byte, profile string) (pack []byte, index map[string]int64, saved int64, err error) {
 	if len(chunks) == 0 || len(chunks) > maxItems {
 		return nil, nil, 0, errors.New("invalid pack chunk count")
 	}
@@ -155,7 +167,7 @@ func encodePack(v *vault.Vault, chunks map[string][]byte, compress bool) (pack [
 		if !validID(id) || len(b) == 0 || len(b) > maxChunk || total > maxPackRaw || v.ID("chunk", b) != id {
 			return nil, nil, 0, errors.New("invalid pack chunk")
 		}
-		enc, gain, e := frame(b, compress)
+		enc, gain, e := frame(b, profile)
 		if e != nil {
 			return nil, nil, 0, e
 		}
@@ -206,8 +218,8 @@ func parsePack(v *vault.Vault, data []byte, id string) (map[string][]byte, error
 	return out, nil
 }
 
-func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte, compress bool, stats *model.Stats) (string, error) {
-	pack, index, saved, e := encodePack(v, chunks, compress)
+func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte, profile string, stats *model.Stats) (string, error) {
+	pack, index, saved, e := encodePack(v, chunks, profile)
 	if e != nil {
 		return "", e
 	}
@@ -227,7 +239,7 @@ func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[st
 	if e != nil {
 		return "", e
 	}
-	enc, _, e := frame(b, true)
+	enc, _, e := frame(b, "auto")
 	if e != nil {
 		return "", e
 	}
@@ -242,7 +254,7 @@ func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[st
 }
 
 func WritePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte) (string, error) {
-	return writePack(ctx, s, v, chunks, true, &model.Stats{})
+	return writePack(ctx, s, v, chunks, "auto", &model.Stats{})
 }
 
 func ReadPack(ctx context.Context, s store.Store, v *vault.Vault, id string) (map[string][]byte, error) {
@@ -288,7 +300,7 @@ func ReadIndex(ctx context.Context, s store.Store, v *vault.Vault, id string) (m
 	return out, nil
 }
 
-func publish(ctx context.Context, s store.Store, v *vault.Vault, snap *model.Snapshot, stats *model.Stats, compress bool) error {
+func publish(ctx context.Context, s store.Store, v *vault.Vault, snap *model.Snapshot, stats *model.Stats, profile string) error {
 	data, e := json.Marshal(snap)
 	if e != nil {
 		return e
@@ -297,7 +309,7 @@ func publish(ctx context.Context, s store.Store, v *vault.Vault, snap *model.Sna
 		return fmt.Errorf("manifest exceeds %d bytes", maxManifest)
 	}
 	id := v.ID("snapshot", data)
-	enc, _, e := frame(data, compress)
+	enc, _, e := frame(data, profile)
 	if e != nil {
 		return e
 	}

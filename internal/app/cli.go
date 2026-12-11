@@ -26,7 +26,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.38"
+var Version = "0.1.39"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -89,7 +89,9 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore to a fresh directory
   restore list                          list available snapshots
   verify [--full]                        scheduled check or full remote read
+  retention show | set | pin | unpin    manage restore-point retention
   prune [--dry-run | --apply]            preview or apply retention
+  config compression auto|balanced|off  choose the compression profile
   replica sync [--workers N]             verify and copy history to a second store
   status                                 report verification state, latest snapshots
   unlock --token OWNER                   release a confirmed abandoned operation
@@ -150,6 +152,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	cmd := a[0]
 	args = a[1:]
 	restoreFilesMode := false
+	if cmd == "retention" || cmd == "config" && len(args) > 0 && args[0] == "compression" {
+		if *identity != "" || *fingerprint != "" {
+			return errors.New("maintenance settings use the installed local vault")
+		}
+		if cmd == "retention" {
+			return runRetention(ctx, *file, args, out, log)
+		}
+		return runCompressionConfig(*file, args[1:], out)
+	}
 	if cmd == "config" && len(args) == 1 && args[0] == "simplify" {
 		return simplifyConfig(*file, out)
 	}
@@ -755,15 +766,13 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		return nil
 	}
-	retention := make(map[string]int, len(c.LegacyRetention)+len(c.Jobs))
-	for name, days := range c.LegacyRetention {
-		retention[name] = days
-	}
 	if cmd == "prune" {
 		reportOperation(ctx, OperationProgress{Phase: PhaseRetention})
-		for _, j := range c.Jobs {
-			retention[j.Name] = j.RetentionDays
+		current, err := readLockedRetention(*file, c)
+		if err != nil {
+			return err
 		}
+		retention := current.retentionPolicy()
 		if apply {
 			verified := store.NewMetadataCache(s, 64<<20)
 			reportOperation(ctx, OperationProgress{Phase: PhaseVerify})
@@ -771,9 +780,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				return err
 			}
 			reportOperation(ctx, OperationProgress{Phase: PhaseCleanup})
-			return maint.Prune(ctx, verified, v, c.Host, retention, true, out, workers)
+			return maint.PruneWithPolicy(ctx, verified, v, c.Host, retention, true, out, workers)
 		}
-		return maint.Prune(ctx, s, v, c.Host, retention, false, out, workers)
+		return maint.PruneWithPolicy(ctx, s, v, c.Host, retention, false, out, workers)
 	}
 	var failures []error
 	var partial PartialBackupError

@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sovrel.local/sovrel/internal/maint"
 	"strings"
 	"time"
 )
@@ -52,6 +53,9 @@ type DesktopPlanState struct {
 	BackupTime           string
 	VerifyInterval       string
 	PruneInterval        string
+	RetentionDays        int
+	Retention            *maint.RetentionTiers
+	Compression          string
 	AgentRunning         bool
 	ActiveTask           string
 	BackupProgress       *AgentBackupProgress
@@ -83,7 +87,8 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 		DisplayName: desktopPlanLabel(c.LocalVault), Destination: planDestination(c), DestinationLabel: planDestinationLabel(c),
 		BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime,
 		SkipLockedFiles: c.skipLockedFiles(),
-		VerifyInterval:  maintenanceScheduleLabel(c.VerifyInterval), PruneInterval: maintenanceScheduleLabel(c.PruneInterval),
+		RetentionDays:   c.RetentionDays, Retention: c.Retention, Compression: c.Compression,
+		VerifyInterval: maintenanceScheduleLabel(c.VerifyInterval), PruneInterval: maintenanceScheduleLabel(c.PruneInterval),
 	}
 	for _, job := range c.Jobs {
 		for _, source := range job.Roots {

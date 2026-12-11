@@ -133,6 +133,21 @@ func TestS3Recovery(t *testing.T) {
 	if third.Snapshot == first.Snapshot || third.Stats.UploadedBytes == 0 {
 		t.Fatal("changed content did not create an uploaded generation")
 	}
+	mustRun("--config", file, "verify")
+	verifyCache := filepath.Join(tmp, "cache", fp)
+	metadataFiles, err := filepath.Glob(filepath.Join(verifyCache, "s3-metadata-*.bin"))
+	if err != nil || len(metadataFiles) != 1 {
+		t.Fatalf("the S3 backend did not supply reusable object revisions: %v, %v", metadataFiles, err)
+	}
+	sentinel, err := os.Stat(metadataFiles[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRun("--config", file, "verify")
+	warm, err := os.Stat(metadataFiles[0])
+	if err != nil || !warm.ModTime().Equal(sentinel.ModTime()) {
+		t.Fatalf("unchanged S3 metadata was rewritten on a warm check: %v", err)
+	}
 	blank := filepath.Join(tmp, "recovery.yaml")
 	writeConfig(blank, map[string]any{"host": "rescue", "cache_dir": filepath.Join(tmp, "blank-cache"), "repository": repo})
 	rescue := []string{"--config", blank, "--identity", private, "--fingerprint", fp}

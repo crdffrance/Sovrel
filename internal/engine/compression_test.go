@@ -1,0 +1,72 @@
+package engine
+
+import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"testing"
+)
+
+func compressionSamples() map[string][]byte {
+	var logs, sql strings.Builder
+	random := rand.New(rand.NewPCG(1234, 5678))
+	services := []string{"archive", "database", "network", "scheduler", "desktop"}
+	for i := range 12_000 {
+		service := services[random.IntN(len(services))]
+		fmt.Fprintf(&logs, "2026-12-11T%02d:%02d:%02dZ INFO %s request=%08x status=%d latency_us=%d\n",
+			i/3600, i/60%60, i%60, service, random.Uint32(), 200+random.IntN(10), 50+random.IntN(10_000))
+		fmt.Fprintf(&sql, "INSERT INTO jobs (id, name, created_at, total, state) VALUES (%d,'%s-%04d','2026-12-11',%d,'complete');\n",
+			i, service, random.IntN(2000), random.IntN(100_000_000))
+	}
+	var encoded bytes.Buffer
+	zip := gzip.NewWriter(&encoded)
+	_, _ = zip.Write([]byte(logs.String()))
+	_, _ = zip.Write([]byte(sql.String()))
+	_ = zip.Close()
+	return map[string][]byte{"logs": []byte(logs.String()), "sql": []byte(sql.String()), "gzip": encoded.Bytes()}
+}
+
+func TestCompressionProfilesRoundTrip(t *testing.T) {
+	for name, input := range compressionSamples() {
+		t.Run(name, func(t *testing.T) {
+			for _, profile := range []string{"auto", "balanced", "off"} {
+				encoded, _, err := frame(input, profile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				decoded, err := unframe(encoded, len(input))
+				if err != nil || !bytes.Equal(decoded, input) {
+					t.Fatalf("%s round trip: %v", profile, err)
+				}
+				if profile == "off" && encoded[0] != 0 || len(encoded) > len(input)+5 {
+					t.Fatalf("%s selected the wrong representation", profile)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkCompressionProfiles(b *testing.B) {
+	for name, input := range compressionSamples() {
+		b.Run(name, func(b *testing.B) {
+			for _, profile := range []string{"auto", "balanced", "off"} {
+				b.Run(profile, func(b *testing.B) {
+					b.SetBytes(int64(len(input)))
+					encoded, _, err := frame(input, profile)
+					if err != nil {
+						b.Fatal(err)
+					}
+					b.ResetTimer()
+					for b.Loop() {
+						if _, _, err := frame(input, profile); err != nil {
+							b.Fatal(err)
+						}
+					}
+					b.ReportMetric(100*float64(len(encoded)-5)/float64(len(input)), "stored-%")
+				})
+			}
+		})
+	}
+}

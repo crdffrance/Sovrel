@@ -16,6 +16,7 @@ import (
 
 	ds "github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
@@ -23,27 +24,29 @@ import (
 )
 
 type Config struct {
-	ProtectedPaths  []string       `yaml:"protected_paths"`
-	Host            string         `yaml:"host"`
-	Repository      store.Config   `yaml:"repository"`
-	Replica         *store.Config  `yaml:"replica"`
-	CacheDir        string         `yaml:"cache_dir"`
-	LocalVault      string         `yaml:"local_vault"`
-	SecretFile      string         `yaml:"secret_file"`
-	SecretMode      string         `yaml:"secret_mode"`
-	PublicKey       string         `yaml:"recovery_public_key"`
-	VerifyDays      int            `yaml:"verify_days"`
-	BackupTime      string         `yaml:"backup_time"`
-	BackupInterval  string         `yaml:"backup_interval"`
-	VerifyInterval  string         `yaml:"verify_interval"`
-	PruneInterval   string         `yaml:"prune_interval"`
-	Encryption      string         `yaml:"encryption"`
-	RetentionDays   int            `yaml:"retention_days"`
-	LegacyRetention map[string]int `yaml:"legacy_retention"`
-	Compression     string         `yaml:"compression"`
-	SourceSnapshots string         `yaml:"source_snapshots"`
-	SkipLockedFiles *bool          `yaml:"skip_locked_files,omitempty"`
-	Jobs            []model.Job    `yaml:"backups"`
+	ProtectedPaths  []string              `yaml:"protected_paths"`
+	Host            string                `yaml:"host"`
+	Repository      store.Config          `yaml:"repository"`
+	Replica         *store.Config         `yaml:"replica"`
+	CacheDir        string                `yaml:"cache_dir"`
+	LocalVault      string                `yaml:"local_vault"`
+	SecretFile      string                `yaml:"secret_file"`
+	SecretMode      string                `yaml:"secret_mode"`
+	PublicKey       string                `yaml:"recovery_public_key"`
+	VerifyDays      int                   `yaml:"verify_days"`
+	BackupTime      string                `yaml:"backup_time"`
+	BackupInterval  string                `yaml:"backup_interval"`
+	VerifyInterval  string                `yaml:"verify_interval"`
+	PruneInterval   string                `yaml:"prune_interval"`
+	Encryption      string                `yaml:"encryption"`
+	RetentionDays   int                   `yaml:"retention_days"`
+	Retention       *maint.RetentionTiers `yaml:"retention,omitempty"`
+	PinnedSnapshots []string              `yaml:"pinned_snapshots,omitempty"`
+	LegacyRetention map[string]int        `yaml:"legacy_retention"`
+	Compression     string                `yaml:"compression"`
+	SourceSnapshots string                `yaml:"source_snapshots"`
+	SkipLockedFiles *bool                 `yaml:"skip_locked_files,omitempty"`
+	Jobs            []model.Job           `yaml:"backups"`
 
 	encryptionDefaulted bool
 }
@@ -175,6 +178,16 @@ func readConfig(path string) (Config, error) {
 	if c.RetentionDays < 1 || c.RetentionDays > 36500 {
 		return c, errors.New("retention_days must be between 1 and 36500")
 	}
+	if c.Retention != nil {
+		if err := c.Retention.Validate(); err != nil {
+			return c, fmt.Errorf("retention: %w", err)
+		}
+	}
+	for _, id := range c.PinnedSnapshots {
+		if !validSnapshotID(id) {
+			return c, errors.New("pinned_snapshots must contain full snapshot IDs")
+		}
+	}
 	for name, days := range c.LegacyRetention {
 		if !nameOK(name) || days < 1 || days > 36500 {
 			return c, fmt.Errorf("invalid legacy retention for %q", name)
@@ -186,8 +199,8 @@ func readConfig(path string) (Config, error) {
 	if c.Compression == "" {
 		c.Compression = "auto"
 	}
-	if c.Compression != "auto" && c.Compression != "off" {
-		return c, errors.New("compression must be auto or off")
+	if err := validateCompression(c.Compression); err != nil {
+		return c, err
 	}
 	if c.SourceSnapshots == "" {
 		if runtime.GOOS == "windows" {
