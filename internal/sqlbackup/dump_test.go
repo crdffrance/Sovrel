@@ -2,12 +2,15 @@ package sqlbackup
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"sovrel.local/sovrel/internal/model"
 )
@@ -37,7 +40,7 @@ func TestDumpUsesSocketWithoutAClientConfig(t *testing.T) {
 			t.Setenv("SOVREL_SQL_TEST_LOG", logs)
 			job := model.Job{Database: &model.Database{Engine: engine, Name: "application"}}
 			var dump string
-			if err := Dump(context.Background(), job, func(r io.Reader) error {
+			if err := Dump(context.Background(), dir, job, func(r io.Reader) error {
 				b, err := io.ReadAll(r)
 				dump = string(b)
 				return err
@@ -59,6 +62,67 @@ func TestDumpUsesSocketWithoutAClientConfig(t *testing.T) {
 				if engine == "mysql" && !slices.Contains(args, "--no-login-paths") {
 					t.Fatalf("%s could read a stored login path: %q", name, args)
 				}
+			}
+		})
+	}
+}
+
+func TestLockedDumpStagesOnlySuccessfulExports(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell fixtures")
+	}
+	for _, scenario := range []struct {
+		name, toolScript string
+		timeout          time.Duration
+		failure          string
+	}{
+		{"complete", "printf 'SELECT 1;\\n'\nprintf done > \"$SOVREL_SQL_TEST_DONE\"\n", 5 * time.Second, ""},
+		{"failed", "printf 'partial SQL\\n'\nexit 1\n", 5 * time.Second, "dump discarded"},
+		{"timed-out", "exec sleep 5\n", 200 * time.Millisecond, "locked export exceeded"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			dir := t.TempDir()
+			done := filepath.Join(dir, "client-exited")
+			t.Setenv("SOVREL_SQL_TEST_DONE", done)
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			for name, script := range map[string]string{
+				"mariadb":      "exit 0\n",
+				"mariadb-dump": "printf '%s\\n' \"$@\" > \"$SOVREL_SQL_TEST_DONE.args\"\n" + scenario.toolScript,
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			job := model.Job{Database: &model.Database{Engine: "mariadb", Name: "application", Consistency: model.SQLLocked, LockTimeout: scenario.timeout}}
+			consumed := false
+			err := Dump(t.Context(), dir, job, func(r io.Reader) error {
+				consumed = true
+				if _, err := os.Stat(done); err != nil {
+					return err
+				}
+				dump, err := io.ReadAll(r)
+				if err == nil && string(dump) != "SELECT 1;\n" {
+					t.Errorf("unexpected staged SQL: %q", dump)
+				}
+				return err
+			})
+			if scenario.failure == "" {
+				if err != nil || !consumed {
+					t.Fatalf("complete export was not consumed: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), scenario.failure) || consumed {
+				t.Fatalf("failed export unexpectedly reached the consumer: %v, consumed=%v", err, consumed)
+			}
+			if scenario.name == "timed-out" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected a deadline error, got %v", err)
+			}
+			args, err := os.ReadFile(done + ".args")
+			if err != nil || !strings.Contains(string(args), "--lock-all-tables") || strings.Contains(string(args), "--single-transaction") {
+				t.Fatalf("unexpected dump flags: %q (%v)", args, err)
+			}
+			matches, err := filepath.Glob(filepath.Join(dir, ".sovrel-sql-*"))
+			if err != nil || len(matches) > 0 {
+				t.Fatalf("staging files after export: %v (%v)", matches, err)
 			}
 		})
 	}

@@ -3,18 +3,21 @@ package sqlbackup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/user"
+	"runtime"
 	"strings"
+	"time"
 
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
 )
 
-func Dump(ctx context.Context, job model.Job, consume func(io.Reader) error) error {
+func Dump(ctx context.Context, cacheDir string, job model.Job, consume func(io.Reader) error) error {
 	db := job.Database
 	if db == nil {
 		return fmt.Errorf("job %q has no database", job.Name)
@@ -55,8 +58,13 @@ func Dump(ctx context.Context, job model.Job, consume func(io.Reader) error) err
 		}
 		connection = append(connection, "--user="+current.Username)
 	}
-	// The transaction-based dump is safe only for transactional tables.
-	query := "SELECT DISTINCT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' AND UPPER(ENGINE)<>'INNODB'"
+	locked := db.Consistency == model.SQLLocked
+	query := "SELECT DISTINCT COALESCE(UPPER(ENGINE), 'UNKNOWN') FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'"
+	if locked {
+		query += " AND COALESCE(UPPER(ENGINE), 'UNKNOWN') NOT IN ('INNODB', 'MYISAM', 'MEMORY')"
+	} else {
+		query += " AND COALESCE(UPPER(ENGINE), 'UNKNOWN') <> 'INNODB'"
+	}
 	checkArgs := append(append([]string{}, connection...), "--batch", "--skip-column-names", "--database="+db.Name, "--execute="+query)
 	check := exec.CommandContext(ctx, client, checkArgs...)
 	check.Stderr = os.Stderr
@@ -65,13 +73,25 @@ func Dump(ctx context.Context, job model.Job, consume func(io.Reader) error) err
 		return fmt.Errorf("%s storage-engine check: %w", client, err)
 	}
 	if engines := strings.TrimSpace(string(out)); engines != "" {
-		return fmt.Errorf("non-InnoDB tables (%s): supply a quiesced external dump as a file source", engines)
+		engines = strings.Join(strings.Fields(engines), ", ")
+		if locked {
+			return fmt.Errorf("locked SQL backup does not support table engines %s: supply a consistent external dump as a file source", engines)
+		}
+		return fmt.Errorf("non-InnoDB tables (%s): enable locked consistency for MyISAM or MEMORY, or supply a consistent external dump as a file source", engines)
 	}
-	args := append(append([]string{}, connection...), "--single-transaction", "--quick", "--routines", "--events", "--triggers", "--skip-dump-date", "--hex-blob")
+	args := append(append([]string{}, connection...), "--quick", "--routines", "--events", "--triggers", "--skip-dump-date", "--hex-blob")
 	if db.Engine == "mysql" {
 		args = append(args, "--set-gtid-purged=OFF", "--no-tablespaces")
 	}
-	args = append(args, db.Name)
+	if locked {
+		args = append(args, "--skip-force", "--lock-all-tables", db.Name)
+		timeout := db.LockTimeout
+		if timeout == 0 {
+			timeout = model.DefaultSQLLockTimeout
+		}
+		return captureLockedDump(ctx, cacheDir, tool, args, timeout, consume)
+	}
+	args = append(args, "--single-transaction", db.Name)
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(child, tool, args...)
@@ -96,4 +116,51 @@ func Dump(ctx context.Context, job model.Job, consume func(io.Reader) error) err
 		return fmt.Errorf("%s failed, dump discarded: %w", tool, waitErr)
 	}
 	return nil
+}
+
+// Finish the export and close its SQL connection before repository I/O can
+// delay the consumer. The dump program owns the global read lock.
+func captureLockedDump(ctx context.Context, cacheDir, tool string, args []string, timeout time.Duration, consume func(io.Reader) error) error {
+	file, err := os.CreateTemp(cacheDir, ".sovrel-sql-*")
+	if err != nil {
+		return fmt.Errorf("create private SQL staging file: %w", err)
+	}
+	name := file.Name()
+	defer func() {
+		file.Close()
+		if name != "" {
+			os.Remove(name)
+		}
+	}()
+	if runtime.GOOS == "windows" {
+		if err := privatefile.Restrict(name, 0600); err != nil {
+			return fmt.Errorf("protect SQL staging file: %w", err)
+		}
+	} else if err := os.Remove(name); err != nil {
+		return fmt.Errorf("unlink SQL staging file: %w", err)
+	} else {
+		name = ""
+	}
+
+	dumpCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(dumpCtx, tool, args...)
+	cmd.Stdout, cmd.Stderr = file, os.Stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(dumpCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%s locked export exceeded %s: %w", tool, timeout, context.DeadlineExceeded)
+		}
+		return fmt.Errorf("%s failed, dump discarded: %w", tool, err)
+	}
+	cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind SQL staging file: %w", err)
+	}
+	return consume(file)
 }

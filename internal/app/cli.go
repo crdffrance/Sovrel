@@ -26,7 +26,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.43"
+var Version = "0.1.44"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -78,7 +78,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   source remove PATH [--job NAME]         stop backing up a directory
   source exclude PATH [--job NAME] [--name NAME]  exclude a path or pattern
   source list                            list configured directories
-  database list | add [OPTIONS] NAME | remove NAME  manage SQL jobs
+  database list | add [OPTIONS] NAME | set [OPTIONS] NAME | remove NAME  manage SQL jobs
   backup list | backup add DIR | backup remove DIR  manage backup paths
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
                                           back up without repository maintenance
@@ -593,7 +593,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		opt.Workers = workers
 		journal.debugf("Using %d repository workers", workers)
 	}
-	opt.Dump = sqlbackup.Dump
+	opt.Dump = func(ctx context.Context, job model.Job, consume func(io.Reader) error) error {
+		if job.Database.Consistency == model.SQLLocked {
+			journal.info("Exporting database %s with a global SQL read lock.", job.Database.Name)
+		}
+		return sqlbackup.Dump(ctx, c.CacheDir, job, consume)
+	}
 	if journal.debug {
 		opt.Debug = func(message string) { journal.debugf("%s", message) }
 	}

@@ -40,7 +40,7 @@ Use disposable credentials, an isolated S3 bucket or SMB share, and test files c
 
 ## SQL integration
 
-The [SQL integration script](../tests/sql-integration.sh) dumps and imports a database. Run it in a disposable MariaDB or MySQL container with the server, matching client and Linux `sovrel` binary available. The third argument selects `defaults` or `socket`. Run the socket case as a Linux account with matching database authentication. See [the database setup guide](cli.md#mariadb-and-mysql-databases).
+The [SQL integration script](../tests/sql-integration.sh) dumps and imports a database. Run it in a disposable MariaDB or MySQL container with the server, matching client and Linux `sovrel` binary available. The third argument selects `defaults` or `socket`. Run the socket case as a Linux account with matching database authentication. Pass `mixed` as the fourth argument to exercise MyISAM and MEMORY, confirm that transaction mode refuses them, and compare the rows and table engines after restore. [Database setup guide](cli.md#mariadb-and-mysql-databases)
 
 ## Installed UI and screenshots
 

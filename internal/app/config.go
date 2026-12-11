@@ -298,6 +298,9 @@ func readConfig(path string) (Config, error) {
 			if db.DefaultsFile != "" && !filepath.IsAbs(db.DefaultsFile) {
 				return c, fmt.Errorf("%s: defaults_file must be an absolute path", j.Name)
 			}
+			if err := validateSQLConsistency(db.Consistency, db.LockTimeout); err != nil {
+				return c, fmt.Errorf("%s: %w", j.Name, err)
+			}
 		}
 	}
 	return c, nil

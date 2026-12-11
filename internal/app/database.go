@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
 )
 
@@ -124,9 +126,21 @@ func RemoveDesktopDatabaseAt(job, planName string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
+func validateSQLConsistency(consistency string, timeout time.Duration) error {
+	switch consistency {
+	case "", model.SQLTransaction, model.SQLLocked:
+	default:
+		return errors.New("database consistency must be transaction or locked")
+	}
+	if timeout < 0 || (timeout != 0 && consistency != model.SQLLocked) {
+		return errors.New("database lock_timeout must be non-negative and requires locked consistency")
+	}
+	return nil
+}
+
 func runDatabase(configPath string, args []string, out, log io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("use database list, database add NAME, or database remove NAME")
+		return errors.New("use database list, database add NAME, database set NAME, or database remove NAME")
 	}
 	switch args[0] {
 	case "list":
@@ -150,11 +164,16 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 		engine := flags.String("engine", "mariadb", "mysql or mariadb")
 		database := flags.String("database", "", "database name")
 		defaults := flags.String("defaults-file", "", "private client defaults file")
+		consistency := flags.String("consistency", "", "transaction or locked")
+		timeout := flags.Duration("lock-timeout", 0, "deadline for acquiring the SQL lock and exporting the database (default 5m)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 || !nameOK(flags.Arg(0)) || *database == "" {
-			return errors.New("use database add --engine mysql|mariadb --database DB [--defaults-file FILE] NAME")
+			return errors.New("use database add --engine mysql|mariadb --database DB [--defaults-file FILE] [--consistency transaction|locked] NAME")
+		}
+		if err := validateSQLConsistency(*consistency, *timeout); err != nil {
+			return err
 		}
 		if *engine != "mysql" && *engine != "mariadb" {
 			return errors.New("database engine must be mysql or mariadb")
@@ -206,6 +225,12 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 			if *defaults != "" {
 				db.Content = append(db.Content, yamlScalar("defaults_file"), yamlScalar(filepath.Clean(*defaults)))
 			}
+			if *consistency != "" {
+				setConfigScalar(db, "consistency", *consistency)
+			}
+			if *timeout != 0 {
+				setConfigScalar(db, "lock_timeout", timeout.String())
+			}
 			entry.Content = append(entry.Content, yamlScalar("database"), db)
 			jobs.Content = append(jobs.Content, entry)
 			return nil
@@ -213,6 +238,46 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(out, "Added database backup %s.\n", flags.Arg(0))
+		return nil
+	case "set":
+		flags := flag.NewFlagSet("database set", flag.ContinueOnError)
+		flags.SetOutput(log)
+		consistency := flags.String("consistency", "", "transaction or locked")
+		timeout := flags.Duration("lock-timeout", 0, "deadline for acquiring the SQL lock and exporting the database (default 5m)")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 || !nameOK(flags.Arg(0)) || *consistency == "" {
+			return errors.New("use database set --consistency transaction|locked [--lock-timeout DURATION] NAME")
+		}
+		if err := validateSQLConsistency(*consistency, *timeout); err != nil {
+			return err
+		}
+		explicitTimeout := false
+		flags.Visit(func(f *flag.Flag) { explicitTimeout = explicitTimeout || f.Name == "lock-timeout" })
+		name := flags.Arg(0)
+		if err := editConfigYAML(configPath, func(root *yaml.Node) error {
+			if jobs := yamlField(root, "backups"); jobs != nil && jobs.Kind == yaml.SequenceNode {
+				for _, job := range jobs.Content {
+					field, db := yamlField(job, "name"), yamlField(job, "database")
+					if field == nil || field.Value != name || db == nil || db.Kind != yaml.MappingNode {
+						continue
+					}
+					setConfigScalar(db, "consistency", *consistency)
+					switch {
+					case *consistency != model.SQLLocked || explicitTimeout && *timeout == 0:
+						removeConfigField(db, "lock_timeout")
+					case explicitTimeout:
+						setConfigScalar(db, "lock_timeout", timeout.String())
+					}
+					return nil
+				}
+			}
+			return fmt.Errorf("database backup %s is not configured", name)
+		}); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Set database backup %s to %s consistency.\n", name, *consistency)
 		return nil
 	case "remove":
 		if len(args) != 2 || !nameOK(args[1]) {
