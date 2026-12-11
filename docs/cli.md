@@ -39,7 +39,7 @@ Release assets include `SHA256SUMS` and `install-debian.sh`, each with a detache
 From the directory containing the public key, manifest, signature and chosen archive, the following verifies the manifest and a single Linux archive. Set `archive` to its exact filename.
 
 ```sh
-archive=sovrel-v0.1.42-linux-amd64.tar.gz
+archive=sovrel-v0.1.43-linux-amd64.tar.gz
 sed 's/^/sovrel-release /' release-signing.pub > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I sovrel-release -n file \
   -s SHA256SUMS.sig < SHA256SUMS &&

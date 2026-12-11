@@ -28,6 +28,19 @@ func compressionSamples() map[string][]byte {
 	return map[string][]byte{"logs": []byte(logs.String()), "sql": []byte(sql.String()), "gzip": encoded.Bytes()}
 }
 
+func TestRawFrameEncoding(t *testing.T) {
+	plain := []byte("sovrel")
+	legacyFrame := []byte("\x00\x00\x00\x00\x06sovrel")
+	encoded, saved, err := frame(plain, "off")
+	if err != nil || saved != 0 || !bytes.Equal(encoded, legacyFrame) {
+		t.Fatalf("raw frame changed: %x, saved %d, error %v", encoded, saved, err)
+	}
+	decoded, err := unframe(legacyFrame, len(plain))
+	if err != nil || !bytes.Equal(decoded, plain) {
+		t.Fatalf("previous raw frame: %q, error %v", decoded, err)
+	}
+}
+
 func TestCompressionProfilesRoundTrip(t *testing.T) {
 	for name, input := range compressionSamples() {
 		t.Run(name, func(t *testing.T) {
