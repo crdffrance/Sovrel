@@ -8,11 +8,24 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func readDaemonStateFile(path string) ([]byte, error) {
+	var data []byte
+	err := retryDaemonStateSharing(func() error {
+		var readErr error
+		data, readErr = os.ReadFile(path)
+		return readErr
+	})
+	return data, err
+}
+
 func publishDaemonState(source, destination string) error {
-	// A reader polling the status can temporarily prevent Windows from
-	// replacing it. Keep the saved status intact until the rename succeeds.
+	return retryDaemonStateSharing(func() error { return os.Rename(source, destination) })
+}
+
+func retryDaemonStateSharing(operation func() error) error {
+	// An NTFS status read and atomic replacement can temporarily block each other.
 	for attempt := 0; ; attempt++ {
-		err := os.Rename(source, destination)
+		err := operation()
 		if attempt == 5 || !daemonStateSharingError(err) {
 			return err
 		}

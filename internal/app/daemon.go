@@ -62,7 +62,7 @@ func daemonStatusMode(cacheDir string) (os.FileMode, error) {
 
 func readDaemonState(cacheDir string) (daemonState, error) {
 	var state daemonState
-	data, err := os.ReadFile(daemonStatePath(cacheDir))
+	data, err := readDaemonStateFile(daemonStatePath(cacheDir))
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}
