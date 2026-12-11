@@ -55,15 +55,19 @@ func loadCycle(dir string, v *vault.Vault) (cycle, error) {
 }
 
 func saveCycle(dir string, v *vault.Vault, state cycle) error {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
 	b, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
 	b, err = v.Seal(ledgerDomain, b)
 	if err != nil {
+		return err
+	}
+	return writeVerificationFile(dir, ledgerFile(dir, v), b)
+}
+
+func writeVerificationFile(dir, path string, b []byte) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".verify-*")
@@ -82,7 +86,7 @@ func saveCycle(dir string, v *vault.Vault, state cycle) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(name, ledgerFile(dir, v))
+	return os.Rename(name, path)
 }
 
 // Verify authenticates the complete metadata graph and a deterministic share
@@ -97,7 +101,7 @@ func VerifyWithProgress(ctx context.Context, s store.Store, v *vault.Vault, cach
 	return verify(ctx, s, v, cacheDir, days, full, progress, workerLimit...)
 }
 
-func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), workerLimit ...int) error {
+func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), workerLimit ...int) (err error) {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
@@ -111,6 +115,17 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	}
 	if bad && !full {
 		return errors.New("integrity failure recorded; repair the repository and run verify --full")
+	}
+	now := time.Now().UTC()
+	if !full && cacheDir != "" {
+		if metadata, ok := newVerificationStore(s, v, cacheDir, days, now); ok {
+			s = metadata
+			defer func() {
+				if err == nil {
+					metadata.save(cacheDir, v)
+				}
+			}()
+		}
 	}
 	c, err := readCatalog(ctx, s, v, workers)
 	if err != nil {
@@ -134,7 +149,6 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	}
 	state.Committed = committed
 	state.Days = days
-	now := time.Now().UTC()
 	today := now.Format(time.DateOnly)
 	if state.Start.IsZero() || full {
 		state.Start = now

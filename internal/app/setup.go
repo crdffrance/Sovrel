@@ -664,9 +664,12 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	if err != nil || verifyDays < 1 || verifyDays > 3650 {
 		return errors.New("verification interval must be between 1 and 3650 days")
 	}
-	compression, err := prompt.ask("Compression (auto/off)", "auto")
-	if err != nil || (compression != "auto" && compression != "off") {
-		return errors.New("compression must be auto or off")
+	compression, err := prompt.ask("Compression (auto/balanced/off)", "auto")
+	if err != nil {
+		return err
+	}
+	if err := validateCompression(compression); err != nil {
+		return err
 	}
 	encryptionMode := vault.EncryptionAES
 	if recoverExisting {

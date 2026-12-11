@@ -82,7 +82,7 @@ func (b *writer) startPacks(workers int) {
 			defer b.packWorkers.Done()
 			for chunks := range b.packTasks {
 				var st model.Stats
-				id, err := writePack(b.packCtx, b.s, b.v, chunks, b.opt.Compression != "off", &st)
+				id, err := writePack(b.packCtx, b.s, b.v, chunks, b.opt.Compression, &st)
 				index := make(map[string]int64, len(chunks))
 				for key, data := range chunks {
 					index[key] = int64(len(data))
@@ -535,7 +535,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		b.snap.SkippedLockedFiles = b.stats.SkippedLockedFiles
 		b.snap.SkippedSourceEntries = b.stats.SkippedSourceEntries
 		b.debugf("Publishing snapshot manifest...")
-		e = publish(ctx, s, v, &b.snap, &b.stats, opt.Compression != "off")
+		e = publish(ctx, s, v, &b.snap, &b.stats, opt.Compression)
 		if e == nil {
 			b.debugf("Snapshot manifest published as %s", b.snap.ID)
 		}

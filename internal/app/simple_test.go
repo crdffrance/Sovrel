@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -129,6 +130,47 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 	}
 	if restored, err := os.ReadFile(filepath.Join(toSpecial, "etc", specialFolder, specialFile)); err != nil || string(restored) != "literal filename contents" {
 		t.Fatalf("literal filename did not round-trip: %q, %v", restored, err)
+	}
+	if err := run("retention", "set", "--daily", "7", "--weekly", "4", "--monthly", "12"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("retention", "show"); err != nil || !strings.Contains(out.String(), "7 daily, 4 weekly, 12 monthly") {
+		t.Fatalf("retention was not saved: %s (%v)", &out, err)
+	}
+	if err := run("config", "compression", "balanced"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("backup", "files", "--path", first); err != nil {
+		t.Fatal(err)
+	}
+	var saved struct{ Snapshot string }
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "{") {
+			if err := json.Unmarshal([]byte(line), &saved); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if saved.Snapshot == "" {
+		t.Fatal("snapshot ID missing from backup output")
+	}
+	if err := run("retention", "pin", saved.Snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("prune", "--dry-run"); err != nil || !strings.Contains(out.String(), "\tpinned\n") {
+		t.Fatalf("pin missing from retention preview: %s (%v)", &out, err)
+	}
+	if err := run("retention", "unpin", saved.Snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("retention", "set", "--age-days", "60"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("retention", "show"); err != nil || out.String() != "Retention: 60 days by default\n" {
+		t.Fatalf("failed to restore retention by age: %s (%v)", &out, err)
+	}
+	if c, err := readConfig(configFile); err != nil || c.Compression != "balanced" || len(c.PinnedSnapshots) != 0 || c.Retention != nil {
+		t.Fatalf("unexpected settings after editing: retention=%v, pins=%v, compression=%q, err=%v", c.Retention, c.PinnedSnapshots, c.Compression, err)
 	}
 	if err := run("delete", "files", "--path", second); err != nil {
 		t.Fatal(err)
