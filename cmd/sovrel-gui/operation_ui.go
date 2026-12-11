@@ -46,6 +46,7 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 	u.transferText = readout()
 	u.transferText.Hide()
 	u.progress = widget.NewProgressBar()
+	u.progress.TextFormatter = func() string { return "" }
 	u.progress.Hide()
 	u.indeterminate = widget.NewProgressBarInfinite()
 	u.indeterminate.Hide()
@@ -61,16 +62,17 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 		}
 		u.shell.Refresh()
 	})
-	u.operationDetails = widget.NewButton("Activity", func() { u.tabs.SelectIndex(activityView) })
+	u.operationDetails = widget.NewButtonWithIcon("Activity", theme.ListIcon(), func() { u.tabs.SelectIndex(activityView) })
+	u.operationDetails.Importance = widget.LowImportance
 	u.dismissOperation = widget.NewButton("Dismiss", func() {
 		u.operationPanel.Hide()
 		u.shell.Refresh()
 	})
 	u.dismissOperation.Hide()
-	u.operationPanel = container.NewVBox(
+	u.operationPanel = card(container.NewVBox(
 		container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(u.cancelButton, u.operationDetails, u.dismissOperation)), container.NewVBox(u.operationTitle, u.progressText, u.transferText)),
-		u.progress, u.indeterminate, widget.NewSeparator(),
-	)
+		progressTrack(u.progress, u.indeterminate),
+	))
 	u.operationPanel.Hide()
 	return u.operationPanel
 }
@@ -105,21 +107,29 @@ func actionFailureHint(label string, err error) string {
 func (u *desktopUI) activityPage() fyne.CanvasObject {
 	u.activityLog, u.activityDetail = readout(), readout()
 	u.activityDetail.SetText("Select an operation to see its result.")
+	detailTitle, detailMeta := title("Operation details"), caption("")
+	detailTitle.SizeName = theme.SizeNameSubHeadingText
+	detailMetadata := accentLabel(detailMeta, mutedTextColor)
+	detailMetadata.Hide()
 	u.activityList = widget.NewList(func() int { return len(u.results) },
-		func() fyne.CanvasObject { return widget.NewLabel("") },
+		func() fyne.CanvasObject { return newSummaryRow() },
 		func(index int, object fyne.CanvasObject) {
 			event := u.results[index]
-			object.(*widget.Label).SetText(dateTime(event.When) + " · " + event.Plan + " · " + event.Operation + " · " + event.Outcome)
+			object.(*summaryRow).set(event.Operation+" · "+event.Outcome, strings.Join(nonEmpty(dateTime(event.When), event.Plan), " · "))
 		},
 	)
 	u.activityList.OnSelected = func(index int) {
 		event := u.results[index]
-		u.activityDetail.SetText(strings.Join(nonEmpty(event.Operation+" · "+event.Outcome, event.Detail), "\n"))
+		detailTitle.SetText(event.Operation + " · " + event.Outcome)
+		detailMeta.SetText(strings.Join(nonEmpty(dateTime(event.When), event.Plan), " · "))
+		detailMetadata.Show()
+		u.activityDetail.SetText(event.Detail)
 	}
-	details := container.NewVScroll(container.NewVBox(u.activityDetail, widget.NewAccordion(widget.NewAccordionItem("Session log", u.activityLog))))
-	body := container.NewVSplit(u.activityList, details)
-	body.SetOffset(0.55)
-	heading := container.NewBorder(nil, nil, title("Recent operations"), widget.NewButtonWithIcon("Plans", theme.FolderIcon(), func() { u.tabs.SelectIndex(plansView) }))
+	details := container.NewVScroll(container.NewVBox(detailTitle, detailMetadata, u.activityDetail,
+		widget.NewAccordion(widget.NewAccordionItem("Session log", u.activityLog))))
+	body := container.NewHSplit(card(u.activityList), card(details))
+	body.SetOffset(0.43)
+	heading := headline("Recent operations")
 	return container.NewPadded(container.NewBorder(heading, nil, nil, nil, body))
 }
 
@@ -318,7 +328,8 @@ func progressPresentation(progress app.OperationProgress) (string, float64, bool
 		return text, 0, false
 	}
 	// Completing a measurable phase does not imply the operation has succeeded.
-	return text, min(0.99, float64(done)/float64(total)), true
+	fraction := min(0.99, max(0, float64(done)/float64(total)))
+	return fmt.Sprintf("%s · %d%%", text, int(fraction*100)), fraction, true
 }
 
 func (u *desktopUI) action(label string, operation func() (string, error)) {

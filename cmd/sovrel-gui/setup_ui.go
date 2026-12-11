@@ -214,6 +214,7 @@ type setupWizard struct {
 	content          *fyne.Container
 	heading, message *widget.Label
 	back, next       *widget.Button
+	steps            *widget.ProgressBar
 	step             int
 	working          bool
 	replacement      bool
@@ -270,6 +271,8 @@ func (w *setupWizard) build() {
 	w.destination = w.ui.destinationForm(w.replacement)
 	w.destination.test.OnTapped = func() { w.checkDestination(false) }
 	w.heading, w.message, w.summary = title(""), readout(), readout()
+	w.steps = widget.NewProgressBar()
+	w.steps.TextFormatter = func() string { return "" }
 	w.folders = container.NewVBox(widget.NewLabel("Add at least one folder."))
 	sourcePath := field("")
 	sourcePath.SetPlaceHolder("Folder path")
@@ -354,7 +357,8 @@ func (w *setupWizard) build() {
 	if w.replacement {
 		heading = "Reconnect existing plan"
 	}
-	w.dialog = dialog.NewCustomWithoutButtons(heading, container.NewBorder(w.heading, w.message, nil, nil, container.NewVScroll(w.content)), w.ui.window)
+	w.dialog = dialog.NewCustomWithoutButtons(heading, container.NewBorder(container.NewVBox(w.heading, progressTrack(w.steps)),
+		w.message, nil, nil, container.NewVScroll(inset(w.content, 4, 3))), w.ui.window)
 	w.dialog.SetButtons([]fyne.CanvasObject{widget.NewButton("Cancel", w.dialog.Hide), w.back, w.next})
 	w.dialog.SetOnClosed(func() {
 		w.destination.stopCheck()
@@ -364,7 +368,7 @@ func (w *setupWizard) build() {
 		w.clearSecrets()
 	})
 	size := w.ui.window.Canvas().Size()
-	w.dialog.Resize(fyne.NewSize(min(size.Width-44, 670), min(size.Height-50, 625)))
+	w.dialog.Resize(fyne.NewSize(min(size.Width-44, 670), min(size.Height-50, 580)))
 	w.render(0)
 }
 
@@ -418,6 +422,7 @@ func (w *setupWizard) render(step int) {
 	}
 	w.content.Refresh()
 	w.heading.SetText([]string{"1 of 3 · Folders", "2 of 3 · Destination", "3 of 3 · Protection and schedule"}[step])
+	w.steps.SetValue(float64(step+1) / float64(len(w.pages)))
 	w.message.SetText("")
 	w.next.SetText("Continue")
 	if step == 0 {

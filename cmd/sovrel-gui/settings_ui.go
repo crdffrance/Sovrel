@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	sovrelapp "sovrel.local/sovrel/internal/app"
 )
@@ -16,7 +18,7 @@ import (
 const installUpdateAction = "Install update"
 const rollbackUpdateAction = "Restore previous version"
 
-func (u *desktopUI) preferencesPage() fyne.CanvasObject {
+func (u *desktopUI) preferencesPage() *container.AppTabs {
 	prefs := loadDesktopPreferences(u.app.Preferences())
 	u.updateInstall = widget.NewButton(installUpdateAction, func() {
 		channel := loadDesktopPreferences(u.app.Preferences()).Channel
@@ -84,7 +86,7 @@ func (u *desktopUI) preferencesPage() fyne.CanvasObject {
 		}
 		desktopControls.Add(showDock)
 	}
-	desktopControls.Add(widget.NewButton("About Sovrel", u.about))
+	desktopControls.Add(container.NewHBox(widget.NewButton("About Sovrel", u.about)))
 	notifications := widget.NewCheck("Enable system notifications", nil)
 	notifications.SetChecked(prefs.Notifications)
 	notificationSetting := func(label, key string, enabled bool) *widget.Check {
@@ -134,7 +136,7 @@ func (u *desktopUI) preferencesPage() fyne.CanvasObject {
 		u.app.Preferences().SetBool(prefUpdateStartup, enabled)
 	})
 	checkAtStartup.SetChecked(prefs.CheckAtStartup)
-	autoInstall := widget.NewCheck("Install signed updates automatically (administrator approval may be requested)", func(enabled bool) {
+	autoInstall := widget.NewCheck("Install signed updates automatically", func(enabled bool) {
 		u.app.Preferences().SetBool(prefUpdateInstall, enabled)
 	})
 	autoInstall.SetChecked(prefs.AutoInstall)
@@ -150,16 +152,18 @@ func (u *desktopUI) preferencesPage() fyne.CanvasObject {
 		u.updateText.SetText("Checking the " + strings.ToLower(value) + " channel…")
 		u.checkUpdate()
 	}
-	return container.NewVBox(
-		section("Desktop", desktopControls),
-		section("Notifications", container.NewVBox(notifications,
-			container.NewGridWithColumns(2, backupFailures, maintenanceFailures, backupSuccess, updateAlerts),
-			notificationTest)),
-		section("Updates", container.NewVBox(
-			widget.NewForm(formItem("Release channel", channel), formItem("Check regularly", interval)),
-			checkAtStartup, autoInstall,
-			widget.NewLabel("Regular checks run while Sovrel is open or in the system tray."), u.updateText,
-			container.NewHBox(widget.NewButton("Check now", u.checkUpdate), u.updateInstall, u.updateRollback))),
+	alerts := container.NewVBox(notifications, backupFailures, maintenanceFailures, backupSuccess, updateAlerts,
+		container.NewHBox(notificationTest))
+	updates := container.NewVBox(
+		widget.NewForm(formItem("Release channel", channel), formItem("Check regularly", interval)),
+		checkAtStartup, autoInstall,
+		accentLabel(caption("Regular checks run while Sovrel is open or in the system tray."), mutedTextColor), u.updateText,
+		container.NewHBox(widget.NewButton("Check now", u.checkUpdate), u.updateInstall, u.updateRollback),
+	)
+	return container.NewAppTabs(
+		container.NewTabItemWithIcon("Desktop", theme.ComputerIcon(), container.NewVScroll(inset(desktopControls, 10, 10))),
+		container.NewTabItemWithIcon("Notifications", theme.InfoIcon(), container.NewVScroll(inset(alerts, 10, 10))),
+		container.NewTabItemWithIcon("Updates", theme.DownloadIcon(), container.NewVScroll(inset(updates, 10, 10))),
 	)
 }
 
@@ -236,12 +240,14 @@ func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {
 func (u *desktopUI) about() {
 	website, _ := url.Parse("https://www.crdf.fr/")
 	releases, _ := url.Parse("https://github.com/crdffrance/Sovrel/releases")
-	dialog.NewCustom("About Sovrel", "Close", container.NewVBox(
-		widget.NewLabelWithStyle("Sovrel", fyne.TextAlignCenter, fyne.TextStyle{Bold: true}),
-		widget.NewLabelWithStyle("Version "+sovrelapp.Version, fyne.TextAlignCenter, fyne.TextStyle{}),
+	logo := canvas.NewImageFromResource(fyne.NewStaticResource("sovrel.png", appIcon()))
+	logo.FillMode = canvas.ImageFillContain
+	logo.SetMinSize(fyne.NewSquareSize(52))
+	name := headline("Sovrel")
+	version := caption("Version " + strings.TrimPrefix(sovrelapp.Version, "v"))
+	identity := container.NewHBox(logo, container.NewVBox(name, accentLabel(version, mutedTextColor)))
+	links := container.NewHBox(widget.NewHyperlink("www.crdf.fr", website), widget.NewHyperlink("Releases and source code", releases))
+	dialog.NewCustom("About Sovrel", "Close", card(container.NewVBox(identity,
 		widget.NewLabel("Incremental, verifiable backups for your computers and servers."),
-		widget.NewHyperlink("www.crdf.fr", website),
-		widget.NewHyperlink("Releases and source code", releases),
-		widget.NewLabel("Apache-2.0"),
-	), u.window).Show()
+		links, accentLabel(caption("Apache-2.0"), mutedTextColor))), u.window).Show()
 }

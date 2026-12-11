@@ -7,61 +7,152 @@ import (
 	"fyne.io/fyne/v2/theme"
 )
 
-// sovrelTheme keeps the desktop UI consistent with the system's light or dark
-// preference while giving controls and surfaces a quieter, accessible palette.
+const (
+	surfaceColor         fyne.ThemeColorName = "sovrelSurface"
+	selectedSurfaceColor fyne.ThemeColorName = "sovrelSelectedSurface"
+	heroSurfaceColor     fyne.ThemeColorName = "sovrelHero"
+	mutedTextColor       fyne.ThemeColorName = "sovrelMutedText"
+)
+
 type sovrelTheme struct{}
+
+func rgb(value uint32) color.Color {
+	return color.NRGBA{R: uint8(value >> 16), G: uint8(value >> 8), B: uint8(value), A: 255}
+}
 
 func (sovrelTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
 	if variant == theme.VariantDark {
 		switch name {
 		case theme.ColorNameBackground:
-			return color.NRGBA{R: 18, G: 25, B: 38, A: 255}
-		case theme.ColorNameButton, theme.ColorNameInputBackground, theme.ColorNameMenuBackground:
-			return color.NRGBA{R: 31, G: 42, B: 59, A: 255}
+			return rgb(0x121a1c)
+		case surfaceColor, theme.ColorNameOverlayBackground, theme.ColorNameMenuBackground:
+			return rgb(0x1b2628)
+		case theme.ColorNameButton:
+			return rgb(0x273638)
+		case theme.ColorNameInputBackground:
+			return rgb(0x152022)
 		case theme.ColorNameForeground:
-			return color.NRGBA{R: 238, G: 243, B: 250, A: 255}
-		case theme.ColorNamePrimary, theme.ColorNameHyperlink:
-			return color.NRGBA{R: 123, G: 171, B: 255, A: 255}
+			return rgb(0xeaf3f1)
+		case mutedTextColor, theme.ColorNamePlaceHolder, theme.ColorNameDisabled:
+			return rgb(0xa6bab8)
+		case theme.ColorNamePrimary, theme.ColorNameHyperlink, theme.ColorNameFocus:
+			return rgb(0x81d8bf)
 		case theme.ColorNameForegroundOnPrimary:
-			return color.NRGBA{R: 18, G: 25, B: 38, A: 255}
-		case theme.ColorNameInputBorder, theme.ColorNameSeparator:
-			return color.NRGBA{R: 55, G: 70, B: 91, A: 255}
-		case theme.ColorNamePlaceHolder, theme.ColorNameDisabled:
-			return color.NRGBA{R: 166, G: 183, B: 205, A: 255}
-		case theme.ColorNameSelection, theme.ColorNameHover:
-			return color.NRGBA{R: 48, G: 66, B: 94, A: 255}
+			return rgb(0x102e27)
+		case theme.ColorNameSeparator, theme.ColorNameInputBorder:
+			return rgb(0x36494b)
+		case selectedSurfaceColor, theme.ColorNameSelection:
+			return rgb(0x214039)
+		case theme.ColorNameHover:
+			return color.NRGBA{R: 130, G: 218, B: 192, A: 35}
+		case theme.ColorNamePressed:
+			return color.NRGBA{R: 130, G: 218, B: 192, A: 60}
+		case theme.ColorNameShadow:
+			return color.NRGBA{A: 72}
+		case theme.ColorNameSuccess:
+			return rgb(0x90dfae)
+		case theme.ColorNameWarning:
+			return rgb(0xf6c776)
+		case theme.ColorNameError:
+			return rgb(0xffa4a8)
 		}
 	} else {
 		switch name {
 		case theme.ColorNameBackground:
-			return color.NRGBA{R: 246, G: 248, B: 252, A: 255}
-		case theme.ColorNameButton, theme.ColorNameInputBackground, theme.ColorNameMenuBackground:
-			return color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+			return rgb(0xf0f4f3)
+		case surfaceColor, theme.ColorNameOverlayBackground, theme.ColorNameMenuBackground:
+			return rgb(0xffffff)
+		case theme.ColorNameButton, theme.ColorNameInputBackground:
+			return rgb(0xf4f7f6)
 		case theme.ColorNameForeground:
-			return color.NRGBA{R: 28, G: 42, B: 62, A: 255}
-		case theme.ColorNamePrimary, theme.ColorNameHyperlink:
-			return color.NRGBA{R: 38, G: 96, B: 205, A: 255}
+			return rgb(0x172b2b)
+		case mutedTextColor, theme.ColorNamePlaceHolder, theme.ColorNameDisabled:
+			return rgb(0x506969)
+		case theme.ColorNamePrimary, theme.ColorNameHyperlink, theme.ColorNameFocus:
+			return rgb(0x086951)
 		case theme.ColorNameForegroundOnPrimary:
-			return color.NRGBA{R: 255, G: 255, B: 255, A: 255}
-		case theme.ColorNameInputBorder, theme.ColorNameSeparator:
-			return color.NRGBA{R: 215, G: 224, B: 236, A: 255}
-		case theme.ColorNamePlaceHolder, theme.ColorNameDisabled:
-			return color.NRGBA{R: 105, G: 121, B: 144, A: 255}
-		case theme.ColorNameSelection, theme.ColorNameHover:
-			return color.NRGBA{R: 222, G: 232, B: 249, A: 255}
+			return rgb(0xffffff)
+		case theme.ColorNameSeparator, theme.ColorNameInputBorder:
+			return rgb(0xd5e1df)
+		case selectedSurfaceColor, theme.ColorNameSelection:
+			return rgb(0xdff1ea)
+		case theme.ColorNameHover:
+			return color.NRGBA{R: 8, G: 105, B: 81, A: 24}
+		case theme.ColorNamePressed:
+			return color.NRGBA{R: 8, G: 105, B: 81, A: 44}
+		case theme.ColorNameShadow:
+			return color.NRGBA{R: 22, G: 55, B: 51, A: 29}
+		case theme.ColorNameSuccess:
+			return rgb(0x216943)
+		case theme.ColorNameWarning:
+			return rgb(0x865512)
+		case theme.ColorNameError:
+			return rgb(0xa13a43)
 		}
+	}
+	if name == heroSurfaceColor {
+		return rgb(0x123b35)
 	}
 	return theme.DefaultTheme().Color(name, variant)
 }
 
-func (sovrelTheme) Font(style fyne.TextStyle) fyne.Resource {
-	return theme.DefaultTheme().Font(style)
-}
-
+func (sovrelTheme) Font(style fyne.TextStyle) fyne.Resource { return theme.DefaultTheme().Font(style) }
 func (sovrelTheme) Icon(name fyne.ThemeIconName) fyne.Resource {
 	return theme.DefaultTheme().Icon(name)
 }
 
 func (sovrelTheme) Size(name fyne.ThemeSizeName) float32 {
+	switch name {
+	case theme.SizeNameHeadingText:
+		return 30
+	case theme.SizeNameSubHeadingText:
+		return 19
+	case theme.SizeNameCaptionText:
+		return 12
+	case theme.SizeNamePadding:
+		return 6
+	case theme.SizeNameButtonRadius, theme.SizeNameInputRadius, theme.SizeNameSelectionRadius:
+		return 8
+	case theme.SizeNameDialogRadius, theme.SizeNamePopupRadius:
+		return 16
+	}
 	return theme.DefaultTheme().Size(name)
+}
+
+// heroTheme supplies readable text and buttons over the plan's dark surface
+// in both appearances.
+type heroTheme struct{ sovrelTheme }
+
+func (heroTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	switch name {
+	case theme.ColorNameForeground:
+		return rgb(0xf1faf7)
+	case mutedTextColor:
+		return rgb(0xb9d8d0)
+	case theme.ColorNamePrimary, theme.ColorNameFocus:
+		return rgb(0x9de5c9)
+	case theme.ColorNameForegroundOnPrimary:
+		return rgb(0x13382e)
+	case theme.ColorNameButton, theme.ColorNameDisabledButton:
+		return rgb(0x28514a)
+	case theme.ColorNameDisabled:
+		return rgb(0xb2cec7)
+	case theme.ColorNameHover:
+		return color.NRGBA{R: 240, G: 255, B: 251, A: 43}
+	case theme.ColorNamePressed:
+		return color.NRGBA{R: 240, G: 255, B: 251, A: 62}
+	}
+	return sovrelTheme{}.Color(name, variant)
+}
+
+type labelTheme struct {
+	fyne.Theme
+	textColor fyne.ThemeColorName
+}
+
+func (t labelTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	if name == theme.ColorNameForeground {
+		name = t.textColor
+	}
+	return fyne.CurrentApp().Settings().Theme().Color(name, variant)
 }

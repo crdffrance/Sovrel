@@ -18,16 +18,16 @@ Sovrel stores folders and MariaDB/MySQL databases in an S3-compatible bucket or 
 
 ## Download
 
-Download **v0.1.35** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.35). Windows and macOS each have one installer that includes the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
+Download **v0.1.36** from [GitHub Releases](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.36). Windows and macOS each have one installer that includes the desktop app and CLI. The Linux archive contains the desktop app, CLI and systemd service. DSM remains CLI-only.
 
 | Platform | Intel / AMD 64-bit | ARM 64-bit | Install |
 | --- | --- | --- | --- |
-| Windows 11 | [One-file Windows installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.35/sovrel-v0.1.35-setup-windows-amd64.exe) | Run the x64 installer through Windows emulation | Double-click the installer |
-| macOS 13+ | [Universal macOS installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.35/sovrel-v0.1.35-setup-macos-universal.pkg) | The same package runs on Apple silicon | Double-click the package |
-| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.35/sovrel-v0.1.35-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.35/sovrel-v0.1.35-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
-| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.35/sovrel-v0.1.35-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.35/sovrel-v0.1.35-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
+| Windows 11 | [One-file Windows installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-setup-windows-amd64.exe) | Run the x64 installer through Windows emulation | Double-click the installer |
+| macOS 13+ | [Universal macOS installer](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-setup-macos-universal.pkg) | The same package runs on Apple silicon | Double-click the package |
+| Debian / Linux | [Linux x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-linux-amd64.tar.gz) | [Linux ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-linux-arm64.tar.gz) | Run the [one-command installer](#quick-start-on-debian) or use `install.sh` |
+| Synology DSM | [DSM x64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-dsm-amd64.tar.gz) | [DSM ARM64 archive](https://github.com/crdffrance/Sovrel/releases/download/v0.1.36/sovrel-v0.1.36-dsm-arm64.tar.gz) | Run `install.sh` from the extracted archive |
 
-The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.35) remain available for the updater and manual installations. All release files are covered by signed checksums and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The Windows and macOS installers and applications are not signed with Authenticode or Apple Developer ID.
+The [advanced ZIP and tar archives](https://github.com/crdffrance/Sovrel/releases/tag/v0.1.36) remain available for the updater and manual installations. All release files are covered by signed checksums and GitHub artifact attestations. The Debian quick installer and Sovrel updater verify the signed checksums. The Windows and macOS installers and applications are not signed with Authenticode or Apple Developer ID.
 
 ## Native desktop app
 
@@ -77,6 +77,8 @@ These images come from Sovrel's Fyne interface with disposable documentation dat
 | ![Native Sovrel setup wizard](docs/screenshots/setup.png) | ![Per-plan backup schedule](docs/screenshots/schedule.png) |
 | **Edit sources** | **Settings** |
 | ![Native folder and database configuration](docs/screenshots/sources.png) | ![Desktop preferences and updates](docs/screenshots/maintenance.png) |
+| **Activity** | **Dark appearance** |
+| ![Recent operations and selected result](docs/screenshots/activity.png) | ![Native Sovrel plan overview in dark appearance](docs/screenshots/overview-dark.png) |
 
 ![Backup progress in the Sovrel desktop app](docs/screenshots/backup-progress.png)
 

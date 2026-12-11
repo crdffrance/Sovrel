@@ -51,16 +51,22 @@ type restoreViewState struct {
 func (u *desktopUI) restorePage() fyne.CanvasObject {
 	r := &restoreViewState{ui: u}
 	u.restore = r
-	r.heading, r.message, r.contents, r.selection = title("Restore files"), readout(), readout(), readout()
+	r.heading, r.message, r.contents, r.selection = headline("Restore files"), readout(), caption(""), caption("")
+	r.message.Hide()
 	r.selection.SetText("Whole restore point")
 	r.dateFilter, r.fileFilter, r.destination = field(""), field(""), field("")
 	r.dateFilter.SetPlaceHolder("Filter by date, folder or computer")
 	r.fileFilter.SetPlaceHolder("Find a file or folder in this backup")
 	r.destination.SetPlaceHolder("Choose a new, empty folder")
 	r.timeline = widget.NewList(func() int { return len(r.filtered) }, func() fyne.CanvasObject {
-		return widget.NewLabel("")
+		return newSummaryRow()
 	}, func(index int, object fyne.CanvasObject) {
-		object.(*widget.Label).SetText(r.snapshotText(r.filtered[index]))
+		point := r.filtered[index]
+		date, details, _ := strings.Cut(r.snapshotText(point), " · ")
+		if point.OmittedEntries() != 0 {
+			date += " · Partial"
+		}
+		object.(*summaryRow).set(date, details)
 	})
 	r.timeline.OnSelected = func(index int) {
 		if index >= 0 && index < len(r.filtered) {
@@ -69,9 +75,17 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	}
 	r.tree = widget.NewTree(func(id widget.TreeNodeID) []widget.TreeNodeID { return r.children[id] },
 		func(id widget.TreeNodeID) bool { return id == "" || r.folders[id] },
-		func(bool) fyne.CanvasObject { return widget.NewLabel("") },
+		func(folder bool) fyne.CanvasObject {
+			icon := theme.DocumentIcon()
+			if folder {
+				icon = theme.FolderIcon()
+			}
+			name := widget.NewLabel("")
+			name.Truncation = fyne.TextTruncateEllipsis
+			return container.NewBorder(nil, nil, widget.NewIcon(icon), nil, name)
+		},
 		func(id widget.TreeNodeID, _ bool, object fyne.CanvasObject) {
-			object.(*widget.Label).SetText(path.Base(id))
+			object.(*fyne.Container).Objects[0].(*widget.Label).SetText(path.Base(id))
 		},
 	)
 	r.tree.OnSelected = func(id widget.TreeNodeID) {
@@ -82,17 +96,17 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	r.dateFilter.OnChanged = func(string) { r.filterSnapshots() }
 	r.fileFilter.OnChanged = func(string) { r.renderTree() }
 	r.destination.OnChanged = func(string) { r.updateButtons() }
-	r.restore = widget.NewButton("Restore files", r.confirmRestore)
+	r.restore = widget.NewButtonWithIcon("Restore files", theme.DownloadIcon(), r.confirmRestore)
 	r.restore.Importance = widget.HighImportance
 	r.openResult = widget.NewButton("Open restored folder", nil)
 	r.openResult.Hide()
-	r.clearSelection = widget.NewButton("Restore all", func() {
+	r.clearSelection = widget.NewButton("Select whole backup", func() {
 		r.tree.UnselectAll()
 		r.selectedPath = ""
 		r.selection.SetText("Whole restore point")
 		r.updateButtons()
 	})
-	choose := widget.NewButton("Choose…", func() {
+	choose := widget.NewButtonWithIcon("Choose…", theme.FolderOpenIcon(), func() {
 		u.chooseFolder(func(parent string) {
 			tag := r.selected.Created.Local().Format("2006-01-02_15-04-05")
 			suggestion := filepath.Join(parent, "Sovrel restore "+tag)
@@ -103,24 +117,34 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 		})
 	})
 	r.refresh = widget.NewButtonWithIcon("Refresh", theme.ViewRefreshIcon(), func() { r.loadHistory() })
-	r.openRecovery = widget.NewButton("Open backup…", u.startOfflineRecovery)
+	r.openRecovery = widget.NewButtonWithIcon("Open backup…", theme.FolderOpenIcon(), u.startOfflineRecovery)
 	r.endRecovery = widget.NewButton("Close recovery", func() { r.resetPlan(); r.ensureHistory() })
 	r.editRecovery = widget.NewButton("Edit connection", u.startOfflineRecovery)
 	r.omittedFiles = widget.NewButton("Omitted files…", r.showOmittedFiles)
 	r.endRecovery.Hide()
 	r.editRecovery.Hide()
-	heading := container.NewBorder(nil, nil, r.heading, container.NewHBox(r.refresh, r.openRecovery, r.editRecovery, r.endRecovery))
-	points := container.NewBorder(container.NewVBox(title("Restore points"), r.dateFilter), nil, nil, nil, r.timeline)
+	heading := container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(r.refresh, r.openRecovery, r.editRecovery, r.endRecovery)), r.heading)
+	points := container.NewBorder(container.NewVBox(iconTitle(theme.HistoryIcon(), "Restore points"), r.dateFilter), nil, nil, nil, r.timeline)
 	fileHeading := container.NewBorder(nil, nil, title("Files in this backup"), r.omittedFiles)
-	files := container.NewBorder(container.NewVBox(fileHeading, r.fileFilter, r.contents), container.NewBorder(nil, nil, nil, r.clearSelection, r.selection), nil, nil, r.tree)
-	panels := container.NewHSplit(container.NewPadded(points), container.NewPadded(files))
-	panels.SetOffset(0.42)
-	footer := container.NewVBox(widget.NewSeparator(),
+	files := container.NewBorder(container.NewVBox(fileHeading, r.fileFilter, accentLabel(r.contents, mutedTextColor)),
+		container.NewBorder(nil, nil, nil, r.clearSelection, r.selection), nil, nil, r.tree)
+	panels := container.NewHSplit(card(points), card(files))
+	panels.SetOffset(0.36)
+	footer := card(container.NewVBox(
 		widget.NewForm(formItem("Restore to", container.NewBorder(nil, nil, nil, choose, r.destination))),
 		container.NewHBox(r.restore, r.openResult),
-	)
+	))
 	r.updateButtons()
 	return container.NewPadded(container.NewBorder(container.NewVBox(heading, r.message), footer, nil, nil, panels))
+}
+
+func (r *restoreViewState) setMessage(message string) {
+	r.message.SetText(message)
+	if message == "" {
+		r.message.Hide()
+	} else {
+		r.message.Show()
+	}
 }
 
 func (r *restoreViewState) cancelReads() {
@@ -208,7 +232,7 @@ func (r *restoreViewState) loadHistory() {
 	}
 	data := r.ui.overview
 	if r.recovery == nil && (data.NeedsSetup || data.Config == "") {
-		r.message.SetText("Create a plan or choose Restore from an existing backup in Plans.")
+		r.setMessage("Create a plan or choose Restore from an existing backup in Plans.")
 		return
 	}
 	r.cancelReads()
@@ -225,7 +249,7 @@ func (r *restoreViewState) loadHistory() {
 	r.stopHistory = cancel
 	r.requestID++
 	requestID := r.requestID
-	r.message.SetText("Loading restore points…")
+	r.setMessage("Loading restore points…")
 	go func() {
 		defer cancel()
 		points, err := history.Snapshots(ctx)
@@ -238,7 +262,7 @@ func (r *restoreViewState) loadHistory() {
 			if err != nil {
 				r.loaded = false
 				r.clearEntries()
-				r.message.SetText("Could not load restore points. Check the destination or recovery kit, then refresh.\n" + r.errorText(err))
+				r.setMessage("Could not load restore points. Check the destination or recovery kit, then refresh.\n" + r.errorText(err))
 				return
 			}
 			if len(points) != 0 && r.recovery == nil && points[0].Created.After(r.ui.latest[data.Config].Created) {
@@ -258,7 +282,7 @@ func (r *restoreViewState) showSnapshots(points []model.Snapshot) {
 	} else if r.recovery != nil {
 		message = countLabel(int64(len(points)), "restore point") + " · Read-only access"
 	}
-	r.message.SetText(message)
+	r.setMessage(message)
 	r.filterSnapshots()
 	if r.selected.ID != "" && !r.entriesReady && r.stopEntries == nil {
 		r.loadEntries()
@@ -509,7 +533,7 @@ func (r *restoreViewState) confirmRestore() {
 	}
 	destination := filepath.Clean(strings.TrimSpace(r.destination.Text))
 	if err := confirmEmptyFolder(destination); err != nil {
-		r.message.SetText(err.Error())
+		r.setMessage(err.Error())
 		return
 	}
 	point, selection, history := r.selected, r.selectedPath, r.history
@@ -524,7 +548,7 @@ func (r *restoreViewState) confirmRestore() {
 		if !yes {
 			return
 		}
-		r.message.SetText("")
+		r.setMessage("")
 		r.openResult.Hide()
 		r.ui.actionWithCompletion("Restore", func() (string, error) {
 			if history.Recovery != nil {
