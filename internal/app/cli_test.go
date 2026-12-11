@@ -302,6 +302,9 @@ func TestExclusiveRepositoryAccess(t *testing.T) {
 	if err = os.WriteFile(secret, b, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err = privatefile.Restrict(secret, 0600); err != nil {
+		t.Fatal(err)
+	}
 	pub := filepath.Join(dir, "pub")
 	if err = vault.Keygen(filepath.Join(dir, "key"), pub); err != nil {
 		t.Fatal(err)
