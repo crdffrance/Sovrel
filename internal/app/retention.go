@@ -159,11 +159,11 @@ func updateSnapshotPin(ctx context.Context, path, id string, pin bool, out io.Wr
 	if err := vault.Validate(ctx, s, v); err != nil {
 		return err
 	}
-	release, err := acquire(ctx, s, v, c.Host, "retention", c.Repository)
+	lock, err := acquire(ctx, s, v, c.Host, "retention", c.Repository)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, release()) }()
+	defer func() { err = errors.Join(err, lock.release()) }()
 	if _, err := readLockedRetention(path, c); err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -283,7 +284,7 @@ func TestDaemonRetriesFromFailureCompletion(t *testing.T) {
 	}
 	cacheDir := filepath.Join(dir, "cache")
 	configFile := filepath.Join(dir, "config.yaml")
-	config := fmt.Sprintf("host: daemon-retry\nsource_snapshots: off\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackups:\n  - path: %q\n", filepath.Join(dir, "repo"), cacheDir, filepath.Join(dir, "vault"), secret, public, source)
+	config := fmt.Sprintf("host: daemon-retry\nsource_snapshots: off\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackup_interval: 6h\nbackups:\n  - path: %q\n", filepath.Join(dir, "repo"), cacheDir, filepath.Join(dir, "vault"), secret, public, source)
 	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -320,6 +321,23 @@ func TestDaemonRetriesFromFailureCompletion(t *testing.T) {
 			remaining := time.Until(state.Next)
 			if remaining < 14*time.Minute || remaining > daemonRetry {
 				t.Fatalf("retry should be 15 minutes after failure, got %s", remaining)
+			}
+			if err := os.Mkdir(source, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(t.Context(), "backup", "--dry-run", "--all"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(manualBackupPath(cacheDir)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("dry run wrote a backup completion marker: %v", err)
+			}
+			if err := run(t.Context(), "backup", "--all"); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := ReadDesktopPlan(configFile)
+			if err != nil || plan.BackupError != "" || plan.NextBackupIsRetry || plan.LastSuccess.IsZero() ||
+				!plan.LastScheduledSuccess.IsZero() || !plan.NextBackup.Equal(plan.LastSuccess.Add(6*time.Hour)) {
+				t.Fatalf("manual backup left an incorrect scheduled retry: %+v, %v", plan, err)
 			}
 			return
 		}
@@ -453,6 +471,38 @@ func TestScheduledBackupStatusShowsRetry(t *testing.T) {
 	state.LastCancelled = now
 	if next, retry := scheduledBackupStatus(now, state, Config{BackupInterval: "6h"}); retry || !next.Equal(now.Add(6*time.Hour)) {
 		t.Fatalf("cancelled backup remained a retry: retry=%v next=%v", retry, next)
+	}
+	finished := now.Add(time.Second)
+	recordDaemonDeferral(&state, "backup", finished, "repository in use")
+	if state.LastError != "" || state.BackupDeferred == "" {
+		t.Fatalf("contention was recorded as a failure: %+v", state)
+	}
+	if next, retry := scheduledBackupStatus(finished, state, Config{BackupInterval: "6h"}); !retry || !next.Equal(finished.Add(daemonRetry)) {
+		t.Fatalf("contention did not schedule a retry: retry=%v next=%v", retry, next)
+	}
+}
+
+func TestAgentDetectsExecutableReplacement(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.exe")
+	if err := os.WriteFile(path, []byte("one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initial := agentBinaryInfo(path)
+	if initial == nil || agentBinaryReplaced(path, initial) {
+		t.Fatal("original executable identity was not retained")
+	}
+	if err := os.Rename(path, path+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if agentBinaryReplaced(path, initial) {
+		t.Fatal("temporary absence during the swap should not trigger restart")
+	}
+	if err := os.WriteFile(path, []byte("two"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !agentBinaryReplaced(path, initial) {
+		t.Fatal("replacement executable was not detected")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -58,18 +59,21 @@ type DesktopPlanState struct {
 	Retention            *maint.RetentionTiers
 	Compression          string
 	AgentRunning         bool
+	LegacyAgent          bool
 	ActiveTask           string
 	BackupID             string
 	BackupProgress       *AgentBackupProgress
 	NextBackup           time.Time
 	NextBackupIsRetry    bool
 	LastSuccess          time.Time
+	LastScheduledSuccess time.Time
 	LastAttempt          time.Time
 	LastVerify           time.Time
 	LastPrune            time.Time
 	VerifySuccess        time.Time
 	PruneSuccess         time.Time
 	BackupError          string
+	BackupDeferred       string
 	SkipLockedFiles      bool
 	SkippedLockedFiles   int64
 	SkippedSourceEntries int64
@@ -105,10 +109,16 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	if err != nil {
 		return result, err
 	}
+	result.LastScheduledSuccess = state.LastSuccess
+	state = state.withManualBackup(c.CacheDir)
 	result.AgentRunning, err = daemonRunning(c.CacheDir)
 	if result.AgentRunning {
+		result.LegacyAgent = runtime.GOOS == "windows" && state.Version == "" && !state.Started.IsZero()
 		result.ActiveTask = state.Running
 		result.NextBackup, result.NextBackupIsRetry = scheduledBackupStatus(time.Now(), state, c)
+		if backupScheduleLabel(c) != "off" {
+			result.BackupDeferred = state.BackupDeferred
+		}
 		if state.Running == "backup" {
 			result.BackupID, result.BackupProgress = state.BackupID, state.BackupProgress
 		}
@@ -119,7 +129,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	result.LastAttempt, result.LastVerify, result.LastPrune = state.LastAttempt, state.Verify.LastAttempt, state.Prune.LastAttempt
 	result.VerifySuccess, result.PruneSuccess = state.Verify.LastSuccess, state.Prune.LastSuccess
 	result.VerifyError, result.PruneError = state.Verify.LastError, state.Prune.LastError
-	for _, target := range []*string{&result.BackupError, &result.VerifyError, &result.PruneError} {
+	for _, target := range []*string{&result.BackupError, &result.BackupDeferred, &result.VerifyError, &result.PruneError} {
 		if *target != "" {
 			journal := newRunLog(io.Discard)
 			journal.protect(c)

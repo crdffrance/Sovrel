@@ -119,9 +119,27 @@ func TestScheduledBackupProgressFollowsSelectedPlan(t *testing.T) {
 	}
 	u.busy = false
 	state.ActiveTask, state.BackupProgress, state.LastSuccess = "", nil, time.Now()
+	state.LastScheduledSuccess = state.LastSuccess
 	u.onAgentStatus(plan, state)
 	if !u.scheduledPanel.Hidden || u.backupButton.Disabled() || len(u.results) != 1 || u.results[0].Outcome != "Completed" {
 		t.Fatal("completed scheduled backup should clear live progress and appear in Activity")
+	}
+}
+
+func TestScheduledBackupWaitsForBusyRepository(t *testing.T) {
+	u := testDesktop(t)
+	now := time.Now()
+	plan := app.Plan{Name: "work", Config: "work.yaml"}
+	state := app.DesktopPlanState{
+		AgentRunning: true, BackupInterval: "6h", LastAttempt: now, NextBackup: now.Add(15 * time.Minute),
+		NextBackupIsRetry: true, BackupDeferred: "repository locked by restore on another computer",
+	}
+	if got := nextBackupText(state, now); !strings.HasPrefix(got, "Repository in use · Retry at ") {
+		t.Fatalf("busy repository schedule: %q", got)
+	}
+	u.onAgentStatus(plan, state)
+	if len(u.results) != 0 || agentProblemText(state) != "" {
+		t.Fatal("repository contention was reported as a failed backup")
 	}
 }
 

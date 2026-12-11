@@ -14,6 +14,7 @@ import (
 	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/store"
 )
 
 func TestCopyActivityLogs(t *testing.T) {
@@ -65,6 +66,8 @@ func TestActionFailureHintDistinguishesSourceLocks(t *testing.T) {
 		{"unsupported source type", fmt.Errorf("scan files: %w", engine.ErrUnsupportedSourceType), "unsupported file type"},
 		{"source permissions", &os.PathError{Op: "read", Path: "test.txt", Err: os.ErrPermission}, "Access was denied"},
 		{"network failure", &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, "destination could not be reached"},
+		{"unresolved SMB server", store.ErrSMBHostNotFound, "stable IP address"},
+		{"repository busy", app.ErrRepositoryBusy, "Another operation is using this repository"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if hint := actionFailureHint("Backup", test.err); !strings.Contains(hint, test.want) {

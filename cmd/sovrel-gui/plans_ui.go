@@ -301,7 +301,11 @@ func (u *desktopUI) renderOverview(data Overview) {
 	default:
 		u.integrity.SetText("Checking destination…")
 	}
-	if problem := strings.Join(nonEmpty(data.Error, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
+	agentNotice := ""
+	if data.LegacyAgent {
+		agentNotice = "The background agent is still running the previous version. Restart Windows after active operations finish to load the update."
+	}
+	if problem := strings.Join(nonEmpty(agentNotice, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
 		u.protectionDetail.SetText(problem)
 		if u.fixPlanButton.Hidden {
 			u.fixPlanButton.SetText("See activity")
@@ -382,6 +386,10 @@ func nextBackupText(state app.DesktopPlanState, now time.Time) string {
 		return "Background agent is off"
 	case state.NextBackup.IsZero():
 		return "Waiting for the next scheduled run"
+	case state.BackupDeferred != "" && state.NextBackup.After(now):
+		return "Repository in use · Retry at " + dateTime(state.NextBackup)
+	case state.BackupDeferred != "":
+		return "Repository in use · Retry due now"
 	case state.NextBackupIsRetry && state.NextBackup.After(now):
 		return "Retry at " + dateTime(state.NextBackup)
 	case state.NextBackup.After(now):

@@ -42,7 +42,7 @@ type Options struct {
 	CacheDir          string
 	ExcludePaths      []string
 	Compression       string
-	SourceSnapshots   string // auto, required, or off
+	SourceSnapshots   string // legacy auto, required, or off setting
 	StrictLockedFiles bool
 	Warning           func(string)
 	Workers           int // concurrent repository operations; zero uses the default

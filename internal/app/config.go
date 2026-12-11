@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -203,11 +202,7 @@ func readConfig(path string) (Config, error) {
 		return c, err
 	}
 	if c.SourceSnapshots == "" {
-		if runtime.GOOS == "windows" {
-			c.SourceSnapshots = "auto"
-		} else {
-			c.SourceSnapshots = "off"
-		}
+		c.SourceSnapshots = "off"
 	}
 	if c.SourceSnapshots != "auto" && c.SourceSnapshots != "required" && c.SourceSnapshots != "off" {
 		return c, errors.New("source_snapshots must be auto, required or off")

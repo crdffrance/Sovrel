@@ -21,12 +21,14 @@ const daemonConfigPoll = time.Second
 
 type daemonState struct {
 	PID                  int                  `json:"pid"`
+	Version              string               `json:"version,omitempty"`
 	Started              time.Time            `json:"started,omitempty"`
 	Next                 time.Time            `json:"next_backup,omitempty"`
 	LastAttempt          time.Time            `json:"last_attempt,omitempty"`
 	LastSuccess          time.Time            `json:"last_success,omitempty"`
 	LastCancelled        time.Time            `json:"last_cancelled,omitempty"`
 	LastError            string               `json:"last_error,omitempty"`
+	BackupDeferred       string               `json:"backup_deferred,omitempty"`
 	SkippedLockedFiles   int64                `json:"skipped_locked_files,omitempty"`
 	SkippedSourceEntries int64                `json:"skipped_source_entries,omitempty"`
 	Running              string               `json:"running,omitempty"`
@@ -76,11 +78,15 @@ func readDaemonState(cacheDir string) (daemonState, error) {
 }
 
 func saveDaemonState(cacheDir string, state daemonState) error {
-	mode, err := daemonStatusMode(cacheDir)
+	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(state)
+	return saveAgentRecord(cacheDir, daemonStatePath(cacheDir), data)
+}
+
+func saveAgentRecord(cacheDir, path string, data []byte) error {
+	mode, err := daemonStatusMode(cacheDir)
 	if err != nil {
 		return err
 	}
@@ -110,7 +116,29 @@ func saveDaemonState(cacheDir string, state daemonState) error {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	return publishDaemonState(tmp.Name(), daemonStatePath(cacheDir))
+	return publishDaemonState(tmp.Name(), path)
+}
+
+func manualBackupPath(cacheDir string) string { return filepath.Join(cacheDir, "last-manual-backup") }
+
+func saveManualBackup(cacheDir string, when time.Time) error {
+	return saveAgentRecord(cacheDir, manualBackupPath(cacheDir), []byte(when.UTC().Format(time.RFC3339Nano)))
+}
+
+func (s daemonState) withManualBackup(cacheDir string) daemonState {
+	data, err := readDaemonStateFile(manualBackupPath(cacheDir))
+	if err != nil {
+		return s
+	}
+	manual, err := time.Parse(time.RFC3339Nano, string(data))
+	if err == nil && manual.After(s.LastSuccess) {
+		s.LastSuccess = manual
+		s.SkippedLockedFiles, s.SkippedSourceEntries = 0, 0
+		if manual.After(s.LastAttempt) {
+			s.LastError, s.BackupDeferred = "", ""
+		}
+	}
+	return s
 }
 
 func daemonLock(cacheDir string) (*os.File, error) {
@@ -270,6 +298,17 @@ func nextDaemonTask(state daemonState) (string, time.Time) {
 	return name, next
 }
 
+func recordDaemonDeferral(state *daemonState, task string, when time.Time, reason string) {
+	switch task {
+	case "backup":
+		state.LastAttempt, state.LastError, state.BackupDeferred = when, "", reason
+	case "verify":
+		state.Verify.LastAttempt, state.Verify.LastError = when, ""
+	case "prune":
+		state.Prune.LastAttempt, state.Prune.LastError = when, ""
+	}
+}
+
 func validateAgentTasks(c Config) error {
 	if len(c.Jobs) == 0 && backupScheduleLabel(c) != "off" {
 		return errors.New("configure at least one backup before starting the agent, or set backup_interval: off")
@@ -285,7 +324,7 @@ func configFileChanged(path string, previous os.FileInfo) bool {
 	return previous == nil || !os.SameFile(previous, current) || !previous.ModTime().Equal(current.ModTime()) || previous.Size() != current.Size()
 }
 
-func waitDaemonConfig(ctx context.Context, path string, previous os.FileInfo, wait time.Duration) {
+func waitDaemonConfig(ctx context.Context, drain <-chan struct{}, path string, previous os.FileInfo, wait time.Duration) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	poll := time.NewTicker(daemonConfigPoll)
@@ -293,6 +332,8 @@ func waitDaemonConfig(ctx context.Context, path string, previous os.FileInfo, wa
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-drain:
 			return
 		case <-timer.C:
 			return
@@ -305,6 +346,16 @@ func waitDaemonConfig(ctx context.Context, path string, previous os.FileInfo, wa
 }
 
 func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error {
+	return runDaemonUntilRestart(ctx, nil, configPath, out, log)
+}
+
+type scheduledTaskKey struct{}
+
+func isScheduledTask(ctx context.Context) bool {
+	return ctx.Value(scheduledTaskKey{}) != nil
+}
+
+func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, configPath string, out, log io.Writer) error {
 	c, err := readConfig(configPath)
 	if err != nil {
 		return err
@@ -327,7 +378,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 	if err != nil {
 		return err
 	}
-	state.PID, state.Started = os.Getpid(), time.Now()
+	state.PID, state.Started, state.Version = os.Getpid(), time.Now(), Version
 	state.Running, state.BackupID, state.BackupProgress = "", "", nil
 	journal := newRunLog(log)
 	journal.protect(c)
@@ -344,8 +395,12 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 	}()
 	journal.info("Agent started: backup=%s, verify=%s, prune=%s.", backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
 	for {
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return nil
+		case <-drain:
+			return nil
+		default:
 		}
 		if executable == "/usr/local/bin/sovrel" && initialBinary != nil {
 			if current, err := os.Stat(executable); err == nil && !os.SameFile(initialBinary, current) {
@@ -368,7 +423,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 			c = updated
 			journal.protect(c)
 			now := time.Now()
-			state.Next = plannedBackup(now, state, c)
+			state.Next = plannedBackup(now, state.withManualBackup(c.CacheDir), c)
 			state.Verify = plannedMaintenance(now, state.Verify, c.VerifyInterval)
 			state.Prune = plannedMaintenance(now, state.Prune, c.PruneInterval)
 		}
@@ -376,12 +431,17 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 			return err
 		}
 		if configUnavailable {
-			waitDaemonConfig(ctx, configPath, configInfo, time.Minute)
+			waitDaemonConfig(ctx, drain, configPath, configInfo, time.Minute)
 			continue
 		}
 		now := time.Now()
 		task, next := nextDaemonTask(state)
 		if task != "" && !next.After(now) {
+			select {
+			case <-drain:
+				return nil
+			default:
+			}
 			if configFileChanged(configPath, configInfo) {
 				continue
 			}
@@ -389,6 +449,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 			switch task {
 			case "backup":
 				state.LastAttempt, state.Next = now, time.Time{}
+				state.BackupDeferred = ""
 				state.BackupID = rand.Text()
 			case "verify":
 				state.Verify.LastAttempt, state.Verify.Next = now, time.Time{}
@@ -414,7 +475,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 				journal.info("Starting scheduled retention cleanup...")
 				command = []string{"--config", configPath, "prune", "--apply"}
 			}
-			runErr := Run(taskCtx, command, out, log)
+			runErr := Run(context.WithValue(taskCtx, scheduledTaskKey{}, true), command, out, log)
 			cancelled := errors.Is(runErr, context.Canceled) && errors.Is(context.Cause(taskCtx), errScheduledBackupCancelled)
 			finishTask()
 			if ctx.Err() != nil {
@@ -442,6 +503,9 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 					state.Verify.LastSuccess, state.Verify.LastError = finished, ""
 				}
 				journal.info("Scheduled %s completed successfully.", task)
+			} else if errors.Is(runErr, ErrRepositoryBusy) {
+				recordDaemonDeferral(&state, task, finished, journal.redact(runErr.Error()))
+				journal.info("Scheduled %s deferred while the repository is in use. Retrying in %s.", task, daemonRetry)
 			} else {
 				switch task {
 				case "backup":
@@ -462,7 +526,7 @@ func runDaemon(ctx context.Context, configPath string, out, log io.Writer) error
 		if wait <= 0 {
 			continue
 		}
-		waitDaemonConfig(ctx, configPath, configInfo, wait)
+		waitDaemonConfig(ctx, drain, configPath, configInfo, wait)
 	}
 }
 
@@ -479,6 +543,7 @@ func daemonStatus(configPath string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	state = state.withManualBackup(c.CacheDir)
 	ready := running && state.PID > 0
 	switch {
 	case ready:
@@ -501,6 +566,9 @@ func daemonStatus(configPath string, out io.Writer) error {
 	}
 	if !state.LastSuccess.IsZero() {
 		fmt.Fprintf(out, "last_success=%s\n", state.LastSuccess.In(time.Local).Format(time.RFC3339))
+	}
+	if ready && state.BackupDeferred != "" && backupScheduleLabel(c) != "off" {
+		fmt.Fprintf(out, "backup_deferred=%s\n", state.BackupDeferred)
 	}
 	if state.SkippedLockedFiles > 0 {
 		fmt.Fprintf(out, "last_backup_skipped_locked_files=%d\n", state.SkippedLockedFiles)

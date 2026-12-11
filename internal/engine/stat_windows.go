@@ -33,7 +33,7 @@ type fileBasicInfo struct {
 // A zero stamp leaves the existing content-reading path in effect. NTFS provides
 // a stable file ID and a change time independent of the last-write timestamp.
 // Keep the guard open through the cache lookup so buffered writes on a live
-// file cannot make old metadata look current. A VSS source is already frozen.
+// file cannot make old metadata look current. Frozen sources are already stable.
 func openedFileCacheStamp(f *os.File, frozen bool, scanned fileStamp) (fileStamp, func()) {
 	handle := windows.Handle(f.Fd())
 	var remote byte

@@ -20,7 +20,7 @@ func sourceReparseType(root, rel string, info fs.FileInfo) (sourceReparse, error
 	name := filepath.Join(root, filepath.FromSlash(rel))
 	switch {
 	case strings.HasPrefix(name, `\\?\`), strings.HasPrefix(name, `\\.\`):
-		// VSS sources already use an extended device path.
+		// Keep the existing extended device path.
 	case strings.HasPrefix(name, `\\`):
 		name = `\\?\UNC\` + name[2:]
 	default:

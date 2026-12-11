@@ -19,12 +19,15 @@ Turn off **Back up this plan automatically** to pause future backups for that pl
 | What the plan shows | What it means |
 | --- | --- |
 | A date and time | The next scheduled backup in the computer's local time zone. The date refreshes as soon as the schedule is saved. An idle agent picks up changes in about a second. |
-| **Retry at …** or **Retry due now** | The agent is retrying a failed backup. It waits 15 minutes after the failure. Open **Activity** for the reason, such as a repository lock held by a restore. |
+| **Retry at …** or **Retry due now** | The agent is retrying a failed backup. It waits 15 minutes after the failure. Open **Activity** for the reason. |
+| **Repository in use** | A backup, restore or maintenance operation on this or another computer holds the repository lock. The agent waits 15 minutes before trying again. |
 | **Due now** or **Due after the current agent task** | A backup is due. It can start once the agent is free. |
 | **Automatic backups are paused for this plan** | The backup schedule for this plan is off. |
 | **Background agent is off** | The plan has a backup schedule and needs a running agent to execute it. |
 
 On a headless system, `sovrel agent status` reports the same schedule and marks retries with `next_backup_is_retry=true`. [Schedule and monitor from the CLI](cli.md#schedule-and-monitor)
+
+A successful **Back up now** run for the whole plan resets its backup schedule. A partial backup or a backup of selected sources leaves the schedule in place.
 
 ## Copy logs for troubleshooting
 
@@ -42,3 +45,5 @@ The icon shows whether a backup is running or an operation needs attention. The 
 Under **Settings → Desktop**, enable **Open CRDF Sovrel when I sign in** to start the interface with your session. On macOS, enable **Show CRDF Sovrel in the Dock** to add a Dock icon to the menu-bar icon. The installed background agent runs scheduled work with the app window closed.
 
 Use **Settings → Notifications** to choose system alerts and **Send test notification** to check delivery. Use **Settings → Updates** to choose the Stable or Preview channel, check for updates, or enable automatic installation of signed updates when the app and agent are idle.
+
+On Windows, the agent finishes active work before restarting to use an updated executable. If the Plans view reports a legacy agent after upgrading, restart Windows once after active operations finish.

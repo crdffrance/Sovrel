@@ -494,6 +494,8 @@ func destinationHelp(err error) string {
 		return invalid.Error()
 	}
 	switch {
+	case errors.Is(err, store.ErrSMBHostNotFound):
+		return "Windows or macOS could not resolve the SMB server name. Check the network, or use the NAS's fully qualified name or stable IP address."
 	case errors.Is(err, store.ErrSMBLogon):
 		return `The SMB server rejected the sign-in. Check the server username and password. Use DOMAIN\username if the account requires a domain.`
 	case errors.Is(err, store.ErrSMBShareNotFound):
