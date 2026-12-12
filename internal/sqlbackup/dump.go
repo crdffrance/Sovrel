@@ -30,6 +30,10 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress
 	if db == nil {
 		return fmt.Errorf("job %q has no database", job.Name)
 	}
+	bestEffort := db.Consistency == model.SQLBestEffort
+	if bestEffort && db.DefaultsFile != "" {
+		return errors.New("best-effort SQL backups require local socket authentication without a defaults_file")
+	}
 	client, tool := "mysql", "mysqldump"
 	if db.Engine == "mariadb" {
 		client, tool = "mariadb", "mariadb-dump"
@@ -68,7 +72,7 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress
 	}
 	locked := db.Consistency == model.SQLLocked
 	query := "SELECT DISTINCT COALESCE(UPPER(ENGINE), 'UNKNOWN') FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'"
-	if locked {
+	if locked || bestEffort {
 		query += " AND COALESCE(UPPER(ENGINE), 'UNKNOWN') NOT IN ('INNODB', 'MYISAM', 'MEMORY')"
 	} else {
 		query += " AND COALESCE(UPPER(ENGINE), 'UNKNOWN') <> 'INNODB'"
@@ -82,10 +86,10 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress
 	}
 	if engines := strings.TrimSpace(string(out)); engines != "" {
 		engines = strings.Join(strings.Fields(engines), ", ")
-		if locked {
-			return fmt.Errorf("locked SQL backup does not support table engines %s: supply a consistent external dump as a file source", engines)
+		if locked || bestEffort {
+			return fmt.Errorf("%s SQL backup does not support table engines %s: supply a consistent external dump as a file source", db.Consistency, engines)
 		}
-		return fmt.Errorf("non-InnoDB tables (%s): enable locked consistency for MyISAM or MEMORY, or supply a consistent external dump as a file source", engines)
+		return fmt.Errorf("non-InnoDB tables (%s): choose locked or best-effort consistency for MyISAM or MEMORY, or supply a consistent external dump as a file source", engines)
 	}
 	args := append(append([]string{}, connection...), "--quick", "--routines", "--events", "--triggers", "--skip-dump-date", "--hex-blob")
 	if db.Engine == "mysql" {
@@ -117,7 +121,14 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress
 		if timeout == 0 {
 			timeout = model.DefaultSQLLockTimeout
 		}
-		return captureLockedDump(ctx, cacheDir, tool, args, stderr, timeout, func(r io.Reader) error {
+		return captureStagedDump(ctx, cacheDir, tool, args, stderr, timeout, func(r io.Reader) error {
+			exported()
+			return consume(r)
+		})
+	}
+	if bestEffort {
+		args = append(args, "--skip-force", "--single-transaction", "--skip-lock-tables", db.Name)
+		return captureStagedDump(ctx, cacheDir, tool, args, stderr, 0, func(r io.Reader) error {
 			exported()
 			return consume(r)
 		})
@@ -150,9 +161,8 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress
 	return nil
 }
 
-// Finish the export and close its SQL connection before repository I/O can
-// delay the consumer. The dump program owns the global read lock.
-func captureLockedDump(ctx context.Context, cacheDir, tool string, args []string, stderr io.Writer, timeout time.Duration, consume func(io.Reader) error) error {
+// Close the SQL connection before repository I/O can delay the consumer.
+func captureStagedDump(ctx context.Context, cacheDir, tool string, args []string, stderr io.Writer, timeout time.Duration, consume func(io.Reader) error) error {
 	file, err := os.CreateTemp(cacheDir, ".sovrel-sql-*")
 	if err != nil {
 		return fmt.Errorf("create private SQL staging file: %w", err)
@@ -174,7 +184,11 @@ func captureLockedDump(ctx context.Context, cacheDir, tool string, args []string
 		name = ""
 	}
 
-	dumpCtx, cancel := context.WithTimeout(ctx, timeout)
+	dumpCtx := ctx
+	cancel := func() {}
+	if timeout > 0 {
+		dumpCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
 	defer cancel()
 	cmd := exec.CommandContext(dumpCtx, tool, args...)
 	cmd.Stdout, cmd.Stderr = file, stderr

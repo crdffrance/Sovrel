@@ -409,6 +409,20 @@ func TestEstimateAcrossMultipleRoots(t *testing.T) {
 		t.Fatalf("parallel estimate: files=%d bytes=%d err=%v", files, size, err)
 	}
 }
+func TestBestEffortSQLBackupRecordsConsistency(t *testing.T) {
+	f := setup(t)
+	f.job.Roots = nil
+	f.job.Database = &model.Database{Name: "db", Consistency: model.SQLBestEffort}
+	f.opt.Dump = func(_ context.Context, _ model.Job, consume func(io.Reader) error) error {
+		return consume(strings.NewReader("SELECT 1;"))
+	}
+	point, _ := f.backup(t)
+	points, err := ListSnapshots(t.Context(), f.store, f.vault)
+	if err != nil || len(points) != 1 || points[0].ID != point.ID || points[0].SourceConsistency != model.SQLBestEffort {
+		t.Fatalf("best-effort snapshot metadata: %v, %v", points, err)
+	}
+}
+
 func TestDatabaseFailureAndMissingMount(t *testing.T) {
 	f := setup(t)
 	f.job.Roots = nil

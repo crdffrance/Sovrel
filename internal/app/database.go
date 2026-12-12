@@ -128,9 +128,9 @@ func RemoveDesktopDatabaseAt(job, planName string) (string, error) {
 
 func validateSQLConsistency(consistency string, timeout time.Duration) error {
 	switch consistency {
-	case "", model.SQLTransaction, model.SQLLocked:
+	case "", model.SQLTransaction, model.SQLLocked, model.SQLBestEffort:
 	default:
-		return errors.New("database consistency must be transaction or locked")
+		return errors.New("database consistency must be transaction, locked or best-effort")
 	}
 	if timeout < 0 || (timeout != 0 && consistency != model.SQLLocked) {
 		return errors.New("database lock_timeout must be non-negative and requires locked consistency")
@@ -164,16 +164,19 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 		engine := flags.String("engine", "mariadb", "mysql or mariadb")
 		database := flags.String("database", "", "database name")
 		defaults := flags.String("defaults-file", "", "private client defaults file")
-		consistency := flags.String("consistency", "", "transaction or locked")
+		consistency := flags.String("consistency", "", "transaction, locked or best-effort")
 		timeout := flags.Duration("lock-timeout", 0, "deadline for acquiring the SQL lock and exporting the database (default 5m)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 || !nameOK(flags.Arg(0)) || *database == "" {
-			return errors.New("use database add --engine mysql|mariadb --database DB [--defaults-file FILE] [--consistency transaction|locked] NAME")
+			return errors.New("use database add --engine mysql|mariadb --database DB [--defaults-file FILE] [--consistency transaction|locked|best-effort] NAME")
 		}
 		if err := validateSQLConsistency(*consistency, *timeout); err != nil {
 			return err
+		}
+		if *consistency == model.SQLBestEffort && *defaults != "" {
+			return errors.New("best-effort SQL backups require local socket authentication without a defaults_file")
 		}
 		if *engine != "mysql" && *engine != "mariadb" {
 			return errors.New("database engine must be mysql or mariadb")
@@ -242,13 +245,13 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 	case "set":
 		flags := flag.NewFlagSet("database set", flag.ContinueOnError)
 		flags.SetOutput(log)
-		consistency := flags.String("consistency", "", "transaction or locked")
+		consistency := flags.String("consistency", "", "transaction, locked or best-effort")
 		timeout := flags.Duration("lock-timeout", 0, "deadline for acquiring the SQL lock and exporting the database (default 5m)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 || !nameOK(flags.Arg(0)) || *consistency == "" {
-			return errors.New("use database set --consistency transaction|locked [--lock-timeout DURATION] NAME")
+			return errors.New("use database set --consistency transaction|locked|best-effort [--lock-timeout DURATION] NAME")
 		}
 		if err := validateSQLConsistency(*consistency, *timeout); err != nil {
 			return err
@@ -262,6 +265,9 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 					field, db := yamlField(job, "name"), yamlField(job, "database")
 					if field == nil || field.Value != name || db == nil || db.Kind != yaml.MappingNode {
 						continue
+					}
+					if defaults := yamlField(db, "defaults_file"); *consistency == model.SQLBestEffort && defaults != nil && defaults.Value != "" {
+						return errors.New("best-effort SQL backups require local socket authentication without a defaults_file")
 					}
 					setConfigScalar(db, "consistency", *consistency)
 					switch {

@@ -21,6 +21,7 @@ type Root struct {
 const (
 	SQLTransaction        = "transaction"
 	SQLLocked             = "locked"
+	SQLBestEffort         = "best-effort"
 	DefaultSQLLockTimeout = 5 * time.Minute
 )
 

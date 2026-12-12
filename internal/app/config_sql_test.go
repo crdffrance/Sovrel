@@ -73,8 +73,25 @@ func TestDatabaseSetLockedConsistencyKeepsOtherSettings(t *testing.T) {
 		t.Fatal("transaction mode unexpectedly accepted a lock timeout")
 	}
 	check(model.SQLLocked, 90*time.Second)
+	if err := run("set", "--consistency", "best-effort", "threatcenter"); err != nil {
+		t.Fatal(err)
+	}
+	check(model.SQLBestEffort, 0)
 	if err := run("set", "--consistency", "transaction", "threatcenter"); err != nil {
 		t.Fatal(err)
 	}
 	check(model.SQLTransaction, 0)
+	// A refused change must leave a previously configured database usable.
+	defaults := filepath.Join(dir, "client.cnf")
+	withDefaults := fmt.Sprintf("host: sql-test\ncache_dir: %q\nbackups:\n  - name: threatcenter\n    database: {engine: mariadb, name: threatcenter, defaults_file: %q}\n", filepath.Join(dir, "cache"), defaults)
+	if err := os.WriteFile(configPath, []byte(withDefaults), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("set", "--consistency", "best-effort", "threatcenter"); err == nil {
+		t.Fatal("best-effort mode accepted a defaults file")
+	}
+	after, err := os.ReadFile(configPath)
+	if err != nil || string(after) != withDefaults {
+		t.Fatalf("the rejected SQL setting changed the configuration: %v", err)
+	}
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run only inside a dedicated, network-isolated SQL test container.
-# Usage: tests/sql-integration.sh mariadb|mysql /path/to/sovrel [defaults|socket] [innodb|mixed]
+# Usage: tests/sql-integration.sh mariadb|mysql /path/to/sovrel [defaults|socket] [innodb|mixed|mixed-unlocked]
 set -eu
 engine=${1:?}
 sovrel=${2:?}
@@ -15,9 +15,10 @@ case "$mode" in
   *) exit 2 ;;
 esac
 case "$tables" in
-  innodb|mixed) ;;
+  innodb|mixed|mixed-unlocked) ;;
   *) exit 2 ;;
 esac
+if [ "$tables" = mixed-unlocked ] && [ "$mode" != socket ]; then exit 2; fi
 umask 077
 work=$(mktemp -d)
 cd "$work"
@@ -68,7 +69,7 @@ grep -F 'Exporting threatcenter table "example"...' backup.log
 grep -F 'Database export complete for threatcenter in ' backup.log
 grep -F 'Repository uploads for threatcenter took ' backup.log
 original=$("$sovrel" snapshots | cut -f1)
-if [ "$tables" = mixed ]; then
+if [ "$tables" != innodb ]; then
   db "$src" <<'SQL'
 CREATE TABLE archived (id INTEGER PRIMARY KEY, payload VARBINARY(32)) ENGINE=MyISAM;
 INSERT INTO archived VALUES (1, X'00FF10'), (2, X'FADE');
@@ -81,13 +82,25 @@ SQL
   fi
   grep -F 'non-InnoDB tables' transaction.log
   test "$("$sovrel" snapshots | cut -f1)" = "$original"
-  "$sovrel" database set --consistency locked --lock-timeout 30s threatcenter
-  "$sovrel" backup threatcenter 2>locked.log
-  cat locked.log >&2
-  grep -F 'Exporting threatcenter table "archived"...' locked.log
-  grep -F 'Exporting threatcenter table "live"...' locked.log
-  grep -F 'Database export complete for threatcenter in ' locked.log
-  grep -F 'Repository uploads for threatcenter took ' locked.log
+  if [ "$tables" = mixed-unlocked ]; then
+    "$sovrel" database set --consistency best-effort threatcenter
+    db -e "SET GLOBAL log_output = 'TABLE'; TRUNCATE mysql.general_log; SET GLOBAL general_log = ON;"
+    if ! "$sovrel" backup threatcenter 2>mixed.log; then
+      cat mixed.log >&2
+      exit 1
+    fi
+    db -e "SET GLOBAL general_log = OFF;"
+    test "$(db -e "SELECT COUNT(*) FROM mysql.general_log WHERE command_type = 'Query' AND UPPER(argument) REGEXP '^([[:space:]]*FLUSH|[[:space:]]*LOCK[[:space:]]+TABLES)'")" = 0
+    grep -F 'without a global SQL read lock' mixed.log
+  else
+    "$sovrel" database set --consistency locked --lock-timeout 30s threatcenter
+    "$sovrel" backup threatcenter 2>mixed.log
+  fi
+  cat mixed.log >&2
+  grep -F 'Exporting threatcenter table "archived"...' mixed.log
+  grep -F 'Exporting threatcenter table "live"...' mixed.log
+  grep -F 'Database export complete for threatcenter in ' mixed.log
+  grep -F 'Repository uploads for threatcenter took ' mixed.log
   db "$src" -e 'INSERT INTO archived VALUES (3, 0xAA); DELETE FROM live WHERE id=2;'
 fi
 "$sovrel" verify --full
@@ -99,7 +112,7 @@ test "$(db "$restored" -e 'CALL count_rows()')" = 2
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM visible')" = 2
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()')" = 1
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE()')" = 1
-if [ "$tables" = mixed ]; then
+if [ "$tables" != innodb ]; then
   test "$(db "$restored" -e 'SELECT GROUP_CONCAT(HEX(payload) ORDER BY id) FROM archived')" = '00FF10,FADE'
   test "$(db "$restored" -e 'SELECT GROUP_CONCAT(HEX(payload) ORDER BY id) FROM live')" = '001122,FF80FF'
   test "$(db "$restored" -e "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='archived'")" = MyISAM

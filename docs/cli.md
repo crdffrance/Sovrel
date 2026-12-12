@@ -236,6 +236,15 @@ Locked mode supports InnoDB, MyISAM and MEMORY. It takes a **global SQL read loc
 
 The export uses a private staging file under `cache_dir` and needs free space for the uncompressed SQL. Sovrel finishes the export and releases the SQL lock before copying the dump into the repository. The acquisition and export together have a five-minute deadline. Set `--lock-timeout 10m` with `database add` or `database set` to change it, or use `lock_timeout: 10m` in YAML. A timeout or failed dump leaves previous snapshots available. A database with any other engine still requires a consistent external dump.
 
+For a live database with MyISAM or MEMORY tables, explicitly set `best-effort` if an export without a global read lock is acceptable.
+
+```sh
+sovrel database set --consistency best-effort threatcenter
+sovrel backup threatcenter
+```
+
+This mode uses local socket authentication and ignores SQL client defaults. It takes an InnoDB transaction snapshot and reads MyISAM and MEMORY as they are exported. Those tables can contain data from different instants. Sovrel records `best-effort` in the snapshot metadata. The dump is staged privately under `cache_dir` and the SQL connection closes before Sovrel uploads it.
+
 Restore a SQL snapshot, then import the dump into an isolated instance and an empty test database. For MariaDB, for example:
 
 ```sh

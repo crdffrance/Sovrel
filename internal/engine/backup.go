@@ -420,7 +420,7 @@ func (b *writer) dump(job model.Job) error {
 	var entry model.Entry
 	b.stats.CurrentPath = job.Name + ".sql"
 	b.report(true)
-	b.debugf("Starting consistent database dump for %q", job.Name)
+	b.debugf("Starting database dump for %q", job.Name)
 	e := b.opt.Dump(b.ctx, job, func(r io.Reader) error {
 		chunks, n, e := b.read(r, -1)
 		if e != nil {
@@ -432,8 +432,11 @@ func (b *writer) dump(job model.Job) error {
 	if e != nil {
 		return e
 	}
-	if entry.Kind == "" {
-		return errors.New("database dump produced no stream")
+	if entry.Kind == "" || entry.Size == 0 {
+		return errors.New("database dump produced no SQL")
+	}
+	if job.Database.Consistency == model.SQLBestEffort {
+		b.snap.SourceConsistency = model.SQLBestEffort
 	}
 	b.stats.Files++
 	b.snap.Entries = append(b.snap.Entries, entry)

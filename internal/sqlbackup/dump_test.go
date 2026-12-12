@@ -87,18 +87,20 @@ func TestDumpUsesSocketWithoutAClientConfig(t *testing.T) {
 	}
 }
 
-func TestLockedDumpStagesOnlySuccessfulExports(t *testing.T) {
+func TestStagedDumpConsumesOnlySuccessfulExports(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX shell fixtures")
 	}
 	for _, scenario := range []struct {
-		name, toolScript string
-		timeout          time.Duration
-		failure          string
+		name, mode, toolScript string
+		timeout                time.Duration
+		failure                string
 	}{
-		{"complete", "printf 'SELECT 1;\\n'\nprintf done > \"$SOVREL_SQL_TEST_DONE\"\n", 5 * time.Second, ""},
-		{"failed", "printf 'partial SQL\\n'\nexit 1\n", 5 * time.Second, "dump discarded"},
-		{"timed-out", "exec sleep 5\n", 200 * time.Millisecond, "locked export exceeded"},
+		{"locked-complete", model.SQLLocked, "printf 'SELECT 1;\\n'\nprintf done > \"$SOVREL_SQL_TEST_DONE\"\n", 5 * time.Second, ""},
+		{"locked-failed", model.SQLLocked, "printf 'partial SQL\\n'\nexit 1\n", 5 * time.Second, "dump discarded"},
+		{"locked-timed-out", model.SQLLocked, "exec sleep 5\n", 200 * time.Millisecond, "locked export exceeded"},
+		{"best-effort-complete", model.SQLBestEffort, "printf 'SELECT 1;\n'\nprintf done > \"$SOVREL_SQL_TEST_DONE\"\n", 0, ""},
+		{"best-effort-failed", model.SQLBestEffort, "printf 'partial SQL\n'\nexit 1\n", 0, "dump discarded"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -113,14 +115,14 @@ func TestLockedDumpStagesOnlySuccessfulExports(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			job := model.Job{Database: &model.Database{Engine: "mariadb", Name: "application", Consistency: model.SQLLocked, LockTimeout: scenario.timeout}}
+			job := model.Job{Database: &model.Database{Engine: "mariadb", Name: "application", Consistency: scenario.mode, LockTimeout: scenario.timeout}}
 			consumed := false
 			exported := false
 			progress := Progress{Exported: func(time.Duration) { exported = true }}
 			err := Dump(t.Context(), dir, job, progress, func(r io.Reader) error {
 				consumed = true
 				if !exported {
-					t.Error("locked dump reached the consumer before export completed")
+					t.Error("staged dump reached the consumer before export completed")
 				}
 				if _, err := os.Stat(done); err != nil {
 					return err
@@ -142,8 +144,16 @@ func TestLockedDumpStagesOnlySuccessfulExports(t *testing.T) {
 				t.Fatalf("expected a deadline error, got %v", err)
 			}
 			args, err := os.ReadFile(done + ".args")
-			if err != nil || !strings.Contains(string(args), "--lock-all-tables") || strings.Contains(string(args), "--single-transaction") {
-				t.Fatalf("unexpected dump flags: %q (%v)", args, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			flags := strings.Fields(string(args))
+			locked := scenario.mode == model.SQLLocked
+			if slices.Contains(flags, "--lock-all-tables") != locked ||
+				slices.Contains(flags, "--single-transaction") == locked ||
+				slices.Contains(flags, "--skip-lock-tables") == locked ||
+				!slices.Contains(flags, "--skip-force") {
+				t.Fatalf("unexpected dump flags: %q", flags)
 			}
 			matches, err := filepath.Glob(filepath.Join(dir, ".sovrel-sql-*"))
 			if err != nil || len(matches) > 0 {
