@@ -70,6 +70,10 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.editPlanButton = widget.NewButtonWithIcon(tr("Edit plan"), theme.SettingsIcon(), u.showPlanEditor)
 	u.quickVerifyButton = widget.NewButton(quickVerification, func() { u.verifyPlan(false) })
 	u.fullVerifyButton = widget.NewButton(fullVerification, func() { u.verifyPlan(true) })
+	u.startAgentButton = widget.NewButton(tr("Start background agent"), func() {
+		u.startScheduleAgent(u.overview.Config)
+	})
+	u.startAgentButton.Hide()
 	u.fixPlanButton = widget.NewButton("", nil)
 	u.fixPlanButton.Hide()
 	u.scheduledPhase, u.scheduledSpeed = readout(), readout()
@@ -89,7 +93,7 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 	), 15, 19), heroSurfaceColor, 16, false), heroTheme{})
 	backupDates := container.NewGridWithColumns(2,
 		card(container.NewVBox(iconTitle(theme.HistoryIcon(), "Last successful backup"), u.lastBackup)),
-		card(container.NewVBox(iconTitle(theme.CalendarIcon(), "Next backup"), u.nextBackup)),
+		card(container.NewVBox(iconTitle(theme.CalendarIcon(), "Next backup"), u.nextBackup, u.startAgentButton)),
 	)
 	u.planSummary = container.NewVBox(
 		hero,
@@ -178,7 +182,24 @@ func (u *desktopUI) showPlanMenu(plan app.PlanInfo, position fyne.Position) {
 	}
 	remove := fyne.NewMenuItem(tr("Remove plan…"), func() { u.confirmRemovePlan(plan) })
 	remove.Icon = theme.DeleteIcon()
-	widget.ShowPopUpMenuAtPosition(fyne.NewMenu("", remove), u.window.Canvas(), position)
+	items := []*fyne.MenuItem{remove}
+	if !plan.NeedsSetup {
+		retention := fmt.Sprintf("%s %d", tr("Days"), plan.RetentionDays)
+		if tiers := plan.Retention; tiers != nil {
+			retention = fmt.Sprintf("%s %d · %s %d · %s %d", tr("Days"), tiers.Daily, tr("Weeks"), tiers.Weekly, tr("Months"), tiers.Monthly)
+		}
+		items = append(items, fyne.NewMenuItemSeparator())
+		for _, setting := range []struct{ label, value string }{
+			{tr("Encryption"), encryptionLabel(plan.Encryption)},
+			{tr("Compression"), tr(compressionLabel(plan.Compression))},
+			{tr("Retention"), retention},
+		} {
+			info := fyne.NewMenuItem(setting.label+" · "+setting.value, nil)
+			info.Disabled = true
+			items = append(items, info)
+		}
+	}
+	widget.ShowPopUpMenuAtPosition(fyne.NewMenu("", items...), u.window.Canvas(), position)
 }
 
 func (u *desktopUI) confirmRemovePlan(plan app.PlanInfo) {
@@ -279,7 +300,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 	default:
 		u.lastBackup.SetText(tr("Checking backup history…"))
 	}
-	u.nextBackup.SetText(nextBackupText(data.DesktopPlanState, time.Now()))
+	u.renderScheduleAgent()
 	u.fixPlanButton.Hide()
 	u.protectionDetail.SetText("")
 	switch {
@@ -305,7 +326,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 	if data.LegacyAgent {
 		agentNotice = "The background agent is still running the previous version. Restart Windows after active operations finish to load the update."
 	}
-	if problem := strings.Join(nonEmpty(agentNotice, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
+	if problem := strings.Join(nonEmpty(agentNotice, data.AgentError, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
 		u.protectionDetail.SetText(problem)
 		if u.fixPlanButton.Hidden {
 			u.fixPlanButton.SetText(tr("See activity"))
@@ -374,6 +395,24 @@ func nonEmpty(values ...string) []string {
 		}
 	}
 	return result
+}
+
+func (u *desktopUI) renderScheduleAgent() {
+	state := u.overview.DesktopPlanState
+	u.nextBackup.SetText(nextBackupText(state, time.Now()))
+	if state.AgentRunning || state.BackupInterval == "" || state.BackupInterval == "off" {
+		u.startAgentButton.Hide()
+		return
+	}
+	u.startAgentButton.Show()
+	if u.startingScheduleAgent {
+		u.nextBackup.SetText(tr("Waiting for the background agent. Approve the system prompt if it appears."))
+	}
+	if u.busy || u.startingScheduleAgent {
+		u.startAgentButton.Disable()
+	} else {
+		u.startAgentButton.Enable()
+	}
 }
 
 func nextBackupText(state app.DesktopPlanState, now time.Time) string {
@@ -570,12 +609,12 @@ func (u *desktopUI) startAgentIfStopped(config string) error {
 
 func (u *desktopUI) ensureAgent(config string) error {
 	if err := u.startAgentIfStopped(config); err != nil {
-		return fmt.Errorf("schedule saved. "+productName+" could not start the background agent: %w", err)
+		return err
 	}
 	// An existing supervisor discovers new plans on its next one-minute pass.
 	for attempt := 0; attempt < 130; attempt++ {
 		state, err := app.ReadDesktopPlan(config)
-		if err == nil && state.AgentRunning && (!state.NextBackup.IsZero() || state.ActiveTask == "backup") {
+		if err == nil && state.AgentRunning && (state.BackupInterval == "off" || !state.NextBackup.IsZero() || state.ActiveTask == "backup") {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -604,8 +643,9 @@ func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObje
 		}, u.window)
 	})
 	stop.Hidden = !data.AgentRunning
-	location := readout()
+	location, encryption := readout(), readout()
 	location.SetText(data.Destination)
+	encryption.SetText(encryptionLabel(data.Encryption))
 	testDestination := button("Test destination", func() (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -616,6 +656,7 @@ func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObje
 	})
 	return container.NewPadded(container.NewVBox(
 		section(tr("Destination"), container.NewVBox(location, container.NewHBox(testDestination))),
+		section(tr("Encryption"), encryption),
 		section(tr("Repository"), container.NewHBox(button(fullVerification, func() (string, error) { return u.service.Verify(true) }), button("Sync replica", u.service.ReplicaSync))),
 		section(tr("Retention"), container.NewVBox(u.retentionSettings(data, closeEditor), container.NewHBox(u.retentionPreview(data, closeEditor), prune))),
 		section(tr("Compression"), u.compressionSettings(data, closeEditor)),

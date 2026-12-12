@@ -191,14 +191,16 @@ func (u *desktopUI) startScheduleAgent(config string) {
 		return
 	}
 	u.startingScheduleAgent = true
+	u.renderScheduleAgent()
 	go func() {
-		err := u.startAgentIfStopped(config)
+		err := u.ensureAgent(config)
 		u.dispatch(func() {
 			u.startingScheduleAgent = false
+			u.renderScheduleAgent()
 			if err != nil {
 				detail := tr("Schedule saved · Could not start the background agent") + " · " + app.DesktopErrorMessage(config, err)
 				u.status.SetText(detail)
-				u.log(detail)
+				u.message(tr("Start background agent"), errors.New(detail))
 			}
 		})
 	}()

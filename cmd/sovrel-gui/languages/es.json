@@ -334,6 +334,7 @@
   "Sources": "Orígenes",
   "Stable": "Stable",
   "Startup setting": "Startup setting",
+  "Start background agent": "Iniciar el agente en segundo plano",
   "Stop background agent": "Stop background agent",
   "Stop background agent…": "Detén al agente de fondo...",
   "Stop backing up this database?": "¿Dejar de respaldar esta base de datos?",

@@ -26,7 +26,7 @@ func (s *Service) monitorAgent(ctx context.Context) {
 			return app.DesktopPlanState{}
 		}
 		data, err := app.ReadDesktopPlan(plan.Config)
-		if err != nil {
+		if err != nil && data.AgentError == "" {
 			return app.DesktopPlanState{}
 		}
 		s.handleAgentStatus(plan.Name, data, last)
@@ -87,7 +87,7 @@ type agentNoticeState struct {
 }
 
 func agentProblemText(state app.DesktopPlanState) string {
-	return strings.Join(nonEmpty(state.BackupError, state.VerifyError, state.PruneError), "\n")
+	return strings.Join(nonEmpty(state.AgentError, state.BackupError, state.VerifyError, state.PruneError), "\n")
 }
 
 func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, last map[string]*agentNoticeState) {

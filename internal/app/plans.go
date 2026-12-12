@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"time"
 
+	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -24,6 +25,10 @@ type PlanInfo struct {
 	DisplayName      string
 	Destination      string
 	DestinationLabel string
+	Encryption       string
+	Compression      string
+	RetentionDays    int
+	Retention        *maint.RetentionTiers
 	Sources          int
 	Schedule         string
 	LastSuccess      time.Time
@@ -51,6 +56,9 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 		info.Destination = planDestination(config)
 		info.DestinationLabel = planDestinationLabel(config)
 		info.DisplayName = desktopPlanLabel(config.LocalVault)
+		info.Encryption = desktopPlanEncryption(config.LocalVault)
+		info.Compression = config.Compression
+		info.RetentionDays, info.Retention = config.RetentionDays, config.Retention
 		info.NeedsSetup = config.LocalVault != "" && checkRegular(desktopSetupMarker(config.LocalVault)) == nil
 		for _, job := range config.Jobs {
 			if job.Database != nil {

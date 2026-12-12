@@ -9,12 +9,79 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/vault"
 )
+
+func TestPlanMenusShowRepositoryEncryption(t *testing.T) {
+	for _, mode := range []struct{ cipher, label string }{
+		{vault.EncryptionAES, "AES-256-GCM"},
+		{vault.EncryptionXChaCha, "XChaCha20-Poly1305"},
+		{vault.EncryptionOff, "Off (no file encryption)"},
+	} {
+		t.Run(mode.cipher, func(t *testing.T) {
+			root := t.TempDir()
+			config := filepath.Join(root, "config.yaml")
+			t.Setenv("SOVREL_CONFIG", config)
+			if _, err := app.SetupDesktop(t.Context(), app.DesktopSetup{
+				Host: "test", Source: t.TempDir(), RepositoryType: "local", LocalPath: filepath.Join(root, "repository"),
+				Encryption: mode.cipher, Phrase: "Disposable phrase for testing plan details",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			u := testDesktop(t)
+			plans, err := u.service.PlanInfo()
+			if err != nil || len(plans) != 1 {
+				t.Fatalf("plan list: %v, %v", plans, err)
+			}
+			u.lastPlans = plans
+			u.renderOverview(u.service.Overview())
+			test.TapSecondary(u.planRows.Objects[0].(*planRow))
+			popup, ok := u.window.Canvas().Focused().(*widget.PopUpMenu)
+			if !ok {
+				t.Fatal("plan context menu did not open")
+			}
+			labels := map[string]bool{}
+			for _, row := range popup.Items {
+				item, ok := row.(fyne.Widget)
+				if !ok {
+					continue
+				}
+				for _, object := range test.WidgetRenderer(item).Objects() {
+					if label, ok := object.(*canvas.Text); ok {
+						labels[label.Text] = true
+					}
+				}
+			}
+			for _, label := range []string{"Encryption · " + mode.label, "Compression · Fast (default)", "Retention · Days 30"} {
+				if !labels[label] {
+					t.Errorf("missing plan menu item %q", label)
+				}
+			}
+			popup.Hide()
+
+			u.showPlanEditor()
+			tabs, ok := journeyDialogObject(u.window.Canvas(), func(object fyne.CanvasObject) bool {
+				_, ok := object.(*container.AppTabs)
+				return ok
+			}).(*container.AppTabs)
+			if !ok {
+				t.Fatal("plan editor did not open")
+			}
+			tabs.SelectIndex(2)
+			if label := journeyDialogObject(u.window.Canvas(), func(object fyne.CanvasObject) bool {
+				value, ok := object.(*widget.Label)
+				return ok && value.Text == mode.label
+			}); label == nil {
+				t.Errorf("maintenance did not show %q", mode.label)
+			}
+		})
+	}
+}
 
 func TestPlanMaintenanceCanSaveAndPreviewRetention(t *testing.T) {
 	root := t.TempDir()

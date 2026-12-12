@@ -555,6 +555,9 @@ func daemonStatus(configPath string, out io.Writer) error {
 		fmt.Fprintln(out, "daemon=starting")
 	default:
 		fmt.Fprintln(out, "daemon=stopped")
+		if detail := readWindowsAgentFailure(configPath, state.Started); detail != "" {
+			fmt.Fprintf(out, "agent_error=%s\n", detail)
+		}
 	}
 	fmt.Fprintf(out, "backup_time=%s\n", c.BackupTime)
 	fmt.Fprintf(out, "backup_interval=%s\nverify_interval=%s\nprune_interval=%s\n", backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))

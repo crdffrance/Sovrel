@@ -4,6 +4,8 @@
 
 Install the package for your operating system and open **CRDF Sovrel** from the Windows Start menu, macOS Applications, or the Linux application menu. Follow the [first backup and restore](../README.md#first-backup-and-restore) walkthrough to create a plan and test a restore. **About**, beside **Settings**, shows the installed version and links to the CRDF website.
 
+Right-click a plan to see its encryption, compression and retention settings. **Edit plan → Maintenance** shows the encryption mode and lets you adjust compression and retention. The encryption mode comes from the repository's local metadata and is set when the repository is initialized.
+
 ## Schedule a plan
 
 1. Select the plan in **Plans**, then open **Edit plan → Schedule**.
@@ -23,9 +25,9 @@ Turn off **Back up this plan automatically** to pause future backups for that pl
 | **Repository in use** | A backup, restore or maintenance operation on this or another computer holds the repository lock. The agent waits 15 minutes before trying again. |
 | **Due now** or **Due after the current agent task** | A backup is due. It can start once the agent is free. |
 | **Automatic backups are paused for this plan** | The backup schedule for this plan is off. |
-| **Background agent is off** | The plan has a backup schedule and needs a running agent to execute it. |
+| **Background agent is off** | The plan has a saved backup schedule. Select **Start background agent** in the **Next backup** card and approve the system prompt if it appears. |
 
-On a headless system, `sovrel agent status` reports the same schedule and marks retries with `next_backup_is_retry=true`. [Schedule and monitor from the CLI](cli.md#schedule-and-monitor)
+On a headless system, `sovrel agent status` reports the same schedule and marks retries with `next_backup_is_retry=true`. If a Windows plan agent fails to start, Sovrel shows the recorded worker error or the current Task Scheduler status in the Plans view and in its local status. [Schedule and monitor from the CLI](cli.md#schedule-and-monitor)
 
 A successful **Back up now** run for the whole plan resets its backup schedule. A partial backup or a backup of selected sources leaves the schedule in place.
 

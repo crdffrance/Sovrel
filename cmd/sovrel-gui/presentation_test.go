@@ -126,6 +126,36 @@ func TestScheduledBackupProgressFollowsSelectedPlan(t *testing.T) {
 	}
 }
 
+func TestScheduledPlanOffersToStartTheAgent(t *testing.T) {
+	u := testDesktop(t)
+	data := Overview{Plan: "work", Config: "work.yaml", DesktopPlanState: app.DesktopPlanState{BackupInterval: "6h"}}
+	u.renderOverview(data)
+	if u.startAgentButton.Hidden || u.startAgentButton.Disabled() {
+		t.Fatal("enabled schedule without an agent needs a visible start button")
+	}
+
+	u.startingScheduleAgent = true
+	u.renderScheduleAgent()
+	if !u.startAgentButton.Disabled() || u.nextBackup.Text != "Waiting for the background agent. Approve the system prompt if it appears." {
+		t.Fatalf("agent startup should remain pending until confirmed: %q", u.nextBackup.Text)
+	}
+
+	u.startingScheduleAgent = false
+	data.AgentRunning = true
+	data.NextBackup = time.Now().Add(6 * time.Hour)
+	u.renderOverview(data)
+	if !u.startAgentButton.Hidden || u.nextBackup.Text == "Background agent is off" {
+		t.Fatal("the running agent should show its next backup and hide the start button")
+	}
+
+	data.AgentRunning = false
+	data.BackupInterval = "off"
+	u.renderOverview(data)
+	if !u.startAgentButton.Hidden {
+		t.Fatal("a paused plan should not offer to start the agent")
+	}
+}
+
 func TestScheduledBackupWaitsForBusyRepository(t *testing.T) {
 	u := testDesktop(t)
 	now := time.Now()

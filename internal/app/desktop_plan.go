@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"sovrel.local/sovrel/internal/maint"
+	"sovrel.local/sovrel/internal/vault"
 )
 
 func desktopPlanLabel(vaultPath string) string {
@@ -25,6 +26,14 @@ func desktopPlanLabel(vaultPath string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(label))
+}
+
+func desktopPlanEncryption(vaultPath string) string {
+	if vaultPath == "" {
+		return ""
+	}
+	mode, _ := vault.LocalEncryption(vaultPath)
+	return mode
 }
 
 func DesktopErrorMessage(config string, err error) string {
@@ -58,7 +67,9 @@ type DesktopPlanState struct {
 	RetentionDays        int
 	Retention            *maint.RetentionTiers
 	Compression          string
+	Encryption           string
 	AgentRunning         bool
+	AgentError           string
 	LegacyAgent          bool
 	ActiveTask           string
 	BackupID             string
@@ -95,6 +106,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 		BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime,
 		SkipLockedFiles: c.skipLockedFiles(),
 		RetentionDays:   c.RetentionDays, Retention: c.Retention, Compression: c.Compression,
+		Encryption:     desktopPlanEncryption(c.LocalVault),
 		VerifyInterval: maintenanceScheduleLabel(c.VerifyInterval), PruneInterval: maintenanceScheduleLabel(c.PruneInterval),
 	}
 	for _, job := range c.Jobs {
@@ -107,11 +119,15 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	}
 	state, err := readDaemonState(c.CacheDir)
 	if err != nil {
+		result.AgentError = readWindowsAgentFailure(config, time.Time{})
 		return result, err
 	}
 	result.LastScheduledSuccess = state.LastSuccess
 	state = state.withManualBackup(c.CacheDir)
 	result.AgentRunning, err = daemonRunning(c.CacheDir)
+	if !result.AgentRunning {
+		result.AgentError = readWindowsAgentFailure(config, state.Started)
+	}
 	if result.AgentRunning {
 		result.LegacyAgent = runtime.GOOS == "windows" && state.Version == "" && !state.Started.IsZero()
 		result.ActiveTask = state.Running
