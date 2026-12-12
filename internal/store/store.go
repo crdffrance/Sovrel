@@ -16,6 +16,7 @@ import (
 
 	"sovrel.local/sovrel/internal/durable"
 	"sovrel.local/sovrel/internal/privatefile"
+	"sovrel.local/sovrel/internal/space"
 )
 
 var (
@@ -276,7 +277,17 @@ func readObject(r io.Reader, size int64) ([]byte, error) {
 	if size > maxObjectSize {
 		return nil, errors.New("repository object exceeds size limit")
 	}
-	b, err := io.ReadAll(io.LimitReader(r, maxObjectSize+1))
+	// Grow once for common pack sizes. Keep untrusted length hints bounded
+	// and still read to EOF to detect trailing bytes.
+	var out bytes.Buffer
+	if size > 0 {
+		out.Grow(int(min(size+bytes.MinRead, 12<<20)))
+	}
+	_, err := io.Copy(&out, io.LimitReader(r, maxObjectSize+1))
+	b := out.Bytes()
+	if err == nil && size > int64(len(b)) {
+		return nil, io.ErrUnexpectedEOF
+	}
 	if len(b) > maxObjectSize {
 		return nil, errors.New("repository object exceeds size limit")
 	}
@@ -307,12 +318,21 @@ func (l *localStore) Get(ctx context.Context, key string) ([]byte, error) {
 	}
 	return readObject(f, info.Size())
 }
+func (l *localStore) CheckSpace(_ context.Context, need uint64) error {
+	return space.Check(l.root.Name(), need)
+}
+
 func (l *localStore) PutNew(ctx context.Context, key string, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := validate(key); err != nil {
 		return err
+	}
+	if len(data) >= 1<<20 {
+		if err := l.CheckSpace(ctx, uint64(len(data))); err != nil {
+			return err
+		}
 	}
 	dir := path.Dir(key)
 	if err := l.root.MkdirAll(dir, 0700); err != nil {

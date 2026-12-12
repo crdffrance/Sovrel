@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -83,7 +82,7 @@ func frame(data []byte, profile string) ([]byte, int, error) {
 
 func unframe(b []byte, limit int) ([]byte, error) {
 	if len(b) < 5 {
-		return nil, io.ErrUnexpectedEOF
+		return nil, errors.New("incomplete authenticated frame")
 	}
 	size := int64(binary.BigEndian.Uint32(b[1:5]))
 	if size > int64(limit) {
@@ -159,7 +158,19 @@ func encodePack(v *vault.Vault, chunks map[string][]byte, profile string) (pack 
 		return nil, nil, 0, errors.New("invalid pack chunk count")
 	}
 	ids := slices.Sorted(maps.Keys(chunks))
+	// Reserve bounded space for the raw payload and per-chunk headers.
+	rawSize := 4 + 41*len(ids)
+	for _, b := range chunks {
+		if len(b) > maxChunk {
+			return nil, nil, 0, errors.New("invalid pack chunk")
+		}
+		rawSize += len(b)
+		if rawSize > maxPackRaw+4+41*len(ids) {
+			return nil, nil, 0, errors.New("invalid pack size")
+		}
+	}
 	var buf bytes.Buffer
+	buf.Grow(rawSize)
 	buf.WriteString("RPK1")
 	index = make(map[string]int64, len(ids))
 	total := 0
@@ -173,9 +184,10 @@ func encodePack(v *vault.Vault, chunks map[string][]byte, profile string) (pack 
 		if e != nil {
 			return nil, nil, 0, e
 		}
-		raw, _ := hex.DecodeString(id)
-		buf.Write(raw)
-		buf.Write(binary.BigEndian.AppendUint32(nil, uint32(len(enc))))
+		var header [36]byte
+		_, _ = hex.Decode(header[:32], []byte(id))
+		binary.BigEndian.PutUint32(header[32:], uint32(len(enc)))
+		buf.Write(header[:])
 		buf.Write(enc)
 		saved += int64(gain)
 		index[id] = int64(len(b))
@@ -220,43 +232,44 @@ func parsePack(v *vault.Vault, data []byte, id string) (map[string][]byte, error
 	return out, nil
 }
 
-func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte, profile string, stats *model.Stats) (string, error) {
+func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte, profile string, stats *model.Stats) (string, map[string]int64, error) {
 	pack, index, saved, e := encodePack(v, chunks, profile)
 	if e != nil {
-		return "", e
+		return "", nil, e
 	}
 	id := v.ID("pack", pack)
 	up, down, e := putChecked(ctx, s, v, "packs/"+id, pack)
 	stats.UploadedBytes += int64(up)
 	stats.VerifiedBytes += int64(down)
 	if e != nil {
-		return "", e
+		return "", nil, e
 	}
 	// Parse the bytes that were compared equal to the remote readback. This
 	// checks decompression, chunk lengths, IDs and the pack identifier together.
 	if _, e = parsePack(v, pack, id); e != nil {
-		return "", e
+		return "", nil, e
 	}
 	b, e := json.Marshal(index)
 	if e != nil {
-		return "", e
+		return "", nil, e
 	}
 	enc, _, e := frame(b, "auto")
 	if e != nil {
-		return "", e
+		return "", nil, e
 	}
 	up, down, e = putChecked(ctx, s, v, "indexes/"+id, enc)
 	stats.MetadataBytes += int64(up)
 	stats.VerifiedBytes += int64(down)
 	if e != nil {
-		return "", e
+		return "", nil, e
 	}
 	stats.SavedBytes += saved
-	return id, nil
+	return id, index, nil
 }
 
 func WritePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte) (string, error) {
-	return writePack(ctx, s, v, chunks, "auto", &model.Stats{})
+	id, _, err := writePack(ctx, s, v, chunks, "auto", &model.Stats{})
+	return id, err
 }
 
 func ReadPack(ctx context.Context, s store.Store, v *vault.Vault, id string) (map[string][]byte, error) {

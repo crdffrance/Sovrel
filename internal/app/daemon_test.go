@@ -544,8 +544,14 @@ func TestAgentRunsScheduledVerifyAndPrune(t *testing.T) {
 	if err := os.WriteFile(path("config.yaml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"secret", "config.yaml"} {
+		if err := privatefile.Restrict(path(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var log bytes.Buffer
 	run := func(ctx context.Context, args ...string) error {
-		return Run(ctx, append([]string{"--config", path("config.yaml")}, args...), io.Discard, io.Discard)
+		return Run(ctx, append([]string{"--config", path("config.yaml")}, args...), io.Discard, &log)
 	}
 	if err := run(t.Context(), "init"); err != nil {
 		t.Fatal(err)
@@ -567,6 +573,9 @@ func TestAgentRunsScheduledVerifyAndPrune(t *testing.T) {
 		case err := <-done:
 			if err != nil {
 				t.Errorf("agent shutdown: %v", err)
+			}
+			if !strings.Contains(log.String(), "Restore test passed") {
+				t.Errorf("scheduled restore test was not reported: %s", log.String())
 			}
 		case <-time.After(5 * time.Second):
 			t.Error("agent did not stop")

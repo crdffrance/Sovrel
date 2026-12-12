@@ -35,6 +35,10 @@ func (s interruptedSQLStore) PutNew(ctx context.Context, key string, data []byte
 }
 
 func TestSQLResumeFromCompletedExportAfterConnectionLoss(t *testing.T) {
+	t.Run("manual", func(t *testing.T) { testSQLRetry(t, false) })
+	t.Run("scheduled", func(t *testing.T) { testSQLRetry(t, true) })
+}
+func testSQLRetry(t *testing.T, scheduled bool) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX SQL client fixtures")
 	}
@@ -108,7 +112,14 @@ func TestSQLResumeFromCompletedExportAfterConnectionLoss(t *testing.T) {
 		t.Fatalf("SQL stage is readable in plaintext or unavailable: %v", err)
 	}
 	var out, logs bytes.Buffer
-	if err := Run(t.Context(), []string{"--config", config, "backup", "db", "--resume-sql"}, &out, &logs); err != nil {
+	ctx := t.Context()
+	args := []string{"--config", config, "backup", "db"}
+	if scheduled {
+		ctx = context.WithValue(ctx, scheduledTaskKey{}, true)
+	} else {
+		args = append(args, "--resume-sql")
+	}
+	if err := Run(ctx, args, &out, &logs); err != nil {
 		t.Fatalf("resume through CLI: %v, %s", err, logs.String())
 	}
 	var report struct {

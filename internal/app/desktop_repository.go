@@ -284,5 +284,10 @@ func (h DesktopHistory) RestoreOffline(ctx context.Context, id, selection, desti
 		return errors.New("restore to a folder outside the backup repository")
 	}
 	reportOperation(ctx, OperationProgress{Phase: PhaseRestore})
+	if c.Repository.LocalPath == "" {
+		transfers := newTransferStore(s, c, nil, v, nil)
+		defer transfers.close()
+		s = transfers
+	}
 	return maint.RestoreWithProgress(ctx, s, v, id, selection, destination, "", observeRestore(ctx, nil))
 }

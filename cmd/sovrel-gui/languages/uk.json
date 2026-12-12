@@ -419,5 +419,7 @@
   "the destination already contains files. Choose a new or empty folder": "пункт призначення вже містить файли. Виберіть нову або порожню папку",
   "update": "оновлення",
   "update channel must be stable or preview": "оновлення каналу повинно бути стабільним або преглядом",
-  "username or DOMAIN\\username": "Ім'я користувача або ім'я користувача DOMAIN"
+  "username or DOMAIN\\username": "Ім'я користувача або ім'я користувача DOMAIN",
+  "Resume": "Продовжити",
+  "Resume interrupted restore?": "Продовжити перерване відновлення?"
 }

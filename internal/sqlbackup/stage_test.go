@@ -125,3 +125,38 @@ func TestFailedOrCancelledCaptureCannotReplaceCompletedStage(t *testing.T) {
 		t.Fatalf("partial temporary export remains: %v", err)
 	}
 }
+
+func TestPublishedSQLStageCannotResumeAfterInterruptedCleanup(t *testing.T) {
+	dir := t.TempDir()
+	stage := testStage(t, dir)
+	capture := func(sql string) {
+		t.Helper()
+		if err := stage.capture(t.Context(), time.Now(), func(out io.Writer) error {
+			_, err := io.WriteString(out, sql)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capture("SELECT 1;")
+	if err := stage.Retire(); err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately skip ClearTemporary as if the agent stopped after retirement.
+	if _, err := os.Stat(filepath.Join(dir, stage.name+".tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := stage.Pending(); pending || err != nil {
+		t.Fatalf("published export is pending: %v %v", pending, err)
+	}
+	capture("SELECT 2;")
+	if err := stage.Read(t.Context(), func(in io.Reader, _ time.Time) error {
+		got, err := io.ReadAll(in)
+		if string(got) != "SELECT 2;" {
+			t.Fatalf("replayed old data: %q", got)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

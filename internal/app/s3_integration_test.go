@@ -133,7 +133,7 @@ func TestS3Recovery(t *testing.T) {
 	if third.Snapshot == first.Snapshot || third.Stats.UploadedBytes == 0 {
 		t.Fatal("changed content did not create an uploaded generation")
 	}
-	mustRun("--config", file, "verify")
+	mustRun("--config", file, "verify", "--restore-test")
 	verifyCache := filepath.Join(tmp, "cache", fp)
 	metadataFiles, err := filepath.Glob(filepath.Join(verifyCache, "s3-metadata-*.bin"))
 	if err != nil || len(metadataFiles) != 1 {

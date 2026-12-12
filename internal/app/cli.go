@@ -20,12 +20,13 @@ import (
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
+	"sovrel.local/sovrel/internal/space"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.49"
+var Version = "0.1.50"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -86,9 +87,9 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
                                           schedule backup, verification and retention
   daemon ...                            alias for agent
   snapshots                              list committed snapshots
-  restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore to a fresh directory
+  restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore or resume in DIR
   restore list                          list available snapshots
-  verify [--full]                        scheduled check or full remote read
+  verify [--full] [--restore-test]       verify packs and optionally test recovery
   retention show | set | pin | unpin    manage restore-point retention
   prune [--dry-run | --apply]            preview or apply retention
   config compression auto|balanced|off  choose the compression profile
@@ -431,7 +432,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var all, dry, full, apply, latest, configure, estimate bool
-	var skipLockedFiles, resumeSQL bool
+	var skipLockedFiles, resumeSQL, restoreTest bool
 	workers := parallel.DefaultWorkers
 	var dest, selection, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
@@ -464,6 +465,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		flags.StringVar(&restoreJob, "job", "", "backup name for latest snapshot selection")
 		flags.BoolVar(&latest, "latest", false, "restore the latest matching snapshot")
 	case "verify":
+		flags.BoolVar(&restoreTest, "restore-test", false, "test a temporary restore for each latest backup")
 		flags.BoolVar(&full, "full", false, "read all repository objects")
 	case "prune":
 		flags.BoolVar(&apply, "apply", false, "apply retention")
@@ -637,6 +639,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if cmd == "backup" && !dry {
 		journal.info("Checking repository access and backup lock...")
 	}
+	if cmd == "backup" || cmd == "verify" || cmd == "prune" || cmd == "restore" {
+		if err := space.Check(c.CacheDir, 1<<20); err != nil {
+			return fmt.Errorf("local cache: %w", err)
+		}
+	}
 	reportOperation(ctx, OperationProgress{Phase: PhaseConnect})
 	journal.debugf("Connecting to repository...")
 	s, err := store.New(ctx, c.Repository)
@@ -648,6 +655,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		closeRepository = func() { _ = closer.Close() }
 	}
 	defer func() { closeRepository() }()
+	if cmd == "backup" {
+		if err := checkDestinationSpace(ctx, s); err != nil {
+			return err
+		}
+	}
 	var replica *store.Replica
 	if c.Replica != nil && (cmd == "init" || cmd == "backup" || (cmd == "prune" && apply)) {
 		var closeReplica func()
@@ -701,14 +713,22 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	// A single CAS-protected lock also prevents prune racing a reader on another host.
 	journal.debugf("Acquiring repository lock...")
-	lock, err := acquire(ctx, s, v, c.Host, cmd, c.Repository)
+	lock, err := acquireWithRecovery(ctx, s, v, c.Host, cmd, c.Repository, c.CacheDir)
 	if err != nil {
 		return err
+	}
+	if (cmd == "backup" || cmd == "restore") && (c.Repository.LocalPath == "" || replica != nil) {
+		transfers := newTransferStore(s, c, lock, v, journal)
+		defer transfers.close()
+		s = transfers
 	}
 	release := lock.release
 	recordCompleteBackup := cmd == "backup" && all && len(jobs) == len(c.Jobs) && *identity == "" && !isScheduledTask(ctx)
 	defer func() {
 		if e := release(); e != nil {
+			if store.Transient(e) && !errors.Is(e, store.ErrConflict) {
+				e = errors.Join(e, rememberRelease(c.CacheDir, v, lock.busy))
+			}
 			err = errors.Join(err, fmt.Errorf("release repository lock: %w", e))
 		} else {
 			journal.debugf("Repository lock released.")
@@ -724,14 +744,41 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return err
 	}
 	opt.CacheDir = cache
+	verifyRepository := func(repo store.Store, label string) error {
+		progress := fileProgressLog(ctx, journal, PhaseVerify, label, "packs")
+		if !isScheduledTask(ctx) && !restoreTest {
+			return maint.VerifyWithProgress(ctx, repo, v, cache, c.VerifyDays, full, progress, workers)
+		}
+		return maint.VerifyWithRestoreTest(ctx, repo, v, cache, c.VerifyDays, full, progress, func(result maint.RestoreTestResult) {
+			if result.Skipped {
+				journal.info("Restore test skipped for %q. No nonempty files.", result.Job)
+				return
+			}
+			kind := "complete file"
+			if result.Partial {
+				kind = "sampled chunk"
+			}
+			journal.info("Restore test passed for %q (%s, %d bytes, snapshot %s).", result.Job, kind, result.Bytes, result.Snapshot)
+		}, workers)
+	}
 	if cmd == "verify" {
 		reportOperation(ctx, OperationProgress{Phase: PhaseVerify})
-		return maint.VerifyWithProgress(ctx, s, v, cache, c.VerifyDays, full, fileProgressLog(ctx, journal, PhaseVerify, "Verify", "packs"), workers)
+		return verifyRepository(s, "Verify")
 	}
 	if cmd == "restore" {
 		selection, restoreJob, err = resolveRestorePath(c, selection, restoreJob)
 		if err != nil {
 			return err
+		}
+		if latest {
+			pending, e := maint.PendingRestore(dest, v, selection)
+			if e != nil {
+				return e
+			}
+			if pending != "" {
+				pos, latest = pending, false
+				journal.info("Continuing interrupted restore of snapshot %s.", pos)
+			}
 		}
 		if latest {
 			var chosen model.Snapshot
@@ -792,7 +839,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if apply {
 			verified := store.NewMetadataCache(s, 64<<20)
 			reportOperation(ctx, OperationProgress{Phase: PhaseVerify})
-			if err = maint.VerifyWithProgress(ctx, verified, v, cache, c.VerifyDays, false, fileProgressLog(ctx, journal, PhaseVerify, "", "packs"), workers); err != nil {
+			if err = verifyRepository(verified, ""); err != nil {
 				return err
 			}
 			reportOperation(ctx, OperationProgress{Phase: PhaseCleanup})
@@ -832,65 +879,45 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		var snap model.Snapshot
 		var stats model.Stats
 		var e error
-		for attempt := 0; ; attempt++ {
-			progress := newBackupProgress(log, j.Name, count, total)
-			progress.approx = cachedEstimate
-			progress.redact = journal.redact
-			progress.logLine = func(format string, args ...any) {
-				journal.writeLocked("INFO", format, args...)
-			}
-			journal.progress = progress
-			lastSample := time.Now()
-			if observer != nil {
-				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Total: total, Estimated: total > 0})
-			}
-			committing := false
-			opt.BeforeCommit = func() {
-				committing = true
-				reportOperation(ctx, OperationProgress{Phase: PhaseCommit, Job: j.Name})
-			}
-			opt.Progress = func(stats model.Stats) {
-				journal.mu.Lock()
-				progress.update(stats)
-				journal.mu.Unlock()
-				if observer != nil && !committing && time.Since(lastSample) >= 500*time.Millisecond {
-					lastSample = time.Now()
-					observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
-				}
-			}
-			if j.Database != nil {
-				snap, stats, e = runSQLBackup(ctx, s, v, opt, j, resumeSQL, journal)
-			} else {
-				snap, stats, e = engine.Backup(ctx, s, v, opt, j)
-			}
+		progress := newBackupProgress(log, j.Name, count, total)
+		progress.approx = cachedEstimate
+		progress.redact = journal.redact
+		progress.logLine = func(format string, args ...any) {
+			journal.writeLocked("INFO", format, args...)
+		}
+		journal.progress = progress
+		lastSample := time.Now()
+		if observer != nil {
+			observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Total: total, Estimated: total > 0})
+		}
+		committing := false
+		opt.BeforeCommit = func() {
+			committing = true
+			reportOperation(ctx, OperationProgress{Phase: PhaseCommit, Job: j.Name})
+		}
+		opt.Progress = func(stats model.Stats) {
 			journal.mu.Lock()
-			progress.finish(e == nil, stats)
-			journal.progress = nil
+			progress.update(stats)
 			journal.mu.Unlock()
-			if attempt > 0 || committing || j.Database != nil || c.Repository.SMB == nil || replica != nil ||
-				ctx.Err() != nil || !store.IsSMBConnectionError(e) {
-				break
-			}
-			journal.warn("SMB connection interrupted while backing up %s. Reconnecting and retrying this backup before publishing a restore point.", j.Name)
-			reportOperation(ctx, OperationProgress{Phase: PhaseConnect, Job: j.Name})
-			reconnect, reconnectErr := lock.reconnectSMB(ctx)
-			if reconnectErr != nil {
-				e = errors.Join(e, fmt.Errorf("reconnect to SMB repository: %w", reconnectErr))
-				break
-			}
-			closeRepository()
-			s = reconnect
-			closeRepository = func() {
-				if closer, ok := reconnect.(io.Closer); ok {
-					_ = closer.Close()
-				}
+			if observer != nil && !committing && time.Since(lastSample) >= 500*time.Millisecond {
+				lastSample = time.Now()
+				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
 			}
 		}
+		if j.Database != nil {
+			snap, stats, e = runSQLBackup(ctx, s, v, opt, j, resumeSQL, journal)
+		} else {
+			snap, stats, e = engine.Backup(ctx, s, v, opt, j)
+		}
+		journal.mu.Lock()
+		progress.finish(e == nil, stats)
+		journal.progress = nil
+		journal.mu.Unlock()
 		if e != nil {
 			msg := fmt.Errorf("%s: %w", j.Name, e)
 			journal.warn("Backup %s stopped: %v", j.Name, e)
 			failures = append(failures, msg)
-			if c.Repository.SMB != nil && store.IsSMBConnectionError(e) {
+			if store.Transient(e) || errors.Is(e, errTransferAborted) {
 				break // The session could not be recovered safely.
 			}
 			continue

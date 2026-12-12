@@ -33,6 +33,12 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 			return model.Snapshot{}, model.Stats{}, err
 		}
 		defer stage.Close()
+		if isScheduledTask(ctx) && !resume {
+			resume, err = stage.Pending()
+			if err != nil {
+				return model.Snapshot{}, model.Stats{}, err
+			}
+		}
 	}
 	opt.Dump = func(ctx context.Context, job model.Job, consume func(io.Reader, time.Time) error) error {
 		if resume {
@@ -64,7 +70,10 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 		if err != nil {
 			return snap, stats, fmt.Errorf("%w (encrypted SQL export is staged; use backup %s --resume-sql to retry)", err, job.Name)
 		}
-		if err := stage.Remove(); err != nil {
+		if err := stage.Retire(); err != nil {
+			return snap, stats, fmt.Errorf("snapshot %s was saved but could not retire its SQL export from the resume queue: %w", snap.ID, err)
+		}
+		if err := stage.ClearTemporary(); err != nil {
 			journal.warn("Could not remove the encrypted SQL export for %s: %v", job.Name, err)
 		}
 	}

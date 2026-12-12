@@ -92,16 +92,25 @@ func writeVerificationFile(dir, path string, b []byte) error {
 // Verify authenticates the complete metadata graph and a deterministic share
 // of remaining packs. A full pass alone clears a repository-wide corruption latch.
 func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, workerLimit ...int) error {
-	return verify(ctx, s, v, cacheDir, days, full, nil, workerLimit...)
+	return verify(ctx, s, v, cacheDir, days, full, nil, nil, workerLimit...)
 }
 
 // VerifyWithProgress reports authenticated pack reads after metadata checks.
 // The callback runs serially, outside repository worker goroutines.
 func VerifyWithProgress(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), workerLimit ...int) error {
-	return verify(ctx, s, v, cacheDir, days, full, progress, workerLimit...)
+	return verify(ctx, s, v, cacheDir, days, full, progress, nil, workerLimit...)
 }
 
-func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), workerLimit ...int) (err error) {
+// VerifyWithRestoreTest also exercises writing and re-reading local data.
+// The callback receives a result for each latest host/job, even on repeat runs.
+func VerifyWithRestoreTest(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), report func(RestoreTestResult), workers int) error {
+	if report == nil {
+		report = func(RestoreTestResult) {}
+	}
+	return verify(ctx, s, v, cacheDir, days, full, progress, report, workers)
+}
+
+func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), test func(RestoreTestResult), workerLimit ...int) (err error) {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
@@ -132,7 +141,14 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 		return failIntegrity(ctx, s, v, err)
 	}
 	committed := make(map[string]bool)
-	if err := scanSnapshots(ctx, s, v, c, workers, func(snap model.Snapshot) error { committed[snap.ID] = true; return nil }); err != nil {
+	samples := make(map[sampleKey]sample)
+	if err := scanSnapshots(ctx, s, v, c, workers, func(snap model.Snapshot) error {
+		committed[snap.ID] = true
+		if test != nil {
+			chooseSample(samples, snap, c, now.Unix()/86400)
+		}
+		return nil
+	}); err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
 	_, retiring, err := detached(ctx, s, v, c, committed, workers, nil)
@@ -146,6 +162,11 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	witnesses, err := checkHistory(ctx, s, v, state.Committed, committed, retiring, full, workers)
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
+	}
+	if test != nil {
+		if err := testRestoreSamples(ctx, s, v, cacheDir, c, workers, samples, test); err != nil {
+			return fmt.Errorf("restore test: %w", err)
+		}
 	}
 	state.Committed = committed
 	state.Days = days

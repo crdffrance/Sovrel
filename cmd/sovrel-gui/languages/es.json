@@ -419,5 +419,7 @@
   "the destination already contains files. Choose a new or empty folder": "el destino ya contiene archivos. Elija una carpeta nueva o vacía",
   "update": "actualización",
   "update channel must be stable or preview": "canal de actualización debe ser estable o previsualización",
-  "username or DOMAIN\\username": "nombre de usuario o DOMAIN\\username"
+  "username or DOMAIN\\username": "nombre de usuario o DOMAIN\\username",
+  "Resume": "Reanudar",
+  "Resume interrupted restore?": "¿Reanudar la restauración interrumpida?"
 }

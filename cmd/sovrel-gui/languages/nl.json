@@ -419,5 +419,7 @@
   "the destination already contains files. Choose a new or empty folder": "de bestemming bevat al bestanden. Kies een nieuwe of lege map",
   "update": "bijwerken",
   "update channel must be stable or preview": "updatekanaal moet stabiel zijn of een voorbeeld ervan",
-  "username or DOMAIN\\username": "gebruikersnaam of DOMAIN\\-gebruikersnaam"
+  "username or DOMAIN\\username": "gebruikersnaam of DOMAIN\\-gebruikersnaam",
+  "Resume": "Hervatten",
+  "Resume interrupted restore?": "Onderbroken herstel hervatten?"
 }

@@ -26,6 +26,11 @@ type cache struct {
 	db                       *sql.DB
 	tx                       *sql.Tx
 	known, lookup, save, add *sql.Stmt
+	// A small complete set can answer both hits and misses in memory.
+	// Never treat a partial set as authoritative.
+	small  map[string]struct{}
+	probes int
+	cold   bool
 }
 
 // CachedChunkPacks returns untrusted pack hints from the backup cache. A
@@ -50,26 +55,55 @@ func CachedChunkPacks(ctx context.Context, cacheDir string, v *vault.Vault, chun
 		return nil, err
 	}
 	defer db.Close()
-	stmt, err := db.PrepareContext(ctx, "SELECT pack FROM chunks WHERE id=? LIMIT 1")
+	// A single read transaction avoids a filesystem lock cycle per hint.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	defer stmt.Close()
-	for _, chunk := range chunks {
-		if _, ok := result[chunk]; ok {
+	defer tx.Rollback()
+	for batch := range slices.Chunk(chunks, 256) {
+		args := make([]any, 0, len(batch))
+		for _, id := range batch {
+			if result[id] == "" {
+				args = append(args, id)
+			}
+		}
+		if len(args) == 0 {
 			continue
 		}
-		var pack string
-		if err := stmt.QueryRowContext(ctx, chunk).Scan(&pack); err != nil {
+		rows, err := tx.QueryContext(ctx, "SELECT id, MIN(pack) FROM chunks WHERE id IN ("+placeholders(len(args))+") GROUP BY id", args...)
+		if err != nil {
 			return nil, err
 		}
-		if !validID(pack) {
-			return nil, fmt.Errorf("invalid cached pack ID")
+		for rows.Next() {
+			var id, pack string
+			if err := rows.Scan(&id, &pack); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !validID(pack) {
+				rows.Close()
+				return nil, fmt.Errorf("invalid cached pack ID")
+			}
+			result[id] = pack
 		}
-		result[chunk] = pack
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		for _, id := range batch {
+			if result[id] == "" {
+				return nil, sql.ErrNoRows
+			}
+		}
 	}
 	return result, nil
 }
+
+func placeholders(n int) string { return strings.Repeat("?,", n-1) + "?" }
 
 func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, stats *model.Stats) (*cache, error) {
 	dir := filepath.Join(opt.CacheDir, "repo-"+v.ID("cache-dir", []byte(v.Fingerprint())))
@@ -123,6 +157,10 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 		c.close()
 		return nil, e
 	}
+	if e = c.tx.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM files)").Scan(&c.cold); e != nil {
+		c.close()
+		return nil, e
+	}
 	return c, nil
 }
 
@@ -132,7 +170,43 @@ func (c *cache) close() {
 	}
 	_ = c.db.Close()
 }
+
+const maxResidentChunks = 32768
+
+func (c *cache) warmIndex(ctx context.Context) error {
+	rows, err := c.tx.QueryContext(ctx, "SELECT DISTINCT id FROM chunks LIMIT ?", maxResidentChunks+1)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	ids := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(ids) <= maxResidentChunks {
+		c.small = ids
+	}
+	return nil
+}
+
 func (c *cache) has(ctx context.Context, id string) (bool, error) {
+	c.probes++
+	if c.small == nil && c.probes == 2048 {
+		if err := c.warmIndex(ctx); err != nil {
+			return false, err
+		}
+	}
+	if c.small != nil {
+		_, found := c.small[id]
+		return found, nil
+	}
 	var one int
 	e := c.known.QueryRowContext(ctx, id).Scan(&one)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -141,13 +215,46 @@ func (c *cache) has(ctx context.Context, id string) (bool, error) {
 	return e == nil, e
 }
 func (c *cache) register(ctx context.Context, id string, index map[string]int64) error {
-	for chunk := range index {
-		if _, e := c.add.ExecContext(ctx, chunk, id); e != nil {
-			return e
+	if len(index) < 16 {
+		for chunk := range index {
+			if _, err := c.add.ExecContext(ctx, chunk, id); err != nil {
+				return err
+			}
+		}
+	} else {
+		args := make([]any, 0, 256)
+		for chunk := range index {
+			args = append(args, chunk, id)
+			if len(args) == cap(args) {
+				if err := c.addBatch(ctx, args); err != nil {
+					return err
+				}
+				args = args[:0]
+			}
+		}
+		if len(args) > 0 {
+			if err := c.addBatch(ctx, args); err != nil {
+				return err
+			}
+		}
+	}
+	if c.small != nil {
+		if len(c.small)+len(index) > maxResidentChunks {
+			c.small = nil
+		} else {
+			for chunk := range index {
+				c.small[chunk] = struct{}{}
+			}
 		}
 	}
 	_, e := c.tx.ExecContext(ctx, "INSERT OR IGNORE INTO packs(id) VALUES(?)", id)
 	return e
+}
+
+func (c *cache) addBatch(ctx context.Context, args []any) error {
+	values := strings.TrimSuffix(strings.Repeat("(?,?),", len(args)/2), ",")
+	_, err := c.tx.ExecContext(ctx, "INSERT OR IGNORE INTO chunks(id,pack) VALUES "+values, args...)
+	return err
 }
 
 func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, workers int, debug func(string)) error {
@@ -165,6 +272,9 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 	})
 	if e != nil {
 		return e
+	}
+	if len(packs) == 0 {
+		c.small = make(map[string]struct{})
 	}
 	if debug != nil {
 		debug(fmt.Sprintf("Remote cache index: %d packs, %d indexes", len(packs), len(indexes)))
@@ -290,6 +400,9 @@ type cachedFile struct {
 }
 
 func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileStamp) ([]string, bool, error) {
+	if c.cold {
+		return nil, false, nil
+	}
 	var cipher []byte
 	e := c.lookup.QueryRowContext(ctx, id).Scan(&cipher)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -308,6 +421,26 @@ func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileS
 	}
 	if f.Stat != st {
 		return nil, false, nil
+	}
+	if len(f.Chunks) >= 16 {
+		for batch := range slices.Chunk(f.Chunks, 256) {
+			ids := make(map[string]bool, len(batch))
+			args := make([]any, 0, len(batch))
+			for _, id := range batch {
+				if !ids[id] {
+					ids[id] = true
+					args = append(args, id)
+				}
+			}
+			var n int
+			if err := c.tx.QueryRowContext(ctx, "SELECT COUNT(DISTINCT id) FROM chunks WHERE id IN ("+placeholders(len(args))+")", args...).Scan(&n); err != nil {
+				return nil, false, err
+			}
+			if n != len(ids) {
+				return nil, false, nil
+			}
+		}
+		return f.Chunks, true, nil
 	}
 	for _, k := range f.Chunks {
 		ok, e := c.has(ctx, k)

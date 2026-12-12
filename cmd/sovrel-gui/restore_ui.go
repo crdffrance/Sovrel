@@ -109,12 +109,7 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	})
 	choose := widget.NewButtonWithIcon(tr("Choose…"), theme.FolderOpenIcon(), func() {
 		u.chooseFolder(func(parent string) {
-			tag := r.selected.Created.Local().Format("2006-01-02_15-04-05")
-			suggestion := filepath.Join(parent, "Sovrel restore "+tag)
-			if _, err := os.Lstat(suggestion); err == nil {
-				suggestion += " " + time.Now().Format("15-04-05")
-			}
-			r.destination.SetText(suggestion)
+			r.destination.SetText(restoreFolderSuggestion(parent, r.selected.Created))
 		})
 	})
 	r.refresh = widget.NewButtonWithIcon(tr("Refresh"), theme.ViewRefreshIcon(), func() { r.loadHistory() })
@@ -519,6 +514,17 @@ func (r *restoreViewState) errorText(err error) string {
 	return app.DesktopErrorMessage(r.history.ConfigPath, err)
 }
 
+func restoreFolderSuggestion(parent string, created time.Time) string {
+	if maint.HasRestoreMarker(parent) {
+		return parent
+	}
+	suggestion := filepath.Join(parent, "Sovrel restore "+created.Local().Format("2006-01-02_15-04-05"))
+	if _, err := os.Lstat(suggestion); err == nil && !maint.HasRestoreMarker(suggestion) {
+		suggestion += " " + time.Now().Format("15-04-05")
+	}
+	return suggestion
+}
+
 func confirmEmptyFolder(destination string) error {
 	if !filepath.IsAbs(destination) {
 		return errors.New(tr("choose an absolute restore folder"))
@@ -532,6 +538,9 @@ func confirmEmptyFolder(destination string) error {
 	}
 	if !info.IsDir() {
 		return errors.New(tr("choose a new or empty folder for restored files"))
+	}
+	if maint.HasRestoreMarker(destination) {
+		return nil
 	}
 	dir, err := os.Open(destination)
 	if err != nil {
@@ -564,7 +573,11 @@ func (r *restoreViewState) confirmRestore() {
 	message := tr("%s\n%s\n\nRestore to %s", r.snapshotText(point), source, destination)
 	confirm := readout()
 	confirm.SetText(message)
-	box := dialog.NewCustomConfirm(tr("Restore this backup?"), tr("Restore"), tr("Cancel"), confirm, func(yes bool) {
+	title, action := tr("Restore this backup?"), tr("Restore")
+	if maint.HasRestoreMarker(destination) {
+		title, action = tr("Resume interrupted restore?"), tr("Resume")
+	}
+	box := dialog.NewCustomConfirm(title, action, tr("Cancel"), confirm, func(yes bool) {
 		if !yes {
 			return
 		}

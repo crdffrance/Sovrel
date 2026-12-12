@@ -543,3 +543,18 @@ func TestRestorePointsWithTheSameDateRemainDistinct(t *testing.T) {
 		t.Fatalf("unambiguous restore point has an extra suffix: %q", label)
 	}
 }
+
+func TestChooseInterruptedRestoreFolder(t *testing.T) {
+	parent := t.TempDir()
+	created := time.Now()
+	dest := restoreFolderSuggestion(parent, created)
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, ".sovrel-restore-v1"), make([]byte, 128), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if confirmEmptyFolder(dest) != nil || restoreFolderSuggestion(dest, created) != dest || restoreFolderSuggestion(parent, created) != dest {
+		t.Fatal("interrupted restore was redirected to a new folder")
+	}
+}

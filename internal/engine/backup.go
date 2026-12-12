@@ -112,11 +112,7 @@ func (b *writer) startPacks(workers int) {
 			defer b.packWorkers.Done()
 			for chunks := range b.packTasks {
 				var st model.Stats
-				id, err := writePack(b.packCtx, b.s, b.v, chunks, b.opt.Compression, &st)
-				index := make(map[string]int64, len(chunks))
-				for key, data := range chunks {
-					index[key] = int64(len(data))
-				}
+				id, index, err := writePack(b.packCtx, b.s, b.v, chunks, b.opt.Compression, &st)
 				b.packResults <- packResult{id: id, index: index, stats: st, err: err}
 			}
 		}()
@@ -208,7 +204,7 @@ func (b *writer) flush() error {
 	b.report(false)
 	return nil
 }
-func (b *writer) chunk(data []byte) (string, error) {
+func (b *writer) chunk(data []byte, owned bool) (string, error) {
 	if e := b.ctx.Err(); e != nil {
 		return "", e
 	}
@@ -233,7 +229,10 @@ func (b *writer) chunk(data []byte) (string, error) {
 		b.stats.ReusedBytes += int64(len(data))
 		return id, nil
 	}
-	b.pending[id] = append([]byte(nil), data...)
+	if !owned {
+		data = append([]byte(nil), data...)
+	}
+	b.pending[id] = data
 	b.pendingBytes += len(data)
 	b.stats.NewBytes += int64(len(data))
 	if b.pendingBytes >= targetPack || len(b.pending) >= maxItems {
@@ -247,17 +246,19 @@ func (b *writer) chunk(data []byte) (string, error) {
 
 func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err error) {
 	if size >= 0 && size <= minChunk {
-		data, e := io.ReadAll(io.LimitReader(r, size+1))
-		if e != nil {
+		data := make([]byte, size+1)
+		n, e := io.ReadFull(r, data)
+		if e != nil && e != io.EOF && e != io.ErrUnexpectedEOF {
 			return nil, 0, e
 		}
+		data = data[:n]
 		if int64(len(data)) != size {
 			return nil, 0, errSourceChanged
 		}
 		if len(data) == 0 {
 			return nil, 0, nil
 		}
-		id, e := b.chunk(data)
+		id, e := b.chunk(data, true)
 		return []string{id}, int64(len(data)), e
 	}
 	splitter := chunker.New(r, splitPolynomial, chunker.WithBoundaries(minChunk, maxChunk), chunker.WithAverageBits(19))
@@ -270,7 +271,7 @@ func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err e
 		if e != nil {
 			return nil, count, e
 		}
-		id, e := b.chunk(c.Data)
+		id, e := b.chunk(c.Data, false)
 		if e != nil {
 			return nil, count, e
 		}
