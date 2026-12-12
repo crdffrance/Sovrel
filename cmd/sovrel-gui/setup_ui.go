@@ -335,7 +335,7 @@ func (w *setupWizard) build() {
 	}
 	w.automatic.OnChanged = toggle
 	w.cadence.OnChanged = func(string) { toggle(w.automatic.Checked) }
-	toggle(false)
+	w.automatic.SetChecked(true)
 	advancedFields := container.NewVBox(widget.NewForm(formItem(tr("Computer name"), w.host), formItem(tr("Keep backups for (days)"), w.retention), formItem(tr("Verify"), w.verify), formItem(tr("Clean up"), w.prune)))
 	w.skipLocked = widget.NewCheck(tr(skipLockedFilesLabel), nil)
 	w.skipLocked.SetChecked(true)
@@ -592,7 +592,7 @@ func (w *setupWizard) submit() {
 				scheduleError = pathErr
 			} else {
 				w.ui.dispatch(func() {
-					w.message.SetText(tr("Waiting for the background agent. Approve the system prompt if it appears."))
+					w.message.SetText(tr("Waiting for the background agent…"))
 				})
 				scheduleError = w.ui.ensureAgent(config)
 			}

@@ -69,7 +69,7 @@ vault_dest=$admin/vault.json
 binary_dest=$admin/bin/sovrel
 for target in "$admin" "$admin/bin" "$admin/cache" "$config_dest" "$public_dest" \
   "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" \
-  "$admin/uninstall.sh" "$admin/backup-task.sh" "$admin/daemon-task.sh"; do
+  "$admin/uninstall.sh" "$admin/backup-task.sh" "$admin/daemon-task.sh" "$admin/update-task.sh"; do
   no_link "$target"
 done
 if [ -e "$vault_dest" ]; then
@@ -221,6 +221,24 @@ EOF
 else
   regular "$admin/daemon-task.sh"
   printf 'Keeping existing daemon task script: %s\n' "$admin/daemon-task.sh"
+fi
+
+if [ "$(id -u)" -eq 0 ] && [ "$(stat -c %u "$admin")" = 0 ] && [ "$(stat -c %u "$admin/bin")" = 0 ]; then
+  if [ ! -e "$binary_dest.update-policy" ]; then
+    "$binary_dest" update --automatic-policy=stable
+  fi
+  if [ ! -e "$admin/update-task.sh" ]; then
+    (set -C; cat > "$admin/update-task.sh" <<'EOF'
+#!/bin/sh
+set -eu
+exec /volume1/sovrel-admin/bin/sovrel update --scheduled
+EOF
+    )
+    chmod 0700 "$admin/update-task.sh"
+  else
+    regular "$admin/update-task.sh"
+  fi
+  printf 'In DSM Task Scheduler, run %s/update-task.sh daily as root.\n' "$admin"
 fi
 
 if [ "$do_init" -eq 1 ]; then

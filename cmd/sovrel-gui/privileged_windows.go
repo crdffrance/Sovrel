@@ -28,26 +28,33 @@ func privilegedAgent(action string) (string, error) {
 	}
 	program := filepath.Join(programFiles, "Sovrel", "sovrel.exe")
 	config := filepath.Join(programData, "Sovrel", "config.yaml")
-	process, err := startElevatedHiddenProgram(program, []string{"--config", config, "agent", action})
+	if err := runElevatedCLI(program, []string{"--config", config, "agent", action}); err != nil {
+		return "", fmt.Errorf("could not %s the Sovrel agent: %w", action, err)
+	}
+	return "Sovrel agent " + action + "d.", nil
+}
+
+func runElevatedCLI(program string, args []string) error {
+	process, err := startElevatedHiddenProgram(program, args)
 	if err != nil {
-		return "", fmt.Errorf("request administrator approval to %s the Sovrel agent: %w", action, err)
+		return err
 	}
 	defer windows.CloseHandle(process)
 	result, err := windows.WaitForSingleObject(process, windows.INFINITE)
 	if err != nil {
-		return "", fmt.Errorf("wait for the Sovrel agent command: %w", err)
+		return fmt.Errorf("wait for the elevated Sovrel command: %w", err)
 	}
 	if result != windows.WAIT_OBJECT_0 {
-		return "", fmt.Errorf("unexpected Windows agent process status %d", result)
+		return fmt.Errorf("unexpected Windows process status %d", result)
 	}
 	var exitCode uint32
 	if err := windows.GetExitCodeProcess(process, &exitCode); err != nil {
-		return "", err
+		return err
 	}
 	if exitCode != 0 {
-		return "", fmt.Errorf("could not %s the Sovrel agent (exit code %d)", action, exitCode)
+		return fmt.Errorf("elevated Sovrel command failed (exit code %d)", exitCode)
 	}
-	return "Sovrel agent " + action + "d.", nil
+	return nil
 }
 
 type shellExecuteInfo struct {

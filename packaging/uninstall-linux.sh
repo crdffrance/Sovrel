@@ -47,21 +47,24 @@ fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl disable --now sovrel-daemon.service >/dev/null 2>&1 || true
+  systemctl disable --now sovrel-update.timer >/dev/null 2>&1 || true
+  systemctl stop sovrel-update.service >/dev/null 2>&1 || true
   systemctl disable --now sovrel-backup.timer >/dev/null 2>&1 || true
   systemctl stop sovrel-backup.service >/dev/null 2>&1 || true
-  for unit in sovrel-daemon.service sovrel-backup.service; do
+  for unit in sovrel-daemon.service sovrel-backup.service sovrel-update.service; do
     if systemctl is-active --quiet "$unit"; then
       fail "$unit is still running; stop it before uninstalling."
     fi
   done
 fi
 rm -f /etc/systemd/system/sovrel-daemon.service \
-  /etc/systemd/system/sovrel-backup.service /etc/systemd/system/sovrel-backup.timer
+  /etc/systemd/system/sovrel-backup.service /etc/systemd/system/sovrel-backup.timer \
+  /etc/systemd/system/sovrel-update.service /etc/systemd/system/sovrel-update.timer
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
 fi
 rm -f /usr/local/bin/sovrel /usr/local/bin/sovrel.previous /usr/local/bin/sovrel-gui \
-  /usr/local/bin/sovrel.update.lock /usr/local/sbin/sovrel-uninstall
+  /usr/local/bin/sovrel.update-policy /usr/local/bin/sovrel.update.lock /usr/local/sbin/sovrel-uninstall
 rm -f /usr/local/share/applications/sovrel.desktop \
   /usr/local/share/icons/hicolor/1024x1024/apps/sovrel.png
 

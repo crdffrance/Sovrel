@@ -44,6 +44,9 @@ func installDaemonUnit(account string) (bool, error) {
 	unit := daemonUnit
 	if account == "root" {
 		unit = bytes.ReplaceAll(daemonUnit, []byte("User=sovrel\nGroup=sovrel\n"), []byte("User=root\nGroup=root\n"))
+		// Keep the installed state directory's ownership. systemd would
+		// otherwise recursively chown existing vault and cache files.
+		unit = bytes.ReplaceAll(unit, []byte("StateDirectory=sovrel\nStateDirectoryMode=0700\n"), nil)
 	}
 	if info, err := os.Lstat(daemonUnitPath); err == nil {
 		if !info.Mode().IsRegular() {

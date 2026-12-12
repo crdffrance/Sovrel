@@ -1,0 +1,12 @@
+# Managed by Sovrel.
+[Unit]
+Description=Install a verified CRDF Sovrel update
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sovrel update --scheduled
+TimeoutStartSec=20min
+PrivateTmp=true
+NoNewPrivileges=true

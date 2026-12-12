@@ -8,15 +8,19 @@ case "$account" in
     exit 1 ;;
 esac
 id "$account" >/dev/null 2>&1 || { printf 'Sovrel cannot find account %s.\n' "$account" >&2; exit 1; }
+# Capture the registration before first-time installation starts a new agent.
+agent_plist=/Library/LaunchDaemons/com.sovrel.agent.plist
+old_registration=
+was_loaded=0
+if [ -f "$agent_plist" ] && grep -q '<string>com.sovrel.agent</string>' "$agent_plist"; then
+  old_registration=$(cat "$agent_plist")
+  if /bin/launchctl print system/com.sovrel.agent >/dev/null 2>&1; then was_loaded=1; fi
+fi
 SUDO_USER="$account" /bin/sh /usr/local/sbin/sovrel-install --already-installed --no-setup
 
 # Refresh previously enabled agents so older launchd registrations switch
 # from root to the account that owns Sovrel's configuration.
-agent_plist=/Library/LaunchDaemons/com.sovrel.agent.plist
-if [ -f "$agent_plist" ] && grep -q '<string>com.sovrel.agent</string>' "$agent_plist"; then
-  old_registration=$(cat "$agent_plist")
-  was_loaded=0
-  if /bin/launchctl print system/com.sovrel.agent >/dev/null 2>&1; then was_loaded=1; fi
+if [ -n "$old_registration" ]; then
   /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent enable
   if [ "$was_loaded" -eq 1 ] && [ "$old_registration" = "$(cat "$agent_plist")" ]; then
     # KeepAlive relaunches the new binary after the old one releases its locks.

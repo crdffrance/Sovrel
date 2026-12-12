@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"sovrel.local/sovrel/internal/update"
 )
 
 const (
@@ -69,13 +70,26 @@ func loadDesktopPreferences(p fyne.Preferences) desktopPreferences {
 		CheckAtStartup:            p.BoolWithFallback(prefUpdateStartup, true),
 		CheckInterval:             duration,
 		Channel:                   channel,
-		AutoInstall:               p.BoolWithFallback(prefUpdateInstall, false),
+		AutoInstall:               p.BoolWithFallback(prefUpdateInstall, true),
 		Notifications:             p.BoolWithFallback(prefNotifications, true),
 		NotifyBackupFailures:      p.BoolWithFallback(prefNotifyBackupFailures, true),
 		NotifyMaintenanceFailures: p.BoolWithFallback(prefNotifyMaintenanceFailures, true),
 		NotifyBackupSuccess:       p.BoolWithFallback(prefNotifyBackupSuccess, false),
 		NotifyUpdates:             p.BoolWithFallback(prefNotifyUpdates, true),
 	}
+}
+
+func (u *desktopUI) updatePreferences() (desktopPreferences, bool) {
+	prefs := loadDesktopPreferences(u.app.Preferences())
+	policy, err := update.ReadAutomaticPolicy()
+	if err != nil || policy == "" {
+		return prefs, false
+	}
+	prefs.AutoInstall = policy != "off"
+	if prefs.AutoInstall {
+		prefs.Channel = policy
+	}
+	return prefs, true
 }
 
 func updateIntervalLabel(value time.Duration) string {
@@ -112,7 +126,7 @@ func (u *desktopUI) monitorUpdates(ctx context.Context, checkOnOpen bool) {
 		return
 	case <-startupDelay.C:
 	}
-	prefs := loadDesktopPreferences(u.app.Preferences())
+	prefs, _ := u.updatePreferences()
 	if checkOnOpen && prefs.CheckAtStartup {
 		u.checkUpdate()
 	}
@@ -124,7 +138,7 @@ func (u *desktopUI) monitorUpdates(ctx context.Context, checkOnOpen bool) {
 			return
 		case <-timer.C:
 			u.dispatch(u.maybeInstallUpdate)
-			prefs = loadDesktopPreferences(u.app.Preferences())
+			prefs, _ = u.updatePreferences()
 			if prefs.CheckInterval == 0 {
 				continue
 			}

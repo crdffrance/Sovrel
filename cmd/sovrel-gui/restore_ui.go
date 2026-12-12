@@ -39,6 +39,8 @@ type restoreViewState struct {
 	selectedPath             string
 	entriesReady             bool
 
+	footer, historyIndicator                                                              *fyne.Container
+	historyWait                                                                           *widget.ProgressBarInfinite
 	heading, message, contents, selection                                                 *widget.Label
 	timeline                                                                              *widget.List
 	tree                                                                                  *widget.Tree
@@ -123,18 +125,22 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	r.endRecovery.Hide()
 	r.editRecovery.Hide()
 	heading := container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(r.refresh, r.openRecovery, r.editRecovery, r.endRecovery)), r.heading)
-	points := container.NewBorder(container.NewVBox(iconTitle(theme.HistoryIcon(), "Restore points"), r.dateFilter), nil, nil, nil, r.timeline)
+	r.historyWait = widget.NewProgressBarInfinite()
+	r.historyWait.Hide()
+	r.historyIndicator = container.NewVBox(caption(tr("Loading restore points…")), progressTrack(r.historyWait))
+	r.historyIndicator.Hide()
+	points := container.NewBorder(container.NewVBox(iconTitle(theme.HistoryIcon(), "Restore points"), r.dateFilter, r.historyIndicator), nil, nil, nil, r.timeline)
 	fileHeading := container.NewBorder(nil, nil, title(tr("Files in this backup")), r.omittedFiles)
 	files := container.NewBorder(container.NewVBox(fileHeading, r.fileFilter, accentLabel(r.contents, mutedTextColor)),
 		container.NewBorder(nil, nil, nil, r.clearSelection, r.selection), nil, nil, r.tree)
 	panels := container.NewHSplit(card(points), card(files))
 	panels.SetOffset(0.36)
-	footer := card(container.NewVBox(
+	r.footer = container.NewVBox(card(container.NewVBox(
 		widget.NewForm(formItem(tr("Restore to"), container.NewBorder(nil, nil, nil, choose, r.destination))),
 		container.NewHBox(r.restore, r.openResult),
-	))
+	)))
 	r.updateButtons()
-	return container.NewPadded(container.NewBorder(container.NewVBox(heading, r.message), footer, nil, nil, panels))
+	return container.NewPadded(container.NewBorder(container.NewVBox(heading, r.message), r.footer, nil, nil, panels))
 }
 
 func (r *restoreViewState) setMessage(message string) {
@@ -146,12 +152,27 @@ func (r *restoreViewState) setMessage(message string) {
 	}
 }
 
+func (r *restoreViewState) setHistoryLoading(loading bool) {
+	r.loading = loading
+	if loading {
+		r.historyWait.Show()
+		r.historyIndicator.Show()
+		r.refresh.Disable()
+	} else {
+		r.historyWait.Hide()
+		r.historyIndicator.Hide()
+		r.refresh.Enable()
+	}
+	r.updateButtons()
+	r.ui.shell.Refresh()
+}
+
 func (r *restoreViewState) cancelReads() {
 	if r.stopHistory != nil {
 		r.stopHistory()
 		r.stopHistory = nil
 		r.requestID++
-		r.loading = false
+		r.setHistoryLoading(false)
 	}
 	if r.stopEntries != nil {
 		r.stopEntries()
@@ -243,12 +264,12 @@ func (r *restoreViewState) loadHistory() {
 		r.history.Recovery = &copy
 	}
 	history := r.history
-	r.loading = true
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	r.stopHistory = cancel
 	r.requestID++
 	requestID := r.requestID
-	r.setMessage("Loading restore points…")
+	r.setMessage("")
+	r.setHistoryLoading(true)
 	go func() {
 		defer cancel()
 		points, err := history.Snapshots(ctx)
@@ -257,7 +278,7 @@ func (r *restoreViewState) loadHistory() {
 				return
 			}
 			r.stopHistory = nil
-			r.loading = false
+			r.setHistoryLoading(false)
 			if err != nil {
 				r.loaded = false
 				r.clearEntries()
@@ -462,7 +483,7 @@ func (r *restoreViewState) updateButtons() {
 			connection.Enable()
 		}
 	}
-	if r.ui.busy || !r.entriesReady || r.selected.ID == "" || !filepath.IsAbs(r.destination.Text) {
+	if r.ui.busy || r.loading || !r.entriesReady || r.selected.ID == "" || !filepath.IsAbs(r.destination.Text) {
 		r.restore.Disable()
 	} else {
 		r.restore.Enable()

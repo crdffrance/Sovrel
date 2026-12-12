@@ -111,6 +111,12 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	onUI(func() {
 		w.phrase.SetText("A long disposable test phrase for the Mac runner")
 		w.confirm.SetText("A long disposable test phrase for the Mac runner")
+		if !w.automatic.Checked {
+			t.Error("new installed plans should enable automatic backups by default")
+		}
+		// The package test exercises launchd separately. This journey keeps
+		// the schedule off while testing explicit GUI backups and restores.
+		w.automatic.SetChecked(false)
 		w.verify.SetText("off")
 		w.prune.SetText("off")
 		test.Tap(w.next)

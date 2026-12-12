@@ -478,7 +478,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, configPat
 			runErr := Run(context.WithValue(taskCtx, scheduledTaskKey{}, true), command, out, log)
 			cancelled := errors.Is(runErr, context.Canceled) && errors.Is(context.Cause(taskCtx), errScheduledBackupCancelled)
 			finishTask()
-			if ctx.Err() != nil {
+			if runErr != nil && ctx.Err() != nil {
 				return nil
 			}
 			state.Running, state.BackupID, state.BackupProgress = "", "", nil
@@ -603,6 +603,16 @@ func daemonStatus(configPath string, out io.Writer) error {
 	return nil
 }
 
+func enableAgentService(ctx context.Context, configPath, account string, out io.Writer) error {
+	if err := enableDaemon(ctx, configPath, account, out); err != nil {
+		return err
+	}
+	if err := os.Remove(configPath + ".agent-disabled"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear the agent preference: %w", err)
+	}
+	return nil
+}
+
 func runDaemonCommand(ctx context.Context, configPath string, args []string, out, log io.Writer) error {
 	if len(args) > 0 && args[0] == "schedule" {
 		return runDaemonSchedule(configPath, args[1:], out, log)
@@ -611,7 +621,7 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 		return runPlanSupervisor(ctx, configPath, out, log)
 	}
 	if len(args) == 3 && args[0] == "enable" && args[1] == "--user" {
-		return enableDaemon(ctx, configPath, args[2], out)
+		return enableAgentService(ctx, configPath, args[2], out)
 	}
 	if len(args) != 1 {
 		return errors.New("use agent run [--all], status, schedule, enable [--user sovrel|root], or disable")
@@ -626,9 +636,28 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 	case "status":
 		return daemonStatus(configPath, out)
 	case "enable":
-		return enableDaemon(ctx, configPath, "sovrel", out)
+		account := "sovrel"
+		if runtime.GOOS == "linux" {
+			account = "root"
+		}
+		return enableAgentService(ctx, configPath, account, out)
 	case "disable":
-		return disableDaemon(ctx, out)
+		layout, err := installedSetupLayout()
+		if err != nil {
+			return err
+		}
+		if err := disableDaemon(ctx, out); err != nil {
+			return err
+		}
+		marker := layout.config + ".agent-disabled"
+		f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if errors.Is(err, os.ErrExist) {
+			return checkRegular(marker)
+		}
+		if err != nil {
+			return fmt.Errorf("save the agent preference: %w", err)
+		}
+		return f.Close()
 	default:
 		return fmt.Errorf("unknown daemon command %q", args[0])
 	}

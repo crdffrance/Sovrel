@@ -596,23 +596,6 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 			return errors.New("source directory cannot be inside the local repository")
 		}
 	}
-	agentAccount := layout.user
-	if layout.user != "" {
-		for _, flag := range []string{"-r", "-x"} {
-			if err := exec.CommandContext(ctx, "runuser", "-u", layout.user, "--", "/usr/bin/test", flag, source).Run(); err != nil {
-				fmt.Fprintf(out, "The %s account cannot read %s. Root can back it up, but grants the agent access to the entire host.\n", layout.user, source)
-				useRoot, promptErr := prompt.yes("Run scheduled backups as root for this source?")
-				if promptErr != nil {
-					return promptErr
-				}
-				if !useRoot {
-					return fmt.Errorf("backup account cannot access %s; grant access or choose the root agent account", source)
-				}
-				agentAccount = "root"
-				break
-			}
-		}
-	}
 	job, err := prompt.ask("Backup name (optional; blank generates one)", "")
 	if err != nil || (job != "" && !nameOK(job)) {
 		return errors.New("invalid backup name")
@@ -850,18 +833,13 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		fmt.Fprintf(out, "Copy %s and its fingerprint off this machine.\n", layout.kit)
 	}
 	if layout.user != "" {
-		if _, err := os.Stat("/run/systemd/system"); err == nil {
-			if !layout.plan {
-				enable, err := prompt.yes("Enable the agent with the configured schedule now?")
-				if errors.Is(err, errInputExhausted) {
-					enable = false
-				} else if err != nil {
+		if _, err := os.Stat("/run/systemd/system"); err == nil && !layout.plan {
+			// A fresh system installation has already enabled the privileged
+			// supervisor. On older installs, start it after the first setup.
+			_, disabled := os.Lstat(layout.config + ".agent-disabled")
+			if _, err := os.Lstat("/etc/systemd/system/sovrel-daemon.service"); errors.Is(err, os.ErrNotExist) && errors.Is(disabled, os.ErrNotExist) {
+				if err := enableAgentService(ctx, layout.config, "root", out); err != nil {
 					return err
-				}
-				if enable {
-					if err := enableDaemon(ctx, layout.config, agentAccount, out); err != nil {
-						return err
-					}
 				}
 			}
 		}
@@ -869,12 +847,7 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		if layout.plan {
 			planFlag = " --plan " + layout.planName
 		}
-		if agentAccount == "root" {
-			fmt.Fprintf(out, "Run a manual backup: sudo /usr/local/bin/sovrel%s backup --all\n", planFlag)
-			fmt.Fprintln(out, "To enable the agent later: sudo sovrel agent enable --user root")
-		} else {
-			fmt.Fprintf(out, "Run a manual backup: sudo -u sovrel /usr/local/bin/sovrel%s backup --all\n", planFlag)
-		}
+		fmt.Fprintf(out, "Run a manual backup: sudo /usr/local/bin/sovrel%s backup --all\n", planFlag)
 	} else if runtime.GOOS == "linux" {
 		fmt.Fprintln(out, "In DSM Task Scheduler, run /volume1/sovrel-admin/daemon-task.sh at boot as this account.")
 	} else {
@@ -883,7 +856,7 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 			planFlag = " --plan " + layout.planName
 		}
 		fmt.Fprintf(out, "Run a manual backup: %s%s backup --all\n", layout.bin, planFlag)
-		fmt.Fprintln(out, "Enable scheduled backups with: sovrel agent enable")
+		fmt.Fprintln(out, "Check the background agent with: sovrel agent status")
 	}
 	return nil
 }

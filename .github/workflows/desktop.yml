@@ -173,7 +173,7 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: ./tests/cli-windows-e2e.ps1 -Binary (Resolve-Path stage/sovrel.exe).Path
-      - name: Smoke test Windows installation and removal
+      - name: Test installed Windows agent and removal
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
@@ -184,6 +184,21 @@ jobs:
           if (-not (Test-Path (Join-Path $installed 'Sovrel-GUI.exe'))) { throw 'GUI was not installed' }
           & (Join-Path $installed 'sovrel.exe') version
           & (Join-Path $installed 'Sovrel-GUI.exe') --version
+          $env:SOVREL_AGENT_TEST_CONFIG = Join-Path $env:ProgramData 'Sovrel/config.yaml'
+          $env:SOVREL_AGENT_TEST_CLI = Join-Path $installed 'sovrel.exe'
+          $policy = "${env:SOVREL_AGENT_TEST_CLI}.update-policy"
+          if ((Get-Content -Raw -LiteralPath $policy).Trim() -ne 'stable') { throw 'Stable updates should be enabled by default' }
+          if ((Get-ScheduledTask -TaskName 'SovrelUpdater').Principal.LogonType -ne 'ServiceAccount') { throw 'The updater must run as a background service account' }
+          & $env:SOVREL_AGENT_TEST_CLI update --automatic-policy=off
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Exercise the same post-install path used after Inno stages the program.
+          $postInstall = Join-Path $installed 'install.ps1'
+          Copy-Item ./stage/install.ps1 $postInstall
+          & $postInstall -NoSetup -AlreadyStaged
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-Content -Raw -LiteralPath $policy).Trim() -ne 'off') { throw 'Reinstallation did not preserve the update opt-out' }
           & ./stage/uninstall.ps1
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
       - name: Test one-file Windows installation and removal
@@ -332,7 +347,19 @@ jobs:
           sh packaging/build-macos-pkg.sh "$amd64" "$arm64" "$label" "$version"
           package="dist/sovrel-$label-setup-macos-universal.pkg"
           pkgutil --check-signature "$package" >/dev/null 2>&1 || true
+          sudo install -d -m 0700 /Library/Logs/Sovrel
+          printf 'legacy agent log fixture\n' | sudo tee /Library/Logs/Sovrel/agent.log >/dev/null
+          sudo chmod 0644 /Library/Logs/Sovrel/agent.log
           sudo installer -pkg "$package" -target /
+          sudo launchctl print system/com.sovrel.agent >/dev/null
+          if [[ -f /usr/local/bin/sovrel.update-policy ]]; then
+            test "$(cat /usr/local/bin/sovrel.update-policy)" = stable
+            sudo launchctl print system/com.sovrel.update >/dev/null
+            sudo /usr/local/bin/sovrel update --automatic-policy=off
+          fi
+          test ! -r /Library/Logs/Sovrel/agent.log
+          SOVREL_AGENT_TEST_CLI=/usr/local/bin/sovrel SOVREL_AGENT_TEST_CONFIG='/Library/Application Support/Sovrel/config.yaml' \
+            go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
           test "$(/usr/local/bin/sovrel version)" = "sovrel ${SOVREL_VERSION:-$version}"
           test "$(/Applications/Sovrel.app/Contents/MacOS/Sovrel --version)" = "${SOVREL_VERSION:-$version}"
           test "$(plutil -extract CFBundleDisplayName raw '/Applications/Sovrel.app/Contents/Resources/en.lproj/InfoPlist.strings')" = 'CRDF Sovrel'
@@ -370,11 +397,6 @@ jobs:
           rm -- "$cache_dir/last-manual-backup"
           printf 'scheduled version' > "$fixture/source/sample.txt"
           "$cli" --config "$config" agent schedule --backup 1h --verify 7d --prune off
-          sudo install -d -m 0700 /Library/Logs/Sovrel
-          printf 'legacy agent log fixture\n' > "$fixture/legacy-agent.log"
-          sudo install -m 0644 "$fixture/legacy-agent.log" /Library/Logs/Sovrel/agent.log
-          sudo "$cli" --config "$config" agent enable
-          test ! -r /Library/Logs/Sovrel/agent.log
           before=$(wait_for_agent default '' 'last_success=')
           wait_for_agent secondary '' '' "$before" >/dev/null
           test "$(ps -o user= -p "$before" | awk '{print $1}')" = "$(id -un)"
@@ -382,6 +404,9 @@ jobs:
           "$cli" --config "$config" restore latest --to "$fixture/restore-scheduled"
           cmp "$fixture/source/sample.txt" "$fixture/restore-scheduled/source/sample.txt"
           sudo installer -pkg "$package" -target /
+          if [[ -f /usr/local/bin/sovrel.update-policy ]]; then
+            test "$(cat /usr/local/bin/sovrel.update-policy)" = off
+          fi
           after=$(wait_for_agent default "$before" 'last_success=')
           wait_for_agent secondary "$before" '' "$after" >/dev/null
           printf 'Both plans moved from agent %s to %s.\n' "$before" "$after"
@@ -393,7 +418,6 @@ jobs:
             echo 'Reinstall changed the original vault.' >&2
             exit 1
           fi
-          sudo /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent disable
           sudo env SUDO_USER="$(id -un)" /bin/sh /usr/local/sbin/sovrel-uninstall
           test ! -e /Applications/Sovrel.app
           test ! -e /usr/local/bin/sovrel

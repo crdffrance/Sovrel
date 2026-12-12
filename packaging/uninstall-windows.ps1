@@ -7,8 +7,10 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 if ($ParentPid -gt 0) {
     try { Wait-Process -Id $ParentPid -Timeout 45 -ErrorAction Stop } catch { Start-Sleep -Seconds 2 }
 }
-try { & schtasks.exe /End /TN '\SovrelAgent' 2>$null | Out-Null } catch { }
-try { & schtasks.exe /Delete /TN '\SovrelAgent' /F 2>$null | Out-Null } catch { }
+foreach ($task in @('\SovrelUpdater', '\SovrelAgent')) {
+    try { & schtasks.exe /End /TN $task 2>$null | Out-Null } catch { }
+    try { & schtasks.exe /Delete /TN $task /F 2>$null | Out-Null } catch { }
+}
 $startupName = 'Sovrel'
 $startupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $startupPath = Join-Path (Join-Path $env:ProgramFiles 'Sovrel') 'Sovrel-GUI.exe'

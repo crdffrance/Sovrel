@@ -37,7 +37,7 @@ func privilegedAgent(action string) (string, error) {
 		if err := os.MkdirAll(unitDir, 0700); err != nil {
 			return "", err
 		}
-		content := []byte(fmt.Sprintf("# Managed by Sovrel.\n[Unit]\nDescription=Sovrel user backup agent\nAfter=network-online.target\n[Service]\nType=simple\nExecStart=\"%s\" --agent\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=default.target\n", binary))
+		content := []byte(fmt.Sprintf("# Managed by Sovrel.\n[Unit]\nDescription=Sovrel user backup agent\nAfter=network-online.target\n[Service]\nType=simple\nExecStart=\"%s\" --agent\nRestart=on-failure\nRestartSec=30s\nTimeoutStopSec=180s\n[Install]\nWantedBy=default.target\n", binary))
 		if info, err := os.Lstat(unit); err == nil && !info.Mode().IsRegular() {
 			return "", errors.New("refusing a non-regular user service")
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {

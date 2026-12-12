@@ -170,6 +170,11 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 			w.phrase.SetText("Disposable desktop journey passphrase")
 			w.confirm.SetText("Disposable desktop journey passphrase")
 		}
+		if !w.automatic.Checked {
+			t.Error("new plans should schedule backups by default")
+		}
+		// This journey runs manual backups against a disposable, uninstalled profile.
+		w.automatic.SetChecked(false)
 		w.verify.SetText("off")
 		w.prune.SetText("off")
 		test.Tap(w.next)
@@ -240,6 +245,11 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 
 	u.dispatch(func() { u.tabs.SelectIndex(restoreView) })
 	waitDesktop(t, u, func() bool { return u.restore.loaded && len(u.restore.filtered) == 2 })
+	u.dispatch(func() {
+		if !u.restore.historyIndicator.Hidden || u.restore.historyWait.Running() {
+			t.Error("successful lookup left the restore point loading indicator visible")
+		}
+	})
 	u.dispatch(func() { u.restore.dateFilter.SetText(first) })
 	waitDesktop(t, u, func() bool { return u.restore.selected.ID == first && u.restore.entriesReady })
 	restoreFolder := "old"

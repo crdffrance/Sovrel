@@ -71,6 +71,20 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 	return u.operationPanel
 }
 
+// Keep one progress banner so the same progress and cancel control follow
+// a restore when the user changes tabs.
+func (u *desktopUI) placeOperationBanner() {
+	from, to := u.restore.footer, u.operationHeader
+	if u.restoreOperation && u.tabs.SelectedIndex() == restoreView {
+		from, to = to, from
+	}
+	if slices.Contains(from.Objects, fyne.CanvasObject(u.operationPanel)) {
+		from.Remove(u.operationPanel)
+		to.Add(u.operationPanel)
+		u.shell.Refresh()
+	}
+}
+
 func (u *desktopUI) requestOperationCancel() {
 	if u.cancelRequested {
 		return
@@ -408,6 +422,8 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 		return
 	}
 	u.busy, u.cancelRequested = true, false
+	u.restoreOperation = label == "Restore"
+	u.placeOperationBanner()
 	u.savedPoints = 0
 	u.operationPlanID = planID
 	u.operationConfig, _ = app.PlanConfigPath(app.DefaultConfigPath(), planID)

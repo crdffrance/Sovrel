@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"io"
@@ -45,6 +46,9 @@ func InstalledDesktopTargets() (DesktopTargets, error) {
 
 func desktopVersion(ctx context.Context, path string) (string, error) {
 	command := exec.CommandContext(ctx, path, "--version")
+	if runtime.GOOS == "linux" {
+		command.Env = append(os.Environ(), "LC_ALL=C")
+	}
 	hideUpdateConsole(command)
 	output, err := command.Output()
 	if err != nil {
@@ -67,10 +71,44 @@ func checkDesktopPair(ctx context.Context, targets DesktopTargets, version strin
 	}
 	guiVersion, err := desktopVersion(ctx, targets.GUI)
 	if err != nil {
+		var exit *exec.ExitError
+		if runtime.GOOS == "linux" && errors.As(err, &exit) && missingDesktopLibrary(exit.ExitCode(), exit.Stderr) {
+			// A headless Debian installation can keep the signed GUI and CLI
+			// in sync even when the optional desktop libraries are absent.
+			return checkLinuxDesktopBuild(targets.GUI)
+		}
 		return fmt.Errorf("desktop version check failed: %w", err)
 	}
 	if guiVersion != version {
 		return fmt.Errorf("desktop version mismatch: got %q, want %q", guiVersion, version)
+	}
+	return nil
+}
+
+func missingDesktopLibrary(exitCode int, stderr []byte) bool {
+	return exitCode == 127 && strings.Contains(string(stderr), ": error while loading shared libraries:") &&
+		strings.Contains(string(stderr), ": cannot open shared object file: No such file or directory")
+}
+
+func checkLinuxDesktopBuild(path string) error {
+	info, err := buildinfo.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read desktop build information: %w", err)
+	}
+	if info.Path != "sovrel.local/sovrel/cmd/sovrel-gui" {
+		return errors.New("expected a Sovrel desktop executable")
+	}
+	var goos, goarch string
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "GOOS":
+			goos = setting.Value
+		case "GOARCH":
+			goarch = setting.Value
+		}
+	}
+	if goos != "linux" || goarch != runtime.GOARCH {
+		return errors.New("desktop executable targets a different system or architecture")
 	}
 	return nil
 }
