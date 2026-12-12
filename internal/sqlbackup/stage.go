@@ -18,6 +18,7 @@ import (
 
 	"sovrel.local/sovrel/internal/durable"
 	"sovrel.local/sovrel/internal/privatefile"
+	"sovrel.local/sovrel/internal/space"
 )
 
 const (
@@ -54,16 +55,45 @@ func NewStage(cacheDir, id string, key []byte) (*Stage, error) {
 
 func (s *Stage) Close() error { return s.dir.Close() }
 
-func (s *Stage) Remove() error { return s.dir.Remove(s.name) }
+// Pending only detects the atomically published capture. Read authenticates it.
+func (s *Stage) Pending() (bool, error) {
+	_, err := s.dir.Lstat(s.name)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Retire removes a published export from the resume queue before cleanup.
+// The repository lock excludes concurrent captures. A crash or failed unlink
+// leaves only disposable scratch data, never another pending transfer.
+func (s *Stage) Retire() error {
+	if err := s.dir.Rename(s.name, s.name+".tmp"); err != nil {
+		return err
+	}
+	s.Ready = false
+	return s.syncDir()
+}
+
+func (s *Stage) ClearTemporary() error {
+	err := s.dir.Remove(s.name + ".tmp")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
 
 func (s *Stage) capture(
 	ctx context.Context,
 	captured time.Time,
 	export func(io.Writer) error,
 ) error {
+	if err := space.Check(s.dir.Name(), stageBlock); err != nil {
+		return err
+	}
 	temp := s.name + ".tmp"
-	if err := s.dir.Remove(temp); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("clear incomplete SQL staging file: %w", err)
+	if err := s.ClearTemporary(); err != nil {
+		return fmt.Errorf("clear temporary SQL staging file: %w", err)
 	}
 	f, err := s.dir.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -81,7 +111,7 @@ func (s *Stage) capture(
 	defer encoder.Close()
 	w := &stageWriter{
 		ctx: ctx, stageRecords: stageRecords{aead: s.aead},
-		out: f, encoder: encoder, buf: make([]byte, 0, stageBlock),
+		dir: s.dir.Name(), out: f, encoder: encoder, buf: make([]byte, 0, stageBlock),
 	}
 	if _, err := rand.Read(w.nonce[:16]); err != nil {
 		return err
@@ -123,6 +153,10 @@ func (s *Stage) capture(
 		return err
 	}
 	s.Ready = true
+	return s.syncDir()
+}
+
+func (s *Stage) syncDir() error {
 	dir, err := s.dir.Open(".")
 	if err != nil {
 		return err
@@ -209,6 +243,7 @@ func (s *stageRecords) advance() {
 type stageWriter struct {
 	stageRecords
 	ctx     context.Context
+	dir     string
 	out     io.Writer
 	encoder *zstd.Encoder
 	buf     []byte
@@ -240,6 +275,9 @@ func (w *stageWriter) Write(data []byte) (int, error) {
 func (w *stageWriter) flush() error {
 	if len(w.buf) == 0 {
 		return nil
+	}
+	if err := space.Check(w.dir, uint64(len(w.buf))+128); err != nil {
+		return err
 	}
 	w.packed = w.encoder.EncodeAll(w.buf, append(w.packed[:0], 1))
 	payload := w.packed

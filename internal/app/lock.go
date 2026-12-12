@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"time"
 
 	"sovrel.local/sovrel/internal/store"
@@ -56,6 +58,40 @@ func readLock(ctx context.Context, s store.Store, v *vault.Vault) (lockInfo, []b
 }
 
 func acquire(ctx context.Context, s store.Store, v *vault.Vault, host, command string, repository store.Config) (*repositoryLock, error) {
+	return acquireWithRecovery(ctx, s, v, host, command, repository, "")
+}
+
+// Only a completed operation may create a pending release. Bind the proof
+// to the exact authenticated owner bytes. Never infer ownership from age,
+// process ID, host name or an unsigned local token.
+func pendingReleasePath(dir string, v *vault.Vault) string {
+	return filepath.Join(dir, "release-"+v.ID("local/lock-path-v1", nil))
+}
+
+func rememberRelease(dir string, v *vault.Vault, busy []byte) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	return saveAgentRecord(dir, pendingReleasePath(dir, v), []byte(v.ID("local/finished-lock-v1", busy)))
+}
+
+func finishedOwner(dir string, v *vault.Vault, raw []byte) bool {
+	if dir == "" {
+		return false
+	}
+	name := pendingReleasePath(dir, v)
+	st, err := os.Lstat(name)
+	if err != nil || !st.Mode().IsRegular() || st.Size() != 64 {
+		return false
+	}
+	data, err := os.ReadFile(name)
+	return err == nil && string(data) == v.ID("local/finished-lock-v1", raw)
+}
+
+func acquireWithRecovery(ctx context.Context, s store.Store, v *vault.Vault, host, command string, repository store.Config, cache string) (*repositoryLock, error) {
 	cas, ok := s.(store.CASStore)
 	if !ok {
 		return nil, errors.New("backend does not support conditional repository locking")
@@ -79,7 +115,7 @@ func acquire(ctx context.Context, s store.Store, v *vault.Vault, host, command s
 		err = s.PutNew(ctx, lockKey, busy)
 	case err != nil:
 		return nil, err
-	case prev.Token != "":
+	case prev.Token != "" && !finishedOwner(cache, v, raw):
 		return nil, fmt.Errorf("%w by %s on %s since %s (token %s)", ErrRepositoryBusy, prev.Command, prev.Host, prev.Since.Format(time.RFC3339), prev.Token)
 	default:
 		err = cas.Replace(ctx, lockKey, raw, busy)
@@ -88,11 +124,16 @@ func acquire(ctx context.Context, s store.Store, v *vault.Vault, host, command s
 		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrExists) {
 			return nil, fmt.Errorf("%w: another operation acquired the lock concurrently", ErrRepositoryBusy)
 		}
-		if repository.SMB != nil && store.IsSMBConnectionError(err) {
+		if repository.LocalPath == "" && store.Transient(err) {
 			// A lost reply can leave the attempted lock installed remotely.
-			err = errors.Join(err, releaseSMBLock(repository, v, busy, free))
+			if cleanup := releaseRemoteLock(repository, v, busy, free); cleanup != nil {
+				err = errors.Join(err, cleanup, rememberRelease(cache, v, busy))
+			}
 		}
 		return nil, fmt.Errorf("acquire repository lock: %w", err)
+	}
+	if cache != "" && prev.Token != "" {
+		_ = os.Remove(pendingReleasePath(cache, v))
 	}
 	return &repositoryLock{cas: cas, repository: repository, vault: v, busy: busy, free: free}, nil
 }
@@ -101,29 +142,13 @@ func (l *repositoryLock) release() error {
 	clean, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	err := l.cas.Replace(clean, lockKey, l.busy, l.free)
 	cancel()
-	if err != nil && l.repository.SMB != nil && !errors.Is(err, store.ErrConflict) {
-		if reconnectErr := releaseSMBLock(l.repository, l.vault, l.busy, l.free); reconnectErr != nil {
-			return errors.Join(err, fmt.Errorf("reconnect to release SMB lock: %w", reconnectErr))
+	if err != nil && (l.repository.SMB != nil || (l.repository.LocalPath == "" && store.Transient(err))) && !errors.Is(err, store.ErrConflict) {
+		if reconnectErr := releaseRemoteLock(l.repository, l.vault, l.busy, l.free); reconnectErr != nil {
+			return errors.Join(err, fmt.Errorf("reconnect to release repository lock: %w", reconnectErr))
 		}
 		return nil
 	}
 	return err
-}
-
-func (l *repositoryLock) reconnectSMB(ctx context.Context) (store.Store, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	s, err := store.OpenExisting(ctx, l.repository)
-	if err != nil {
-		return nil, err
-	}
-	if err := l.useReconnectedStore(ctx, s); err != nil {
-		if closer, ok := s.(io.Closer); ok {
-			closer.Close()
-		}
-		return nil, err
-	}
-	return s, nil
 }
 
 func (l *repositoryLock) useReconnectedStore(ctx context.Context, s store.Store) error {
@@ -135,7 +160,7 @@ func (l *repositoryLock) useReconnectedStore(ctx context.Context, s store.Store)
 		return err
 	}
 	if !bytes.Equal(current, l.busy) {
-		return errors.New("repository lock changed while SMB was disconnected")
+		return errors.New("repository lock changed while disconnected")
 	}
 	cas, ok := s.(store.CASStore)
 	if !ok {
@@ -145,7 +170,7 @@ func (l *repositoryLock) useReconnectedStore(ctx context.Context, s store.Store)
 	return nil
 }
 
-func releaseSMBLock(repository store.Config, v *vault.Vault, busy, free []byte) error {
+func releaseRemoteLock(repository store.Config, v *vault.Vault, busy, free []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	s, err := store.OpenExisting(ctx, repository)

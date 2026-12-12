@@ -117,6 +117,7 @@ func mapRestoreNames(names []string, policy restoreNamePolicy, report func(Resto
 		}
 		return path.Join(parent, name)
 	}
+	used[key(".", restoreMarker)] = true
 	var assign func(string) string
 	assign = func(original string) string {
 		if chosen, ok := result[original]; ok {

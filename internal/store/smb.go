@@ -18,6 +18,7 @@ import (
 	"github.com/hirochachacha/go-smb2/v2/auth"
 	"github.com/hirochachacha/go-smb2/v2/x/protocol"
 	"github.com/hirochachacha/go-smb2/v2/x/wire"
+	"sovrel.local/sovrel/internal/space"
 )
 
 type SMBConfig struct {
@@ -135,6 +136,18 @@ func (s *smbStore) Close() error {
 }
 
 func (s *smbStore) object(key string) string { return path.Join(s.prefix, key) }
+
+func (s *smbStore) CheckSpace(ctx context.Context, need uint64) error {
+	info, err := s.share.Statfs(ctx, strings.ReplaceAll(s.object("."), "/", "\\"))
+	if err != nil {
+		// Some appliances do not implement FileFsFullSizeInformation.
+		if smbHasStatus(err, 0xc00000bb) || smbHasStatus(err, 0xc0000003) {
+			return nil
+		}
+		return fmt.Errorf("query SMB free space: %w", err)
+	}
+	return space.Require("SMB share", space.Bytes(info.AvailableBlockCount(), info.BlockSize()), need)
+}
 
 func (s *smbStore) checkWrite(ctx context.Context) error {
 	name, err := randomName()

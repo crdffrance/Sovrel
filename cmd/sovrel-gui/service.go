@@ -317,7 +317,7 @@ func (s *Service) backupNow(ctx context.Context) (string, error) {
 }
 func (s *Service) Verify(full bool) (string, error) {
 	if full {
-		return s.run(context.Background(), "verify", "--full")
+		return s.run(context.Background(), "verify", "--full", "--restore-test")
 	}
 	return s.run(context.Background(), "verify")
 }

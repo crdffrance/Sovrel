@@ -33,6 +33,10 @@ func openReplica(ctx context.Context, primary store.Store, config *store.Config)
 			_ = closer.Close()
 		}
 	}
+	if err := checkDestinationSpace(ctx, destination); err != nil {
+		closeReplica()
+		return nil, nil, err
+	}
 	return store.NewReplica(cas, destination), closeReplica, nil
 }
 

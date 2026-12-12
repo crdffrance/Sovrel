@@ -1,0 +1,187 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
+)
+
+var errTransferAborted = errors.New("transfer session could not be revalidated")
+
+// Retry immutable reads and conditional creates, never lease mutations.
+// Concurrent workers that lose the same session share one reconnect.
+type transferStore struct {
+	mu           sync.RWMutex
+	current      store.Store
+	generation   int
+	aborted      error
+	closeCurrent func()
+	reconnect    func(context.Context) (store.Store, func(), error)
+	journal      *runLog
+	delay        time.Duration
+}
+
+func newTransferStore(s store.Store, c Config, lock *repositoryLock, v *vault.Vault, journal *runLog) *transferStore {
+	t := &transferStore{current: s, delay: time.Second, journal: journal}
+	t.reconnect = func(ctx context.Context) (store.Store, func(), error) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if lock == nil {
+			next, closeNext, err := openDesktopStore(ctx, c.Repository, true)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := vault.Validate(ctx, next, v); err != nil {
+				closeNext()
+				return nil, nil, err
+			}
+			return next, closeNext, nil
+		}
+		primary, err := store.OpenExisting(ctx, c.Repository)
+		if err != nil {
+			return nil, nil, err
+		}
+		closePrimary := func() {
+			if closer, ok := primary.(io.Closer); ok {
+				_ = closer.Close()
+			}
+		}
+		next := primary
+		cleanup := closePrimary
+		if _, mirrored := s.(*store.Replica); mirrored {
+			copyStore, closeCopy, err := openReplica(ctx, primary, c.Replica)
+			if err != nil {
+				closePrimary()
+				return nil, nil, err
+			}
+			cleanup = func() { closeCopy(); closePrimary() }
+			if err := copyStore.Ready(ctx); err != nil {
+				cleanup()
+				return nil, nil, err
+			}
+			next = copyStore
+		}
+		if err := lock.useReconnectedStore(ctx, next); err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		return next, cleanup, nil
+	}
+	return t
+}
+
+func (t *transferStore) close() {
+	if t.closeCurrent != nil {
+		t.closeCurrent()
+	}
+}
+
+func (t *transferStore) refresh(ctx context.Context, generation int) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.aborted != nil {
+		return t.aborted
+	}
+	if generation != t.generation {
+		return nil
+	}
+	next, cleanup, err := t.reconnect(ctx)
+	if err != nil && !store.Transient(err) && ctx.Err() == nil {
+		t.aborted = errors.Join(errTransferAborted, err)
+		return t.aborted
+	}
+	if err != nil {
+		return err
+	}
+	t.close()
+	t.current, t.closeCurrent = next, cleanup
+	t.generation++
+	return nil
+}
+
+func (t *transferStore) retry(ctx context.Context, action func(store.Store) error) error {
+	t.mu.RLock()
+	generation := t.generation
+	if t.aborted != nil {
+		t.mu.RUnlock()
+		return t.aborted
+	}
+	err := action(t.current)
+	t.mu.RUnlock()
+	for attempt := 0; attempt < 6 && store.Transient(err); attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		delay := t.delay << attempt
+		if t.journal != nil {
+			t.journal.warn("Connection interrupted. Reconnecting and retrying the affected transfer in %s (attempt %d/6).", delay, attempt+1)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		if err = t.refresh(ctx, generation); err != nil {
+			if !store.Transient(err) {
+				return err
+			}
+			continue
+		}
+		t.mu.RLock()
+		generation = t.generation
+		if t.aborted != nil {
+			t.mu.RUnlock()
+			return t.aborted
+		}
+		err = action(t.current)
+		t.mu.RUnlock()
+	}
+	return err
+}
+func (t *transferStore) Get(ctx context.Context, key string) (data []byte, err error) {
+	err = t.retry(ctx, func(s store.Store) error {
+		var e error
+		data, e = s.Get(ctx, key)
+		return e
+	})
+	return
+}
+func (t *transferStore) List(ctx context.Context, prefix string) (keys []string, err error) {
+	err = t.retry(ctx, func(s store.Store) error {
+		var e error
+		keys, e = s.List(ctx, prefix)
+		return e
+	})
+	return
+}
+func (t *transferStore) PutNew(ctx context.Context, key string, data []byte) error {
+	return t.retry(ctx, func(s store.Store) error { return s.PutNew(ctx, key, data) })
+}
+func (t *transferStore) Ensure(ctx context.Context, key string) error {
+	return t.retry(ctx, func(s store.Store) error {
+		if mirror, ok := s.(*store.Replica); ok {
+			return mirror.Ensure(ctx, key)
+		}
+		return nil
+	})
+}
+func (t *transferStore) Delete(context.Context, string) error {
+	return errors.New("deletion is unavailable during a transfer")
+}
+
+func checkDestinationSpace(ctx context.Context, s store.Store) error {
+	if checker, ok := s.(interface {
+		CheckSpace(context.Context, uint64) error
+	}); ok {
+		if err := checker.CheckSpace(ctx, 1<<20); err != nil {
+			return fmt.Errorf("backup destination: %w", err)
+		}
+	}
+	return nil
+}

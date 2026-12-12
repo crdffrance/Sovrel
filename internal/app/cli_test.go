@@ -340,7 +340,23 @@ func TestExclusiveRepositoryAccess(t *testing.T) {
 	if err = lock.release(); err == nil {
 		t.Fatal("late release replaced new owner's lock")
 	}
-	if err = next.release(); err != nil {
+	if err := rememberRelease(dir, v, lock.busy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := acquireWithRecovery(ctx, s, v, "two", "backup", store.Config{}, dir); !errors.Is(err, ErrRepositoryBusy) {
+		t.Fatal("old release proof unlocked active operation", err)
+	}
+	if err := rememberRelease(dir, v, next.busy); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := acquireWithRecovery(ctx, s, v, "two", "backup", store.Config{}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finishedOwner(dir, v, next.busy) {
+		t.Fatal("release proof was not consumed")
+	}
+	if err = recovered.release(); err != nil {
 		t.Fatal(err)
 	}
 }

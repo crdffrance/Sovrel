@@ -66,7 +66,7 @@ func TestSMBBackupRestoreIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	for _, command := range [][]string{{"init"}, {"backup", "--all"}, {"verify", "--full"}, {"restore", "latest", "--to", filepath.Join(root, "restored")}} {
+	for _, command := range [][]string{{"init"}, {"backup", "--all"}, {"verify", "--full", "--restore-test"}, {"restore", "latest", "--to", filepath.Join(root, "restored")}} {
 		var out, log bytes.Buffer
 		args := append([]string{"--config", configPath}, command...)
 		if err := Run(ctx, args, &out, &log); err != nil {
