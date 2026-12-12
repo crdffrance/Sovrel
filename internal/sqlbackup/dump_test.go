@@ -54,7 +54,7 @@ func TestDumpUsesSocketWithoutAClientConfig(t *testing.T) {
 					progress = append(progress, "exported")
 				},
 			}
-			if err := Dump(context.Background(), dir, job, callbacks, func(r io.Reader) error {
+			if err := Dump(context.Background(), nil, job, callbacks, func(r io.Reader, _ time.Time) error {
 				b, err := io.ReadAll(r)
 				dump = string(b)
 				return err
@@ -119,7 +119,8 @@ func TestStagedDumpConsumesOnlySuccessfulExports(t *testing.T) {
 			consumed := false
 			exported := false
 			progress := Progress{Exported: func(time.Duration) { exported = true }}
-			err := Dump(t.Context(), dir, job, progress, func(r io.Reader) error {
+			stage := testStage(t, dir)
+			err := Dump(t.Context(), stage, job, progress, func(r io.Reader, _ time.Time) error {
 				consumed = true
 				if !exported {
 					t.Error("staged dump reached the consumer before export completed")

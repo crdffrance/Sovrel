@@ -20,13 +20,12 @@ import (
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
-	"sovrel.local/sovrel/internal/sqlbackup"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.48"
+var Version = "0.1.49"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -81,6 +80,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   database list | add [OPTIONS] NAME | set [OPTIONS] NAME | remove NAME  manage SQL jobs
   backup list | backup add DIR | backup remove DIR  manage backup paths
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
+  backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
   agent run [--all] | status | schedule | enable [--user sovrel|root] | disable
                                           schedule backup, verification and retention
@@ -93,6 +93,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   prune [--dry-run | --apply]            preview or apply retention
   config compression auto|balanced|off  choose the compression profile
   replica sync [--workers N]             verify and copy history to a second store
+  replica verify [--expect SNAPSHOT]      verify the replica without writing to it
   status                                 report verification state, latest snapshots
   unlock --token OWNER                   release a confirmed abandoned operation
   update [--check | --yes | --rollback] [--channel stable|preview]
@@ -313,9 +314,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return runDatabase(*file, args, out, log)
 	case "replica":
 		if *identity != "" || *fingerprint != "" {
-			return errors.New("replica sync uses the local repository identity")
+			return errors.New("replica commands use the local repository identity")
 		}
-		return runReplicaSync(ctx, *file, args, out, journal)
+		return runReplica(ctx, *file, args, out, journal)
 	case "daemon", "agent":
 		if *identity != "" || *fingerprint != "" {
 			return errors.New("daemon commands use the local installed repository identity")
@@ -430,7 +431,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var all, dry, full, apply, latest, configure, estimate bool
-	var skipLockedFiles bool
+	var skipLockedFiles, resumeSQL bool
 	workers := parallel.DefaultWorkers
 	var dest, selection, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
@@ -448,6 +449,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "backup":
 		flags.BoolVar(&all, "all", false, "all configured jobs")
 		flags.BoolVar(&dry, "dry-run", false, "preview source selection without S3")
+		flags.BoolVar(&resumeSQL, "resume-sql", false, "transfer a completed staged SQL export without exporting again")
 		flags.BoolVar(&estimate, "estimate", false, "scan files first for a fresh progress estimate")
 		flags.BoolVar(&skipLockedFiles, "skip-locked-files", true, "continue after a source file stays locked")
 		flags.BoolVar(&configure, "configure", false, "save the source without running a backup")
@@ -491,6 +493,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return errors.New("choose one backup job")
 		}
 		pos = backupJob
+	}
+	if resumeSQL && (all || dry || configure || filesOnly || len(backupPaths) > 0 || pos == "") {
+		return errors.New("--resume-sql requires one configured locked or best-effort SQL backup")
 	}
 	if cmd == "backup" && len(backupPaths) > 0 && all {
 		return errors.New("--path and --all cannot be combined")
@@ -593,27 +598,6 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		opt.Workers = workers
 		journal.debugf("Using %d repository workers", workers)
 	}
-	opt.Dump = func(ctx context.Context, job model.Job, consume func(io.Reader) error) error {
-		progress := sqlbackup.Progress{
-			Started: func() {
-				switch job.Database.Consistency {
-				case model.SQLLocked:
-					journal.info("Exporting database %q with a global SQL read lock.", job.Database.Name)
-				case model.SQLBestEffort:
-					journal.warn("Exporting database %q without a global SQL read lock. MyISAM and MEMORY tables may contain data from different instants.", job.Database.Name)
-				default:
-					journal.info("Exporting database %q in a consistent transaction.", job.Database.Name)
-				}
-			},
-			Table: func(table string) {
-				journal.info("Exporting %s table %q...", job.Name, table)
-			},
-			Exported: func(elapsed time.Duration) {
-				journal.info("Database export complete for %s in %s.", job.Name, elapsed.Round(time.Millisecond))
-			},
-		}
-		return sqlbackup.Dump(ctx, c.CacheDir, job, progress, consume)
-	}
 	if journal.debug {
 		opt.Debug = func(message string) { journal.debugf("%s", message) }
 	}
@@ -633,6 +617,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		if len(jobs) == 0 {
 			return fmt.Errorf("no configured job matches %q", pos)
+		}
+		if resumeSQL && !stagesSQL(jobs[0]) {
+			return errors.New("--resume-sql requires a locked or best-effort SQL backup")
 		}
 		if dry {
 			for _, j := range jobs {
@@ -871,7 +858,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 					observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
 				}
 			}
-			snap, stats, e = engine.Backup(ctx, s, v, opt, j)
+			if j.Database != nil {
+				snap, stats, e = runSQLBackup(ctx, s, v, opt, j, resumeSQL, journal)
+			} else {
+				snap, stats, e = engine.Backup(ctx, s, v, opt, j)
+			}
 			journal.mu.Lock()
 			progress.finish(e == nil, stats)
 			journal.progress = nil

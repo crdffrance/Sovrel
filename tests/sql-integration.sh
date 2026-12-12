@@ -123,6 +123,6 @@ if [ "$tables" != innodb ]; then
   db "$previous" < "$work/previous/threatcenter.sql"
   test "$(db "$previous" -e 'SELECT GROUP_CONCAT(HEX(payload) ORDER BY id) FROM example')" = '0001FF80,DEADBEEF'
   test "$(db "$previous" -e 'SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE="BASE TABLE"')" = 1
-  test -z "$(find "$work/cache" -name '.sovrel-sql-*' -print)"
+  test -z "$(find "$work/cache" -name 'sql-*.pending*' -print)"
 fi
 printf '%s\n' "$engine $mode $tables dump and fresh import verified"

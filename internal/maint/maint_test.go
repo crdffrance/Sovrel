@@ -365,10 +365,12 @@ func TestSelectedRestoreRejectsCorruptPackWithCache(t *testing.T) {
 
 type concurrentPackReads struct {
 	store.Store
-	active atomic.Int32
-	max    atomic.Int32
-	second chan struct{}
-	once   sync.Once
+	active   atomic.Int32
+	max      atomic.Int32
+	second   chan struct{}
+	arrivals atomic.Int32
+	gate     int32
+	once     sync.Once
 }
 
 func (s *concurrentPackReads) Get(ctx context.Context, key string) ([]byte, error) {
@@ -383,14 +385,14 @@ func (s *concurrentPackReads) Get(ctx context.Context, key string) ([]byte, erro
 			break
 		}
 	}
-	if n == 1 {
-		select {
-		case <-s.second:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	} else if n == 2 {
+	gate := max(2, s.gate)
+	if s.arrivals.Add(1) == gate {
 		s.once.Do(func() { close(s.second) })
+	}
+	select {
+	case <-s.second:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	return s.Store.Get(ctx, key)
 }
@@ -471,6 +473,31 @@ func TestRestorePrefetchesPacksOfOneFile(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dest, "combined"))
 	if err != nil || string(got) != "firstsecond" || s.max.Load() != 2 {
 		t.Fatalf("single file prefetch: data=%q, max=%d, err=%v", got, s.max.Load(), err)
+	}
+}
+
+func TestLargeRestorePrefetchesUpToWorkerBudgetWithoutCache(t *testing.T) {
+	r := setup(t)
+	entry := model.Entry{Path: "large.sql", Kind: "file", Mode: 0600, Mtime: time.Now().UTC()}
+	var expected strings.Builder
+	for i := range 12 {
+		chunk := "fixture row " + strconv.Itoa(i) + "\n"
+		r.chunks(t, chunk)
+		entry.Chunks = append(entry.Chunks, r.v.ID("chunk", []byte(chunk)))
+		entry.Size += int64(len(chunk))
+		expected.WriteString(chunk)
+	}
+	snapshot := r.snapshot(t, "nas", "sql", 0, []model.Entry{entry})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	dest := t.TempDir()
+	reader := &concurrentPackReads{Store: r.s, second: make(chan struct{}), gate: 4}
+	if err := Restore(ctx, reader, r.v, snapshot, "", dest, 4); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, entry.Path))
+	if err != nil || string(got) != expected.String() || reader.max.Load() != 4 {
+		t.Fatalf("restore bytes match=%t, maximum readers=%d, error=%v", string(got) == expected.String(), reader.max.Load(), err)
 	}
 }
 

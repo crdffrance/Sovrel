@@ -68,8 +68,12 @@ func readCatalog(ctx context.Context, s store.Store, v *vault.Vault, workers int
 	if err != nil {
 		return nil, err
 	}
+	return catalogFromIDs(ctx, s, v, workers, packs, indices)
+}
+
+func catalogFromIDs(ctx context.Context, s store.Store, v *vault.Vault, workers int, packs, indices []string) (*catalog, error) {
 	c := &catalog{packs: packs, index: make(map[string]map[string]int64), chunks: make(map[string]location)}
-	err = parallel.Each(ctx, workers, len(indices), func(ctx context.Context, i int) (map[string]int64, error) {
+	err := parallel.Each(ctx, workers, len(indices), func(ctx context.Context, i int) (map[string]int64, error) {
 		id := indices[i]
 		if _, ok := slices.BinarySearch(packs, id); !ok {
 			return nil, fmt.Errorf("index %s refers to an absent pack", id)
@@ -209,6 +213,10 @@ func scanSnapshots(ctx context.Context, s store.Store, v *vault.Vault, c *catalo
 	if err != nil {
 		return err
 	}
+	return scanSnapshotIDs(ctx, s, v, c, workers, ids, visit)
+}
+
+func scanSnapshotIDs(ctx context.Context, s store.Store, v *vault.Vault, c *catalog, workers int, ids []string, visit func(model.Snapshot) error) error {
 	// A manifest may be as large as 512 MiB, so cap concurrent manifests
 	// separately from the pack and index worker limit.
 	return parallel.Each(ctx, min(workers, 2), len(ids), func(ctx context.Context, i int) (model.Snapshot, error) {

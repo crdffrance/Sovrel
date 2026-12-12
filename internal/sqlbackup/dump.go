@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"runtime"
 	"strings"
 	"time"
 
@@ -25,7 +24,7 @@ type Progress struct {
 	Exported func(time.Duration)
 }
 
-func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress, consume func(io.Reader) error) error {
+func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, consume func(io.Reader, time.Time) error) error {
 	db := job.Database
 	if db == nil {
 		return fmt.Errorf("job %q has no database", job.Name)
@@ -115,23 +114,45 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress
 			progress.Exported(time.Since(start))
 		}
 	}
-	if locked {
-		args = append(args, "--skip-force", "--lock-all-tables", db.Name)
-		timeout := db.LockTimeout
-		if timeout == 0 {
-			timeout = model.DefaultSQLLockTimeout
+	if locked || bestEffort {
+		if stage == nil {
+			return errors.New("SQL staging is required for this consistency mode")
 		}
-		return captureStagedDump(ctx, cacheDir, tool, args, stderr, timeout, func(r io.Reader) error {
-			exported()
-			return consume(r)
+		dumpCtx := ctx
+		var timeout time.Duration
+		cancel := func() {}
+		if locked {
+			args = append(args, "--skip-force", "--lock-all-tables", db.Name)
+			timeout = db.LockTimeout
+			if timeout == 0 {
+				timeout = model.DefaultSQLLockTimeout
+			}
+			dumpCtx, cancel = context.WithTimeout(ctx, timeout)
+		} else {
+			args = append(args, "--skip-force", "--single-transaction", "--skip-lock-tables", db.Name)
+		}
+		defer cancel()
+		err := stage.capture(ctx, start, func(output io.Writer) error {
+			cmd := exec.CommandContext(dumpCtx, tool, args...)
+			cmd.Stdout, cmd.Stderr = output, stderr
+			if err := cmd.Run(); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if errors.Is(dumpCtx.Err(), context.DeadlineExceeded) {
+					return fmt.Errorf("%s locked export exceeded %s: %w", tool, timeout, context.DeadlineExceeded)
+				}
+				return fmt.Errorf("%s failed, dump discarded: %w", tool, err)
+			}
+			return nil
 		})
-	}
-	if bestEffort {
-		args = append(args, "--skip-force", "--single-transaction", "--skip-lock-tables", db.Name)
-		return captureStagedDump(ctx, cacheDir, tool, args, stderr, 0, func(r io.Reader) error {
-			exported()
-			return consume(r)
-		})
+		cancel()
+		if err != nil {
+			return err
+		}
+		exported()
+		// The dump client has exited before any repository writes can stall it.
+		return stage.Read(ctx, consume)
 	}
 	args = append(args, "--single-transaction", db.Name)
 	child, cancel := context.WithCancel(ctx)
@@ -145,7 +166,7 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	consumeErr := consume(r)
+	consumeErr := consume(r, start.UTC())
 	if consumeErr != nil {
 		cancel()
 		r.Close()
@@ -159,54 +180,4 @@ func Dump(ctx context.Context, cacheDir string, job model.Job, progress Progress
 	}
 	exported()
 	return nil
-}
-
-// Close the SQL connection before repository I/O can delay the consumer.
-func captureStagedDump(ctx context.Context, cacheDir, tool string, args []string, stderr io.Writer, timeout time.Duration, consume func(io.Reader) error) error {
-	file, err := os.CreateTemp(cacheDir, ".sovrel-sql-*")
-	if err != nil {
-		return fmt.Errorf("create private SQL staging file: %w", err)
-	}
-	name := file.Name()
-	defer func() {
-		file.Close()
-		if name != "" {
-			os.Remove(name)
-		}
-	}()
-	if runtime.GOOS == "windows" {
-		if err := privatefile.Restrict(name, 0600); err != nil {
-			return fmt.Errorf("protect SQL staging file: %w", err)
-		}
-	} else if err := os.Remove(name); err != nil {
-		return fmt.Errorf("unlink SQL staging file: %w", err)
-	} else {
-		name = ""
-	}
-
-	dumpCtx := ctx
-	cancel := func() {}
-	if timeout > 0 {
-		dumpCtx, cancel = context.WithTimeout(ctx, timeout)
-	}
-	defer cancel()
-	cmd := exec.CommandContext(dumpCtx, tool, args...)
-	cmd.Stdout, cmd.Stderr = file, stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if errors.Is(dumpCtx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("%s locked export exceeded %s: %w", tool, timeout, context.DeadlineExceeded)
-		}
-		return fmt.Errorf("%s failed, dump discarded: %w", tool, err)
-	}
-	cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("rewind SQL staging file: %w", err)
-	}
-	return consume(file)
 }
