@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	sovrelapp "sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/update"
 )
 
 const installUpdateAction = "Install update"
@@ -21,7 +22,8 @@ const rollbackUpdateAction = "Restore previous version"
 func (u *desktopUI) preferencesPage() *container.AppTabs {
 	prefs := loadDesktopPreferences(u.app.Preferences())
 	u.updateInstall = widget.NewButton(tr(installUpdateAction), func() {
-		channel := loadDesktopPreferences(u.app.Preferences()).Channel
+		prefs, _ := u.updatePreferences()
+		channel := prefs.Channel
 		if runtime.GOOS == "windows" {
 			u.installDesktopUpdate(false, channel, false)
 			return
@@ -136,40 +138,72 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 		u.app.Preferences().SetBool(prefUpdateStartup, enabled)
 	})
 	checkAtStartup.SetChecked(prefs.CheckAtStartup)
-	autoInstall := widget.NewCheck(tr("Install signed updates automatically"), func(enabled bool) {
-		u.app.Preferences().SetBool(prefUpdateInstall, enabled)
-		if enabled {
-			u.app.Preferences().SetString(prefLastAutoUpdateAttempt, "")
-			if u.availableUpdate.Available {
-				u.maybeInstallUpdate()
-			} else {
-				u.checkUpdate()
-			}
-		} else if u.availableUpdate.Available && !u.busy {
-			u.updateText.SetText(tr("%s %s is available.", productName, u.availableUpdate.Tag))
-		}
-	})
-	autoInstall.SetChecked(prefs.AutoInstall)
+	updatePrefs, managed := u.updatePreferences()
+	autoInstall := widget.NewCheck(tr("Install signed updates automatically"), nil)
+	autoInstall.SetChecked(updatePrefs.AutoInstall)
 	interval := newLocalizedSelect([]string{"Never", "Every 6 hours", "Daily", "Weekly"}, func(value string) {
 		u.app.Preferences().SetString(prefUpdateCadence, updateIntervalValue(value))
 	})
-	interval.SetSelected(updateIntervalLabel(prefs.CheckInterval))
+	interval.SetSelected(updateIntervalLabel(updatePrefs.CheckInterval))
 	channel := newLocalizedSelect([]string{"Stable", "Preview"}, nil)
-	channel.SetSelected(updateChannelLabel(prefs.Channel))
-	channel.setOnChanged(func(value string) {
-		u.app.Preferences().SetString(prefUpdateChannel, strings.ToLower(value))
-		u.availableUpdate = UpdateInfo{}
-		u.updateNotice.Hide()
-		u.updateInstall.Disable()
-		u.updateText.SetText(tr("Checking for updates…"))
-		u.checkUpdate()
-	})
+	channel.SetSelected(updateChannelLabel(updatePrefs.Channel))
+	changingPolicy := false
+	saveSettings := func(enabled bool, selected string) {
+		if changingPolicy {
+			return
+		}
+		save := func() {
+			u.app.Preferences().SetBool(prefUpdateInstall, enabled)
+			u.app.Preferences().SetString(prefUpdateChannel, selected)
+			u.app.Preferences().SetString(prefLastAutoUpdateAttempt, "")
+			u.availableUpdate = UpdateInfo{}
+			u.updateNotice.Hide()
+			u.updateInstall.Disable()
+			u.updateText.SetText(tr("Checking for updates…"))
+			u.checkUpdate()
+		}
+		policy := selected
+		if !enabled {
+			policy = "off"
+		}
+		if !managed || (!enabled && !updatePrefs.AutoInstall) {
+			save()
+			return
+		}
+		changingPolicy = true
+		autoInstall.Disable()
+		channel.Disable()
+		go func() {
+			err := changeAutomaticUpdatePolicy(policy)
+			u.dispatch(func() {
+				if err != nil {
+					autoInstall.SetChecked(updatePrefs.AutoInstall)
+					channel.SetSelected(updateChannelLabel(updatePrefs.Channel))
+					u.message(tr("Automatic updates"), err)
+				} else {
+					updatePrefs.AutoInstall, updatePrefs.Channel = enabled, selected
+					save()
+				}
+				changingPolicy = false
+				autoInstall.Enable()
+				channel.Enable()
+			})
+		}()
+	}
+	autoInstall.OnChanged = func(enabled bool) {
+		saveSettings(enabled, strings.ToLower(channel.selectedKey()))
+	}
+	channel.setOnChanged(func(value string) { saveSettings(autoInstall.Checked, strings.ToLower(value)) })
+	autoUpdateHint := "Automatic updates wait for %s to be idle. Your system may ask for administrator approval."
+	if managed {
+		autoUpdateHint = "The system checks for signed %s updates at startup and daily. Changing this policy requires administrator approval."
+	}
 	alerts := container.NewVBox(notifications, backupFailures, maintenanceFailures, backupSuccess, updateAlerts,
 		container.NewHBox(notificationTest))
 	updates := container.NewVBox(
 		widget.NewForm(formItem(tr("Release channel"), channel.Select), formItem(tr("Check regularly"), interval.Select)),
 		checkAtStartup, autoInstall,
-		accentLabel(caption(tr("Automatic updates wait for %s to be idle. Your system may ask for administrator approval.", productName)), mutedTextColor),
+		accentLabel(caption(tr(autoUpdateHint, productName)), mutedTextColor),
 		accentLabel(caption(tr("Regular checks run while %s is open or in the system tray.", productName)), mutedTextColor), u.updateText,
 		container.NewHBox(widget.NewButton(tr("Check now"), u.checkUpdate), u.updateInstall, u.updateRollback),
 	)
@@ -184,13 +218,15 @@ func (u *desktopUI) checkUpdate() {
 	if !u.checkingUpdate.CompareAndSwap(false, true) {
 		return
 	}
-	channel := loadDesktopPreferences(u.app.Preferences()).Channel
+	prefs, _ := u.updatePreferences()
+	channel := prefs.Channel
 	go func() {
 		info, err := u.service.CheckUpdate(channel)
 		u.dispatch(func() {
 			u.checkingUpdate.Store(false)
 			u.app.Preferences().SetString(prefLastUpdateCheck, time.Now().UTC().Format(time.RFC3339))
-			if channel != loadDesktopPreferences(u.app.Preferences()).Channel {
+			prefs, _ := u.updatePreferences()
+			if channel != prefs.Channel {
 				u.checkUpdate()
 				return
 			}
@@ -220,7 +256,11 @@ func (u *desktopUI) presentUpdateCheck(info UpdateInfo, channel string) {
 		u.updateNotice.Show()
 		u.updateInstall.Enable()
 	} else {
-		u.updateText.SetText(tr("%s %s is up to date.", productName, info.Current))
+		if info.Status.Request == "" && info.Status.State == "complete" && update.NewerVersion(info.Status.Version, info.Current) {
+			u.updateText.SetText(tr("Restart %s to use the installed version %s.", productName, info.Status.Version))
+		} else {
+			u.updateText.SetText(tr("%s %s is up to date.", productName, info.Current))
+		}
 		u.updateNotice.Hide()
 		u.updateInstall.Disable()
 	}
@@ -229,7 +269,10 @@ func (u *desktopUI) presentUpdateCheck(info UpdateInfo, channel string) {
 }
 
 func (u *desktopUI) maybeInstallUpdate() {
-	prefs := loadDesktopPreferences(u.app.Preferences())
+	prefs, managed := u.updatePreferences()
+	if managed {
+		return
+	}
 	info := u.availableUpdate
 	if !info.Available || !prefs.AutoInstall || prefs.Channel != u.updateChannel {
 		return
@@ -265,7 +308,7 @@ func (u *desktopUI) installDesktopUpdate(rollback bool, channel string, backgrou
 }
 
 func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {
-	prefs := loadDesktopPreferences(u.app.Preferences())
+	prefs, managed := u.updatePreferences()
 	if !info.Available || !prefs.Notifications || !prefs.NotifyUpdates {
 		return
 	}
@@ -274,7 +317,9 @@ func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {
 		return
 	}
 	message := tr("%s is ready to install in Settings.", info.Tag)
-	if prefs.AutoInstall {
+	if managed && prefs.AutoInstall {
+		message = tr("The next scheduled update can install %s.", info.Tag)
+	} else if prefs.AutoInstall {
 		message = tr("%s will be installed when %s is idle.", info.Tag, productName)
 	}
 	if u.service.notifyFor("update", "Update available", message) == nil {

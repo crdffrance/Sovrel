@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"runtime"
+	"syscall"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -34,7 +36,10 @@ func main() {
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--agent" {
-		if err := sovrelapp.Run(context.Background(), []string{"--config", sovrelapp.DefaultConfigPath(), "agent", "run"}, os.Stdout, os.Stderr); err != nil {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := sovrelapp.Run(ctx, []string{"--config", sovrelapp.DefaultConfigPath(), "agent", "run"}, os.Stdout, os.Stderr)
+		stop()
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

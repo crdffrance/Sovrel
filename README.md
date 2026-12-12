@@ -59,7 +59,7 @@ Choose **Edit plan → Schedule** to set backup, verification and cleanup interv
 | **About** | Open **About** beside **Settings** for the installed version and the CRDF website. |
 | **Settings → Desktop** | Start CRDF Sovrel at sign-in. On macOS, **Show CRDF Sovrel in the Dock** adds a Dock icon alongside the menu-bar icon. |
 | **Settings → Notifications** | Choose alerts for backup, restore or maintenance failures, successful backups and new versions. Use **Send test notification** to check delivery. |
-| **Settings → Updates** | Check on startup or at a regular interval and choose Stable or Preview. A new version appears in the main window. Enable **Install signed updates automatically** to install when the app and its agent are idle. The app downloads and verifies the update before it reopens. The OS may ask for administrator approval. **Restore previous version** rolls back when a previous copy is available. |
+| **Settings → Updates** | New native installations enable signed Stable updates by default. Windows, macOS and systemd Linux check at startup and daily, including when the desktop app is closed. Choose a channel, disable automatic installation or restore the previous version here. Changes to the system update policy require administrator approval. |
 
 ### Backup status in the system tray
 
@@ -78,6 +78,9 @@ The tray status covers the desktop app and its agent. Commands launched directly
 | ![Active backup with progress, throughput and estimated time](docs/screenshots/backup-progress.png) | ![Dated restore points and a searchable file tree](docs/screenshots/restore.png) |
 
 The screenshots are rendered from the desktop interface using sample data. [See the setup, settings, schedule and dark-mode gallery](docs/screenshots/README.md).
+
+
+New plans default to daily backups. The Windows and macOS installers start the background agent during the initial administrator-approved installation. Debian starts the system agent as root on a new systemd installation, and Linux desktop plans run under the signed-in user. On macOS, the source files still require the backup account's macOS privacy permission. A desktop window already open during a system update picks up the new version the next time it opens.
 
 ## Command line
 

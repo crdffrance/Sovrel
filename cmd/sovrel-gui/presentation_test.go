@@ -1,6 +1,8 @@
 package main
 
 import (
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +82,86 @@ func TestProgressPanelShowsThroughputAndRemainingTime(t *testing.T) {
 			t.Error("stalled restore still showing old speed or ETA")
 		}
 	})
+}
+
+func TestRestoreProgressFollowsTheRestoreTab(t *testing.T) {
+	t.Setenv("SOVREL_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	u := testDesktop(t)
+	finish := make(chan struct{})
+	inRestore := func() bool {
+		return slices.Contains(u.restore.footer.Objects, fyne.CanvasObject(u.operationPanel))
+	}
+	inHeader := func() bool {
+		return slices.Contains(u.operationHeader.Objects, fyne.CanvasObject(u.operationPanel))
+	}
+	u.dispatch(func() {
+		u.tabs.SelectIndex(restoreView)
+		u.action("Restore", func() (string, error) {
+			<-finish
+			return "", nil
+		})
+		if !inRestore() || inHeader() || u.operationPanel.Hidden || u.indeterminate.Hidden {
+			t.Error("restore preparation did not show an animated bar in the restore panel")
+		}
+		u.presentProgress(app.OperationProgress{Phase: app.PhaseRestore, BytesDone: 20, BytesTotal: 80}, time.Now())
+		if u.progress.Hidden || !u.indeterminate.Hidden || u.progress.Value != .25 {
+			t.Errorf("restore did not show its measured progress: %f", u.progress.Value)
+		}
+		u.tabs.SelectIndex(activityView)
+		if inRestore() || !inHeader() || u.cancelButton.Hidden {
+			t.Error("switching tabs did not keep the active restore and its cancel control visible")
+		}
+		u.tabs.SelectIndex(restoreView)
+		if !inRestore() || inHeader() || u.progress.Value != .25 {
+			t.Error("returning to Restore lost the operation's progress")
+		}
+	})
+	close(finish)
+	waitDesktop(t, u, func() bool { return !u.busy && u.operationPanel.Hidden })
+}
+
+func TestRestorePointLoadingIndicatorStopsOnErrorAndCancellation(t *testing.T) {
+	u := testDesktop(t)
+	r := u.restore
+	u.overview.Config = filepath.Join(t.TempDir(), "missing-config.yaml")
+	callbacks := make(chan func(), 1)
+	u.dispatch = func(callback func()) { callbacks <- callback }
+	complete := func() {
+		t.Helper()
+		select {
+		case callback := <-callbacks:
+			callback()
+		case <-time.After(5 * time.Second):
+			t.Fatal("restore point lookup did not return")
+		}
+	}
+	start := func() {
+		t.Helper()
+		r.loadHistory()
+		if !r.loading || r.historyIndicator.Hidden || !r.historyWait.Running() || !r.refresh.Disabled() {
+			t.Fatal("restore point lookup did not show its animated indicator")
+		}
+	}
+	assertStopped := func() {
+		t.Helper()
+		if r.loading || !r.historyIndicator.Hidden || r.historyWait.Running() || r.refresh.Disabled() {
+			t.Fatal("restore point lookup left a loading indicator visible")
+		}
+	}
+	start()
+	complete()
+	assertStopped()
+	if !strings.Contains(r.message.Text, "Could not load restore points") {
+		t.Error("lookup failure did not leave its error visible")
+	}
+
+	start()
+	r.cancelReads()
+	complete()
+	assertStopped()
+	if !r.message.Hidden {
+		t.Error("cancelled lookup overwrote the current restore panel")
+	}
 }
 
 func TestScheduledBackupProgressFollowsSelectedPlan(t *testing.T) {

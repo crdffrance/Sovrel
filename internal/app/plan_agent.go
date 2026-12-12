@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,29 +14,47 @@ import (
 	"sovrel.local/sovrel/internal/update"
 )
 
-// The Windows scheduled task restarts the agent after a nonzero exit.
+// Task Scheduler and the Linux user service restart the agent after a nonzero exit.
 var errAgentRestart = errors.New("agent restarting to load the updated executable")
 
 // The service entry point stays at the default path after that plan is removed.
 func agentEnableConfig(defaultConfig string) (Config, string, error) {
-	if !PlanRemoved(defaultConfig) {
-		c, err := readConfig(defaultConfig)
-		return c, defaultConfig, err
-	}
 	plans, err := ListPlans(defaultConfig)
 	if err != nil {
 		return Config{}, "", err
 	}
 	for _, plan := range plans {
-		c, err := readConfig(plan.Config)
-		if err != nil || c.LocalVault == "" || validateAgentTasks(c) != nil || checkRegular(desktopSetupMarker(c.LocalVault)) == nil {
+		c, ready, err := initializedAgentPlan(plan.Config)
+		if err != nil {
+			if plan.Config == defaultConfig {
+				return Config{}, "", err
+			}
 			continue
 		}
-		if _, err := os.Stat(c.LocalVault); err == nil {
+		if ready {
 			return c, plan.Config, nil
 		}
 	}
 	return Config{}, "", nil // The supervisor can wait for a new plan.
+}
+
+func initializedAgentPlan(config string) (Config, bool, error) {
+	c, err := readConfig(config)
+	if errors.Is(err, os.ErrNotExist) {
+		return Config{}, false, nil
+	}
+	if err != nil {
+		return Config{}, false, err
+	}
+	if c.LocalVault == "" || checkRegular(desktopSetupMarker(c.LocalVault)) == nil {
+		return c, false, nil
+	}
+	if err := checkRegular(c.LocalVault); errors.Is(err, os.ErrNotExist) {
+		return c, false, nil
+	} else if err != nil {
+		return Config{}, false, err
+	}
+	return c, true, validateAgentTasks(c)
 }
 
 type agentFailure struct {
@@ -89,7 +106,7 @@ func readWindowsAgentFailure(config string, since time.Time) string {
 // scheduler owns its own state directory and lock; adding a plan starts it
 // without restarting the installed OS service.
 func runPlanSupervisor(ctx context.Context, defaultConfig string, out, log io.Writer) error {
-	return runPlanSupervisorWithInterval(ctx, defaultConfig, out, log, time.Minute)
+	return runPlanSupervisorWithInterval(ctx, defaultConfig, out, log, 5*time.Second)
 }
 
 func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, out, log io.Writer, interval time.Duration) error {
@@ -102,6 +119,7 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	executable, _ := os.Executable()
 	initialBinary := agentBinaryInfo(executable)
 	windowsInstalled := false
+	linuxUserAgent := runtime.GOOS == "linux" && executable == "/usr/local/bin/sovrel-gui"
 	if runtime.GOOS == "windows" {
 		if targets, err := update.InstalledDesktopTargets(); err == nil {
 			windowsInstalled = strings.EqualFold(filepath.Clean(executable), targets.CLI)
@@ -131,13 +149,19 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		}
 		active := make(map[string]bool, len(plans))
 		for _, plan := range plans {
-			if DesktopSetupPending(plan.Config) {
+			if _, ok := workers[plan.Config]; ok {
+				active[plan.Config] = true
+				continue
+			}
+			_, ready, err := initializedAgentPlan(plan.Config)
+			if err != nil {
+				recordWindowsAgentFailure(plan.Config, err)
+				journal.warn("Could not start plan %s: %s", plan.Name, DesktopErrorMessage(plan.Config, err))
+			}
+			if !ready || err != nil {
 				continue
 			}
 			active[plan.Config] = true
-			if _, ok := workers[plan.Config]; ok {
-				continue
-			}
 			workerCtx, cancel := context.WithCancel(ctx)
 			done := make(chan error, 1)
 			workers[plan.Config] = worker{cancel: cancel, done: done}
@@ -171,8 +195,8 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		recordWindowsAgentFailure(defaultConfig, err)
 		return err
 	}
-	if len(workers) == 0 && !PlanRemoved(defaultConfig) {
-		return fmt.Errorf("no configured backup plans under %s", defaultConfig)
+	if len(workers) == 0 {
+		journal.info("Waiting for a backup plan.")
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -181,11 +205,11 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if (windowsInstalled || executable == "/usr/local/bin/sovrel") && agentBinaryReplaced(executable, initialBinary) {
+			if (windowsInstalled || linuxUserAgent || executable == "/usr/local/bin/sovrel") && agentBinaryReplaced(executable, initialBinary) {
 				journal.info("Installed binary changed. Finishing active operations before restarting the agent.")
 				restarting = true
 				close(drain)
-				if windowsInstalled {
+				if windowsInstalled || linuxUserAgent {
 					return errAgentRestart
 				}
 				return nil

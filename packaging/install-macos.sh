@@ -67,16 +67,66 @@ if [ "$existing_vault" -eq 0 ] && [ ! -e "$admin/secret" ]; then
   chown "$account" "$admin/secret"
   chmod 0600 "$admin/secret"
 fi
+updater_plist=/Library/LaunchDaemons/com.sovrel.update.plist
+# A persistent root job must load the CLI from administrator-owned directories.
+# Custom Homebrew-owned installation directories retain interactive updates.
+protected_cli_path() {
+  for path in /usr/local /usr/local/bin /usr/local/bin/sovrel; do
+    [ ! -L "$path" ] && [ "$(stat -f %u "$path")" = 0 ] || return 1
+    mode=$(stat -f %Lp "$path")
+    [ "$((0$mode & 022))" -eq 0 ] || return 1
+  done
+}
+if protected_cli_path; then
+  if [ ! -e /usr/local/bin/sovrel.update-policy ]; then
+    /usr/local/bin/sovrel update --automatic-policy=stable
+  fi
+  if [ -L "$updater_plist" ]; then fail "Unexpected symbolic link: $updater_plist"; fi
+  if [ ! -e "$updater_plist" ]; then
+    staged=$(mktemp /Library/LaunchDaemons/.sovrel-update.XXXXXX)
+    cat > "$staged" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.sovrel.update</string>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string>
+<string>
+for path in /usr/local /usr/local/bin /usr/local/bin/sovrel; do
+  [ ! -L "$path" ] &amp;&amp; [ "$(/usr/bin/stat -f %u "$path")" = 0 ] || exit 1
+  mode=$(/usr/bin/stat -f %Lp "$path")
+  [ "$((0$mode &amp; 022))" -eq 0 ] || exit 1
+done
+exec /usr/local/bin/sovrel update --scheduled
+</string></array>
+<key>RunAtLoad</key><true/>
+<key>StartInterval</key><integer>86400</integer>
+<key>ExitTimeOut</key><integer>180</integer>
+</dict></plist>
+EOF
+    /usr/bin/plutil -lint "$staged"
+    chmod 0644 "$staged"
+    mv "$staged" "$updater_plist"
+  fi
+  if ! /bin/launchctl print system/com.sovrel.update >/dev/null 2>&1; then
+    /bin/launchctl bootstrap system "$updater_plist"
+  fi
+else
+  printf 'Sovrel system updates require an administrator-owned /usr/local/bin. Interactive updates remain available.\n' >&2
+fi
 printf 'Installed the CRDF Sovrel desktop app and CLI. The recovery kit path is %s.\n' "$kit"
 if [ "$recover" -eq 1 ]; then
   printf 'Existing vault detected with missing local setup. Open CRDF Sovrel and choose Recover, or run sovrel setup --recover with the original kit.\n'
   exit 0
+fi
+if [ ! -e "$admin/config.yaml.agent-disabled" ] && [ ! -e /Library/LaunchDaemons/com.sovrel.agent.plist ]; then
+  /usr/local/bin/sovrel --config "$admin/config.yaml" agent enable
 fi
 if [ "$existing_vault" -eq 1 ]; then
   printf 'Existing repository retained; no new recovery key was generated.\n'
   [ -f "$kit/private.json" ] && [ -f "$kit/public.json" ] || printf 'The original recovery kit is missing at this path; keep your external copy safe.\n'
   exit 0
 fi
+
 printf 'Copy the recovery kit off this Mac and keep it private.\n'
 if [ "$no_setup" -eq 1 ]; then
   printf 'Run sovrel setup or open CRDF Sovrel to finish configuration.\n'

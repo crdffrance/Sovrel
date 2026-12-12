@@ -29,6 +29,16 @@ go test -mod=readonly -count=1 -run '^(TestPlanScheduleSavesAutomatically|TestCo
 
 These tests exercise live agent reloads, pausing and resuming a plan, retry status, automatic saves in the plan editor, clipboard export across plans, and the tray cancellation action. They use local fixtures and the desktop test driver.
 
+## Installed agents
+
+Release jobs use the native scheduler on Windows, macOS and Linux. Each job creates a disposable plan, enables its cadence, verifies two points produced by the background agent with the desktop closed, and restores both byte-for-byte. The older point is restored with the offline recovery identity and fingerprint. The test also checks that a paused plan produces no snapshot.
+
+To run the same test against a disposable supervisor profile, point `SOVREL_AGENT_TEST_CONFIG` at its base configuration path and `SOVREL_AGENT_TEST_CLI` at the matching CLI. The test creates a temporary named plan next to the base configuration.
+
+```sh
+go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
+```
+
 ## Remote destinations
 
 Use disposable credentials, an isolated S3 bucket or SMB share, and test files created for the run.

@@ -127,3 +127,7 @@ begin
     RunPowerShell(Arguments, '{#ProductName} could not finish uninstallation');
   end;
 end;
+
+
+[UninstallDelete]
+Type: files; Name: "{app}\sovrel.exe.update-policy"

@@ -16,7 +16,7 @@ sudo ./install.sh --config ./config.yaml --init
 
 The installer creates the `sovrel` account, installs the CLI and desktop app in `/usr/local/bin`, and puts the public key in `/etc/sovrel`. A new recovery kit is normally created under `/root/sovrel-recovery-kit`. Keep the private key and the fingerprint printed by `init` off the server. Pass `--public-key FILE` to preserve an existing recovery identity. For `secret_mode: phrase`, use `--secret FILE` with a private passphrase file. File mode generates a 32-byte secret if it is missing. To add the desktop component to an older CLI-only install, rerun the Linux installer.
 
-Use the backup account for manual operations. For the standard service account, use `sudo -u sovrel /usr/local/bin/sovrel --config /etc/sovrel/config.yaml COMMAND`. The account needs read and directory traversal access to every configured source. Where root access is required, the assistant can configure root mode. For an existing installation use `sudo sovrel agent enable --user root`. That mode gives the service access to the host as root.
+Run manual commands under the same account as the agent. On Debian, the system service runs as root by default, so use `sudo sovrel COMMAND`. If you choose the dedicated service account with `sudo sovrel agent enable --user sovrel`, run manual commands with `sudo -u sovrel /usr/local/bin/sovrel --config /etc/sovrel/config.yaml COMMAND`. That account needs read and directory traversal access to every configured source.
 
 ### Resume or recover setup
 
@@ -30,7 +30,7 @@ Choose `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` from the [la
 
 The standard layout is `/volume1/sovrel-admin`, with the CLI in `bin/sovrel`, settings in `config.yaml`, and the offline identity in `recovery-kit`. Copy the kit and fingerprint away from the NAS. Run a backup and test a restore as the task account before enabling automation.
 
-In DSM Task Scheduler, create one triggered user-defined script at boot for the same account. Use `/volume1/sovrel-admin/daemon-task.sh` as the command. Run it once from the scheduler and check `/volume1/sovrel-admin/bin/sovrel agent status`. Restart the task after updating the executable. If you use the supplied daily `backup-task.sh` instead, disable the boot-up daemon task. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
+In DSM Task Scheduler, create one triggered user-defined script at boot for the same account. Use `/volume1/sovrel-admin/daemon-task.sh` as the command. Run it once from the scheduler and check `/volume1/sovrel-admin/bin/sovrel agent status`. Restart the task after updating the executable. If you installed Sovrel as root, schedule `/volume1/sovrel-admin/update-task.sh` as a daily task under the same account to install verified updates. If you use the supplied daily `backup-task.sh` instead, disable the boot-up daemon task. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
 
 ## Verify a download
 
@@ -166,12 +166,43 @@ Run `sovrel secret convert` as an authorized backup administrator to convert a 3
 
 Generate the offline identity in a private directory on a trusted device with `sovrel keygen --private recovery-private.json --public recovery-public.json`. Place only the public key at the configured `recovery_public_key` path. Set `local_vault`, `secret_file` and an absolute `cache_dir` outside the source trees. For file mode, create exactly 32 random bytes, for example `(umask 077; set -C; head -c 32 /dev/urandom > /path/to/secret)`. For phrase mode, use a private file containing the phrase and set `secret_mode: phrase`. Give only the backup account access to the secret using `0600` or `0400`. Run `sovrel init` as that account, then record the printed fingerprint with the offline private identity.
 
+The system agent starts during installation and can run with the desktop window closed. Reinstalling with retained data restores a missing service. To pause a single plan, use `agent schedule --backup off` for that plan. To pause the machine's agent across reinstalls, use `agent disable`; `agent enable` resumes it. On Debian, the system agent runs as root by default. Choose `sudo sovrel agent enable --user sovrel` if you want to limit it to the dedicated backup account. Linux desktop-only plans use the signed-in account's systemd user service.
+
+### Windows agent stuck in the task queue
+
+A `Queued` task is waiting for Windows Task Scheduler. The last run result refers to the previous execution. The native installer replaces a stalled Sovrel registration. On an older build, an elevated PowerShell session can re-register the task while keeping the backup plans and repositories.
+
+```powershell
+$task = Get-ScheduledTask -TaskName SovrelAgent -ErrorAction SilentlyContinue
+if ($task.State -eq 'Queued') {
+    Stop-ScheduledTask -TaskName SovrelAgent -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName SovrelAgent -Confirm:$false
+}
+$sovrel = Join-Path $env:ProgramFiles 'Sovrel\sovrel.exe'
+& $sovrel agent enable
+& $sovrel agent status
+```
+
+With a configured plan, `daemon=running` confirms that the agent started.
+
+## Automatic updates
+
+The full native installers register an operating-system update task on Windows, macOS and systemd Linux. The installer selects Stable the first time it creates a machine update policy, including when upgrading an existing installation. Once set, that policy is kept on in-place upgrades. Install the full package once when moving from a build that only updated the executables. Use the desktop settings or an elevated terminal to change the machine policy.
+
+```text
+sovrel update --automatic-policy=stable
+sovrel update --automatic-policy=preview
+sovrel update --automatic-policy=off
+```
+
+The scheduler runs the installed CLI, verifies the signed release and keeps the previous version available for rollback. The backup agent and an open desktop app can finish using the already-loaded binaries. An existing desktop window shows the new version on its next launch. Linux personal plans remain under the user's systemd session. macOS background backups run under the desktop account and use its folder permissions.
+
 ## Uninstall
 
 - **Windows.** Uninstall from Settings or run `sovrel uninstall` in an elevated PowerShell terminal. Use `--keep-data` to preserve local state.
 - **macOS.** From the desktop account that owns CRDF Sovrel's files, run `sudo sovrel uninstall`. The optional `--keep-data` flag preserves local state.
 - **Debian.** Run `sudo sovrel uninstall`. This stops the daemon and timers and removes standard paths under `/etc/sovrel`, `/var/lib/sovrel` and `/root/sovrel-recovery-kit`. It also removes the invoking desktop account's managed personal data. Other users can run `sovrel-gui --remove-personal-data` from their own accounts before removing the application. Use `--keep-data` to retain local state.
-- **DSM.** Remove the boot-up or daily scheduled task first. Run `/volume1/sovrel-admin/bin/sovrel uninstall`. This removes the administration directory and the standard local repository at `/volume1/sovrel-repository`. Use `--keep-data` to retain local state.
+- **DSM.** Remove the boot-up, backup and update tasks you registered first. Run `/volume1/sovrel-admin/bin/sovrel uninstall`. This removes the administration directory and the standard local repository at `/volume1/sovrel-repository`. Use `--keep-data` to retain local state.
 
 Store a copy of the offline kit elsewhere before uninstalling if you need to restore later. Remote S3 and SMB repositories remain available. When starting fresh, use an empty repository directory or S3 prefix.
 

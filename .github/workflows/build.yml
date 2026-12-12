@@ -159,20 +159,32 @@ jobs:
             echo 'The release binary is dynamically linked.' >&2
             exit 1
           fi
-      - name: Smoke test native Linux installation and removal
-        if: matrix.arch == 'amd64'
+      - name: Test installed Linux agent and removal
         shell: bash
         env:
           VERSION_TAG: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          package="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-amd64"
+          package="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-$ARCH"
           sudo "$package/install.sh" --no-setup
+          trap 'sudo /usr/local/bin/sovrel uninstall' EXIT
+          test "$(cat /usr/local/bin/sovrel.update-policy)" = stable
+          systemctl is-enabled --quiet sovrel-update.timer
+          sudo /usr/local/bin/sovrel update --automatic-policy=off
+          systemctl is-enabled --quiet sovrel-daemon.service
+          systemctl is-active --quiet sovrel-daemon.service
+          go test -mod=readonly -c -o "$RUNNER_TEMP/sovrel-agent.test" ./internal/app
+          sudo env SOVREL_AGENT_TEST_CONFIG=/etc/sovrel/config.yaml SOVREL_AGENT_TEST_CLI=/usr/local/bin/sovrel \
+            "$RUNNER_TEMP/sovrel-agent.test" -test.v -test.run '^TestInstalledAgentBackupRestore$' -test.timeout 4m
           test -x /usr/local/bin/sovrel
           test -x /usr/local/bin/sovrel-gui
           test -f /usr/local/share/applications/sovrel.desktop
           test "$(/usr/local/bin/sovrel-gui --version)" = "$VERSION_TAG"
+          sudo "$package/install.sh" --no-setup
+          test "$(cat /usr/local/bin/sovrel.update-policy)" = off
           sudo /usr/local/bin/sovrel uninstall
+          trap - EXIT
           test ! -e /usr/local/bin/sovrel-gui
           test ! -e /usr/local/share/applications/sovrel.desktop
       - name: Test packaged Linux CLI backup and restore

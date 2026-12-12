@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"sovrel.local/sovrel/internal/update"
 )
@@ -27,6 +28,16 @@ func updateTargetIsInstalledCLI() bool {
 }
 
 func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
+	if len(args) == 1 {
+		if args[0] == "--scheduled" {
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+			defer cancel()
+			return update.RunAutomatic(ctx, Version, out)
+		}
+		if policy, ok := strings.CutPrefix(args[0], "--automatic-policy="); ok {
+			return update.SetAutomaticPolicy(policy)
+		}
+	}
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
 	flags.SetOutput(out)
 	check := flags.Bool("check", false, "check for a newer signed release")

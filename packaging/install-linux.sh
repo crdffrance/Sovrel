@@ -245,7 +245,21 @@ install -m 0755 "$package_dir/uninstall.sh" "$uninstall_dest"
 install -m 0644 "$package_dir/systemd/sovrel-backup.service" /etc/systemd/system/sovrel-backup.service
 install -m 0644 "$package_dir/systemd/sovrel-backup.timer" /etc/systemd/system/sovrel-backup.timer
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  if [ ! -e "$binary_dest.update-policy" ]; then
+    "$binary_dest" update --automatic-policy=stable
+  fi
+  for unit in sovrel-update.service sovrel-update.timer; do
+    target="/etc/systemd/system/$unit"
+    no_link "$target"
+    if [ -e "$target" ]; then
+      regular "$target"
+      grep -q '^# Managed by Sovrel.$' "$target" || fail "An unmanaged unit already exists: $target"
+    fi
+  done
+  install -m 0644 "$package_dir/systemd/sovrel-update.service" /etc/systemd/system/sovrel-update.service
+  install -m 0644 "$package_dir/systemd/sovrel-update.timer" /etc/systemd/system/sovrel-update.timer
   systemctl daemon-reload
+  systemctl enable --now sovrel-update.timer
 fi
 
 if [ "$do_init" -eq 1 ]; then
@@ -261,7 +275,11 @@ if [ "$enable_timer" -eq 1 ]; then
   systemctl enable --now sovrel-backup.timer
 fi
 if [ "$enable_daemon" -eq 1 ]; then
-  "$binary_dest" --config "$config_dest" daemon enable
+  "$binary_dest" --config "$config_dest" agent enable --user root
+elif [ "$enable_timer" -eq 0 ] && [ "$recover_mode" -eq 0 ] && [ -d /run/systemd/system ] &&
+  [ ! -e "$config_dest.agent-disabled" ] && [ ! -e /etc/systemd/system/sovrel-daemon.service ] &&
+  ! systemctl is-enabled --quiet sovrel-backup.timer; then
+  "$binary_dest" --config "$config_dest" agent enable --user root
 fi
 printf 'Installed Sovrel at %s.\n' "$binary_dest"
 if [ "$recover_mode" -eq 1 ]; then

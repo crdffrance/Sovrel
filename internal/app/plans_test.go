@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -253,5 +255,63 @@ func TestIndependentPlansBackupVerifyRestore(t *testing.T) {
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("plan schedulers did not stop")
+	}
+}
+
+func TestPlanSupervisorWaitsForFirstPlan(t *testing.T) {
+	base := t.TempDir()
+	config := filepath.Join(base, "config.yaml")
+	if _, active, err := agentEnableConfig(config); err != nil || active != "" {
+		t.Fatalf("new installation should allow an idle agent: %q, %v", active, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runPlanSupervisorWithInterval(ctx, config, io.Discard, io.Discard, 10*time.Millisecond)
+	}()
+	cache := filepath.Join(base, "cache")
+	vault := filepath.Join(base, "vault.json")
+	encoded, err := yaml.Marshal(map[string]string{
+		"host": "agent-test", "backup_interval": "off", "verify_interval": "off",
+		"prune_interval": "off", "cache_dir": cache, "local_vault": vault,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, active, err := agentEnableConfig(config); err != nil || active != "" {
+		t.Fatalf("uninitialized plan should leave the agent idle: %q, %v", active, err)
+	}
+	if err := os.WriteFile(vault, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("idle supervisor exited: %v", err)
+		case <-deadline.C:
+			t.Fatal("supervisor did not start the first initialized plan")
+		case <-ticker.C:
+			running, err := daemonRunning(cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if running {
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
 	}
 }

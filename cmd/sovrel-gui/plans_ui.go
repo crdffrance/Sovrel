@@ -608,18 +608,29 @@ func (u *desktopUI) startAgentIfStopped(config string) error {
 }
 
 func (u *desktopUI) ensureAgent(config string) error {
+	// Give the installed supervisor time to discover the new plan before
+	// requesting administrator approval to register a service.
+	if waitForPlanSchedule(config, 16) {
+		return nil
+	}
 	if err := u.startAgentIfStopped(config); err != nil {
 		return err
 	}
-	// An existing supervisor discovers new plans on its next one-minute pass.
-	for attempt := 0; attempt < 130; attempt++ {
+	if !waitForPlanSchedule(config, 130) {
+		return errors.New(tr("schedule saved. The agent has not reported its next backup yet"))
+	}
+	return nil
+}
+
+func waitForPlanSchedule(config string, attempts int) bool {
+	for range attempts {
 		state, err := app.ReadDesktopPlan(config)
 		if err == nil && state.AgentRunning && (state.BackupInterval == "off" || !state.NextBackup.IsZero() || state.ActiveTask == "backup") {
-			return nil
+			return true
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	return errors.New(tr("schedule saved. The agent has not reported its next backup yet"))
+	return false
 }
 
 func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObject {

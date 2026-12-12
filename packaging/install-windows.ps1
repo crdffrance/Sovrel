@@ -80,7 +80,8 @@ function Set-InstallAcl([string]$Path) {
     if ($LASTEXITCODE -ne 0) { throw "Could not protect installation directory $Path" }
 }
 $existingVault = Test-Path -LiteralPath (Join-Path $admin 'vault.json')
-$existingSetup = $existingVault -or (Test-Path -LiteralPath (Join-Path $admin 'config.yaml'))
+$existingSetup = $existingVault -or (Test-Path -LiteralPath (Join-Path $admin 'config.yaml')) -or
+    (Test-Path -LiteralPath (Join-Path $admin 'config.yaml.removed')) -or (Test-Path -LiteralPath (Join-Path $admin 'plans'))
 $desktopSid = if (-not $existingSetup) { Get-DesktopUserSid } else { '' }
 $recover = $false
 if ($existingVault) {
@@ -137,6 +138,40 @@ if (-not $existingSetup -and -not (Test-Path -LiteralPath $secret)) {
     [Array]::Clear($bytes, 0, $bytes.Length)
 }
 if (-not $existingSetup) { Set-PrivateAcl $secret $desktopSid }
+$installedCLI = Join-Path $install 'sovrel.exe'
+$agent = Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
+$agentDisabled = Test-Path -LiteralPath (Join-Path $admin 'config.yaml.agent-disabled')
+if (-not $recover -and -not $agentDisabled -and ($null -eq $agent -or $agent.State -eq 'Queued')) {
+    if ($null -ne $agent -and $agent.State -eq 'Queued') {
+        # Discard only the stalled scheduler registration. Plans and data stay in place.
+        Stop-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName 'SovrelAgent' -Confirm:$false
+    }
+    & $installedCLI --config (Join-Path $admin 'config.yaml') agent enable
+    if ($LASTEXITCODE -ne 0) { throw 'The Sovrel backup agent could not be enabled.' }
+    $deadline = [datetime]::UtcNow.AddSeconds(15)
+    do {
+        $agentState = (Get-ScheduledTask -TaskName 'SovrelAgent').State
+        if ($agentState -eq 'Running') { break }
+        Start-Sleep -Milliseconds 250
+    } while ([datetime]::UtcNow -lt $deadline)
+    if ($agentState -ne 'Running') {
+        throw "The Sovrel backup agent did not start. Task Scheduler state: $agentState."
+    }
+}
+$policy = "$installedCLI.update-policy"
+if (-not (Test-Path -LiteralPath $policy)) {
+    & $installedCLI update --automatic-policy=stable
+    if ($LASTEXITCODE -ne 0) { throw 'The Sovrel automatic update policy could not be initialized.' }
+}
+$updateAction = New-ScheduledTaskAction -Execute $installedCLI -Argument 'update --scheduled' -WorkingDirectory $install
+$updateTriggers = @(
+    New-ScheduledTaskTrigger -AtStartup
+    New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours(3))
+)
+$updateSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
+$updateAccount = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+Register-ScheduledTask -TaskName 'SovrelUpdater' -Action $updateAction -Trigger $updateTriggers -Settings $updateSettings -Principal $updateAccount -Description 'Verify and install signed CRDF Sovrel updates' -Force | Out-Null
 Write-Host "Installed CRDF Sovrel. The recovery kit path is $kit."
 if ($recover) {
     Write-Host 'Existing vault detected with missing local setup. Open CRDF Sovrel and choose Recover, or run sovrel setup --recover with the original kit.'

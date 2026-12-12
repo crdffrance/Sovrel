@@ -29,6 +29,11 @@ func (s *Service) CheckUpdate(channel string) (UpdateInfo, error) {
 		_, guiErr := os.Stat(targets.GUI + ".previous")
 		result.Previous = cliErr == nil && guiErr == nil
 	}
+	if result.Status.Request == "" && result.Status.State == "complete" && update.NewerVersion(result.Status.Version, result.Current) {
+		// The system updater already installed the newer version. A
+		// running window keeps its version until the next launch.
+		return result, nil
+	}
 	candidate, err := update.NewClient().CheckForPlatformChannel(context.Background(), app.Version, runtime.GOOS, runtime.GOARCH, channel)
 	if err != nil {
 		result.Error = err.Error()
@@ -38,6 +43,14 @@ func (s *Service) CheckUpdate(channel string) (UpdateInfo, error) {
 		result.Available, result.Tag, result.Archive = true, candidate.Tag, candidate.Archive
 	}
 	return result, nil
+}
+
+func changeAutomaticUpdatePolicy(policy string) error {
+	targets, err := update.InstalledDesktopTargets()
+	if err != nil {
+		return err
+	}
+	return runElevatedCLI(targets.CLI, []string{"update", "--automatic-policy=" + policy})
 }
 
 func (s *Service) InstallUpdate(rollback bool, channel string, background bool) (string, error) {

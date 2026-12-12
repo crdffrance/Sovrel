@@ -31,7 +31,7 @@ if [ "$keep_data" -eq 0 ]; then
 fi
 rm -f "$admin/bin/sovrel" "$admin/bin/sovrel.previous" \
   "$admin/bin/sovrel.update.lock" "$admin/backup-task.sh" \
-  "$admin/daemon-task.sh" "$admin/uninstall.sh"
+  "$admin/daemon-task.sh" "$admin/update-task.sh" "$admin/bin/sovrel.update-policy" "$admin/uninstall.sh"
 rmdir "$admin/bin" 2>/dev/null || true
 if [ "$keep_data" -eq 0 ]; then
   rm -rf "$admin" /volume1/sovrel-repository

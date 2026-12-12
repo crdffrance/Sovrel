@@ -72,28 +72,29 @@ type desktopUI struct {
 	recoveryWizard                                                 *recoveryWizard
 	restore                                                        *restoreViewState
 
-	status                         *outcomeLabel
-	progress                       *widget.ProgressBar
-	indeterminate                  *widget.ProgressBarInfinite
-	progressText                   *outcomeLabel
-	transferText                   *widget.Label
-	transfer                       app.TransferRate
-	operationPanel                 *fyne.Container
-	operationTitle                 *widget.Label
-	cancelButton, operationDetails *widget.Button
-	dismissOperation               *widget.Button
-	busy, cancelRequested          bool
-	backupCancel                   context.CancelFunc
-	savedPoints                    int
-	operationPlan                  string
-	operationPlanID                string
-	operationConfig                string
-	activityLog, activityDetail    *widget.Label
-	activityList                   *widget.List
-	copyLogsButton                 *widget.Button
-	sessionLog                     bytes.Buffer
-	sessionLogTrimmed              bool
-	results                        []activityResult
+	status                          *outcomeLabel
+	progress                        *widget.ProgressBar
+	indeterminate                   *widget.ProgressBarInfinite
+	progressText                    *outcomeLabel
+	transferText                    *widget.Label
+	transfer                        app.TransferRate
+	operationPanel, operationHeader *fyne.Container
+	restoreOperation                bool
+	operationTitle                  *widget.Label
+	cancelButton, operationDetails  *widget.Button
+	dismissOperation                *widget.Button
+	busy, cancelRequested           bool
+	backupCancel                    context.CancelFunc
+	savedPoints                     int
+	operationPlan                   string
+	operationPlanID                 string
+	operationConfig                 string
+	activityLog, activityDetail     *widget.Label
+	activityList                    *widget.List
+	copyLogsButton                  *widget.Button
+	sessionLog                      bytes.Buffer
+	sessionLogTrimmed               bool
+	results                         []activityResult
 }
 
 func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
@@ -153,6 +154,7 @@ func (u *desktopUI) content() fyne.CanvasObject {
 		container.NewTabItemWithIcon(tr("Activity"), theme.ListIcon(), activity),
 	)
 	u.tabs.OnSelected = func(tab *container.TabItem) {
+		u.placeOperationBanner()
 		if tab != u.tabs.Items[restoreView] {
 			u.restore.cancelReads()
 		}
@@ -176,8 +178,8 @@ func (u *desktopUI) content() fyne.CanvasObject {
 	})
 	u.updateNotice.Hide()
 	header := surface(inset(container.NewBorder(nil, nil, brand, container.NewHBox(u.updateNotice, about, settings)), 5, 12), surfaceColor, 12, true)
-	top := container.NewVBox(header, u.operationBanner())
-	u.shell = container.NewBorder(top, u.status.view, nil, nil, u.tabs)
+	u.operationHeader = container.NewVBox(header, u.operationBanner())
+	u.shell = container.NewBorder(u.operationHeader, u.status.view, nil, nil, u.tabs)
 	return container.NewPadded(u.shell)
 }
 

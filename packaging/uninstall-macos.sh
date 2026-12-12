@@ -28,6 +28,8 @@ if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-}" != root ]; then
     fi
   fi
 fi
+launchctl bootout system/com.sovrel.update >/dev/null 2>&1 || true
+rm -f /Library/LaunchDaemons/com.sovrel.update.plist /usr/local/bin/sovrel.update-policy
 launchctl bootout system/com.sovrel.agent >/dev/null 2>&1 || true
 rm -f /Library/LaunchDaemons/com.sovrel.agent.plist
 rm -rf /Applications/Sovrel.app

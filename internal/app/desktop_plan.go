@@ -124,7 +124,8 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	}
 	result.LastScheduledSuccess = state.LastSuccess
 	state = state.withManualBackup(c.CacheDir)
-	result.AgentRunning, err = daemonRunning(c.CacheDir)
+	locked, err := daemonRunning(c.CacheDir)
+	result.AgentRunning = locked && state.PID > 0
 	if !result.AgentRunning {
 		result.AgentError = readWindowsAgentFailure(config, state.Started)
 	}

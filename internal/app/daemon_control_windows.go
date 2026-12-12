@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
+	"sovrel.local/sovrel/internal/update"
 )
 
 const windowsAgentTask = `\SovrelAgent`
@@ -56,6 +57,17 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if !strings.EqualFold(filepath.Clean(configPath), layout.config) {
 		return errors.New("agent enable requires the installed configuration")
 	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	targets, err := update.InstalledDesktopTargets()
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(filepath.Clean(self), targets.CLI) {
+		return errors.New("enable the Windows agent from the installed Sovrel CLI")
+	}
 	c, activeConfig, err := agentEnableConfig(configPath)
 	if err != nil {
 		return err
@@ -81,9 +93,9 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 <RegistrationInfo><Description>Sovrel scheduled backup, verification and retention agent</Description></RegistrationInfo>
 <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
 <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowStartOnDemand>true</AllowStartOnDemand><RunOnlyIfIdle>false</RunOnlyIfIdle><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure></Settings>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowStartOnDemand>true</AllowStartOnDemand><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfIdle>false</RunOnlyIfIdle><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure></Settings>
 <Actions Context="Author"><Exec><Command>` + taskXMLValue(layout.bin) + `</Command><Arguments>--config "` + taskXMLValue(configPath) + `" agent run --all</Arguments></Exec></Actions></Task>`)
-	file, err := os.CreateTemp(layout.admin, ".sovrel-agent-*.xml")
+	file, err := os.CreateTemp(filepath.Dir(layout.bin), ".sovrel-agent-*.xml")
 	if err != nil {
 		return err
 	}
