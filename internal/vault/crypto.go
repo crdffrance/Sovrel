@@ -84,6 +84,11 @@ func NormalizeEncryption(mode string) (string, error) {
 
 func (v *Vault) Encryption() string { return v.cipher }
 
+// SQLStagingKey protects a local capture independently of the repository cipher.
+func (v *Vault) SQLStagingKey(scope string) []byte {
+	return derive(v.objectKey, nil, "local/sql-staging-v1/"+scope)
+}
+
 // ID detects duplicates only within a repository and its supplied domain.
 func (v *Vault) ID(domain string, b []byte) string {
 	m := hmac.New(sha256.New, v.idKey)

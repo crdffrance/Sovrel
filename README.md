@@ -25,7 +25,7 @@ Open the **[latest stable release](https://github.com/crdffrance/Sovrel/releases
 | Debian / Linux | `sovrel-v*-linux-amd64.tar.gz` or `sovrel-v*-linux-arm64.tar.gz` | CLI, native desktop app and systemd service. Use the [Debian installer](#quick-start-on-debian) for guided setup. |
 | Synology DSM | `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` | CLI archive and task scripts. Follow the [DSM setup guide](docs/cli.md#install-on-synology-dsm). |
 
-**Local folders and S3-compatible buckets** are supported on all four platforms. **Direct SMB** is available on Windows and macOS. File plans and MariaDB/MySQL jobs use the same repository engine. See the [database setup guide](docs/cli.md#mariadb-and-mysql-databases) for client and authentication requirements.
+**Local folders and S3-compatible buckets** are supported on all four platforms. **Direct SMB** is available on Windows and macOS. File plans and MariaDB/MySQL jobs use the same repository engine. Completed locked or best-effort SQL exports can resume after a storage interruption. See the [database setup guide](docs/cli.md#mariadb-and-mysql-databases) for client and authentication requirements.
 
 The release includes signed SHA-256 checksums and GitHub artifact attestations. The updater verifies the release signature and the downloaded archive. The Windows and macOS installers lack native OS code signatures, so installation can require explicit approval. See [manual download verification](docs/cli.md#verify-a-download).
 

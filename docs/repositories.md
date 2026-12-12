@@ -46,7 +46,7 @@ On macOS, the boot-time agent runs as the account that owns Sovrel's installatio
 
 ## Performance and caches
 
-Backups upload and verify packs while scanning sources. Restore fetches packs ahead for large files and restores independent files concurrently. Repository index, manifest and pack checks run concurrently as well. Manifest reads are capped at two. Worker count defaults to four for backup, restore, verification, pruning, status and snapshot listing. Use `--workers N` or `SOVREL_WORKERS=N` to select 1–16 workers.
+Backups upload and verify packs while scanning sources. Restore fetches packs ahead for large files and restores independent files concurrently. A large file can use up to eight pack readers, within the configured worker limit. Concurrent file restores share at most six additional prefetch slots. Repository index, manifest and pack checks run concurrently as well. Manifest reads are capped at two. Worker count defaults to four for backup, restore, verification, pruning, status and snapshot listing. Use `--workers N` or `SOVREL_WORKERS=N` to select 1–16 workers.
 
 On local NTFS volumes, Sovrel can reuse unchanged content using the file ID and change time. During a live backup it rereads files open for writing. SMB sources and sources configured with `cautious: true` reread contents and deduplicate matching chunks. An unchanged backup should report `uploaded_content_bytes` near zero. `uploaded_metadata_bytes` includes the new snapshot, `read_bytes` measures source reads, and `downloaded_verification_bytes` measures verification downloads.
 
@@ -55,5 +55,7 @@ Restore uses the local cache to locate candidate packs and authenticates their r
 ## Append-only replica
 
 Add a `replica` block alongside `repository` in the same private configuration. Use a separate bucket or endpoint for S3, or a separate repository location for local or SMB storage. The S3 replica role needs `GetObject` and `PutObject` on its own prefix. Exclude `DeleteObject` and `DeleteObjectVersion`. Sovrel sends `If-None-Match: *` with every replica write, checks the stored bytes and leaves replica objects in place. Enforce conditional writes with a provider-side policy so the identity cannot overwrite an existing object by omitting the header. [Amazon S3 conditional write enforcement](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html)
+
+Run `sovrel replica verify --expect SNAPSHOT` to authenticate the replica's committed snapshots and packs using the local vault. The command works with the primary offline and only reads the replica. The expected snapshot ID is optional and lets you check for a specific recovery point. Use the offline identity and fingerprint to rehearse actual recovery.
 
 Run `sovrel replica sync` before the first backup with a replica configured, including after a new `init`. It verifies the primary, copies existing objects and publishes commit markers last. You can repeat it after an interruption. At runtime the backup process needs access to the replica write credentials. Retention and locks affect the primary, so the replica can keep older generations. Plan the extra storage and provider-side retention accordingly. Test recovery using the replica as the `repository` and the original offline key and fingerprint.

@@ -421,10 +421,13 @@ func (b *writer) dump(job model.Job) error {
 	b.stats.CurrentPath = job.Name + ".sql"
 	b.report(true)
 	b.debugf("Starting database dump for %q", job.Name)
-	e := b.opt.Dump(b.ctx, job, func(r io.Reader) error {
+	e := b.opt.Dump(b.ctx, job, func(r io.Reader, captured time.Time) error {
 		chunks, n, e := b.read(r, -1)
 		if e != nil {
 			return e
+		}
+		if !captured.IsZero() {
+			b.snap.Created = captured.UTC()
 		}
 		entry = model.Entry{Path: job.Name + ".sql", Kind: "file", Mode: 0600, UID: os.Getuid(), GID: os.Getgid(), Mtime: b.snap.Created, Size: n, Chunks: chunks}
 		return nil

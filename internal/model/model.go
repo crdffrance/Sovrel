@@ -59,7 +59,7 @@ type Options struct {
 	Progress          func(Stats)
 	BeforeCommit      func()
 	Debug             func(string)
-	Dump              func(context.Context, Job, func(io.Reader) error) error
+	Dump              func(context.Context, Job, func(io.Reader, time.Time) error) error
 }
 type Stats struct {
 	Files                int64  `json:"files"`

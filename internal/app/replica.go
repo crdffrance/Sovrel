@@ -36,11 +36,12 @@ func openReplica(ctx context.Context, primary store.Store, config *store.Config)
 	return store.NewReplica(cas, destination), closeReplica, nil
 }
 
-func runReplicaSync(ctx context.Context, configPath string, args []string, out io.Writer, journal *runLog) (err error) {
-	if len(args) == 0 || args[0] != "sync" {
-		return errors.New("use replica sync [--workers N]")
+func runReplica(ctx context.Context, configPath string, args []string, out io.Writer, journal *runLog) (err error) {
+	if len(args) == 0 || (args[0] != "sync" && args[0] != "verify") {
+		return errors.New("use replica sync or replica verify")
 	}
-	flags := flag.NewFlagSet("replica sync", flag.ContinueOnError)
+	verify := args[0] == "verify"
+	flags := flag.NewFlagSet("replica "+args[0], flag.ContinueOnError)
 	flags.SetOutput(journal.out)
 	workers := parallel.DefaultWorkers
 	if value := os.Getenv("SOVREL_WORKERS"); value != "" {
@@ -49,12 +50,16 @@ func runReplicaSync(ctx context.Context, configPath string, args []string, out i
 			return fmt.Errorf("invalid SOVREL_WORKERS: %w", err)
 		}
 	}
-	flags.IntVar(&workers, "workers", workers, "concurrent copy operations (1-16)")
+	flags.IntVar(&workers, "workers", workers, "concurrent repository operations (1-16)")
+	var expected string
+	if verify {
+		flags.StringVar(&expected, "expect", "", "require this committed snapshot in the replica")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || workers < 1 || workers > 16 {
-		return errors.New("replica sync requires --workers between 1 and 16")
+		return fmt.Errorf("replica %s requires --workers between 1 and 16", args[0])
 	}
 	c, err := readConfig(configPath)
 	if err != nil {
@@ -63,6 +68,9 @@ func runReplicaSync(ctx context.Context, configPath string, args []string, out i
 	journal.protect(c)
 	if c.Replica == nil {
 		return errors.New("configure replica in config.yaml first")
+	}
+	if verify {
+		return verifyReplica(ctx, c, expected, workers, out, journal)
 	}
 	primary, err := store.New(ctx, c.Repository)
 	if err != nil {
@@ -105,5 +113,29 @@ func runReplicaSync(ctx context.Context, configPath string, args []string, out i
 		return err
 	}
 	_, err = fmt.Fprintf(out, "Replica synchronized: %d objects checked; existing history is retained.\n", count)
+	return err
+}
+
+func verifyReplica(ctx context.Context, c Config, expected string, workers int, out io.Writer, journal *runLog) error {
+	s, err := store.OpenReadOnly(ctx, *c.Replica)
+	if err != nil {
+		return err
+	}
+	if closer, ok := s.(io.Closer); ok {
+		defer closer.Close()
+	}
+	v, err := vault.Load(c.LocalVault, c.SecretFile)
+	if err != nil {
+		return err
+	}
+	if err := vault.Validate(ctx, s, v); err != nil {
+		return err
+	}
+	journal.info("Verifying committed snapshots and data on the replica...")
+	snapshots, packs, err := maint.VerifyReplica(ctx, s, v, expected, workers)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Replica verified: %d snapshot(s), %d pack(s).\n", snapshots, packs)
 	return err
 }

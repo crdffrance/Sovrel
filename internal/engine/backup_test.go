@@ -413,8 +413,8 @@ func TestBestEffortSQLBackupRecordsConsistency(t *testing.T) {
 	f := setup(t)
 	f.job.Roots = nil
 	f.job.Database = &model.Database{Name: "db", Consistency: model.SQLBestEffort}
-	f.opt.Dump = func(_ context.Context, _ model.Job, consume func(io.Reader) error) error {
-		return consume(strings.NewReader("SELECT 1;"))
+	f.opt.Dump = func(_ context.Context, _ model.Job, consume func(io.Reader, time.Time) error) error {
+		return consume(strings.NewReader("SELECT 1;"), time.Time{})
 	}
 	point, _ := f.backup(t)
 	points, err := ListSnapshots(t.Context(), f.store, f.vault)
@@ -427,8 +427,8 @@ func TestDatabaseFailureAndMissingMount(t *testing.T) {
 	f := setup(t)
 	f.job.Roots = nil
 	f.job.Database = &model.Database{Name: "db"}
-	f.opt.Dump = func(ctx context.Context, j model.Job, consume func(io.Reader) error) error {
-		if e := consume(strings.NewReader("half a dump")); e != nil {
+	f.opt.Dump = func(ctx context.Context, j model.Job, consume func(io.Reader, time.Time) error) error {
+		if e := consume(strings.NewReader("half a dump"), time.Time{}); e != nil {
 			return e
 		}
 		return errors.New("db process failed")

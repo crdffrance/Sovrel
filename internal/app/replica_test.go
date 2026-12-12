@@ -132,6 +132,16 @@ func TestReplicaSyncAndOfflineRecovery(t *testing.T) {
 		t.Fatalf("replica does not contain both generations: %s", listing.String())
 	}
 	id := strings.SplitN(lines[0], "\t", 2)[0]
+	if err := os.Rename(primary, primary+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	if result, _, err := run("replica", "verify", "--expect", id); err != nil || !strings.Contains(result, "2 snapshot(s)") {
+		t.Fatalf("independent replica verification: %s %v", result, err)
+	}
+	if _, _, err := run("replica", "verify", "--expect", strings.Repeat("a", 64)); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("missing expected replica snapshot: %v", err)
+	}
+
 	dest := filepath.Join(dir, "restored")
 	if err := Run(t.Context(), append(args, "restore", id, "--to", dest), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
@@ -140,4 +150,20 @@ func TestReplicaSyncAndOfflineRecovery(t *testing.T) {
 	if err != nil || string(got) != "second" {
 		t.Fatalf("replica restore: %q, %v", got, err)
 	}
+	corrupt := filepath.Join(replica, "packs", orphan)
+	content, err = os.ReadFile(corrupt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content[len(content)-1] ^= 1
+	if err := os.WriteFile(corrupt, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := run("replica", "verify"); err == nil || !strings.Contains(err.Error(), "read pack") {
+		t.Fatalf("replica verification accepted corrupted data: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(replica, "health", "integrity-failure")); !os.IsNotExist(err) {
+		t.Fatalf("read-only replica verification wrote an integrity marker: %v", err)
+	}
+
 }
