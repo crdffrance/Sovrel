@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
@@ -25,14 +26,20 @@ func taskXMLValue(value string) string {
 	return out.String()
 }
 
-func schtasks(ctx context.Context, args ...string) error {
+func runSchtasks(ctx context.Context, args ...string) (string, error) {
 	command := exec.CommandContext(ctx, "schtasks.exe", args...)
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	output, err := command.CombinedOutput()
+	result := strings.TrimSpace(string(output))
 	if err != nil {
-		return fmt.Errorf("schtasks %s: %s: %w", strings.Join(args, " "), strings.TrimSpace(string(output)), err)
+		return "", fmt.Errorf("schtasks %s: %s: %w", strings.Join(args, " "), result, err)
 	}
-	return nil
+	return result, nil
+}
+
+func schtasks(ctx context.Context, args ...string) error {
+	_, err := runSchtasks(ctx, args...)
+	return err
 }
 
 func enableDaemon(ctx context.Context, configPath, account string, out io.Writer) error {
@@ -60,6 +67,11 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 		if _, err := os.Stat(c.LocalVault); err != nil {
 			return fmt.Errorf("initialize the repository first: %w", err)
 		}
+		if info, err := os.Stat(c.CacheDir); err == nil && !info.IsDir() {
+			return errors.New("the agent cache path is not a directory")
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read the agent cache directory: %w", err)
+		}
 	}
 	if strings.ContainsAny(layout.bin+configPath, `"`) {
 		return errors.New("installed paths cannot contain quotes")
@@ -69,7 +81,7 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 <RegistrationInfo><Description>Sovrel scheduled backup, verification and retention agent</Description></RegistrationInfo>
 <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
 <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure></Settings>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowStartOnDemand>true</AllowStartOnDemand><RunOnlyIfIdle>false</RunOnlyIfIdle><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure></Settings>
 <Actions Context="Author"><Exec><Command>` + taskXMLValue(layout.bin) + `</Command><Arguments>--config "` + taskXMLValue(configPath) + `" agent run --all</Arguments></Exec></Actions></Task>`)
 	file, err := os.CreateTemp(layout.admin, ".sovrel-agent-*.xml")
 	if err != nil {
@@ -94,11 +106,60 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if err := schtasks(ctx, "/Create", "/TN", windowsAgentTask, "/XML", file.Name(), "/F"); err != nil {
 		return err
 	}
+	requested := time.Now()
 	if err := schtasks(ctx, "/Run", "/TN", windowsAgentTask); err != nil {
+		return err
+	}
+	if activeConfig == "" {
+		fmt.Fprintln(out, "Sovrel agent enabled with Task Scheduler. Waiting for a backup plan.")
+		return nil
+	}
+	if err := waitForWindowsAgent(ctx, activeConfig, c.CacheDir, requested); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "Sovrel agent enabled and started with Task Scheduler.")
 	return nil
+}
+
+func waitForWindowsAgent(parent context.Context, configPath, cacheDir string, requested time.Time) error {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if detail := readWindowsAgentFailure(configPath, requested); detail != "" {
+			return fmt.Errorf("Windows background agent stopped: %s", detail)
+		}
+		running, err := daemonRunning(cacheDir)
+		if err != nil {
+			return fmt.Errorf("read Windows agent status: %w", err)
+		}
+		if running {
+			state, err := readDaemonState(cacheDir)
+			if err != nil {
+				return fmt.Errorf("read Windows agent status: %w", err)
+			}
+			if state.PID != 0 {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if err := parent.Err(); err != nil {
+				return err
+			}
+			query, done := context.WithTimeout(parent, 3*time.Second)
+			status, err := runSchtasks(query, "/Query", "/TN", windowsAgentTask, "/FO", "LIST")
+			done()
+			message := errors.New("Sovrel is waiting for Windows Task Scheduler to start the background agent")
+			if err == nil && status != "" {
+				message = fmt.Errorf("%w. Task Scheduler status: %s", message, strings.Join(strings.Fields(status), " "))
+			}
+			recordWindowsAgentFailure(configPath, message)
+			return message
+		case <-tick.C:
+		}
+	}
 }
 
 func disableDaemon(ctx context.Context, out io.Writer) error {

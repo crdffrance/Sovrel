@@ -62,7 +62,7 @@ type desktopUI struct {
 	lastBackup, nextBackup, integrity                              *widget.Label
 	protectionDetail                                               *widget.Label
 	backupButton, restorePlanButton, editPlanButton, fixPlanButton *widget.Button
-	quickVerifyButton, fullVerifyButton                            *widget.Button
+	quickVerifyButton, fullVerifyButton, startAgentButton          *widget.Button
 	scheduledPanel                                                 *fyne.Container
 	scheduledPhase, scheduledSpeed                                 *widget.Label
 	scheduledProgress                                              *widget.ProgressBar

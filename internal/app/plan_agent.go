@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,51 @@ func agentEnableConfig(defaultConfig string) (Config, string, error) {
 		}
 	}
 	return Config{}, "", nil // The supervisor can wait for a new plan.
+}
+
+type agentFailure struct {
+	When   time.Time
+	Detail string
+}
+
+func recordWindowsAgentFailure(config string, cause error) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	detail := "could not read the backup plan configuration"
+	if c, err := readConfig(config); err == nil {
+		journal := newRunLog(io.Discard)
+		journal.protect(c)
+		detail = journal.redact(cause.Error())
+	}
+	if len(detail) > 2048 {
+		detail = detail[:2048] + "…"
+	}
+	data, err := json.Marshal(agentFailure{When: time.Now(), Detail: detail})
+	if err == nil {
+		// The cache itself may be the reason the agent could not start.
+		_ = saveAgentRecord(filepath.Dir(config), config+".agent-error.json", data)
+	}
+}
+
+func readWindowsAgentFailure(config string, since time.Time) string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	path := config + ".agent-error.json"
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 8192 {
+		return ""
+	}
+	data, err := readDaemonStateFile(path)
+	if err != nil {
+		return ""
+	}
+	var report agentFailure
+	if json.Unmarshal(data, &report) != nil || report.When.IsZero() || report.When.Before(since) {
+		return ""
+	}
+	return report.Detail
 }
 
 // runPlanSupervisor keeps one scheduler per independent repository. Each
@@ -96,19 +142,21 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 			done := make(chan error, 1)
 			workers[plan.Config] = worker{cancel: cancel, done: done}
 			journal.info("Starting plan %s.", plan.Name)
-			go func(config string) {
+			go func(plan Plan) {
 				defer cancel()
-				done <- runDaemonUntilRestart(workerCtx, drain, config, out, log)
-			}(plan.Config)
+				err := runDaemonUntilRestart(workerCtx, drain, plan.Config, out, log)
+				if err != nil && workerCtx.Err() == nil {
+					recordWindowsAgentFailure(plan.Config, err)
+					journal.warn("Plan %s stopped: %s", plan.Name, DesktopErrorMessage(plan.Config, err))
+				}
+				done <- err
+			}(plan)
 		}
 		for config, w := range workers {
 			if active[config] {
 				select {
-				case err := <-w.done:
+				case <-w.done:
 					delete(workers, config)
-					if err != nil && ctx.Err() == nil {
-						journal.warn("Plan %s stopped: %v", config, err)
-					}
 				default:
 				}
 				continue
@@ -120,6 +168,7 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		return nil
 	}
 	if err := refresh(); err != nil {
+		recordWindowsAgentFailure(defaultConfig, err)
 		return err
 	}
 	if len(workers) == 0 && !PlanRemoved(defaultConfig) {

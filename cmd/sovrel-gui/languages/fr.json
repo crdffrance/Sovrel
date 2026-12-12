@@ -334,6 +334,7 @@
   "Sources": "Sources",
   "Stable": "Stable",
   "Startup setting": "Configuration de démarrage",
+  "Start background agent": "Démarrer l’agent en arrière-plan",
   "Stop background agent": "Arrêter l’agent",
   "Stop background agent…": "Arrêter l’agent…",
   "Stop backing up this database?": "Arrête de sauvegarder cette base de données ?",

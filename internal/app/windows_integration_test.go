@@ -24,6 +24,52 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
+func TestWindowsAgentReportsStartupFailure(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config.yaml")
+	cacheDir := filepath.Join(root, "cache")
+	localVault := filepath.Join(root, "vault.json")
+	if err := os.Mkdir(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		localVault:                "{}",
+		daemonStatePath(cacheDir): "{invalid-state",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config, err := yaml.Marshal(Config{
+		Host: "windows-agent-test", CacheDir: cacheDir, LocalVault: localVault,
+		BackupInterval: "off", VerifyInterval: "off", PruneInterval: "off",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	started := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- runPlanSupervisorWithInterval(ctx, configPath, io.Discard, io.Discard, time.Minute) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	err = waitForWindowsAgent(t.Context(), configPath, cacheDir, started)
+	if err == nil || !strings.Contains(err.Error(), "read daemon state") {
+		t.Fatalf("the caller did not receive the worker error: %v", err)
+	}
+	state, _ := ReadDesktopPlan(configPath)
+	if state.AgentRunning || !strings.Contains(state.AgentError, "read daemon state") {
+		t.Fatalf("unexpected desktop startup status: %+v", state)
+	}
+}
+
 func TestWindowsDaemonStateSurvivesConcurrentReader(t *testing.T) {
 	cacheDir := t.TempDir()
 	if err := saveDaemonState(cacheDir, daemonState{PID: 1}); err != nil {

@@ -8,7 +8,38 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
+	"sovrel.local/sovrel/internal/vault"
 )
+
+func encryptionLabel(mode string) string {
+	switch mode {
+	case vault.EncryptionAES:
+		return "AES-256-GCM"
+	case vault.EncryptionXChaCha:
+		return "XChaCha20-Poly1305"
+	case vault.EncryptionOff:
+		return tr("Off (no file encryption)")
+	default:
+		return "—"
+	}
+}
+
+const fastCompression = "Fast (default)"
+
+var compressionProfiles = map[string]string{
+	fastCompression: "auto",
+	"Balanced":      "balanced",
+	"Off":           "off",
+}
+
+func compressionLabel(profile string) string {
+	for label, value := range compressionProfiles {
+		if profile == value {
+			return label
+		}
+	}
+	return fastCompression
+}
 
 func (u *desktopUI) retentionSettings(data Overview, closeEditor func()) fyne.CanvasObject {
 	const ageLabel, calendarLabel = "By age", "Daily, weekly and monthly"
@@ -84,18 +115,10 @@ func (u *desktopUI) retentionPreview(data Overview, closeEditor func()) *widget.
 }
 
 func (u *desktopUI) compressionSettings(data Overview, closeEditor func()) fyne.CanvasObject {
-	const fast, balanced, off = "Fast (default)", "Balanced", "Off"
-	profile := map[string]string{fast: "auto", balanced: "balanced", off: "off"}
-	choice := newLocalizedSelect([]string{fast, balanced, off}, nil)
-	choice.SetSelected(fast)
-	for label, value := range profile {
-		if value == data.Compression {
-			choice.SetSelected(label)
-			break
-		}
-	}
+	choice := newLocalizedSelect([]string{fastCompression, "Balanced", "Off"}, nil)
+	choice.SetSelected(compressionLabel(data.Compression))
 	save := widget.NewButton(tr("Save compression"), func() {
-		selected := profile[choice.selectedKey()]
+		selected := compressionProfiles[choice.selectedKey()]
 		closeEditor()
 		u.action("Save compression", func() (string, error) {
 			return u.service.runAt(context.Background(), data.Config, "config", "compression", selected)
