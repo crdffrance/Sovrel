@@ -26,7 +26,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.47"
+var Version = "0.1.48"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -596,9 +596,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	opt.Dump = func(ctx context.Context, job model.Job, consume func(io.Reader) error) error {
 		progress := sqlbackup.Progress{
 			Started: func() {
-				if job.Database.Consistency == model.SQLLocked {
+				switch job.Database.Consistency {
+				case model.SQLLocked:
 					journal.info("Exporting database %q with a global SQL read lock.", job.Database.Name)
-				} else {
+				case model.SQLBestEffort:
+					journal.warn("Exporting database %q without a global SQL read lock. MyISAM and MEMORY tables may contain data from different instants.", job.Database.Name)
+				default:
 					journal.info("Exporting database %q in a consistent transaction.", job.Database.Name)
 				}
 			},

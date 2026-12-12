@@ -301,6 +301,9 @@ func readConfig(path string) (Config, error) {
 			if err := validateSQLConsistency(db.Consistency, db.LockTimeout); err != nil {
 				return c, fmt.Errorf("%s: %w", j.Name, err)
 			}
+			if db.Consistency == model.SQLBestEffort && db.DefaultsFile != "" {
+				return c, fmt.Errorf("%s: best-effort SQL backups require local socket authentication without a defaults_file", j.Name)
+			}
 		}
 	}
 	return c, nil
