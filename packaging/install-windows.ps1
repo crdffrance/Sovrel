@@ -2,6 +2,22 @@ param([switch]$NoSetup, [switch]$AlreadyStaged)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# .NET Core removed Directory.CreateDirectory(path, DirectorySecurity). The
+# protected directory must be created with its ACL atomically, so run this
+# helper under Windows PowerShell 5.1 when launched from pwsh (for example CI).
+if ($PSVersionTable.PSEdition -ne 'Desktop') {
+    $systemDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::System)
+    if (-not $systemDir) { throw 'Windows did not report its system directory.' }
+    $legacyPowerShell = Join-Path $systemDir 'WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $legacyPowerShell -PathType Leaf)) { throw 'Windows PowerShell 5.1 is required for secure installation.' }
+    $forward = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $MyInvocation.MyCommand.Path)
+    if ($NoSetup) { $forward += '-NoSetup' }
+    if ($AlreadyStaged) { $forward += '-AlreadyStaged' }
+    & $legacyPowerShell @forward
+    if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell installation failed (exit code $LASTEXITCODE)." }
+    return
+}
+
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this installer from an elevated PowerShell terminal.' }

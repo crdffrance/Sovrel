@@ -166,6 +166,10 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          # Hosted runners allow the runner account to write under /usr/local.
+          # The installed root agent correctly refuses an executable there.
+          sudo chown root:root /usr/local /usr/local/bin /usr/local/sbin
+          sudo chmod 0755 /usr/local /usr/local/bin /usr/local/sbin
           package="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-$ARCH"
           sudo "$package/install.sh" --no-setup
           trap 'sudo /usr/local/bin/sovrel uninstall' EXIT
