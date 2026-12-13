@@ -93,11 +93,12 @@ begin
   Result := False;
   ExtractTemporaryFile('preflight.ps1');
   ExitCode := -1;
-  if not Exec(PowerShellPath(), '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
-    ExpandConstant('{tmp}\preflight.ps1') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or
+  if not ExecAndLogOutput(PowerShellPath(), '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{tmp}\preflight.ps1') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode, nil) or
     (ExitCode <> 0) then
   begin
-    SuppressibleMsgBox('The existing CRDF Sovrel installation has unsafe permissions. Finish any active backup, remove the old application while keeping backup data, restart Windows, then run this installer again.', mbError, MB_OK, IDOK);
+    Log('CRDF Sovrel preflight failed with exit code ' + IntToStr(ExitCode));
+    SuppressibleMsgBox('CRDF Sovrel could not verify the installation path or existing backup profile. See the setup log for details before retrying.', mbError, MB_OK, IDOK);
     Exit;
   end;
   Result := True;
