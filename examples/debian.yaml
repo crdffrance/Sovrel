@@ -43,5 +43,8 @@ backups:
   #   database:
   #     engine: mariadb
   #     name: application
-  #     # Local socket authentication uses the sovrel system account by default.
+  #     # Local socket jobs created by the CLI use best-effort without a global lock.
+  #     # MyISAM and MEMORY rows may reflect different instants.
+  #     consistency: best-effort
+  #     # Use transaction for InnoDB-only exports or when setting defaults_file.
   #     # For a remote server or password login, set defaults_file: /etc/sovrel/db.cnf

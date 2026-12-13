@@ -228,9 +228,53 @@ Store a copy of the offline kit elsewhere before uninstalling if you need to res
 
 ## MariaDB and MySQL databases
 
-The commented SQL section in the [Debian configuration](../examples/debian.yaml) defines a separate `application-db` job. Choose `engine: mariadb` or `engine: mysql`, then install `mariadb` and `mariadb-dump`, or `mysql` and `mysqldump`, in the backup account's `PATH`.
+### Back up a local database
 
-On systems with Unix sockets, omitting `defaults_file` uses the backup account's local socket identity. Configure the corresponding database user with `unix_socket` for MariaDB or `auth_socket` for MySQL. Test MariaDB with `sudo -u sovrel mariadb --no-defaults --protocol=socket -e 'SELECT CURRENT_USER()'`. Use `mysql --no-defaults --no-login-paths` for the equivalent MySQL test. Use a matching client `defaults_file` when connecting remotely, using a nonstandard socket or authenticating with a password. The file must have mode `0600` or `0400` and belong to the backup account.
+Starting with **v0.1.52**, `sovrel database add` saves `best-effort` for a new job that uses a local Unix socket. It can export InnoDB, MyISAM and MEMORY together without requesting a global read lock. **Concurrent writes can leave MyISAM and MEMORY data from different instants.** Choose a different mode below if that trade-off is unacceptable.
+
+Install `mariadb` and `mariadb-dump` or `mysql` and `mysqldump` in the backup account's `PATH`. Run these commands as the account that runs the agent. The database must accept that account through `unix_socket` (MariaDB) or `auth_socket` (MySQL). For MariaDB, check the identity first.
+
+```sh
+mariadb --no-defaults --protocol=socket -e 'SELECT CURRENT_USER()'
+sovrel database list
+```
+
+If the job is new, add it once. Here `application` is the database name and `application-db` is the Sovrel job name. For MySQL, replace `--engine mariadb` with `--engine mysql`.
+
+```sh
+sovrel database add --engine mariadb --database application application-db
+sovrel backup application-db
+sovrel snapshots
+```
+
+Look for `Snapshot saved` and the job name in the snapshot list. A completed export alone does not confirm that Sovrel stored the backup. The log shows each table, export duration and repository upload time. A warning about different instants is expected in `best-effort` mode.
+
+The agent uses the saved settings for scheduled runs. `sovrel backup --all` includes SQL jobs, while `sovrel backup files --all` only backs up directories. See [the Debian YAML example](../examples/debian.yaml) and [agent scheduling](#schedule-and-monitor).
+
+### Existing jobs and upgrades
+
+Upgrading does not change existing jobs. If a local socket job stops with `non-InnoDB tables (MYISAM, MEMORY)`, it is still using `transaction`. To allow mixed engines without a global read lock, change the existing job once. Replace `application-db` with its name from `sovrel database list`.
+
+```sh
+sovrel database set --consistency best-effort application-db
+sovrel backup application-db
+```
+
+To restore the strict InnoDB check, run `sovrel database set --consistency transaction application-db`. Both commands update the selected configuration for subsequent runs. Do not start a second backup while the agent is already working. Check `sovrel agent status` for a scheduled retry.
+
+### Choose a consistency mode
+
+| Mode | When Sovrel uses it | What happens during export |
+| --- | --- | --- |
+| `best-effort` | New CLI jobs using the local Unix socket, or an explicit selection on a socket job | `--single-transaction --skip-lock-tables` gives InnoDB a transaction snapshot. MyISAM and MEMORY are read as the export proceeds. Sovrel records the mode in snapshot metadata. |
+| `transaction` | Jobs added with `--defaults-file`, desktop jobs with credentials, and YAML jobs that omit `consistency` | Streams an InnoDB export and rejects non-InnoDB base tables before dumping. Export and upload can overlap. |
+| `locked` | Explicit selection only | Blocks writes **across the entire database instance** during the export of InnoDB, MyISAM and MEMORY. Use a dedicated replica or a maintenance window. |
+
+Pass `--consistency MODE` before the job name when adding or updating a job. In YAML, set `consistency` under the job's `database` mapping. Locked exports require permission to take the global read lock, typically the global `RELOAD` privilege. The five-minute timeout covers lock acquisition and export. Change it with `--lock-timeout 10m` or `lock_timeout: 10m` in YAML.
+
+### Passwords and remote databases
+
+For Windows, a remote server, a nonstandard socket or a password login, use a private client file. Supply its absolute path with `--defaults-file`. This also applies when that file points to localhost. `best-effort` requires local socket authentication without a client file.
 
 ```ini
 [client]
@@ -239,39 +283,27 @@ user=sovrel_backup
 password=REPLACE_ME
 ```
 
-Grant the SQL account access to its tables and definitions, including views, routines, triggers and events. The default `transaction` mode uses a consistent transaction for InnoDB. Run SQL backups outside schema migrations. SQL output uses the same deduplication and encryption as file backups.
+On Unix, the backup account should own the file with mode `0600` or `0400`. Grant access to the required tables, views, routines, triggers and events. Run backups outside schema migrations. SQL output uses the same deduplication and repository encryption settings as file backups.
 
-The CLI and agent log each table as the dump client starts exporting it. After a successful backup, the log reports the SQL export duration and the time spent writing content and metadata to the repository. Transactional exports stream to the repository, so the two timings can overlap. Repository write time counts overlapping writes once and excludes separate verification reads.
+### Staging and resuming SQL exports
 
-For a database containing MyISAM or MEMORY tables, opt in to `locked` consistency when creating the job.
+Both `best-effort` and `locked` use a private, compressed and encrypted staging file under `cache_dir`. Allow enough space for the uncompressed dump. The SQL connection closes before upload. A failed export leaves previous snapshots available. Other table engines require a consistent external dump.
 
-```sh
-sovrel database add --engine mariadb --database threatcenter --consistency locked threatcenter
-sovrel backup threatcenter
-```
+If a locked or best-effort SQL backup reports that the export is staged after a repository error, run `sovrel backup application-db --resume-sql` with the same plan configuration and cache. This transfers the completed export without opening another SQL connection. The restore point keeps the original capture time, which the CLI displays when resuming. After successful publication, Sovrel takes the export out of the resume queue before deleting its encrypted temporary file. If retirement fails, the agent reports an error with the saved snapshot ID. If only deletion fails, the next export retries cleanup before capturing fresh data. The agent automatically retries a pending completed export on the next scheduled backup. A manual backup without the resume flag starts a fresh export. Resuming requires a complete, authenticated local export.
 
-For an existing SQL job, run `sovrel database set --consistency locked threatcenter`. In YAML, set `consistency: locked` inside the job's `database` mapping. Use a private `--defaults-file` if the account requires one.
+### Test a SQL restore
 
-Locked mode supports InnoDB, MyISAM and MEMORY. It takes a **global SQL read lock** that blocks writes across the instance while the client exports the database. Grant the account permission to acquire that lock, typically the global `RELOAD` privilege. Use a maintenance window or a dedicated replica for workloads that cannot pause writes.
-
-The export uses a private, compressed and encrypted staging file under `cache_dir`. Allow enough free space for the dump at its uncompressed size in case the data does not compress. Sovrel finishes the export and releases the SQL lock before sending data to the repository. The acquisition and export together have a five-minute deadline. Set `--lock-timeout 10m` with `database add` or `database set` to change it, or use `lock_timeout: 10m` in YAML. A timeout or failed dump leaves previous snapshots available. A database with any other engine still requires a consistent external dump.
-
-For a live database with MyISAM or MEMORY tables, explicitly set `best-effort` if an export without a global read lock is acceptable.
+Choose the SQL job's snapshot ID from `sovrel snapshots`. Use a new private destination. Sovrel writes a plain SQL file named after the **job** and leaves the running database untouched.
 
 ```sh
-sovrel database set --consistency best-effort threatcenter
-sovrel backup threatcenter
+sovrel verify --full
+sovrel restore SQL_SNAPSHOT_ID --to /private/path/sql-restore-test
 ```
 
-This mode uses local socket authentication and ignores SQL client defaults. It takes an InnoDB transaction snapshot and reads MyISAM and MEMORY as they are exported. Those tables can contain data from different instants. Sovrel records `best-effort` in the snapshot metadata. The dump uses the same encrypted staging and the SQL connection closes before Sovrel uploads it.
-
-If a locked or best-effort SQL backup reports that the export is staged after a repository error, run `sovrel backup threatcenter --resume-sql` with the same plan configuration and cache. This transfers the completed export without opening another SQL connection. The restore point keeps the original capture time, which the CLI displays when resuming. After successful publication, Sovrel takes the export out of the resume queue before deleting its encrypted temporary file. If retirement fails, the agent reports an error with the saved snapshot ID. If only deletion fails, the next export retries cleanup before capturing fresh data. The agent automatically retries a pending completed export on the next scheduled backup. A manual backup without the resume flag starts a fresh export. Resuming requires a complete, authenticated local export.
-
-Restore a SQL snapshot, then import the dump into an isolated instance and an empty test database. For MariaDB, for example:
+On a separate test instance, create an empty `application_test` database. Confirm the test client file points to that instance before importing. A dump can include triggers, routines and scheduled events, so keep the test instance isolated from production.
 
 ```sh
-sovrel restore SQL_SNAPSHOT_ID --to /tmp/sql-restore-test
-mariadb --defaults-file=/private/path/test-instance.cnf --database=application_test < /tmp/sql-restore-test/application-db.sql
+mariadb --defaults-file=/private/path/test-instance.cnf --database=application_test < /private/path/sql-restore-test/application-db.sql
 ```
 
-Use the MySQL client for a MySQL test instance. Check row counts, table contents and stored definitions against known reference values.
+Use `mysql` for a MySQL test instance. Check row counts, table engines, sample data and stored definitions against known reference values. Repository verification checks stored data. Only an import test exercises the database restore. Protect or remove the extracted SQL file when finished.

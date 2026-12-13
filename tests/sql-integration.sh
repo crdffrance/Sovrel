@@ -83,7 +83,11 @@ SQL
   grep -F 'non-InnoDB tables' transaction.log
   test "$("$sovrel" snapshots | cut -f1)" = "$original"
   if [ "$tables" = mixed-unlocked ]; then
-    "$sovrel" database set --consistency best-effort threatcenter
+    # Recreate the local job without a mode. Existing jobs and snapshots
+    # keep their previous semantics, while new socket jobs allow mixed engines.
+    "$sovrel" database remove threatcenter
+    "$sovrel" database add --engine "$engine" --database "$src" threatcenter
+    grep -F 'consistency: best-effort' config.yaml
     db -e "SET GLOBAL log_output = 'TABLE'; TRUNCATE mysql.general_log; SET GLOBAL general_log = ON;"
     if ! "$sovrel" backup threatcenter 2>mixed.log; then
       cat mixed.log >&2
