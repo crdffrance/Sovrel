@@ -98,6 +98,8 @@ The agent runs a plan's first backup when it starts with backups enabled and cat
 
 To enable scheduled cleanup, review `sovrel prune --dry-run`, give the repository identity deletion rights, and set an interval such as `--prune 7d`. The agent serializes backup, verification and retention. Scheduled pruning verifies the repository before deleting.
 
+In a compatible terminal, Sovrel highlights progress and information in cyan, successful operations in green, warnings and partial backups in yellow, errors in red and debug messages in magenta. To disable colors for one command, run `NO_COLOR=1 sovrel backup --all`. Set `TERM=dumb` to disable the live display as well. Redirected streams, JSON reports and `sovrel version` stay plain. For example, `sovrel backup --all > snapshots.jsonl` keeps progress visible on the terminal.
+
 The CLI displays progress when run interactively and writes periodic status to redirected logs. First backups use an indeterminate bar; later runs use an estimate from previous runs. `backup --all --estimate` performs a fresh pre-scan. Backup results include a JSON line on stdout for each saved snapshot. Commands that also configure a source can write a status line to stdout. Logs and progress are on stderr. Pass `--debug`, or set `SOVREL_DEBUG=1` or `SOVREL_LOG_LEVEL=debug`, for details about files, cache, pack verification and publication. Configured credentials are redacted.
 
 If a lock remains after an abrupt stop, confirm the operation named by the lock is no longer running, then use `sovrel unlock --token TOKEN`. `sovrel status` reports verification state and the latest snapshot per source. After an integrity failure, correct the underlying problem and run a full verification before resuming pruning.
@@ -196,6 +198,12 @@ $sovrel = Join-Path $env:ProgramFiles 'Sovrel\sovrel.exe'
 ```
 
 With a configured plan, `daemon=running` confirms that the agent started.
+
+## Updating from a Linux terminal
+
+Run `sudo sovrel update --check` to check for a release, then `sudo sovrel update` to install it. The command waits for verification and installation and reports the result in the terminal. Use `--yes` to skip confirmation. Run `sudo sovrel update --rollback` to restore the previous version.
+
+The Debian installer includes `sovrel-gui` even on servers without a graphical session. The terminal updater keeps both executables in sync without prompting you to close a window. An open window picks up the new version on its next launch. CLI-only installations and DSM continue updating just the CLI.
 
 ## Automatic updates
 

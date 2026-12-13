@@ -60,7 +60,7 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 			},
 			Table: func(table string) { journal.info("Exporting %s table %q...", job.Name, table) },
 			Exported: func(elapsed time.Duration) {
-				journal.info("Database export complete for %s in %s.", job.Name, elapsed.Round(time.Millisecond))
+				journal.success("Database export complete for %s in %s.", job.Name, elapsed.Round(time.Millisecond))
 			},
 		}
 		return sqlbackup.Dump(ctx, stage, job, progress, consume)

@@ -4,9 +4,11 @@ package update
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +49,40 @@ func TestExtractLinuxDesktopPair(t *testing.T) {
 	defer os.Remove(staged.GUI)
 	if err := checkDesktopPair(t.Context(), staged, "v0.1.25"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLinuxTerminalPairWaitsForRollbackAndReportsErrors(t *testing.T) {
+	dir := t.TempDir()
+	targets := DesktopTargets{CLI: filepath.Join(dir, "sovrel"), GUI: filepath.Join(dir, "sovrel-gui")}
+	desktopTestExecutable(t, targets.CLI, "v0.1.50", false)
+	desktopTestExecutable(t, targets.GUI, "v0.1.50", true)
+	desktopTestExecutable(t, targets.CLI+".previous", "v0.1.49", false)
+	desktopTestExecutable(t, targets.GUI+".previous", "v0.1.49", true)
+	client := NewClient()
+	var log bytes.Buffer
+	version, err := client.runTerminalPair(t.Context(), targets, nil, true, &log)
+	if err != nil || version != "v0.1.49" {
+		t.Fatalf("rollback: %q, %v", version, err)
+	}
+	if err := checkDesktopPair(t.Context(), targets, version); err != nil {
+		t.Fatal(err)
+	}
+	status, err := ReadDesktopUpdateStatus(targets.CLI)
+	if err != nil || status.State != "complete" || status.Version != version {
+		t.Fatalf("status: %+v %v", status, err)
+	}
+	if _, err := client.runTerminalPair(t.Context(), targets, &Candidate{Tag: "v0.1.51"}, false, &log); err == nil {
+		t.Fatal("invalid update accepted")
+	}
+	status, err = ReadDesktopUpdateStatus(targets.CLI)
+	if err != nil || status.State != "failed" {
+		t.Fatalf("status: %+v %v", status, err)
+	}
+	if err := checkDesktopPair(t.Context(), targets, version); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log.String(), "Close the desktop") {
+		t.Fatal(log.String())
 	}
 }

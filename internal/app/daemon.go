@@ -502,7 +502,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, configPat
 					// Pruning runs repository verification before deleting objects.
 					state.Verify.LastSuccess, state.Verify.LastError = finished, ""
 				}
-				journal.info("Scheduled %s completed successfully.", task)
+				journal.success("Scheduled %s completed successfully.", task)
 			} else if errors.Is(runErr, ErrRepositoryBusy) {
 				recordDaemonDeferral(&state, task, finished, journal.redact(runErr.Error()))
 				journal.info("Scheduled %s deferred while the repository is in use. Retrying in %s.", task, daemonRetry)
