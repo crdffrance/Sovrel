@@ -157,6 +157,10 @@ jobs:
             cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           CRDF Sovrel $TAG includes a one-file Windows installer and a universal macOS installer for the native desktop app and CLI. Linux uses the signed Debian installer, and Synology DSM remains CLI-only. Windows ARM64 users should run the x64 installer through Windows emulation; the native ARM64 GUI package is withheld pending a graphics fix. The desktop setup assistant configures backups on first launch. Existing ZIP and tar archives remain available for the signed updater, which replaces the CLI and desktop app together with rollback. The release checksums have an SSH signature. Desktop applications are not operating-system code signed, and DSM archives are not .spk packages. File backups read sources directly.
 
+          Security: new system agents use protected configuration and executable paths. Recovery now authenticates the AES/off encryption choice. Existing repositories and restore points remain readable; a legacy AES/off repository without any committed snapshot cannot be recovered from only its offline identity because its old envelope does not authenticate that choice. Keep its local vault binding. Newly initialized AES/off repositories require this version or newer for recovery; do not roll back their CLI.
+
+          Windows upgrades from v0.1.52 or earlier may pause automatic backups until an administrator migrates a desktop-writable profile. After any active backup finishes, disable the old agent, run the new CLI's agent secure command, restart Windows, then run agent enable --user root. The installer refuses an unsafe replacement while the old agent task is active. [Migration steps]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/docs/cli.md#system-and-personal-plans)
+
           Verify SHA256SUMS and the GitHub provenance attestation with \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`. Keep your original data until you have tested a restore. [Installation guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/README.md)
           EOF
             create_flags=(--draft)

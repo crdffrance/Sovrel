@@ -1,0 +1,133 @@
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+# Inno runs this before writing any file under {app}. An old installation
+# owned by the desktop account cannot be repaired in-place safely: already
+# open handles would retain their write rights until a full reboot.
+$programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+if (-not $programFiles) { throw 'Windows did not report Program Files.' }
+$windowsDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+if (-not $windowsDir) { throw 'Windows did not report its system directory.' }
+$taskWriteRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
+    [Security.AccessControl.FileSystemRights]::AppendData -bor
+    [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+    [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+    [Security.AccessControl.FileSystemRights]::Delete -bor
+    [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+    [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+    [Security.AccessControl.FileSystemRights]::TakeOwnership
+$existingAgentTask = $false
+foreach ($taskName in @('SovrelAgent', 'SovrelUpdater')) {
+    $taskFile = Join-Path (Join-Path $windowsDir 'System32\Tasks') $taskName
+    try { $taskAttributes = [IO.File]::GetAttributes($taskFile) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+    if ($taskName -eq 'SovrelAgent') { $existingAgentTask = $true }
+    if (($taskAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        ($taskAttributes -band [IO.FileAttributes]::Directory) -ne 0) {
+        throw "Refusing an unsafe scheduled task path: $taskName"
+    }
+    $taskAcl = Get-Acl -LiteralPath $taskFile
+    $taskOwner = $taskAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($taskOwner -notin @('S-1-5-18', 'S-1-5-32-544')) {
+        throw "Refusing a user-owned scheduled task: $taskName"
+    }
+    foreach ($rule in $taskAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+            $rule.IdentityReference.Value -notin @('S-1-5-18', 'S-1-5-32-544') -and
+            ($rule.FileSystemRights -band $taskWriteRights) -ne 0) {
+            throw "Refusing a user-writable scheduled task: $taskName"
+        }
+    }
+}
+$programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+if (-not $programData) { throw 'Windows did not report ProgramData.' }
+$admin = Join-Path $programData 'Sovrel'
+function Test-TrustedProfileEntry([string]$Path) {
+    try { $attributes = [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $true }
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+    $acl = Get-Acl -LiteralPath $Path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544') -or -not $acl.AreAccessRulesProtected) { return $false }
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+            $rule.IdentityReference.Value -notin @('S-1-5-18', 'S-1-5-32-544')) { return $false }
+    }
+    return $true
+}
+$profileTrusted = Test-TrustedProfileEntry $admin
+foreach ($name in @('config.yaml', 'vault.json', 'secret', 'recovery-public.json', 'cache', 'plans')) {
+    if (-not (Test-TrustedProfileEntry (Join-Path $admin $name))) { $profileTrusted = $false }
+}
+$plans = Join-Path $admin 'plans'
+if (Test-Path -LiteralPath $plans -PathType Container) {
+    foreach ($plan in Get-ChildItem -LiteralPath $plans -Force) {
+        if (-not (Test-TrustedProfileEntry $plan.FullName)) { $profileTrusted = $false }
+        if ($plan.PSIsContainer -and ($plan.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+            -not (Test-TrustedProfileEntry (Join-Path $plan.FullName 'config.yaml'))) { $profileTrusted = $false }
+    }
+}
+if (-not $profileTrusted -and $existingAgentTask) {
+    throw 'The existing Sovrel backup profile is writable by a desktop account while SovrelAgent is installed. Let any active backup finish, run the current sovrel agent disable, then install this update. Afterwards run sovrel agent secure, review its plan summary, restart Windows, and enable the agent as administrator.'
+}
+if (-not $profileTrusted) {
+    Write-Warning 'An existing backup profile needs administrator review after installation. Run sovrel agent secure, restart Windows, then enable the agent. The installer will not start the agent automatically.'
+}
+$install = Join-Path $programFiles 'Sovrel'
+try {
+    $rootAttributes = [IO.File]::GetAttributes($install)
+} catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+    return
+}
+if (($rootAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+    ($rootAttributes -band [IO.FileAttributes]::Directory) -eq 0) {
+    throw "Refusing an existing Sovrel junction, link or non-directory: $install"
+}
+
+$writeRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
+    [Security.AccessControl.FileSystemRights]::AppendData -bor
+    [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+    [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+    [Security.AccessControl.FileSystemRights]::Delete -bor
+    [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+    [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+    [Security.AccessControl.FileSystemRights]::TakeOwnership
+$entries = [Collections.Generic.List[object]]::new()
+$pending = [Collections.Generic.Queue[string]]::new()
+$pending.Enqueue($install)
+while ($pending.Count -gt 0) {
+    $directory = $pending.Dequeue()
+    $parent = Get-Item -LiteralPath $directory -Force
+    $entries.Add($parent)
+    if (($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing an existing Sovrel junction or reparse point: $directory"
+    }
+    foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+        $entries.Add($child)
+        if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing an existing Sovrel junction or reparse point: $($child.FullName)"
+        }
+        if ($child.PSIsContainer) { $pending.Enqueue($child.FullName) }
+    }
+}
+foreach ($entry in $entries) {
+    if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing an existing Sovrel junction or reparse point: $($entry.FullName)"
+    }
+    $acl = Get-Acl -LiteralPath $entry.FullName
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544')) {
+        throw "Existing Sovrel installation is owned by $owner. Finish active backups, remove the old application while preserving backup data, restart Windows, then install again."
+    }
+    if ($entry.FullName -eq $install -and -not $acl.AreAccessRulesProtected) {
+        throw 'Existing Sovrel installation inherits permissions. Finish active backups, remove the old application while preserving backup data, restart Windows, then install again.'
+    }
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        $sid = $rule.IdentityReference.Value
+        if ($sid -in @('S-1-5-18', 'S-1-5-32-544')) { continue }
+        if ($sid -ne 'S-1-5-32-545' -or ($rule.FileSystemRights -band $writeRights) -ne 0) {
+            throw "Existing Sovrel installation is writable by $sid. Finish active backups, remove the old application while preserving backup data, restart Windows, then install again."
+        }
+    }
+}

@@ -171,6 +171,11 @@ func open(ctx context.Context, c Config, mode repositoryOpenMode) (Store, error)
 		if !filepath.IsAbs(c.LocalPath) {
 			return nil, errors.New("local_path must be absolute")
 		}
+		if mode != readOnlyRepository {
+			if err := privatefile.CheckRootPathForWrite(c.LocalPath); err != nil {
+				return nil, err
+			}
+		}
 		_, existingErr := os.Lstat(c.LocalPath)
 		if existingErr != nil && !errors.Is(existingErr, os.ErrNotExist) {
 			return nil, existingErr
@@ -182,7 +187,15 @@ func open(ctx context.Context, c Config, mode repositoryOpenMode) (Store, error)
 			if err := os.MkdirAll(c.LocalPath, 0700); err != nil {
 				return nil, err
 			}
-			if err := privatefile.Restrict(c.LocalPath, 0700); err != nil {
+			created, err := os.Open(c.LocalPath)
+			if err != nil {
+				return nil, err
+			}
+			if err := privatefile.RestrictOpen(created, 0700); err != nil {
+				created.Close()
+				return nil, err
+			}
+			if err := created.Close(); err != nil {
 				return nil, err
 			}
 		}
@@ -194,6 +207,12 @@ func open(ctx context.Context, c Config, mode repositoryOpenMode) (Store, error)
 		if c.Prefix != "" {
 			prefix := strings.TrimSuffix(c.Prefix, "/")
 			checkPath = filepath.Join(c.LocalPath, filepath.FromSlash(prefix))
+			if mode != readOnlyRepository {
+				if err := privatefile.CheckRootPathForWrite(checkPath); err != nil {
+					root.Close()
+					return nil, err
+				}
+			}
 			_, prefixErr := os.Lstat(checkPath)
 			if prefixErr != nil && !errors.Is(prefixErr, os.ErrNotExist) {
 				root.Close()
@@ -208,7 +227,17 @@ func open(ctx context.Context, c Config, mode repositoryOpenMode) (Store, error)
 					root.Close()
 					return nil, err
 				}
-				if err = privatefile.Restrict(checkPath, 0700); err != nil {
+				created, openErr := root.Open(prefix)
+				if openErr != nil {
+					root.Close()
+					return nil, openErr
+				}
+				if err = privatefile.RestrictOpen(created, 0700); err != nil {
+					created.Close()
+					root.Close()
+					return nil, err
+				}
+				if err = created.Close(); err != nil {
 					root.Close()
 					return nil, err
 				}
@@ -273,8 +302,33 @@ func validatePrefix(prefix string) error {
 // Bound reads even when the service omits or misstates the content length.
 const maxObjectSize = 513 << 20
 
-func readObject(r io.Reader, size int64) ([]byte, error) {
-	if size > maxObjectSize {
+// Repository objects have very different format limits. Bound the ciphertext
+// before allocating it, since an untrusted destination can replace an index
+// or pack with a large unauthenticated object. Legacy manifests still need
+// the full version-one limit.
+func maxObjectSizeForKey(key string) int64 {
+	switch {
+	case strings.HasPrefix(key, "indexes/"):
+		return 3 << 20 // at most 2 MiB of framed index plus its envelope
+	case strings.HasPrefix(key, "packs/"):
+		return 16 << 20 // at most 10 MiB of chunk payload and per-chunk headers
+	case strings.HasPrefix(key, "snapshots/"):
+		return maxObjectSize
+	case strings.HasPrefix(key, "commits/"), strings.HasPrefix(key, "retiring/"),
+		strings.HasPrefix(key, "expired/"), strings.HasPrefix(key, "health/missing-commits/"),
+		key == "replica/ready-v1":
+		return 1 << 10
+	case key == "repo/recovery-v1":
+		return 64 << 10
+	case key == "control/lock-v1", key == "health/integrity-failure":
+		return 1 << 20
+	default:
+		return maxObjectSize // preserve the generic Store API for other keys
+	}
+}
+
+func readObject(r io.Reader, size, limit int64) ([]byte, error) {
+	if size > limit {
 		return nil, errors.New("repository object exceeds size limit")
 	}
 	// Grow once for common pack sizes. Keep untrusted length hints bounded
@@ -283,12 +337,12 @@ func readObject(r io.Reader, size int64) ([]byte, error) {
 	if size > 0 {
 		out.Grow(int(min(size+bytes.MinRead, 12<<20)))
 	}
-	_, err := io.Copy(&out, io.LimitReader(r, maxObjectSize+1))
+	_, err := io.Copy(&out, io.LimitReader(r, limit+1))
 	b := out.Bytes()
 	if err == nil && size > int64(len(b)) {
 		return nil, io.ErrUnexpectedEOF
 	}
-	if len(b) > maxObjectSize {
+	if int64(len(b)) > limit {
 		return nil, errors.New("repository object exceeds size limit")
 	}
 	return b, err
@@ -316,7 +370,7 @@ func (l *localStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("non-regular object %s", key)
 	}
-	return readObject(f, info.Size())
+	return readObject(f, info.Size(), maxObjectSizeForKey(key))
 }
 func (l *localStore) CheckSpace(_ context.Context, need uint64) error {
 	return space.Check(l.root.Name(), need)

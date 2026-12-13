@@ -4,6 +4,54 @@ Set-StrictMode -Version Latest
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run uninstallation from an elevated PowerShell terminal.' }
+$programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+$programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+if ([string]::IsNullOrWhiteSpace($programFiles) -or [string]::IsNullOrWhiteSpace($programData)) { throw 'Windows installation directories could not be resolved.' }
+$install = Join-Path $programFiles 'Sovrel'
+$admin = Join-Path $programData 'Sovrel'
+$kit = Join-Path $programData 'Sovrel-Recovery-Kit'
+$installedHelper = Join-Path $install 'uninstall.ps1'
+if (-not [string]::Equals([IO.Path]::GetFullPath($MyInvocation.MyCommand.Path), [IO.Path]::GetFullPath($installedHelper), [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Run the installed Sovrel uninstaller from Program Files.'
+}
+if (Test-Path -LiteralPath (Join-Path $install 'agent-reboot-required')) {
+    throw 'Finish the Windows restart and administrator review required by agent secure before uninstalling.'
+}
+function Assert-SovrelTree([string]$Path, [switch]$Optional) {
+    try { $attributes = [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+        if ($Optional) { return }
+        throw "A Sovrel item disappeared or is a dangling link: $Path"
+    }
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing a linked item in the Sovrel installation: $Path" }
+    if (($attributes -band [IO.FileAttributes]::Directory) -eq 0) { return }
+    $acl = Get-Acl -LiteralPath $Path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544')) {
+        throw "The Sovrel directory is still owned by a desktop account: $Path. Secure the profile and restart Windows before uninstalling."
+    }
+    $writeRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+            $rule.IdentityReference.Value -notin @('S-1-5-18', 'S-1-5-32-544') -and
+            (($rule.FileSystemRights -band $writeRights) -ne 0)) {
+            throw "The Sovrel directory remains writable by another account: $Path. Secure the profile and restart Windows before uninstalling."
+        }
+    }
+    foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($Path)) { Assert-SovrelTree $child }
+}
+Assert-SovrelTree $install -Optional
+if (-not $KeepData) {
+    Assert-SovrelTree $admin -Optional
+    Assert-SovrelTree $kit -Optional
+}
 if ($ParentPid -gt 0) {
     try { Wait-Process -Id $ParentPid -Timeout 45 -ErrorAction Stop } catch { Start-Sleep -Seconds 2 }
 }
@@ -13,15 +61,14 @@ foreach ($task in @('\SovrelUpdater', '\SovrelAgent')) {
 }
 $startupName = 'Sovrel'
 $startupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$startupPath = Join-Path (Join-Path $env:ProgramFiles 'Sovrel') 'Sovrel-GUI.exe'
+$startupPath = Join-Path $install 'Sovrel-GUI.exe'
 $startupEntry = Get-ItemProperty -LiteralPath $startupKey -Name $startupName -ErrorAction SilentlyContinue
 $startupValue = if ($null -ne $startupEntry) { $startupEntry.$startupName } else { '' }
 if ($startupValue -ieq ('"' + $startupPath + '" --background')) {
     Remove-ItemProperty -LiteralPath $startupKey -Name $startupName -ErrorAction Stop
 }
 Get-Process -Name 'sovrel-gui' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-$install = Join-Path $env:ProgramFiles 'Sovrel'
-$programs = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
+$programs = Join-Path $programData 'Microsoft\Windows\Start Menu\Programs'
 $shell = New-Object -ComObject WScript.Shell
 $guiTarget = Join-Path $install 'Sovrel-GUI.exe'
 foreach ($name in @('CRDF Sovrel.lnk', 'Sovrel.lnk')) {
@@ -32,15 +79,13 @@ foreach ($name in @('CRDF Sovrel.lnk', 'Sovrel.lnk')) {
 }
 function Remove-SovrelTree([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
-    # Older agents may have created cache files with SYSTEM-only ACLs.
-    try { & takeown.exe /F $Path /R /D Y 2>$null | Out-Null } catch { }
-    try { & icacls.exe $Path /grant '*S-1-5-32-544:(OI)(CI)F' /T /C 2>$null | Out-Null } catch { }
+    # All descendants were checked before stopping the agents. Protected
+    # directories cannot acquire a new user-planted junction during removal.
     Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
 }
 if (-not $KeepData) {
-    Remove-SovrelTree (Join-Path $env:ProgramData 'Sovrel')
-    Remove-SovrelTree (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')
+    Remove-SovrelTree $admin
+    Remove-SovrelTree $kit
 }
 if (-not $ExternalInstaller) { Remove-SovrelTree $install }
 Write-Host 'CRDF Sovrel removed. Remote backups remain.'
-if ($MyInvocation.MyCommand.Path -like "*$env:TEMP*sovrel-uninstall-*.ps1") { Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue }

@@ -14,8 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sovrel.local/sovrel/internal/filelock"
 	"strings"
+
+	"sovrel.local/sovrel/internal/filelock"
+	"sovrel.local/sovrel/internal/privatefile"
 )
 
 const maxBinary = 128 << 20
@@ -235,6 +237,9 @@ func replaceWithBackup(ctx context.Context, target, staged, wantVersion string) 
 	if err := regularFile(target); err != nil {
 		return err
 	}
+	if err := checkRootUpdateExecutable(target); err != nil {
+		return err
+	}
 	backup := target + ".previous"
 	tempBackup, err := pendingLink(target, ".sovrel-previous-")
 	if err != nil {
@@ -270,6 +275,9 @@ func (c *Client) Apply(ctx context.Context, candidate *Candidate, target string)
 	if candidate == nil || candidate.Archive != "sovrel-"+candidate.Tag+"-linux-"+candidate.Arch+".tar.gz" {
 		return errors.New("invalid update candidate")
 	}
+	if err := privatefile.CheckRootPathForWrite(filepath.Dir(target)); err != nil {
+		return err
+	}
 	if err := VerifySignature(candidate.checksums, candidate.signature); err != nil {
 		return err
 	}
@@ -285,6 +293,9 @@ func (c *Client) Apply(ctx context.Context, candidate *Candidate, target string)
 	if err := regularFile(target); err != nil {
 		return err
 	}
+	if err := checkRootUpdateExecutable(target); err != nil {
+		return err
+	}
 	current, err := executableVersion(ctx, target)
 	if err != nil {
 		return err
@@ -297,7 +308,7 @@ func (c *Client) Apply(ctx context.Context, candidate *Candidate, target string)
 	if err != nil || !newVersion.newerThan(oldVersion) {
 		return errors.New("refusing an update that is not newer than the installed version")
 	}
-	dir, err := os.MkdirTemp("", "sovrel-update-")
+	dir, err := os.MkdirTemp(filepath.Dir(target), ".sovrel-update-")
 	if err != nil {
 		return err
 	}
@@ -321,6 +332,9 @@ func (c *Client) Apply(ctx context.Context, candidate *Candidate, target string)
 // Rollback restores the single saved previous executable and keeps the current
 // executable as the next rollback candidate.
 func Rollback(ctx context.Context, target string) (string, error) {
+	if err := privatefile.CheckRootPathForWrite(filepath.Dir(target)); err != nil {
+		return "", err
+	}
 	lock, err := lockUpdate(target)
 	if err != nil {
 		return "", err
@@ -330,8 +344,14 @@ func Rollback(ctx context.Context, target string) (string, error) {
 	if err := regularFile(target); err != nil {
 		return "", err
 	}
+	if err := checkRootUpdateExecutable(target); err != nil {
+		return "", err
+	}
 	if err := regularFile(backup); err != nil {
 		return "", fmt.Errorf("no previous executable: %w", err)
+	}
+	if err := checkRootUpdateExecutable(backup); err != nil {
+		return "", err
 	}
 	version, err := executableVersion(ctx, backup)
 	if err != nil {

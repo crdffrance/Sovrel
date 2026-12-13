@@ -47,6 +47,11 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 	startup := widget.NewCheck(tr("Open %s when I sign in", productName), nil)
 	if enabled, err := u.service.StartupStatus(); err == nil {
 		startup.SetChecked(enabled)
+	} else {
+		// Keep the visible switch aligned with an existing older launch agent
+		// even when its automatic migration needs the user's attention.
+		startup.SetChecked(enabled)
+		u.log("Startup setting: " + err.Error())
 	}
 	var onStartupChanged func(bool)
 	onStartupChanged = func(enabled bool) {

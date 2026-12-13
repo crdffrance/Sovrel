@@ -69,6 +69,7 @@ type DesktopPlanState struct {
 	Compression          string
 	Encryption           string
 	AgentRunning         bool
+	AgentAccount         string
 	AgentError           string
 	LegacyAgent          bool
 	ActiveTask           string
@@ -130,6 +131,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 		result.AgentError = readWindowsAgentFailure(config, state.Started)
 	}
 	if result.AgentRunning {
+		result.AgentAccount = state.Account
 		result.LegacyAgent = runtime.GOOS == "windows" && state.Version == "" && !state.Started.IsZero()
 		result.ActiveTask = state.Running
 		result.NextBackup, result.NextBackupIsRetry = scheduledBackupStatus(time.Now(), state, c)

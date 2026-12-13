@@ -1,0 +1,101 @@
+package app
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMacSystemAgentIsolation(t *testing.T) {
+	desktop := macSetupLayout(macProtectedCLI, "/Users/test", false)
+	system := macSetupLayout("/usr/local/bin/sovrel", "/Users/test", true)
+	if system.bin != macProtectedCLI {
+		t.Fatal("root setup would execute the presentation link")
+	}
+	root, err := macRegistrationFor(system.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	personal, err := macRegistrationFor(desktop.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root.service() == personal.service() || root.plist() == personal.plist() || root.account != "root" || personal.account != "" {
+		t.Fatal("registration identities overlap")
+	}
+	if _, err := macRegistrationFor("/tmp/config.yaml"); err == nil {
+		t.Fatal("accepted custom system profile")
+	}
+	for _, p := range []string{system.admin, system.vault, system.secret, system.kit, system.config, system.cache, system.localRepo} {
+		if !strings.HasPrefix(p, "/private/var/root/") {
+			t.Fatal(p)
+		}
+	}
+	personal.account = "Test & User"
+	for _, r := range []macRegistration{root, personal} {
+		data := r.data("/Library/Logs/Sovrel")
+		if !strings.Contains(string(data), "<key>UserName</key><string>"+xmlValue(r.account)+"</string>") ||
+			!strings.Contains(string(data), "<string>"+r.config+"</string>") ||
+			!strings.Contains(string(data), "<string>"+xmlValue(macProtectedCLI)+"</string>") ||
+			strings.Contains(string(data), "<string>/usr/local/bin/sovrel</string>") {
+			t.Fatal("wrong launchd user or configuration")
+		}
+		if r.account == "root" && (strings.Contains(string(data), macDesktopAdmin+"/") || strings.Contains(string(data), "desktop-agent")) {
+			t.Fatal("root has desktop state")
+		}
+		file := filepath.Join(t.TempDir(), "agent.plist")
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("/usr/bin/plutil", "-lint", file).CombinedOutput(); err != nil {
+			t.Fatalf("invalid plist: %v %s", err, out)
+		}
+	}
+}
+func TestMacSystemAgentRejectsUnsafePaths(t *testing.T) {
+	missing := filepath.Join("/private/tmp", "sovrel-root-cache-missing-748d034d")
+	if _, err := os.Lstat(missing); os.IsNotExist(err) {
+		if err := checkMacSystemPlanPath(missing, true); err == nil {
+			t.Fatal("accepted a missing root cache under public /private/tmp")
+		}
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "binary")
+	if err := os.WriteFile(file, []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMacRootPath(file, false); err == nil {
+		t.Fatal("accepted writable program")
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("/usr/bin/true", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMacRootPath(link, false); err == nil {
+		t.Fatal("accepted symlink")
+	}
+}
+
+func TestMacSystemAgentRejectsExtendedACL(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "owned-by-test")
+	if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("/bin/chmod", "-N", file).CombinedOutput(); err != nil {
+		t.Fatalf("clear fixture ACL: %v %s", err, output)
+	}
+	if has, err := macRootPathHasExtendedACL(file); err != nil || has {
+		t.Fatalf("ordinary fixture reported as ACL protected: %t, %v", has, err)
+	}
+	if output, err := exec.Command("/bin/chmod", "+a", "everyone allow read", file).CombinedOutput(); err != nil {
+		t.Fatalf("create fixture ACL: %v %s", err, output)
+	}
+	if has, err := macRootPathHasExtendedACL(file); err != nil || !has {
+		t.Fatalf("extended ACL was accepted: %t, %v", has, err)
+	}
+}

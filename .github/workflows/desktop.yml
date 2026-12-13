@@ -85,7 +85,7 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          foreach ($script in @('packaging/install-windows.ps1', 'packaging/uninstall-windows.ps1')) {
+          foreach ($script in @('packaging/install-windows.ps1', 'packaging/uninstall-windows.ps1', 'packaging/preflight-windows.ps1')) {
             $tokens = $null
             $parseErrors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$tokens, [ref]$parseErrors) | Out-Null
@@ -95,7 +95,7 @@ jobs:
         if: matrix.platform == 'macos'
         shell: bash
         run: |
-          for script in packaging/install-macos.sh packaging/uninstall-macos.sh packaging/build-macos-pkg.sh; do
+          for script in packaging/install-macos.sh packaging/uninstall-macos.sh packaging/build-macos-pkg.sh packaging/macos-pkg-scripts/preinstall packaging/macos-pkg-scripts/postinstall; do
             sh -n "$script"
           done
           xmllint --nonet --noout packaging/macos-installer/Distribution.xml
@@ -184,6 +184,7 @@ jobs:
           if (-not (Test-Path (Join-Path $installed 'Sovrel-GUI.exe'))) { throw 'GUI was not installed' }
           & (Join-Path $installed 'sovrel.exe') version
           & (Join-Path $installed 'Sovrel-GUI.exe') --version
+          $env:SOVREL_AGENT_TEST_ACCOUNT = 'LocalSystem'
           $env:SOVREL_AGENT_TEST_CONFIG = Join-Path $env:ProgramData 'Sovrel/config.yaml'
           $env:SOVREL_AGENT_TEST_CLI = Join-Path $installed 'sovrel.exe'
           $policy = "${env:SOVREL_AGENT_TEST_CLI}.update-policy"
@@ -193,13 +194,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Exercise the same post-install path used after Inno stages the program.
-          $postInstall = Join-Path $installed 'install.ps1'
-          Copy-Item ./stage/install.ps1 $postInstall
-          & $postInstall -NoSetup -AlreadyStaged
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-Content -Raw -LiteralPath $policy).Trim() -ne 'off') { throw 'Reinstallation did not preserve the update opt-out' }
-          & ./stage/uninstall.ps1
+          if ((Get-Content -Raw -LiteralPath $policy).Trim() -ne 'off') { throw 'Update opt-out was not saved' }
+          & (Join-Path $installed 'uninstall.ps1')
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
       - name: Test one-file Windows installation and removal
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
@@ -260,6 +256,7 @@ jobs:
           if [[ -n "$SOVREL_VERSION" ]]; then version_flags="-X sovrel.local/sovrel/internal/app.Version=$SOVREL_VERSION"; fi
           go build -mod=readonly -trimpath -ldflags "$version_flags" -o stage/sovrel ./cmd/sovrel
           go build -mod=readonly -tags production -trimpath -ldflags "$version_flags" -o stage/sovrel-gui ./cmd/sovrel-gui
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o stage/sovrel-publish ./packaging/macos-publish
           if [[ "$GOARCH" == arm64 ]]; then
             test "$(lipo -archs stage/sovrel)" = arm64
             test "$(lipo -archs stage/sovrel-gui)" = arm64
@@ -280,7 +277,7 @@ jobs:
           mkdir -p stage/docs/screenshots stage/packaging/assets
           cp docs/screenshots/*.png docs/screenshots/README.md stage/docs/screenshots/
           cp packaging/assets/Sovrel.png stage/packaging/assets/
-          chmod 0755 stage/install.sh stage/uninstall.sh stage/sovrel stage/sovrel-gui
+          chmod 0755 stage/install.sh stage/uninstall.sh stage/sovrel stage/sovrel-gui stage/sovrel-publish
           name="sovrel-desktop-macos-$GOARCH.tar.gz"
           if [[ -n "$SOVREL_VERSION" ]]; then name="sovrel-$SOVREL_VERSION-desktop-macos-$GOARCH.tar.gz"; fi
           tar -czf "dist/$name" -C stage .
@@ -300,11 +297,15 @@ jobs:
         run: |
           set -euo pipefail
           sudo env SUDO_USER="$(id -un)" sh stage/install.sh --no-setup
-          test -x /Applications/Sovrel.app/Contents/MacOS/Sovrel
-          /usr/local/bin/sovrel version
-          /Applications/Sovrel.app/Contents/MacOS/Sovrel --version
+          protected='/Library/Application Support/Sovrel-System'
+          test -x "$protected/Sovrel.app/Contents/MacOS/Sovrel"
+          test "$(readlink /Applications/Sovrel.app)" = "$protected/Sovrel.app"
+          test "$(readlink /usr/local/bin/sovrel)" = "$protected/bin/sovrel"
+          "$protected/bin/sovrel" version
+          "$protected/Sovrel.app/Contents/MacOS/Sovrel" --version
           sudo env SUDO_USER="$(id -un)" sh stage/uninstall.sh
-          test ! -e /Applications/Sovrel.app
+          test ! -L /Applications/Sovrel.app
+          test ! -e "$protected"
       - name: Upload unsigned test package
         if: matrix.platform != 'windows' || matrix.arch != 'arm64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -346,25 +347,66 @@ jobs:
           test -f "$amd64" && test -f "$arm64"
           sh packaging/build-macos-pkg.sh "$amd64" "$arm64" "$label" "$version"
           package="dist/sovrel-$label-setup-macos-universal.pkg"
+          protected='/Library/Application Support/Sovrel-System'
+          cli="$protected/bin/sovrel"
+          gui="$protected/Sovrel.app/Contents/MacOS/Sovrel"
           pkgutil --check-signature "$package" >/dev/null 2>&1 || true
+          go test -mod=readonly -c -o "$RUNNER_TEMP/update-trust.test" ./internal/update
+          sudo "$RUNNER_TEMP/update-trust.test" -test.v -test.run '^TestRoot(DesktopUpdateAndRollbackRejectWritableInstallation|RollbackRejectsUntrustedPreviousBeforeExecution)$'
+          sudo ln -s "$RUNNER_TEMP" "$protected"
+          if sudo /bin/sh packaging/macos-pkg-scripts/preinstall > "$RUNNER_TEMP/preinstall.out" 2>&1; then
+            echo 'Preinstall accepted a planted protected-directory symlink' >&2
+            exit 1
+          fi
+          grep -Fq "Symbolic link in package destination: $protected" "$RUNNER_TEMP/preinstall.out"
+          sudo rm "$protected"
+          applications_mode=$(stat -f %Lp /Applications)
+          if (( (0$applications_mode & 022) == 0 )); then
+            sudo chmod g+w /Applications
+            trap 'sudo chmod "$applications_mode" /Applications' EXIT
+          fi
+          mkdir -p "$RUNNER_TEMP/hostile-presentation"
+          printf 'outside data stays intact\n' > "$RUNNER_TEMP/hostile-presentation/keep"
+          sudo ln -s "$RUNNER_TEMP/hostile-presentation" /Applications/Sovrel.app
           sudo install -d -m 0700 /Library/Logs/Sovrel
           printf 'legacy agent log fixture\n' | sudo tee /Library/Logs/Sovrel/agent.log >/dev/null
           sudo chmod 0644 /Library/Logs/Sovrel/agent.log
+          # Simulate the updater service from an older release. It is loaded
+          # but never executes; the package must replace and reload its guard.
+          cat > "$RUNNER_TEMP/sovrel-legacy-update.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>Label</key><string>com.sovrel.update</string>
+          <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>exec /usr/local/bin/sovrel update --scheduled</string></array>
+          <key>RunAtLoad</key><false/>
+          </dict></plist>
+          EOF
+          sudo install -m 0644 "$RUNNER_TEMP/sovrel-legacy-update.plist" /Library/LaunchDaemons/com.sovrel.update.plist
+          sudo launchctl bootstrap system /Library/LaunchDaemons/com.sovrel.update.plist
           sudo installer -pkg "$package" -target /
+          test "$(readlink /Applications/Sovrel.app)" = "$protected/Sovrel.app"
+          test "$(readlink /usr/local/bin/sovrel)" = "$cli"
+          test "$(cat "$RUNNER_TEMP/hostile-presentation/keep")" = 'outside data stays intact'
+          test -x "$cli" && test -x "$gui"
           sudo launchctl print system/com.sovrel.agent >/dev/null
-          if [[ -f /usr/local/bin/sovrel.update-policy ]]; then
-            test "$(cat /usr/local/bin/sovrel.update-policy)" = stable
-            sudo launchctl print system/com.sovrel.update >/dev/null
-            sudo /usr/local/bin/sovrel update --automatic-policy=off
-          fi
+          sudo launchctl print system/com.sovrel.update >/dev/null
+          test "$(cat "$cli.update-policy")" = stable
+          grep -Fq "$gui" /Library/LaunchDaemons/com.sovrel.update.plist
+          sudo "$cli" update --automatic-policy=off
           test ! -r /Library/Logs/Sovrel/agent.log
-          SOVREL_AGENT_TEST_CLI=/usr/local/bin/sovrel SOVREL_AGENT_TEST_CONFIG='/Library/Application Support/Sovrel/config.yaml' \
+          sudo launchctl print system/com.sovrel.system-agent >/dev/null
+          go test -mod=readonly -c -o "$RUNNER_TEMP/system-agent.test" ./internal/app
+          sudo env SOVREL_AGENT_TEST_ACCOUNT=root SOVREL_AGENT_TEST_CLI="$cli" \
+            SOVREL_AGENT_TEST_CONFIG=/private/var/root/Sovrel/config.yaml \
+            "$RUNNER_TEMP/system-agent.test" -test.v -test.run '^TestInstalledAgentBackupRestore$' -test.timeout 4m
+          SOVREL_AGENT_TEST_ACCOUNT="$(id -un)" SOVREL_AGENT_TEST_CLI="$cli" SOVREL_AGENT_TEST_CONFIG='/Library/Application Support/Sovrel/config.yaml' \
             go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
-          test "$(/usr/local/bin/sovrel version)" = "sovrel ${SOVREL_VERSION:-$version}"
-          test "$(/Applications/Sovrel.app/Contents/MacOS/Sovrel --version)" = "${SOVREL_VERSION:-$version}"
-          test "$(plutil -extract CFBundleDisplayName raw '/Applications/Sovrel.app/Contents/Resources/en.lproj/InfoPlist.strings')" = 'CRDF Sovrel'
+          test "$("$cli" version)" = "sovrel ${SOVREL_VERSION:-$version}"
+          test "$("$gui" --version)" = "${SOVREL_VERSION:-$version}"
+          test "$(plutil -extract CFBundleDisplayName raw "$protected/Sovrel.app/Contents/Resources/en.lproj/InfoPlist.strings")" = 'CRDF Sovrel'
           for key in CFBundleShortVersionString CFBundleVersion; do
-            test "$(plutil -extract "$key" raw /Applications/Sovrel.app/Contents/Info.plist)" = "$version"
+            test "$(plutil -extract "$key" raw "$protected/Sovrel.app/Contents/Info.plist")" = "$version"
           done
           test -f "$HOME/Sovrel-Recovery-Kit/private.json"
           fixture=$(mktemp -d "$RUNNER_TEMP/sovrel-installed.XXXXXX")
@@ -373,7 +415,6 @@ jobs:
           SOVREL_INSTALLED_FIXTURE="$fixture" SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -tags production -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
           fingerprint=$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')
           vault=$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')
-          cli=/usr/local/bin/sovrel
           config='/Library/Application Support/Sovrel/config.yaml'
           wait_for_agent() {
             local plan=$1 previous_pid=$2 required_state=$3 expected_pid=${4:-} agent_status pid
@@ -403,10 +444,10 @@ jobs:
           "$cli" --config "$config" verify --full
           "$cli" --config "$config" restore latest --to "$fixture/restore-scheduled"
           cmp "$fixture/source/sample.txt" "$fixture/restore-scheduled/source/sample.txt"
+          printf 'obsolete desktop rollback seal\n' | sudo tee "$cli.previous-seal.json" >/dev/null
           sudo installer -pkg "$package" -target /
-          if [[ -f /usr/local/bin/sovrel.update-policy ]]; then
-            test "$(cat /usr/local/bin/sovrel.update-policy)" = off
-          fi
+          test ! -e "$cli.previous-seal.json"
+          test "$(cat "$cli.update-policy")" = off
           after=$(wait_for_agent default "$before" 'last_success=')
           wait_for_agent secondary "$before" '' "$after" >/dev/null
           printf 'Both plans moved from agent %s to %s.\n' "$before" "$after"
@@ -418,11 +459,13 @@ jobs:
             echo 'Reinstall changed the original vault.' >&2
             exit 1
           fi
-          sudo env SUDO_USER="$(id -un)" /bin/sh /usr/local/sbin/sovrel-uninstall
-          test ! -e /Applications/Sovrel.app
-          test ! -e /usr/local/bin/sovrel
+          sudo env SUDO_USER="$(id -un)" /bin/sh "$protected/bin/sovrel-uninstall"
+          test ! -L /Applications/Sovrel.app
+          test ! -L /usr/local/bin/sovrel
+          test ! -e "$protected"
           test ! -e "$HOME/Sovrel-Recovery-Kit"
           test ! -e '/Library/Application Support/Sovrel/config.yaml'
+          test ! -e '/Library/LaunchDaemons/com.sovrel.system-agent.plist'
 
           echo 'Testing an upgrade from the published v0.1.30 macOS installer.'
           legacy="$fixture/legacy"
@@ -432,16 +475,19 @@ jobs:
             https://github.com/crdffrance/Sovrel/releases/download/v0.1.30/sovrel-v0.1.30-setup-macos-universal.pkg
           printf 'd0e7b14448dd07bd8470dcdd8fa72fb8b0235d7f87a5be744e7f8341190cbd70  %s\n' "$legacy_package" | shasum -a 256 -c
           sudo installer -pkg "$legacy_package" -target /
-          [[ $("$cli" version) =~ ^sovrel\ v?0\.1\.30$ ]]
+          legacy_cli=/usr/local/bin/sovrel
+          [[ $("$legacy_cli" version) =~ ^sovrel\ v?0\.1\.30$ ]]
           printf 'backup committed by Sovrel v0.1.30' > "$legacy/source/example.txt"
           printf '%s\n' local legacy-mac "$legacy/repository" "$legacy/source" legacy-files \
-            30 02:15 off off off 30 auto aes-256-gcm random y | "$cli" --config "$config" setup
-          "$cli" --config "$config" backup --all
-          snapshot=$("$cli" --config "$config" snapshots | awk 'NR == 1 {print $1}')
+            30 02:15 off off off 30 auto aes-256-gcm random y | "$legacy_cli" --config "$config" setup
+          "$legacy_cli" --config "$config" backup --all
+          snapshot=$("$legacy_cli" --config "$config" snapshots | awk 'NR == 1 {print $1}')
           [[ $snapshot =~ ^[0-9a-f]{64}$ ]]
           shasum -a 256 "$config" "${config%/*}/vault.json" "${config%/*}/secret" \
             "$HOME/Sovrel-Recovery-Kit/private.json" > "$legacy/installation.sha256"
           sudo installer -pkg "$package" -target /
+          test "$(readlink /Applications/Sovrel.app)" = "$protected/Sovrel.app"
+          test "$(readlink /usr/local/bin/sovrel)" = "$cli"
           shasum -a 256 -c "$legacy/installation.sha256"
           "$cli" --config "$config" verify --full
           "$cli" --config "$config" restore "$snapshot" --to "$legacy/restored"

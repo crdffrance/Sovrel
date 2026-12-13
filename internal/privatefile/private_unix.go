@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -35,6 +37,47 @@ func CheckDirectory(path string, info os.FileInfo) error {
 }
 
 func Restrict(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
+
+func RestrictOpen(file *os.File, mode os.FileMode) error { return file.Chmod(mode) }
+
+// Root must never create or chmod a backup destination beneath a directory
+// another account can replace. Personal (non-root) repositories are unaffected.
+func CheckRootPathForWrite(path string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("privileged destination must be absolute: %s", path)
+	}
+	current := string(filepath.Separator)
+	parts := strings.Split(strings.TrimPrefix(filepath.Clean(path), current), current)
+	stickyParent := false
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			if stickyParent {
+				return fmt.Errorf("privileged destination cannot be created under a public temporary directory: %s", current)
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat.Uid != 0 || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("privileged destination requires a root-owned directory: %s", current)
+		}
+		stickyParent = i < len(parts)-1 && (current == "/tmp" || current == "/var/tmp" || current == "/private/tmp") && info.Mode()&os.ModeSticky != 0
+		if info.Mode().Perm()&0022 != 0 && !stickyParent {
+			return fmt.Errorf("privileged destination refuses a writable parent: %s", current)
+		}
+	}
+	return nil
+}
 
 func ApplyDirectoryACL(_, _ string) error { return nil }
 

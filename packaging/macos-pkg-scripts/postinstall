@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 
 account=${SOVREL_INSTALL_USER:-${SUDO_USER:-$(stat -f '%Su' /dev/console)}}
 case "$account" in
@@ -8,22 +10,46 @@ case "$account" in
     exit 1 ;;
 esac
 id "$account" >/dev/null 2>&1 || { printf 'Sovrel cannot find account %s.\n' "$account" >&2; exit 1; }
-# Capture the registration before first-time installation starts a new agent.
-agent_plist=/Library/LaunchDaemons/com.sovrel.agent.plist
-old_registration=
-was_loaded=0
-if [ -f "$agent_plist" ] && grep -q '<string>com.sovrel.agent</string>' "$agent_plist"; then
-  old_registration=$(cat "$agent_plist")
-  if /bin/launchctl print system/com.sovrel.agent >/dev/null 2>&1; then was_loaded=1; fi
-fi
-SUDO_USER="$account" /bin/sh /usr/local/sbin/sovrel-install --already-installed --no-setup
-
-# Refresh previously enabled agents so older launchd registrations switch
-# from root to the account that owns Sovrel's configuration.
-if [ -n "$old_registration" ]; then
-  /usr/local/bin/sovrel --config '/Library/Application Support/Sovrel/config.yaml' agent enable
-  if [ "$was_loaded" -eq 1 ] && [ "$old_registration" = "$(cat "$agent_plist")" ]; then
-    # KeepAlive relaunches the new binary after the old one releases its locks.
-    /bin/launchctl kill SIGTERM system/com.sovrel.agent || true
+# Existing agents drain active jobs when they detect a binary replacement.
+# Never send SIGTERM to force an update during a backup.
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+path=$script_dir
+while :; do
+  [ ! -L "$path" ] && [ "$(stat -f %u "$path")" = 0 ] || {
+    printf 'Sovrel package path is not root-owned: %s\n' "$path" >&2
+    exit 1
+  }
+  mode=$(stat -f %Lp "$path")
+  if [ "$((0$mode & 022))" -ne 0 ] &&
+     { [ "$path" = "$script_dir" ] || [ "$((0$mode & 01000))" -eq 0 ]; }; then
+    printf 'Sovrel package path is writable by other accounts: %s\n' "$path" >&2
+    exit 1
   fi
-fi
+  [ "$(LC_ALL=C /bin/ls -lde "$path" | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1 ] || {
+    printf 'Sovrel package path has an extended ACL: %s\n' "$path" >&2
+    exit 1
+  }
+  [ "$path" != / ] || break
+  path=$(dirname -- "$path")
+done
+for path in "$script_dir/sovrel-install" "$script_dir/sovrel"; do
+  [ ! -L "$path" ] && [ "$(stat -f %u "$path")" = 0 ] || {
+    printf 'Sovrel package helper is not root-owned: %s\n' "$path" >&2
+    exit 1
+  }
+  mode=$(stat -f %Lp "$path")
+  [ "$((0$mode & 022))" -eq 0 ] || {
+    printf 'Sovrel package helper is writable by other accounts: %s\n' "$path" >&2
+    exit 1
+  }
+  [ "$(LC_ALL=C /bin/ls -lde "$path" | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1 ] || {
+    printf 'Sovrel package helper has an extended ACL: %s\n' "$path" >&2
+    exit 1
+  }
+done
+[ -f "$script_dir/sovrel-install" ] && [ -f "$script_dir/sovrel" ] || {
+  printf 'Sovrel package helper is missing.\n' >&2
+  exit 1
+}
+SUDO_USER="$account" SOVREL_INSTALL_CLI="$script_dir/sovrel" \
+  /bin/sh "$script_dir/sovrel-install" --already-installed --no-setup

@@ -186,18 +186,80 @@ func restoredLinkTarget(original, target string, names map[string]string) string
 	return filepath.ToSlash(rebased)
 }
 
-func openRestoreRoot(dest string, expected os.FileInfo) (*os.Root, error) {
-	root, err := os.OpenRoot(dest)
+// Open the destination one component at a time. os.OpenRoot(dest) alone can
+// follow a link in an ancestor before it obtains its protecting directory
+// handle. A privileged restore must not be redirected to another directory
+// by an account that can edit an ancestor of --to.
+func openRestoreRoot(dest string) (*os.Root, error) {
+	return openRestoreRootWithCreate(dest, true)
+}
+
+func openRestoreRootWithCreate(dest string, create bool) (*os.Root, error) {
+	abs, err := filepath.Abs(dest)
 	if err != nil {
 		return nil, err
 	}
-	actual, err := root.Stat(".")
-	if err == nil && !os.SameFile(expected, actual) {
-		err = errors.New("restore destination changed while opening it")
+	abs = filepath.Clean(abs)
+	if runtime.GOOS == "darwin" {
+		// macOS exposes these root-owned system aliases by default. Resolve
+		// only their exact built-in targets; links anywhere else in --to remain
+		// forbidden, including a link under a user's home directory.
+		for _, alias := range []string{"/var", "/tmp", "/etc"} {
+			if abs != alias && !strings.HasPrefix(abs, alias+string(filepath.Separator)) {
+				continue
+			}
+			link, err := os.Readlink(alias)
+			if err != nil || link != "private/"+strings.TrimPrefix(alias, "/") {
+				return nil, fmt.Errorf("restore destination system alias %q changed", alias)
+			}
+			abs = filepath.Clean("/private" + abs)
+			break
+		}
 	}
+	anchor := filepath.VolumeName(abs) + string(filepath.Separator)
+	rel, err := filepath.Rel(anchor, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, errors.New("restore destination is outside its volume")
+	}
+	root, err := os.OpenRoot(anchor)
 	if err != nil {
+		return nil, err
+	}
+	if rel == "." {
+		return root, nil
+	}
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		expected, statErr := root.Lstat(part)
+		if create && errors.Is(statErr, os.ErrNotExist) {
+			if err := root.Mkdir(part, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+				root.Close()
+				return nil, err
+			}
+			expected, statErr = root.Lstat(part)
+		}
+		if statErr != nil || !expected.IsDir() || expected.Mode()&os.ModeSymlink != 0 {
+			root.Close()
+			if statErr != nil {
+				return nil, statErr
+			}
+			return nil, fmt.Errorf("restore destination ancestor %q is not a real directory", part)
+		}
+		next, openErr := root.OpenRoot(part)
+		if openErr == nil {
+			var actual os.FileInfo
+			actual, openErr = next.Stat(".")
+			if openErr == nil && !os.SameFile(expected, actual) {
+				openErr = errors.New("restore destination changed while opening it")
+			}
+		}
 		root.Close()
-		return nil, err
+		if openErr != nil {
+			if next != nil {
+				next.Close()
+			}
+			return nil, openErr
+		}
+		root = next
 	}
 	return root, nil
 }

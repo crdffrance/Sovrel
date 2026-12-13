@@ -25,6 +25,9 @@ import (
 )
 
 func TestWindowsAgentReportsStartupFailure(t *testing.T) {
+	if user, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && user.User.Sid.String() == windowsSystemSID {
+		t.Skip("LocalSystem only runs the installed agent executable")
+	}
 	root := t.TempDir()
 	configPath := filepath.Join(root, "config.yaml")
 	cacheDir := filepath.Join(root, "cache")
@@ -121,6 +124,9 @@ func TestWindowsDaemonStateReadWaitsForSharingLock(t *testing.T) {
 
 func TestWindowsLocalRoundTrip(t *testing.T) {
 	root := t.TempDir()
+	if err := privatefile.Restrict(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	source := filepath.Join(root, "source")
 	if err := os.Mkdir(source, 0700); err != nil {
 		t.Fatal(err)

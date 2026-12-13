@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -123,7 +125,16 @@ func Restrict(path string, mode os.FileMode) error {
 			flags = "OICI"
 		}
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;" + flags + ";FA;;;SY)(A;" + flags + ";FA;;;BA)(A;" + flags + ";FA;;;" + user.User.Sid.String() + ")")
+	principal := "(A;" + flags + ";FA;;;" + user.User.Sid.String() + ")"
+	if installedSystemProfilePath(path) || installedProgramPath(path) {
+		// The scheduled agent runs as LocalSystem. A normal desktop token must
+		// never be allowed to change a plan that LocalSystem will execute.
+		if !token.IsElevated() {
+			return errors.New("editing the installed Sovrel profile requires administrator approval")
+		}
+		principal = ""
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;" + flags + ";FA;;;SY)(A;" + flags + ";FA;;;BA)" + principal)
 	if err != nil {
 		return err
 	}
@@ -131,7 +142,254 @@ func Restrict(path string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		return err
+	}
+	if installedSystemProfilePath(path) || installedProgramPath(path) {
+		administrators, err := windows.StringToSid("S-1-5-32-544")
+		if err != nil {
+			return err
+		}
+		return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, administrators, nil, nil, nil)
+	}
+	return nil
+}
+
+// RestrictOpen verifies that a named handle still refers to the same file
+// before changing its ACL through the handle. This prevents a concurrent path
+// replacement from redirecting the ACL operation to another Windows file.
+func RestrictOpen(file *os.File, mode os.FileMode) error {
+	if file == nil {
+		return errors.New("missing private file handle")
+	}
+	before, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !before.Mode().IsRegular() && !before.IsDir() {
+		return errors.New("private handle is not a regular file or directory")
+	}
+	current := windows.GetCurrentProcessToken()
+	user, err := current.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	installed := installedSystemProfilePath(file.Name()) || installedProgramPath(file.Name())
+	if installed && !current.IsElevated() {
+		return errors.New("editing the installed Sovrel profile requires administrator approval")
+	}
+	name, err := windows.UTF16PtrFromString(file.Name())
+	if err != nil {
+		return err
+	}
+	access := uint32(windows.FILE_READ_ATTRIBUTES | windows.READ_CONTROL | windows.WRITE_DAC)
+	if installed {
+		access |= windows.WRITE_OWNER
+	}
+	openFlags := uint32(windows.FILE_FLAG_OPEN_REPARSE_POINT)
+	if before.IsDir() {
+		openFlags |= windows.FILE_FLAG_BACKUP_SEMANTICS
+	}
+	handle, err := windows.CreateFile(name,
+		access,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, openFlags, 0)
+	if err != nil {
+		return fmt.Errorf("open private ACL handle: %w", err)
+	}
+	defer windows.CloseHandle(handle)
+	var originalID, reopenedID windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(file.Fd()), &originalID); err != nil {
+		return err
+	}
+	if err := windows.GetFileInformationByHandle(handle, &reopenedID); err != nil {
+		return err
+	}
+	if originalID.VolumeSerialNumber != reopenedID.VolumeSerialNumber ||
+		originalID.FileIndexHigh != reopenedID.FileIndexHigh ||
+		originalID.FileIndexLow != reopenedID.FileIndexLow || !before.IsDir() && reopenedID.NumberOfLinks != 1 {
+		return errors.New("private file changed while opening its ACL handle")
+	}
+	principal := user.User.Sid.String()
+	if installed {
+		principal = ""
+	}
+	inheritance := ""
+	if before.IsDir() {
+		inheritance = "OICI"
+	}
+	entry := ""
+	if principal != "" {
+		entry = "(A;" + inheritance + ";FA;;;" + principal + ")"
+	}
+	if installedProgramPath(file.Name()) && mode.Perm()&0044 != 0 {
+		entry += "(A;;GRGX;;;BU)"
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;" + inheritance + ";FA;;;SY)(A;" + inheritance + ";FA;;;BA)" + entry)
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	// The Windows DACL controls access; mode only selects read-only Users access
+	// for shared installation metadata such as the automatic update policy.
+	if err := windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil, nil, dacl, nil); err != nil {
+		return fmt.Errorf("set private ACL through file handle: %w", err)
+	}
+	if installed {
+		owner, err := windows.StringToSid("S-1-5-32-544")
+		if err != nil {
+			return err
+		}
+		if err := windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, owner, nil, nil, nil); err != nil {
+			return fmt.Errorf("set private owner through file handle: %w", err)
+		}
+	}
+	return nil
+}
+
+func installedSystemProfilePath(path string) bool {
+	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return false
+	}
+	for _, name := range []string{"Sovrel", "Sovrel-Recovery-Kit"} {
+		root := filepath.Clean(filepath.Join(programData, name))
+		candidate := filepath.Clean(path)
+		if strings.EqualFold(candidate, root) || strings.HasPrefix(strings.ToLower(candidate), strings.ToLower(root)+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func installedProgramPath(path string) bool {
+	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return false
+	}
+	root := filepath.Clean(filepath.Join(programFiles, "Sovrel"))
+	candidate := filepath.Clean(path)
+	return strings.EqualFold(candidate, root) || strings.HasPrefix(strings.ToLower(candidate), strings.ToLower(root)+string(filepath.Separator))
+}
+
+// CheckRootPathForWrite prevents the installed elevated CLI from creating a
+// repository or setup file below a directory controlled by another account.
+// Test binaries and ordinary desktop profiles keep their existing behavior.
+func CheckRootPathForWrite(path string) error {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "sovrel.exe")) &&
+		!strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "Sovrel-GUI.exe")) {
+		return nil
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("elevated destination must be absolute: %s", path)
+	}
+	path = filepath.Clean(path)
+	if strings.HasPrefix(path, `\\`) {
+		return errors.New("use the SMB destination type for network shares")
+	}
+	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return err
+	}
+	anchors := []string{filepath.Join(programData, "Sovrel"), filepath.Join(programData, "Sovrel-Recovery-Kit")}
+	start := filepath.VolumeName(path) + string(filepath.Separator)
+	for _, anchor := range anchors {
+		if windowsWithin(anchor, path) {
+			start = anchor
+			break
+		}
+	}
+	if err := checkWindowsWriteParent(start); err != nil {
+		return err
+	}
+	relative, err := filepath.Rel(start, path)
+	if err != nil {
+		return err
+	}
+	current := start
+	for _, part := range strings.Split(relative, string(filepath.Separator)) {
+		if part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		if err := checkWindowsWriteParent(current); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func windowsWithin(root, path string) bool {
+	root, path = filepath.Clean(root), filepath.Clean(path)
+	return strings.EqualFold(root, path) || strings.HasPrefix(strings.ToLower(path), strings.ToLower(root)+string(filepath.Separator))
+}
+
+func checkWindowsWriteParent(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	attrs, err := windows.GetFileAttributes(name)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("elevated destination requires a real directory: %s", path)
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil || owner.String() != "S-1-5-18" && owner.String() != "S-1-5-32-544" {
+		return fmt.Errorf("elevated destination has an untrusted owner: %s", path)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return fmt.Errorf("elevated destination has no private ACL: %s", path)
+	}
+	const writeRights = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA |
+		windows.FILE_WRITE_ATTRIBUTES | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER |
+		windows.GENERIC_WRITE | windows.GENERIC_ALL | 0x40 // FILE_DELETE_CHILD
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return err
+		}
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return fmt.Errorf("elevated destination has an unsupported ACL: %s", path)
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+		if sid != "S-1-5-18" && sid != "S-1-5-32-544" && uint32(ace.Mask)&writeRights != 0 {
+			return fmt.Errorf("elevated destination is writable by %s: %s", sid, path)
+		}
+	}
+	return nil
 }
 
 // ApplyDirectoryACL lets the interactive backup user and the scheduled SYSTEM

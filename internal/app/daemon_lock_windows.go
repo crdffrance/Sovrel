@@ -1,0 +1,31 @@
+package app
+
+import (
+	"errors"
+	"os"
+)
+
+func openDaemonLockFile(cacheDir string, mode os.FileMode) (*os.File, error) {
+	root, err := os.OpenRoot(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	before, err := root.Lstat("daemon.lock")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err == nil && !before.Mode().IsRegular() {
+		return nil, errors.New("daemon lock is not a regular file")
+	}
+	file, err := root.OpenFile("daemon.lock", os.O_CREATE|os.O_RDWR, mode)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || before != nil && !os.SameFile(before, info) {
+		file.Close()
+		return nil, errors.New("daemon lock changed while opening it")
+	}
+	return file, nil
+}

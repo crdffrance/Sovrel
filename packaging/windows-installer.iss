@@ -60,6 +60,7 @@ FinishedLabel=Open {#ProductName} to create a backup plan or resume using an exi
 FinishedLabelNoIcons=Open {#ProductName} to create a backup plan or resume using an existing one.
 
 [Files]
+Source: "{#SourceRoot}\packaging\preflight-windows.ps1"; DestName: "preflight.ps1"; Flags: dontcopy noencryption
 Source: "{#SourceRoot}\stage\sovrel.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\stage\sovrel-gui.exe"; DestDir: "{app}"; DestName: "Sovrel-GUI.exe"; Flags: ignoreversion
 Source: "{#SourceRoot}\packaging\assets\Sovrel.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -77,6 +78,23 @@ var
 function PowerShellPath(): String;
 begin
   Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+end;
+
+function InitializeSetup(): Boolean;
+var
+  ExitCode: Integer;
+begin
+  Result := False;
+  ExtractTemporaryFile('preflight.ps1');
+  ExitCode := -1;
+  if not Exec(PowerShellPath(), '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{tmp}\preflight.ps1') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or
+    (ExitCode <> 0) then
+  begin
+    MsgBox('The existing CRDF Sovrel installation has unsafe permissions. Finish any active backup, remove the old application while keeping backup data, restart Windows, then run this installer again.', mbError, MB_OK);
+    Exit;
+  end;
+  Result := True;
 end;
 
 procedure RunPowerShell(const Arguments, ErrorText: String);

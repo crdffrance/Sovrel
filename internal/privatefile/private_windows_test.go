@@ -89,3 +89,26 @@ func TestRestrictedDirectorySharesInheritedObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestRestrictOpenInstalledFixture(t *testing.T) {
+	dir := os.Getenv("SOVREL_PRIVATEFILE_TEST_DIR")
+	if dir == "" {
+		t.Skip("requires an isolated installed Windows fixture")
+	}
+	file, err := os.CreateTemp(dir, ".sovrel-private-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if err := RestrictOpen(file, 0600); err != nil {
+		t.Fatalf("restrict open installed file: %v", err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(file.Name(), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acl := sd.String(); !strings.HasPrefix(acl, "O:BAD:P") || !strings.Contains(acl, ";;;SY)") || !strings.Contains(acl, ";;;BA)") || strings.Contains(acl, ";;;BU)") || strings.Contains(acl, ";;;AU)") {
+		t.Fatalf("installed private file has unsafe ACL: %s", sd.String())
+	}
+}

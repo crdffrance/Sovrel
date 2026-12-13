@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"sovrel.local/sovrel/internal/privatefile"
 )
 
 const dsmCLI = "/volume1/sovrel-admin/bin/sovrel"
@@ -55,7 +57,22 @@ func readAutomaticPolicy(path string) (string, error) {
 	if !info.Mode().IsRegular() || info.Size() > 16 {
 		return "", errors.New("invalid automatic update policy file")
 	}
-	data, err := os.ReadFile(path)
+	file, err := openAutomaticPolicy(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !opened.Mode().IsRegular() || opened.Size() > 16 || !os.SameFile(info, opened) {
+		return "", errors.New("automatic update policy changed while opening")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 17))
+	if len(data) > 16 {
+		return "", errors.New("automatic update policy is too large")
+	}
 	if err != nil {
 		return "", err
 	}
@@ -85,6 +102,9 @@ func elevatedAutomaticTarget() (DesktopTargets, error) {
 	if !same {
 		return DesktopTargets{}, errors.New("use the installed Sovrel CLI for automatic updates")
 	}
+	if err := requireTrustedAutomaticCLI(targets.CLI); err != nil {
+		return DesktopTargets{}, fmt.Errorf("untrusted installed CLI: %w", err)
+	}
 	return targets, regularFile(targets.CLI)
 }
 
@@ -111,7 +131,11 @@ func SetAutomaticPolicy(policy string) error {
 		_ = file.Close()
 		return err
 	}
-	if err := file.Chmod(0644); err != nil {
+	if err := privatefile.RestrictOpen(file, 0644); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
 		_ = file.Close()
 		return err
 	}

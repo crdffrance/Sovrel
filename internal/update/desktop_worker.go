@@ -129,6 +129,9 @@ func StartDesktopWorker(ctx context.Context, rollback bool, guiPID int, channel,
 	if err != nil {
 		return err
 	}
+	if err := requireTrustedDesktopTargets(targets); err != nil {
+		return err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -177,6 +180,9 @@ func RunDesktopWorker(ctx context.Context, rollback bool, guiPID int, currentVer
 	}
 	targets, err := InstalledDesktopTargets()
 	if err != nil {
+		return err
+	}
+	if err := requireTrustedDesktopTargets(targets); err != nil {
 		return err
 	}
 	self, err := os.Executable()

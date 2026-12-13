@@ -756,6 +756,30 @@ func TestScheduledCheckResumesAcrossDays(t *testing.T) {
 	}
 }
 
+func TestVerificationLedgerRejectsSymlinkAndOversizeFile(t *testing.T) {
+	r := setup(t)
+	cache := t.TempDir()
+	path := ledgerFile(cache, r.v)
+	if err := os.Symlink("/dev/zero", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCycle(cache, r.v); err == nil {
+		t.Fatal("followed a verification ledger symlink")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("ledger"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxCycleLedgerSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCycle(cache, r.v); err == nil {
+		t.Fatal("read an oversized verification ledger")
+	}
+}
+
 func TestDetachedManifestPreserved(t *testing.T) {
 	r := setup(t)
 	pid := r.chunks(t, "unique")

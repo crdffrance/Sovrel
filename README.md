@@ -21,7 +21,7 @@ Open the **[latest stable release](https://github.com/crdffrance/Sovrel/releases
 | Platform | Download | What you get |
 | --- | --- | --- |
 | Windows 11 | `sovrel-v*-setup-windows-amd64.exe` | One installer for the desktop app and CLI. Open CRDF Sovrel from the Start menu. Windows ARM64 runs this x64 installer through emulation. |
-| macOS 13+ | `sovrel-v*-setup-macos-universal.pkg` | One installer for Intel and Apple silicon. Open CRDF Sovrel from Applications. |
+| macOS 13+ | `sovrel-v*-setup-macos-universal.pkg` | One installer for Intel and Apple silicon. Open CRDF Sovrel from Applications; its binaries stay in an administrator-owned system directory. |
 | Debian / Linux | `sovrel-v*-linux-amd64.tar.gz` or `sovrel-v*-linux-arm64.tar.gz` | CLI, native desktop app and systemd service. Use the [Debian installer](#quick-start-on-debian) for guided setup. |
 | Synology DSM | `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` | CLI archive and task scripts. Follow the [DSM setup guide](docs/cli.md#install-on-synology-dsm). |
 
@@ -82,7 +82,9 @@ The tray status covers the desktop app and its agent. Commands launched directly
 The screenshots are rendered from the desktop interface using sample data. [See the setup, settings, schedule and dark-mode gallery](docs/screenshots/README.md).
 
 
-New plans default to daily backups. The Windows and macOS installers start the background agent during the initial administrator-approved installation. Debian starts the system agent as root on a new systemd installation, and Linux desktop plans run under the signed-in user. On macOS, the source files still require the backup account's macOS privacy permission. A desktop window already open during a system update picks up the new version the next time it opens.
+New plans default to daily backups. New Linux and macOS installations start a protected system agent as `root`. Windows uses `LocalSystem`. On Synology DSM, schedule the installed task as `root`. Use `sudo sovrel setup` on Linux or `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' setup` on macOS to create a system plan. Personal plans created in the Linux and macOS desktop apps keep their own credentials, permissions and recovery kits. [Check which account runs your backups](docs/cli.md#system-and-personal-plans).
+
+When upgrading an older Windows profile, an administrator must review and secure its plans before the new LocalSystem agent can run them. Finish any backup already in progress before migrating, then restart Windows. [Windows migration steps](docs/cli.md#system-and-personal-plans).
 
 ## Command line
 
@@ -111,7 +113,7 @@ sovrel restore files --name photos --path /tmp/sovrel-restore --latest
 
 On the desktop, use **Settings → Updates**. On a server, use `sovrel update --check` or `sovrel update` with the permissions needed to replace the installed binary. The updater verifies signed checksums and retains the previous installation for rollback. Existing plans and repositories stay in place during an update.
 
-On Windows, uninstall from **Settings → Apps → Installed apps**. On macOS and installed Debian systems, run `sudo sovrel uninstall`. Standard uninstall removes local configuration, keys and the standard local repository. Copy the recovery kit off the computer before removing it if you still need to restore remote backups. The CLI's `--keep-data` option preserves local state for a later reinstall. See [installation and removal](docs/cli.md#uninstall) for DSM and platform details.
+On Windows, uninstall from **Settings → Apps → Installed apps**. On macOS, run `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' uninstall`; on installed Debian systems, run `sudo sovrel uninstall`. Standard uninstall removes local configuration, keys and the standard local repository. Copy the recovery kit off the computer before removing it if you still need to restore remote backups. The CLI's `--keep-data` option preserves local state for a later reinstall. See [installation and removal](docs/cli.md#uninstall) for DSM and platform details.
 
 ## Further reading
 

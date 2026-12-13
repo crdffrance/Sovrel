@@ -5,11 +5,9 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-User=sovrel
-Group=sovrel
+User=root
+Group=root
 UMask=0077
 Environment=AWS_SHARED_CREDENTIALS_FILE=/etc/sovrel/aws-credentials
 ExecStart=/usr/local/bin/sovrel --config /etc/sovrel/config.yaml backup --all
-StateDirectory=sovrel
-StateDirectoryMode=0700
 NoNewPrivileges=true

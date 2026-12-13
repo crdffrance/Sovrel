@@ -22,9 +22,11 @@ Content-defined chunks have repository-specific HMAC identifiers. After optional
 
 Encrypted modes use HKDF to derive keys separately from the identification keys. Both encryption choices use 256-bit symmetric keys with substantial resistance to known quantum key-search attacks. The offline recovery record at `repo/recovery-v1` uses an HPKE envelope with ML-KEM-1024, HKDF-SHA-256 and AES-256-GCM. The saved fingerprint binds the offline identity to the original repository. The format is versioned and has an independent read fixture.
 
+Starting with v0.1.53, a new AES or unencrypted repository authenticates its encryption choice in the recovery envelope. Older AES and unencrypted repositories remain readable. Offline recovery of an older repository requires at least one authenticated committed snapshot to distinguish these two modes; retain the local vault binding for an older empty repository. A newly initialized AES or unencrypted repository requires v0.1.53 or newer, including after a desktop rollback.
+
 Choose the cipher before initializing a new repository. CLI users can run `sovrel config encryption xchacha20-poly1305` before `init`. The legacy `encryption: on` value means AES-256-GCM. To use a different mode, start another repository in an empty location or S3 prefix. Keep the existing location and recovery kit for the older snapshots.
 
-The local secret opens the vault used for routine operation. With `secret_mode: phrase`, Argon2id derives the unlock key from the phrase. The offline private key and fingerprint let you recover the original repository independently of that local vault. Keep them separately from the backup computer and test a restore.
+The local secret opens the vault used for routine operation. With `secret_mode: phrase`, Argon2id derives the unlock key from a phrase of at least 24 characters for new repositories. Existing bindings with shorter phrases remain readable. The offline private key and fingerprint let you recover the original repository independently of that local vault. Keep them separately from the backup computer and test a restore.
 
 ## Verification and retention
 
@@ -42,7 +44,7 @@ Preview with `sovrel prune --dry-run` before applying retention. `sovrel prune -
 - **Names and filesystem compatibility.** Unicode names and punctuation are preserved when the destination supports them. Sovrel maps names the destination cannot represent, including name collisions. It records those changes in the log and updates relative symbolic links to the restored paths. Linux names and link targets containing undecodable UTF-8 bytes are reported as omissions because the v1 format stores Unicode paths. If a link cannot be created, the other files are restored and the omission is reported as a partial restore. The CLI returns exit code `3` for a partial restore.
 - **Metadata scope.** The version 1 format stores Unix modes, timestamps, hard links and numeric ownership. Use an account with the necessary rights to restore ownership. DSM-specific ACLs and extended attributes are outside the format. Application consistency needs a source snapshot or a consistent application dump.
 
-On macOS, the boot-time agent runs as the account that owns Sovrel's installation data and needs access to its sources and destinations. If an earlier root-run agent left inaccessible files, pause it and have an administrator repair ownership on the affected repository prefix and plan cache. Re-enable the agent, verify the repository and restore a test file. On Linux, personal desktop plans use a per-user agent (`systemd --user`) and data under `~/.local/share/sovrel`. Servers use their configured system account and system service.
+On macOS, the system agent runs as root. The personal agent uses the desktop account. Keep their local destinations and credentials separate. If an earlier root-run agent left inaccessible files, pause it and have an administrator repair ownership on the affected repository prefix and plan cache. Re-enable the agent, verify the repository and restore a test file. On Linux, personal desktop plans use a per-user agent (`systemd --user`) and data under `~/.local/share/sovrel`. Servers use their configured system account and system service.
 
 ## Performance and caches
 

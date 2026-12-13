@@ -14,7 +14,15 @@ import (
 // writeNew fsyncs before publishing and never replaces an existing path.
 func writeNew(name string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(name)
+	if err := privatefile.CheckRootPathForWrite(dir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(dir); err != nil {
+		return err
+	} else if err := privatefile.CheckDirectory(dir, info); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".sovrel-key-*")
@@ -22,7 +30,12 @@ func writeNew(name string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err = privatefile.Restrict(tmp.Name(), mode); err == nil {
+	staged, err := tmp.Stat()
+	if err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = privatefile.RestrictOpen(tmp, mode); err == nil {
 		_, err = tmp.Write(data)
 	}
 	if err == nil {
@@ -34,6 +47,10 @@ func writeNew(name string, data []byte, mode os.FileMode) error {
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	current, err := os.Lstat(tmp.Name())
+	if err != nil || !current.Mode().IsRegular() || !os.SameFile(staged, current) {
+		return errors.New("recovery key staging file changed before publication")
 	}
 	if err = os.Link(tmp.Name(), name); err != nil {
 		return err
@@ -49,6 +66,9 @@ func writeNew(name string, data []byte, mode os.FileMode) error {
 // replacePrivate atomically replaces a private regular file, retaining its owner
 // and permissions. A directory sync makes the rename durable across a restart.
 func replacePrivate(name string, data []byte) error {
+	if err := privatefile.CheckRootPathForWrite(filepath.Dir(name)); err != nil {
+		return err
+	}
 	old, err := os.Lstat(name)
 	if err != nil {
 		return err
@@ -65,7 +85,7 @@ func replacePrivate(name string, data []byte) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err := privatefile.Restrict(tmp.Name(), 0600); err != nil {
+	if err := privatefile.RestrictOpen(tmp, 0600); err != nil {
 		tmp.Close()
 		return err
 	}

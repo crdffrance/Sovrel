@@ -18,7 +18,7 @@ Open **Edit plan → Sources → Databases** and enter a backup name, engine, da
 
 Valid changes save automatically. A short typing delay lets you finish an interval or a time before it is saved. **Done** applies a valid edit still waiting to be saved and closes the editor. If a value is invalid, the editor shows the error and keeps the previous saved settings. Starting the background agent can require system administrator approval.
 
-Turn off **Back up this plan automatically** to pause future backups for that plan. Scheduled verification and cleanup follow their own settings. The agent stays idle for a plan when all three tasks are off. **Edit plan → Maintenance → Stop background agent…** stops automatic operations for every plan on the computer. Use **Cancel backup** to stop a backup already in progress.
+Turn off **Back up this plan automatically** to pause future backups for that plan. Scheduled verification and cleanup follow their own settings. The agent stays idle for a plan when all three tasks are off. **Edit plan → Maintenance → Stop background agent…** stops automatic operations for this agent’s plans. The Maintenance tab shows the active account. Linux and macOS [system plans](cli.md#system-and-personal-plans) run separately from personal plans. Use **Cancel backup** to stop a backup already in progress.
 
 ### Read the next backup time
 
@@ -53,5 +53,7 @@ Under **Settings → Desktop**, enable **Open CRDF Sovrel when I sign in** to st
 Choose **Language** in the same tab, then quit and reopen Sovrel. The desktop interface supports English, French, Spanish, German, Italian, Portuguese, Dutch, Polish, Swedish and Ukrainian. Command-line output and diagnostic logs are in English.
 
 Use **Settings → Notifications** to choose system alerts and **Send test notification** to check delivery. Use **Settings → Updates** to choose the Stable or Preview channel, check for updates, or enable automatic installation of signed updates when the app and agent are idle.
+
+On macOS, the installer keeps the CLI and desktop bundle under `/Library/Application Support/Sovrel-System`, where other accounts cannot replace them. The Finder app in `/Applications` and the optional CLI in `/usr/local/bin` are presentation links. The system agent and automatic updater use only the protected binaries, so they can run even when `/Applications` is group-writable. Use the full protected CLI path for commands run with `sudo`. An upgrade from an older app location may trigger one new macOS folder-access prompt; repeated prompts during later backups indicate a permissions problem.
 
 On Windows, the agent finishes active work before restarting to use an updated executable. If the Plans view reports a legacy agent after upgrading, restart Windows once after active operations finish.

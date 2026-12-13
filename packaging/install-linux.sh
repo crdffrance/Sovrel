@@ -88,9 +88,10 @@ credentials_dest=/etc/sovrel/aws-credentials
 vault_dest=/var/lib/sovrel/vault.json
 binary_dest=/usr/local/bin/sovrel
 gui_dest=/usr/local/bin/sovrel-gui
+desktop_seal_dest=$binary_dest.previous-seal.json
 uninstall_dest=/usr/local/sbin/sovrel-uninstall
 for target in /etc/sovrel /var/lib/sovrel "$config_dest" "$public_dest" \
-  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" "$gui_dest" "$uninstall_dest"; do
+  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" "$gui_dest" "$desktop_seal_dest" "$uninstall_dest"; do
   no_link "$target"
 done
 if [ -e "$vault_dest" ]; then
@@ -130,7 +131,6 @@ if [ "$secret_mode" = file ] && [ -n "$secret_source" ]; then
 fi
 fi
 if [ "$do_init" -eq 1 ]; then
-  command -v runuser >/dev/null 2>&1 || fail "runuser is required for --init."
   bucket=$(config_get repository_bucket)
   local_path=$(config_get repository_local_path)
   [ "$bucket" != change-me ] || fail "Edit the S3 bucket in config.yaml before --init."
@@ -172,11 +172,20 @@ if ! getent passwd sovrel >/dev/null; then
 fi
 getent group sovrel >/dev/null || fail "The sovrel group is missing."
 install -d -m 0750 -o root -g sovrel /etc/sovrel
-install -d -m 0700 -o sovrel -g sovrel /var/lib/sovrel
+# Keep ownership on upgrades. A new root agent needs a private state tree.
+if [ ! -e /var/lib/sovrel ]; then
+  install -d -m 0700 -o root -g root /var/lib/sovrel
+fi
+chmod 0700 /var/lib/sovrel
+state_owner=$(stat -c %U /var/lib/sovrel)
+case "$state_owner" in
+  root|sovrel) ;;
+  *) fail 'Unexpected owner of /var/lib/sovrel. Review the existing installation.' ;;
+esac
 mkdir -p /usr/local/bin /usr/local/sbin /etc/systemd/system
 if [ ! -e "$config_dest" ]; then
   if [ ! -e "$vault_dest" ]; then
-    install -m 0640 -o root -g sovrel "$config_source" "$config_dest"
+    install -m 0640 -o root -g "$state_owner" "$config_source" "$config_dest"
   fi
 else
   printf 'Keeping existing configuration: %s\n' "$config_dest"
@@ -207,28 +216,32 @@ if [ ! -e "$secret_dest" ]; then
   if [ -e "$vault_dest" ]; then
     : # The recovery assistant will install a new phrase after verifying the kit.
   elif [ -n "$secret_source" ]; then
-    install -m 0600 -o sovrel -g sovrel "$secret_source" "$secret_dest"
+    install -m 0600 -o "$state_owner" -g "$state_owner" "$secret_source" "$secret_dest"
   else
     (set -C; head -c 32 /dev/urandom > "$secret_dest")
-    chown sovrel:sovrel "$secret_dest"
+    chown "$state_owner:$state_owner" "$secret_dest"
     chmod 0600 "$secret_dest"
   fi
 else
   regular "$secret_dest"
-  chown sovrel:sovrel "$secret_dest"
+  chown "$state_owner:$state_owner" "$secret_dest"
   chmod 0600 "$secret_dest"
 fi
 if [ "$recover_mode" -eq 0 ] && [ "$secret_mode" = file ]; then
   [ "$(wc -c < "$secret_dest")" -eq 32 ] || fail "Installed secret must contain exactly 32 bytes."
 fi
 if [ -n "$credentials_source" ] && [ ! -e "$credentials_dest" ]; then
-  install -m 0600 -o sovrel -g sovrel "$credentials_source" "$credentials_dest"
+  install -m 0600 -o "$state_owner" -g "$state_owner" "$credentials_source" "$credentials_dest"
 elif [ -e "$credentials_dest" ]; then
   regular "$credentials_dest"
-  chown sovrel:sovrel "$credentials_dest"
+  chown "$state_owner:$state_owner" "$credentials_dest"
   chmod 0600 "$credentials_dest"
 fi
 
+# A native package install replaces the pair outside the signed desktop
+# updater. Its old rollback seal no longer proves the new installation state.
+if [ -e "$desktop_seal_dest" ]; then regular "$desktop_seal_dest"; fi
+rm -f "$desktop_seal_dest"
 install -m 0755 "$binary" "$binary_dest.new.$$"
 if [ -e "$binary_dest" ]; then
   regular "$binary_dest"
@@ -264,22 +277,36 @@ fi
 
 if [ "$do_init" -eq 1 ]; then
   if [ -f "$credentials_dest" ]; then
-    runuser -u sovrel -- env AWS_SHARED_CREDENTIALS_FILE="$credentials_dest" \
-      "$binary_dest" --config "$config_dest" init
-  else
+    export AWS_SHARED_CREDENTIALS_FILE="$credentials_dest"
+  fi
+  if [ "$state_owner" = sovrel ]; then
     runuser -u sovrel -- "$binary_dest" --config "$config_dest" init
+  else
+    "$binary_dest" --config "$config_dest" init
   fi
 fi
 if [ "$enable_timer" -eq 1 ]; then
-  systemctl disable --now sovrel-daemon.service >/dev/null 2>&1 || true
+  if systemctl is-active --quiet sovrel-daemon.service; then
+    fail "The agent is running. Disable it after active backups finish before switching to the legacy timer."
+  fi
+  systemctl disable sovrel-daemon.service >/dev/null 2>&1 || true
   systemctl enable --now sovrel-backup.timer
 fi
 if [ "$enable_daemon" -eq 1 ]; then
-  "$binary_dest" --config "$config_dest" agent enable --user root
+  "$binary_dest" --config "$config_dest" agent enable --user "$state_owner"
 elif [ "$enable_timer" -eq 0 ] && [ "$recover_mode" -eq 0 ] && [ -d /run/systemd/system ] &&
   [ ! -e "$config_dest.agent-disabled" ] && [ ! -e /etc/systemd/system/sovrel-daemon.service ] &&
   ! systemctl is-enabled --quiet sovrel-backup.timer; then
-  "$binary_dest" --config "$config_dest" agent enable --user root
+  "$binary_dest" --config "$config_dest" agent enable --user "$state_owner"
+elif [ "$enable_timer" -eq 0 ] && [ "$recover_mode" -eq 0 ] && [ -d /run/systemd/system ] &&
+  [ ! -e "$config_dest.agent-disabled" ] && [ -e /etc/systemd/system/sovrel-daemon.service ] &&
+  systemctl is-enabled --quiet sovrel-daemon.service; then
+  # Update the account only after the current operation has drained. The
+  # managed unit is refreshed now; systemd uses it on the next service start.
+  "$binary_dest" --config "$config_dest" agent enable --user "$state_owner"
+fi
+if [ "$state_owner" = sovrel ]; then
+  printf 'Existing Sovrel state is owned by the legacy service account. Automatic backups remain under sovrel until an administrator migrates the state to a root-only directory.\n' >&2
 fi
 printf 'Installed Sovrel at %s.\n' "$binary_dest"
 if [ "$recover_mode" -eq 1 ]; then
@@ -298,10 +325,10 @@ fi
 if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
   printf 'Initialize the repository as the backup account:\n'
   if [ -f "$credentials_dest" ]; then
-    printf '  sudo -u sovrel env AWS_SHARED_CREDENTIALS_FILE=%s %s --config %s init\n' \
+    printf '  sudo env AWS_SHARED_CREDENTIALS_FILE=%s %s --config %s init\n' \
       "$credentials_dest" "$binary_dest" "$config_dest"
   else
-    printf '  sudo -u sovrel %s --config %s init\n' "$binary_dest" "$config_dest"
+    printf '  sudo %s --config %s init\n' "$binary_dest" "$config_dest"
   fi
 fi
 printf 'Uninstall with: sudo sovrel uninstall\n'

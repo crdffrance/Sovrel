@@ -56,15 +56,41 @@ func setupProtectedPaths(layout setupLayout) []string {
 	return paths
 }
 
+const (
+	macDesktopAdmin  = "/Library/Application Support/Sovrel"
+	macSystemAdmin   = "/private/var/root/Sovrel"
+	macDesktopConfig = macDesktopAdmin + "/config.yaml"
+	macSystemConfig  = macSystemAdmin + "/config.yaml"
+	macProtectedRoot = "/Library/Application Support/Sovrel-System"
+	macProtectedCLI  = macProtectedRoot + "/bin/sovrel"
+	macProtectedGUI  = macProtectedRoot + "/Sovrel.app/Contents/MacOS/Sovrel"
+)
+
+func macSetupLayout(executable, home string, system bool) setupLayout {
+	admin, kit := macDesktopAdmin, filepath.Join(home, "Sovrel-Recovery-Kit")
+	if system {
+		admin, kit = macSystemAdmin, "/private/var/root/Sovrel-Recovery-Kit"
+		// Root setup launches child CLI commands. Never execute the optional
+		// presentation link in /usr/local, which Homebrew may let a user replace.
+		executable = macProtectedCLI
+	}
+	return setupLayout{
+		admin: admin, config: filepath.Join(admin, "config.yaml"),
+		vault: filepath.Join(admin, "vault.json"), secret: filepath.Join(admin, "secret"),
+		public: filepath.Join(admin, "recovery-public.json"), cache: filepath.Join(admin, "cache"),
+		kit: kit, localRepo: filepath.Join(admin, "repository"), bin: executable,
+	}
+}
+
 func installedSetupLayout() (setupLayout, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return setupLayout{}, err
 	}
 	if runtime.GOOS == "windows" {
-		base := os.Getenv("ProgramData")
-		if base == "" {
-			return setupLayout{}, errors.New("ProgramData is required for a Windows installation")
+		base, err := windowsProgramDataPath()
+		if err != nil {
+			return setupLayout{}, err
 		}
 		admin := filepath.Join(base, "Sovrel")
 		kit := filepath.Join(base, "Sovrel-Recovery-Kit")
@@ -76,17 +102,15 @@ func installedSetupLayout() (setupLayout, error) {
 		}, nil
 	}
 	if runtime.GOOS == "darwin" {
-		admin := "/Library/Application Support/Sovrel"
+		system := os.Geteuid() == 0 && (executable == macProtectedCLI || executable == "/usr/local/bin/sovrel")
+		if system {
+			return macSetupLayout(executable, "", true), nil
+		}
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return setupLayout{}, err
 		}
-		return setupLayout{
-			admin: admin, config: filepath.Join(admin, "config.yaml"),
-			vault: filepath.Join(admin, "vault.json"), secret: filepath.Join(admin, "secret"),
-			public: filepath.Join(admin, "recovery-public.json"), cache: filepath.Join(admin, "cache"),
-			kit: filepath.Join(home, "Sovrel-Recovery-Kit"), localRepo: filepath.Join(admin, "repository"), bin: executable,
-		}, nil
+		return macSetupLayout(executable, home, false), nil
 	}
 	if runtime.GOOS == "linux" && filepath.Base(executable) == "sovrel-gui" {
 		home, err := os.UserHomeDir()
@@ -107,12 +131,17 @@ func installedSetupLayout() (setupLayout, error) {
 		if os.Geteuid() != 0 {
 			return setupLayout{}, errors.New("run setup as root: sudo sovrel setup")
 		}
+		// Retain the selected account for legacy service installations.
+		owner := "root"
+		if unit, err := os.ReadFile("/etc/systemd/system/sovrel-daemon.service"); err == nil && strings.Contains(string(unit), "\nUser=sovrel\n") {
+			owner = "sovrel"
+		}
 		return setupLayout{
 			admin: "/etc/sovrel", config: "/etc/sovrel/config.yaml",
 			credentials: "/etc/sovrel/aws-credentials", vault: "/var/lib/sovrel/vault.json",
 			secret: "/etc/sovrel/secret", public: "/etc/sovrel/recovery-public.json",
 			cache: "/var/lib/sovrel/cache", kit: "/root/sovrel-recovery-kit",
-			localRepo: "/var/lib/sovrel/repository", user: "sovrel", bin: executable,
+			localRepo: "/var/lib/sovrel/repository", user: owner, bin: executable,
 		}, nil
 	case "/volume1/sovrel-admin/bin/sovrel":
 		admin := "/volume1/sovrel-admin"
@@ -236,6 +265,9 @@ func setupIdentity(layout setupLayout) (uid, gid int, err error) {
 }
 
 func writeSetupFile(path string, content []byte, mode os.FileMode, uid, gid int) error {
+	if err := privatefile.CheckRootPathForWrite(filepath.Dir(path)); err != nil {
+		return err
+	}
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return fmt.Errorf("refusing to replace non-regular file %s", path)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -250,7 +282,7 @@ func writeSetupFile(path string, content []byte, mode os.FileMode, uid, gid int)
 		file.Close()
 		return err
 	}
-	if err = privatefile.Restrict(file.Name(), mode); err != nil {
+	if err = privatefile.RestrictOpen(file, mode); err != nil {
 		file.Close()
 		return err
 	}
@@ -292,7 +324,7 @@ func checkRegular(path string) error {
 func initCommand(ctx context.Context, layout setupLayout) *exec.Cmd {
 	args := []string{"--config", layout.config, "init"}
 	var command *exec.Cmd
-	if layout.user != "" {
+	if layout.user != "" && layout.user != "root" {
 		command = exec.CommandContext(ctx, "runuser", append([]string{"-u", layout.user, "--", layout.bin}, args...)...)
 	} else {
 		command = exec.CommandContext(ctx, layout.bin, args...)
@@ -367,11 +399,34 @@ func runSetup(ctx context.Context, input io.Reader, out io.Writer, configPath st
 	if err != nil {
 		return err
 	}
+	if layout.admin == macSystemAdmin && filepath.Clean(configPath) != macSystemConfig {
+		return errors.New("run desktop setup as the desktop account, or use sudo sovrel setup for the system profile")
+	}
 	layout.config = configPath
 	return runSetupWithLayout(ctx, input, out, layout)
 }
 
 func runSetupWithLayout(ctx context.Context, input io.Reader, out io.Writer, layout setupLayout) error {
+	if layout.admin == macSystemAdmin {
+		if err := prepareLocalIdentity(layout); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(layout.secret); errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Lstat(layout.vault); !errors.Is(err, os.ErrNotExist) {
+				return errors.New("existing system vault requires its original secret or recovery kit")
+			}
+			secret := make([]byte, 32)
+			defer clear(secret)
+			if _, err := rand.Read(secret); err != nil {
+				return err
+			}
+			if err := writeSetupFile(layout.secret, secret, 0600, 0, 0); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+	}
 	return runSetupMode(ctx, input, out, layout, false)
 }
 
@@ -379,6 +434,9 @@ func runRecover(ctx context.Context, input io.Reader, out io.Writer, configPath,
 	layout, err := installedSetupLayout()
 	if err != nil {
 		return err
+	}
+	if layout.admin == macSystemAdmin && filepath.Clean(configPath) != macSystemConfig {
+		return errors.New("run desktop setup as the desktop account, or use sudo sovrel setup for the system profile")
 	}
 	layout.config = configPath
 	if kitPath != "" {
@@ -743,15 +801,23 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 	defer clear(secretContent)
 	if kind == "local" {
 		path := repository["local_path"].(string)
+		if err := privatefile.CheckRootPathForWrite(path); err != nil {
+			return err
+		}
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			if err := os.MkdirAll(path, 0700); err != nil {
 				return err
 			}
-			if err := privatefile.Restrict(path, 0700); err != nil {
+			created, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer created.Close()
+			if err := privatefile.RestrictOpen(created, 0700); err != nil {
 				return err
 			}
 			if uid != os.Geteuid() || gid != os.Getegid() {
-				if err := os.Chown(path, uid, gid); err != nil {
+				if err := created.Chown(uid, gid); err != nil {
 					return err
 				}
 			}
@@ -832,7 +898,16 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		}
 		fmt.Fprintf(out, "Copy %s and its fingerprint off this machine.\n", layout.kit)
 	}
-	if layout.user != "" {
+	if layout.admin == macSystemAdmin {
+		if _, err := os.Lstat(layout.config + ".agent-disabled"); errors.Is(err, os.ErrNotExist) {
+			if err := enableAgentService(ctx, layout.config, "root", out); err != nil {
+				return fmt.Errorf("system plan saved, could not enable the root agent: %w", err)
+			}
+		} else if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Check the system plan with sudo '%s' agent status.\n", macProtectedCLI)
+	} else if layout.user != "" {
 		if _, err := os.Stat("/run/systemd/system"); err == nil && !layout.plan {
 			// A fresh system installation has already enabled the privileged
 			// supervisor. On older installs, start it after the first setup.
@@ -849,7 +924,7 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		}
 		fmt.Fprintf(out, "Run a manual backup: sudo /usr/local/bin/sovrel%s backup --all\n", planFlag)
 	} else if runtime.GOOS == "linux" {
-		fmt.Fprintln(out, "In DSM Task Scheduler, run /volume1/sovrel-admin/daemon-task.sh at boot as this account.")
+		fmt.Fprintln(out, "In DSM Task Scheduler, run /volume1/sovrel-admin/daemon-task.sh at boot as root.")
 	} else {
 		planFlag := ""
 		if layout.plan {

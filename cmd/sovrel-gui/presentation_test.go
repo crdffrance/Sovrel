@@ -238,6 +238,32 @@ func TestScheduledPlanOffersToStartTheAgent(t *testing.T) {
 	}
 }
 
+func TestLegacyWindowsAgentExplainsPausedBackupsAndRecovery(t *testing.T) {
+	u := testDesktop(t)
+	u.renderOverview(Overview{Plan: "work", Config: "work.yaml", LegacyAgent: true})
+	message := u.protectionDetail.Text
+	for _, required := range []string{
+		"Automatic backups are paused", "administrator", "sovrel agent secure",
+		"restart Windows", "sovrel agent enable --user root",
+	} {
+		if !strings.Contains(message, required) {
+			t.Fatalf("legacy agent warning omits %q: %q", required, message)
+		}
+	}
+	for _, language := range desktopLanguages[1:] {
+		messages, err := loadDesktopMessages(language.code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		translated := messages[legacyAgentRemediation]
+		for _, command := range []string{"sovrel agent secure", "sovrel agent enable --user root"} {
+			if !strings.Contains(translated, command) {
+				t.Errorf("%s warning omits %q", language.code, command)
+			}
+		}
+	}
+}
+
 func TestScheduledBackupWaitsForBusyRepository(t *testing.T) {
 	u := testDesktop(t)
 	now := time.Now()

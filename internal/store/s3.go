@@ -134,7 +134,7 @@ func (s *s3Store) GetVersion(ctx context.Context, key string) ([]byte, ObjectVer
 	}
 	defer res.Body.Close()
 	size := aws.ToInt64(res.ContentLength)
-	data, err := readObject(res.Body, size)
+	data, err := readObject(res.Body, size, maxObjectSizeForKey(key))
 	return data, ObjectVersion{aws.ToString(res.ETag), size, aws.ToTime(res.LastModified).UTC()}, err
 }
 func (s *s3Store) PutNew(ctx context.Context, key string, value []byte) error {

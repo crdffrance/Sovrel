@@ -27,6 +27,7 @@ type cycle struct {
 }
 
 const ledgerDomain = "local/verification-cycle/v1"
+const maxCycleLedgerSize = 64 << 20
 
 func ledgerFile(dir string, v *vault.Vault) string {
 	return filepath.Join(dir, "verification-"+v.ID("local/cache", nil)+".bin")
@@ -34,9 +35,34 @@ func ledgerFile(dir string, v *vault.Vault) string {
 
 func loadCycle(dir string, v *vault.Vault) (cycle, error) {
 	state := cycle{Checked: make(map[string]bool)}
-	b, err := os.ReadFile(ledgerFile(dir, v))
+	path := ledgerFile(dir, v)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxCycleLedgerSize {
+		return state, errors.New("verification ledger is not a bounded regular file")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return state, err
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return state, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || opened.Size() > maxCycleLedgerSize || !os.SameFile(info, opened) {
+		return state, errors.New("verification ledger changed while opening it")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxCycleLedgerSize+1))
+	if len(b) > maxCycleLedgerSize {
+		return state, errors.New("verification ledger exceeds its size limit")
 	}
 	if err != nil {
 		return state, err

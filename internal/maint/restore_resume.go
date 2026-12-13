@@ -66,8 +66,8 @@ func HasRestoreMarker(dest string) bool {
 	return err == nil && st.Mode().IsRegular() && st.Size() == 128
 }
 
-func markerTag(root *os.Root, v *vault.Vault, id, selection string) (string, error) {
-	dest, err := filepath.Abs(root.Name())
+func markerTag(destination string, v *vault.Vault, id, selection string) (string, error) {
+	dest, err := filepath.Abs(destination)
 	if err != nil {
 		return "", err
 	}
@@ -93,7 +93,7 @@ func openRegular(root *os.Root, name string, info os.FileInfo) (*os.File, error)
 	return f, nil
 }
 
-func checkMarker(f *os.File, root *os.Root, v *vault.Vault, selection string) (string, error) {
+func checkMarker(f *os.File, destination string, v *vault.Vault, selection string) (string, error) {
 	b, err := io.ReadAll(io.LimitReader(f, 129))
 	if err != nil {
 		return "", err
@@ -101,7 +101,7 @@ func checkMarker(f *os.File, root *os.Root, v *vault.Vault, selection string) (s
 	if len(b) != 128 {
 		return "", errors.New("invalid restore marker")
 	}
-	tag, err := markerTag(root, v, string(b[:64]), selection)
+	tag, err := markerTag(destination, v, string(b[:64]), selection)
 	if err != nil {
 		return "", err
 	}
@@ -116,7 +116,7 @@ func PendingRestore(dest string, v *vault.Vault, selection string) (string, erro
 	if !HasRestoreMarker(dest) {
 		return "", nil
 	}
-	root, err := os.OpenRoot(dest)
+	root, err := openRestoreRootWithCreate(dest, false)
 	if err != nil {
 		return "", err
 	}
@@ -130,15 +130,15 @@ func PendingRestore(dest string, v *vault.Vault, selection string) (string, erro
 		return "", err
 	}
 	defer f.Close()
-	tag, err := checkMarker(f, root, v, selection)
+	tag, err := checkMarker(f, dest, v, selection)
 	if err != nil {
 		return "", err
 	}
 	return tag[:64], nil
 }
 
-func prepareRestore(ctx context.Context, root *os.Root, v *vault.Vault, snap model.Snapshot, selection string, names []string, outputs map[string]string, entries map[string]*model.Entry, c *catalog, report func(RestoreProgress)) (*restoreState, error) {
-	tag, err := markerTag(root, v, snap.ID, selection)
+func prepareRestore(ctx context.Context, root *os.Root, destination string, v *vault.Vault, snap model.Snapshot, selection string, names []string, outputs map[string]string, entries map[string]*model.Entry, c *catalog, report func(RestoreProgress)) (*restoreState, error) {
+	tag, err := markerTag(destination, v, snap.ID, selection)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +160,7 @@ func prepareRestore(ctx context.Context, root *os.Root, v *vault.Vault, snap mod
 			return nil, err
 		}
 		s.marker = f
-		got, err := checkMarker(f, root, v, selection)
+		got, err := checkMarker(f, destination, v, selection)
 		if err != nil {
 			return nil, err
 		}

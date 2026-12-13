@@ -206,7 +206,7 @@ func (s *smbStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("non-regular object %s", key)
 	}
-	return readObject(f.WithContext(ctx), info.Size())
+	return readObject(f.WithContext(ctx), info.Size(), maxObjectSizeForKey(key))
 }
 
 func (s *smbStore) withLock(ctx context.Context, action func() error) error {
@@ -310,6 +310,12 @@ func (s *smbStore) Delete(ctx context.Context, key string) error {
 }
 
 func (s *smbStore) List(ctx context.Context, prefix string) ([]string, error) {
+	return listSMBKeys(ctx, prefix, func(ctx context.Context, dir string) ([]smbDirectoryEntry, error) {
+		return smbDirectory(ctx, s.share, s.object(dir))
+	})
+}
+
+func listSMBKeys(ctx context.Context, prefix string, readDir func(context.Context, string) ([]smbDirectoryEntry, error)) ([]string, error) {
 	if err := validatePrefix(prefix); err != nil {
 		return nil, err
 	}
@@ -319,7 +325,7 @@ func (s *smbStore) List(ctx context.Context, prefix string) ([]string, error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		entries, err := smbDirectory(ctx, s.share, s.object(dir))
+		entries, err := readDir(ctx, dir)
 		if err != nil {
 			return err
 		}
@@ -331,6 +337,9 @@ func (s *smbStore) List(ctx context.Context, prefix string) ([]string, error) {
 			key := path.Join(dir, name)
 			if entry.directory {
 				if strings.HasPrefix(prefix, key+"/") || strings.HasPrefix(key, prefix) {
+					if entry.reparse {
+						return fmt.Errorf("unexpected SMB reparse-point directory: %s", key)
+					}
 					if err := walk(key); err != nil {
 						return err
 					}
@@ -358,8 +367,8 @@ func (s *smbStore) List(ctx context.Context, prefix string) ([]string, error) {
 }
 
 type smbDirectoryEntry struct {
-	name               string
-	directory, regular bool
+	name                        string
+	directory, regular, reparse bool
 }
 
 // Some Samba versions return an invalid ShortNameLength in
@@ -372,9 +381,9 @@ func smbDirectory(ctx context.Context, share *smb2.Share, dir string) ([]smbDire
 	if smbPath == "." {
 		smbPath = "" // SMB CREATE uses an empty filename to open the share root.
 	}
-	opened, err := share.Request().WithFollowSymlinks(true).
+	opened, err := share.Request().WithFollowSymlinks(false).
 		Create(smbPath, wire.FILE_LIST_DIRECTORY|wire.FILE_READ_ATTRIBUTES|wire.READ_CONTROL|wire.SYNCHRONIZE,
-			wire.FILE_OPEN, wire.FILE_DIRECTORY_FILE, wire.FILE_ATTRIBUTE_NORMAL).Do(ctx)
+			wire.FILE_OPEN, wire.FILE_DIRECTORY_FILE|wire.FILE_OPEN_REPARSE_POINT, wire.FILE_ATTRIBUTE_NORMAL).Do(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("open SMB directory %q: %w", dir, err)
 	}
@@ -421,7 +430,11 @@ func smbDirectory(ctx context.Context, share *smb2.Share, dir string) ([]smbDire
 			name := entry.FileName()
 			if name != "." && name != ".." {
 				attributes := entry.FileAttributes()
-				result = append(result, smbDirectoryEntry{name: name, directory: attributes&wire.FILE_ATTRIBUTE_DIRECTORY != 0, regular: attributes&(wire.FILE_ATTRIBUTE_DIRECTORY|wire.FILE_ATTRIBUTE_REPARSE_POINT) == 0})
+				result = append(result, smbDirectoryEntry{
+					name: name, directory: attributes&wire.FILE_ATTRIBUTE_DIRECTORY != 0,
+					regular: attributes&(wire.FILE_ATTRIBUTE_DIRECTORY|wire.FILE_ATTRIBUTE_REPARSE_POINT) == 0,
+					reparse: attributes&wire.FILE_ATTRIBUTE_REPARSE_POINT != 0,
+				})
 			}
 			next := entry.NextEntryOffset()
 			if next == 0 {

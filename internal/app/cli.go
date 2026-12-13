@@ -26,10 +26,15 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.52"
+var Version = "0.1.53"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
+	if windowsInstalledElevatedGUI() {
+		if layout, err := installedSetupLayout(); err == nil {
+			return layout.config
+		}
+	}
 	if value := os.Getenv("SOVREL_CONFIG"); value != "" {
 		return value
 	}
@@ -46,7 +51,14 @@ func DefaultConfigPath() string {
 	}
 	if executable, err := os.Executable(); err == nil {
 		switch executable {
+		case macProtectedCLI:
+			if runtime.GOOS == "darwin" && os.Geteuid() == 0 {
+				return macSystemConfig
+			}
 		case "/usr/local/bin/sovrel":
+			if runtime.GOOS == "darwin" {
+				return macDesktopConfig
+			}
 			return "/etc/sovrel/config.yaml"
 		case "/volume1/sovrel-admin/bin/sovrel":
 			return "/volume1/sovrel-admin/config.yaml"
@@ -83,7 +95,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
   backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
-  agent run [--all] | status | schedule | enable [--user sovrel|root] | disable
+  agent run [--all] | status | schedule | enable [--user sovrel|root] | disable | secure
                                           schedule backup, verification and retention
   daemon ...                            alias for agent
   snapshots                              list committed snapshots
@@ -535,6 +547,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	c, err := readConfig(*file)
 	if err != nil {
+		return err
+	}
+	if err := validateRootOperationState(c); err != nil {
 		return err
 	}
 	if cmd == "restore" && restoreFilesMode && selection != "" {
