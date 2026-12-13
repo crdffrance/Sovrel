@@ -68,6 +68,12 @@ Source: "{#SourceRoot}\packaging\install-windows.ps1"; DestDir: "{app}"; DestNam
 Source: "{#SourceRoot}\packaging\uninstall-windows.ps1"; DestDir: "{app}"; DestName: "uninstall.ps1"; Flags: ignoreversion
 Source: "{#SourceRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
+[Icons]
+Name: "{commonprograms}\CRDF Sovrel"; Filename: "{app}\Sovrel-GUI.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Sovrel.ico"; Comment: "CRDF Sovrel backups"
+
+[InstallDelete]
+Type: files; Name: "{commonprograms}\Sovrel.lnk"
+
 [Run]
 Filename: "{app}\Sovrel-GUI.exe"; Description: "Open {#ProductName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 

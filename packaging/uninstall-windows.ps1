@@ -11,6 +11,7 @@ if ([string]::IsNullOrWhiteSpace($programFiles) -or [string]::IsNullOrWhiteSpace
 $nativeSystem = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
 $schtasksExe = Join-Path (Join-Path $windowsDir $nativeSystem) 'schtasks.exe'
 if (-not (Test-Path -LiteralPath $schtasksExe -PathType Leaf)) { throw 'Windows Task Scheduler tool was not found in the system directory.' }
+$env:PSModulePath = Join-Path (Join-Path $windowsDir $nativeSystem) 'WindowsPowerShell\v1.0\Modules'
 $install = Join-Path $programFiles 'Sovrel'
 $admin = Join-Path $programData 'Sovrel'
 $kit = Join-Path $programData 'Sovrel-Recovery-Kit'
@@ -73,13 +74,17 @@ if ($startupValue -ieq ('"' + $startupPath + '" --background')) {
 }
 Get-Process -Name 'sovrel-gui' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $programs = Join-Path $programData 'Microsoft\Windows\Start Menu\Programs'
-$shell = New-Object -ComObject WScript.Shell
-$guiTarget = Join-Path $install 'Sovrel-GUI.exe'
 foreach ($name in @('CRDF Sovrel.lnk', 'Sovrel.lnk')) {
     $startMenu = Join-Path $programs $name
-    if ((Test-Path -LiteralPath $startMenu -PathType Leaf) -and $shell.CreateShortcut($startMenu).TargetPath -ieq $guiTarget) {
-        Remove-Item -LiteralPath $startMenu -Force
+    try { $attributes = [IO.File]::GetAttributes($startMenu) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        ($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+        throw "Refusing a linked or non-file Start Menu entry: $startMenu"
     }
+    # These are the two names used by current and previous Sovrel installers.
+    # Remove the directory entry itself without parsing a .lnk through COM.
+    Remove-Item -LiteralPath $startMenu -Force -ErrorAction Stop
 }
 function Remove-SovrelTree([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return }

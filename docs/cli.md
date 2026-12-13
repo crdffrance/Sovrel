@@ -269,6 +269,8 @@ Starting with **v0.1.52**, `sovrel database add` saves `best-effort` for a new j
 
 Install `mariadb` and `mariadb-dump` or `mysql` and `mysqldump` in the backup account's `PATH`. Run these commands as the account that runs the agent. The database must accept that account through `unix_socket` (MariaDB) or `auth_socket` (MySQL). For MariaDB, check the identity first.
 
+For a root agent on Linux or macOS, the SQL client and dump binary must resolve to an administrator-owned executable in a path that other accounts cannot modify. A user-writable Homebrew prefix is refused; install the clients in a protected path before configuring a root SQL plan.
+
 ```sh
 mariadb --no-defaults --protocol=socket -e 'SELECT CURRENT_USER()'
 sovrel database list

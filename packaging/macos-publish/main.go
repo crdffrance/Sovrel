@@ -95,7 +95,7 @@ func publishLink(stageRoot, destination, target string) error {
 			_ = os.RemoveAll(stageDir)
 		}
 	}()
-	if err := os.Symlink(target, filepath.Join(stageDir, "next")); err != nil {
+	if err := publicSymlink(target, filepath.Join(stageDir, "next")); err != nil {
 		return err
 	}
 	stageFD, err := openDirNoFollow(stageDir)
@@ -135,4 +135,13 @@ func publishLink(stageRoot, destination, target string) error {
 		fmt.Fprintf(os.Stderr, "Previous Sovrel application retained at %s/legacy\n", stageDir)
 	}
 	return nil
+}
+
+// macOS applies umask to symlink permissions. The installer uses 0077 for
+// private state, but these presentation links must be traversable by the
+// signed-in desktop account. This publisher is a single-purpose process.
+func publicSymlink(target, name string) error {
+	previous := unix.Umask(0022)
+	defer unix.Umask(previous)
+	return os.Symlink(target, name)
 }

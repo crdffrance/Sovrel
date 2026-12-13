@@ -453,7 +453,10 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, configPat
 			return err
 		}
 		if configUnavailable {
-			waitDaemonConfig(ctx, drain, configPath, configInfo, time.Minute)
+			// A replacement can make Stat succeed while opening the same file
+			// temporarily fails (notably a Windows sharing violation). Retry
+			// even when its metadata does not change again.
+			waitDaemonConfig(ctx, drain, configPath, configInfo, daemonConfigPoll)
 			continue
 		}
 		now := time.Now()

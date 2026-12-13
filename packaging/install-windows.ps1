@@ -34,6 +34,10 @@ if (-not $programFiles -or -not $programData -or -not $windowsDir) { throw 'Wind
 $nativeSystem = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
 $icaclsExe = Join-Path (Join-Path $windowsDir $nativeSystem) 'icacls.exe'
 if (-not (Test-Path -LiteralPath $icaclsExe -PathType Leaf)) { throw 'Windows ACL tool was not found in the system directory.' }
+$scheduledTasksModule = Join-Path (Join-Path $windowsDir $nativeSystem) 'WindowsPowerShell\v1.0\Modules\ScheduledTasks\ScheduledTasks.psd1'
+if (-not (Test-Path -LiteralPath $scheduledTasksModule -PathType Leaf)) { throw 'Windows ScheduledTasks module was not found in the system directory.' }
+$env:PSModulePath = Join-Path (Join-Path $windowsDir $nativeSystem) 'WindowsPowerShell\v1.0\Modules'
+Import-Module -Name $scheduledTasksModule -ErrorAction Stop
 $install = Join-Path $programFiles 'Sovrel'
 $admin = Join-Path $programData 'Sovrel'
 $kit = Join-Path $programData 'Sovrel-Recovery-Kit'
@@ -196,20 +200,9 @@ if (-not $AlreadyStaged) {
     Copy-Item -LiteralPath (Join-Path $package 'uninstall.ps1') -Destination (Join-Path $install 'uninstall.ps1') -Force
 }
 Set-InstallAcl $install
-$programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)
-if (-not $programs) { throw 'Windows did not report the Start Menu directory.' }
-$shell = New-Object -ComObject WScript.Shell
-$guiTarget = Join-Path $install 'Sovrel-GUI.exe'
-$shortcut = $shell.CreateShortcut((Join-Path $programs 'CRDF Sovrel.lnk'))
-$shortcut.TargetPath = $guiTarget
-$shortcut.WorkingDirectory = $install
-$shortcut.IconLocation = (Join-Path $install 'Sovrel.ico') + ',0'
-$shortcut.Description = 'CRDF Sovrel backups'
-$shortcut.Save()
-$oldShortcut = Join-Path $programs 'Sovrel.lnk'
-if ((Test-Path -LiteralPath $oldShortcut -PathType Leaf) -and $shell.CreateShortcut($oldShortcut).TargetPath -ieq $guiTarget) {
-    Remove-Item -LiteralPath $oldShortcut -Force
-}
+# The Inno installer creates its Start Menu shortcut via [Icons]. A ZIP/script
+# install intentionally omits shortcuts instead of activating user-registered
+# WScript.Shell COM code in this elevated process.
 $privateKey = Join-Path $kit 'private.json'
 $publicKey = Join-Path $kit 'public.json'
 if (-not $existingSetup -and -not (Test-Path -LiteralPath $privateKey) -and -not (Test-Path -LiteralPath $publicKey)) {
@@ -236,7 +229,7 @@ if (-not $existingSetup -and -not (Test-Path -LiteralPath $secret)) {
 }
 if (-not $existingSetup) { Set-PrivateAcl $secret }
 $installedCLI = Join-Path $install 'sovrel.exe'
-$agent = Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
+$agent = ScheduledTasks\Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
 $agentDisabled = Test-Path -LiteralPath (Join-Path $admin 'config.yaml.agent-disabled')
 # Existing installations can contain plans writable by the desktop account.
 # Never run those plans as SYSTEM until an administrator reviews and secures
@@ -247,14 +240,14 @@ if ($existingSetup -and -not $recover -and -not $agentDisabled) {
 if (-not $recover -and -not $agentDisabled -and -not $existingSetup -and ($null -eq $agent -or $agent.State -eq 'Queued')) {
     if ($null -ne $agent -and $agent.State -eq 'Queued') {
         # Discard only the stalled scheduler registration. Plans and data stay in place.
-        Stop-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName 'SovrelAgent' -Confirm:$false
+        ScheduledTasks\Stop-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
+        ScheduledTasks\Unregister-ScheduledTask -TaskName 'SovrelAgent' -Confirm:$false
     }
     & $installedCLI --config (Join-Path $admin 'config.yaml') agent enable --user root
     if ($LASTEXITCODE -ne 0) { throw 'The Sovrel backup agent could not be enabled.' }
     $deadline = [datetime]::UtcNow.AddSeconds(15)
     do {
-        $agentState = (Get-ScheduledTask -TaskName 'SovrelAgent').State
+        $agentState = (ScheduledTasks\Get-ScheduledTask -TaskName 'SovrelAgent').State
         if ($agentState -eq 'Running') { break }
         Start-Sleep -Milliseconds 250
     } while ([datetime]::UtcNow -lt $deadline)
@@ -267,16 +260,16 @@ if (-not (Test-Path -LiteralPath $policy)) {
     & $installedCLI update --automatic-policy=stable
     if ($LASTEXITCODE -ne 0) { throw 'The Sovrel automatic update policy could not be initialized.' }
 }
-$updateAction = New-ScheduledTaskAction -Execute $installedCLI -Argument 'update --scheduled' -WorkingDirectory $install
+$updateAction = ScheduledTasks\New-ScheduledTaskAction -Execute $installedCLI -Argument 'update --scheduled' -WorkingDirectory $install
 $updateTriggers = @(
-    New-ScheduledTaskTrigger -AtStartup
-    New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours(3))
+    ScheduledTasks\New-ScheduledTaskTrigger -AtStartup
+    ScheduledTasks\New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours(3))
 )
-$updateSettings = New-ScheduledTaskSettingsSet -Disable -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
-$updateAccount = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
-Register-ScheduledTask -TaskName 'SovrelUpdater' -Action $updateAction -Trigger $updateTriggers -Settings $updateSettings -Principal $updateAccount -Description 'Verify and install signed CRDF Sovrel updates' -Force:$existingUpdaterTask | Out-Null
+$updateSettings = ScheduledTasks\New-ScheduledTaskSettingsSet -Disable -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
+$updateAccount = ScheduledTasks\New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+ScheduledTasks\Register-ScheduledTask -TaskName 'SovrelUpdater' -Action $updateAction -Trigger $updateTriggers -Settings $updateSettings -Principal $updateAccount -Description 'Verify and install signed CRDF Sovrel updates' -Force:$existingUpdaterTask | Out-Null
 if (-not (Test-TrustedTask 'SovrelUpdater')) { throw 'Sovrel updater task disappeared after registration.' }
-Enable-ScheduledTask -TaskName 'SovrelUpdater' | Out-Null
+ScheduledTasks\Enable-ScheduledTask -TaskName 'SovrelUpdater' | Out-Null
 Write-Host "Installed CRDF Sovrel. The recovery kit path is $kit."
 if ($recover) {
     Write-Host 'Existing vault detected with missing local setup. Open CRDF Sovrel and choose Recover, or run sovrel setup --recover with the original kit.'

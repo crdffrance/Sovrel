@@ -91,6 +91,10 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$tokens, [ref]$parseErrors) | Out-Null
             if ($parseErrors.Count -ne 0) { $parseErrors | Format-List; exit 1 }
           }
+          $privilegedScripts = @('packaging/install-windows.ps1', 'packaging/uninstall-windows.ps1')
+          $unsafe = Select-String -Path $privilegedScripts -Pattern 'New-Object\s+-ComObject\s+WScript\.Shell|&\s+(icacls|schtasks)\.exe\b'
+          if ($unsafe) { $unsafe | Format-List; throw 'Privileged Windows packaging must not use user-registered COM or PATH-resolved tools' }
+          if (-not (Select-String -Path packaging/windows-installer.iss -Pattern '^\[Icons\]$')) { throw 'The Windows installer must create its Start Menu shortcut' }
       - name: Validate macOS installer syntax
         if: matrix.platform == 'macos'
         shell: bash

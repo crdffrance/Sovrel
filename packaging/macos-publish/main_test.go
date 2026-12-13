@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestPublishLinkMovesOldBundleWithoutFollowingContents(t *testing.T) {
@@ -67,6 +69,8 @@ func TestPublishLinkMovesOldBundleWithoutFollowingContents(t *testing.T) {
 }
 
 func TestPublishLinkReplacesOldPresentationSymlink(t *testing.T) {
+	previous := unix.Umask(0077)
+	defer unix.Umask(previous)
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -88,5 +92,15 @@ func TestPublishLinkReplacesOldPresentationSymlink(t *testing.T) {
 	}
 	if got, err := os.Readlink(destination); err != nil || got != target {
 		t.Fatalf("presentation link: %q, %v", got, err)
+	}
+	info, err := os.Lstat(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0055 != 0055 {
+		t.Fatalf("desktop account cannot traverse presentation link: %v", info.Mode())
+	}
+	if current := unix.Umask(0077); current != 0077 {
+		t.Fatalf("publisher did not restore the installer's private umask: %04o", current)
 	}
 }
