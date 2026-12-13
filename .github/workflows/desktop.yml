@@ -177,6 +177,41 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: ./tests/cli-windows-e2e.ps1 -Binary (Resolve-Path stage/sovrel.exe).Path
+      - name: Reject a writable legacy Windows install tree
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installed = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'Sovrel'
+          if (Test-Path -LiteralPath $installed) { throw 'Expected a clean Windows install path' }
+          $system = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'System32'
+          $icacls = Join-Path $system 'icacls.exe'
+          $ps51 = Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+          try {
+            New-Item -ItemType Directory -Path $installed | Out-Null
+            & $icacls $installed /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not protect the fixture root' }
+            & $icacls $installed /setowner '*S-1-5-32-544' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not assign fixture ownership' }
+            $unsafe = Join-Path $installed 'writable-child'
+            New-Item -ItemType Directory -Path $unsafe | Out-Null
+            & $icacls $unsafe /setowner '*S-1-5-32-544' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not assign child ownership' }
+            & $icacls $unsafe /grant:r '*S-1-5-32-545:(OI)(CI)F' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not make the child writable' }
+            $stdout = Join-Path $env:RUNNER_TEMP 'sovrel-unsafe-install.stdout'
+            $stderr = Join-Path $env:RUNNER_TEMP 'sovrel-unsafe-install.stderr'
+            $script = (Resolve-Path stage/install.ps1).Path
+            $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $script + '" -NoSetup'
+            $process = Start-Process -FilePath $ps51 -ArgumentList $arguments -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $output = (Get-Content -LiteralPath $stdout -Raw) + (Get-Content -LiteralPath $stderr -Raw)
+            if ($process.ExitCode -eq 0 -or $output -notmatch 'Refusing a user-writable program entry') {
+              throw "The ZIP installer did not reject a writable child before recursive ACL changes: $output"
+            }
+            if (Test-Path -LiteralPath (Join-Path $installed 'sovrel.exe')) { throw 'The ZIP installer wrote into an unsafe tree' }
+          } finally {
+            Remove-Item -LiteralPath $installed -Recurse -Force -ErrorAction Stop
+          }
       - name: Test installed Windows agent and removal
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -312,9 +347,22 @@ jobs:
           test "$(readlink /usr/local/bin/sovrel)" = "$protected/bin/sovrel"
           "$protected/bin/sovrel" version
           "$protected/Sovrel.app/Contents/MacOS/Sovrel" --version
+          printf 'remove this hidden file\n' > '/Library/Application Support/Sovrel/.uninstall-hidden'
           sudo env SUDO_USER="$(id -un)" sh stage/uninstall.sh
           test ! -L /Applications/Sovrel.app
           test ! -e "$protected"
+          test ! -e '/Library/Application Support/Sovrel'
+          target="$RUNNER_TEMP/sovrel-profile-link-target"
+          mkdir -p "$target"
+          printf 'keep\n' > "$target/sentinel"
+          sudo ln -s "$target" '/Library/Application Support/Sovrel'
+          if sudo env SUDO_USER="$(id -un)" sh stage/install.sh --no-setup > "$RUNNER_TEMP/sovrel-linked-profile.out" 2>&1; then
+            echo 'Installer accepted a linked desktop profile' >&2
+            exit 1
+          fi
+          grep -Fq 'existing desktop profile belongs to another account or is not a directory' "$RUNNER_TEMP/sovrel-linked-profile.out"
+          test "$(cat "$target/sentinel")" = keep
+          sudo rm '/Library/Application Support/Sovrel'
       - name: Upload unsigned test package
         if: matrix.platform != 'windows' || matrix.arch != 'arm64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

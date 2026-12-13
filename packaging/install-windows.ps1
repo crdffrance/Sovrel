@@ -118,6 +118,78 @@ function Set-InstallAcl([string]$Path) {
     & $icaclsExe $Path /setowner '*S-1-5-32-544' /T | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not assign administrator ownership of $Path" }
 }
+function Assert-TrustedInstallEntry([string]$Entry, [bool]$Root) {
+    # Do this before icacls /T, and before copying an elevated binary into an
+    # existing tree. A preflight scan of a user-writable tree is not enough:
+    # another process could add a junction between the scan and icacls.
+    $attributes = [IO.File]::GetAttributes($Entry)
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing a linked program entry: $Entry"
+    }
+    $acl = Get-Acl -LiteralPath $Entry
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544') -or
+        ($Root -and -not $acl.AreAccessRulesProtected)) {
+        throw "Refusing an existing user-owned or inherited program entry: $Entry. Remove the old application while preserving backup data, restart Windows, then install again."
+    }
+    $writeRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        $sid = $rule.IdentityReference.Value
+        if ($sid -in @('S-1-5-18', 'S-1-5-32-544')) { continue }
+        if ($sid -ne 'S-1-5-32-545' -or ($rule.FileSystemRights -band $writeRights) -ne 0) {
+            throw "Refusing a user-writable program entry: $Entry. Remove the old application while preserving backup data, restart Windows, then install again."
+        }
+    }
+}
+function Assert-TrustedInstallTree([string]$Path) {
+    Assert-TrustedInstallEntry $Path $true
+    $pending = [Collections.Generic.Queue[string]]::new()
+    $pending.Enqueue($Path)
+    while ($pending.Count -gt 0) {
+        foreach ($child in Get-ChildItem -LiteralPath ($pending.Dequeue()) -Force) {
+            Assert-TrustedInstallEntry $child.FullName $false
+            if ($child.PSIsContainer) { $pending.Enqueue($child.FullName) }
+        }
+    }
+}
+function Assert-TrustedProgramFilesParent([string]$Path) {
+    $trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    $attributes = [IO.File]::GetAttributes($Path)
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        ($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
+        throw "Refusing an unsafe Program Files path: $Path"
+    }
+    $acl = Get-Acl -LiteralPath $Path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544', $trustedInstaller)) {
+        throw "Refusing a user-owned Program Files path: $Path"
+    }
+    $writeRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+            ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0 -or
+            ($rule.FileSystemRights -band $writeRights) -eq 0) { continue }
+        $sid = $rule.IdentityReference.Value
+        if ($sid -notin @('S-1-5-18', 'S-1-5-32-544', $trustedInstaller)) {
+            throw "Refusing a user-writable Program Files path: $Path"
+        }
+    }
+}
 function Test-TrustedTask([string]$TaskName) {
     $windowsDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
     if (-not $windowsDir) { throw 'Windows did not report its system directory.' }
@@ -149,6 +221,7 @@ function Test-TrustedTask([string]$TaskName) {
     }
     return $true
 }
+Assert-TrustedProgramFilesParent $programFiles
 $existingUpdaterTask = Test-TrustedTask 'SovrelUpdater'
 $existingAgentTask = Test-TrustedTask 'SovrelAgent'
 $existingVault = Test-Path -LiteralPath (Join-Path $admin 'vault.json')
@@ -167,18 +240,27 @@ if ($existingVault) {
         if (-not (Test-Path -LiteralPath (Join-Path $admin $required) -PathType Leaf)) { $recover = $true }
     }
 }
-foreach ($directory in @($install, $admin, $kit)) {
+try {
+    $installAttributes = [IO.File]::GetAttributes($install)
+    if (($installAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        ($installAttributes -band [IO.FileAttributes]::Directory) -eq 0) {
+        throw "Refusing a linked or non-directory installation path: $install"
+    }
+} catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+    New-PrivateDirectory $install
+}
+# Direct ZIP/script installs have no Inno InitializeSetup preflight. Reject an
+# older user-writable Program Files tree before recursive ACL changes. Its
+# owner may retain writable handles even after ACLs are changed, so do not
+# silently harden it in place.
+Assert-TrustedInstallTree $install
+foreach ($directory in @($admin, $kit)) {
     try {
         $attributes = [IO.File]::GetAttributes($directory)
         if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
             throw "Refusing a linked or non-directory installation path: $directory"
         }
     } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
-        # A new directory is created below.
-    }
-    if ($directory -eq $install) {
-        New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    } elseif (-not (Test-Path -LiteralPath $directory)) {
         New-PrivateDirectory $directory
     }
 }

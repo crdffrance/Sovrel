@@ -69,7 +69,24 @@ fi
 pkgutil --forget fr.crdf.sovrel >/dev/null 2>&1 || true
 if [ "$keep" -eq 0 ]; then
   rm -rf /private/var/root/Sovrel /private/var/root/Sovrel-Recovery-Kit
-  /usr/bin/sudo -u "$account" rm -rf '/Library/Application Support/Sovrel' "$home/Sovrel-Recovery-Kit"
+  desktop_profile='/Library/Application Support/Sovrel'
+  if [ -e "$desktop_profile" ] || [ -L "$desktop_profile" ]; then
+    [ ! -L "$desktop_profile" ] && [ -d "$desktop_profile" ] &&
+      [ "$(stat -f %u "$desktop_profile")" = "$(id -u "$account")" ] || {
+        printf 'The desktop profile belongs to another account or is a link: %s\n' "$desktop_profile" >&2
+        exit 1
+      }
+    # The desktop account removes its own, possibly user-controlled tree.
+    # Root only removes the now-empty directory entry in the protected parent.
+    /usr/bin/sudo -u "$account" /bin/sh -c '
+      for item in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -e "$item" ] || [ -L "$item" ] || continue
+        /bin/rm -rf "$item"
+      done
+    ' sh "$desktop_profile"
+    /bin/rmdir "$desktop_profile"
+  fi
+  /usr/bin/sudo -u "$account" /bin/rm -rf "$home/Sovrel-Recovery-Kit"
   printf 'Removed application, local configuration, cache and keys. Remote backups remain.\n'
 else
   printf 'Removed application. Local configuration and keys remain.\n'

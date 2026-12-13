@@ -16,6 +16,26 @@ $taskWriteRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
     [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
     [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
     [Security.AccessControl.FileSystemRights]::TakeOwnership
+$programFilesAttributes = [IO.File]::GetAttributes($programFiles)
+if (($programFilesAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+    ($programFilesAttributes -band [IO.FileAttributes]::Directory) -eq 0) {
+    throw "Refusing an unsafe Program Files path: $programFiles"
+}
+$programFilesAcl = Get-Acl -LiteralPath $programFiles
+$programFilesOwner = $programFilesAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+$trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+if ($programFilesOwner -notin @('S-1-5-18', 'S-1-5-32-544', $trustedInstaller)) {
+    throw "Refusing a user-owned Program Files path: $programFiles"
+}
+foreach ($rule in $programFilesAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+        ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0 -or
+        ($rule.FileSystemRights -band $taskWriteRights) -eq 0) { continue }
+    $sid = $rule.IdentityReference.Value
+    if ($sid -notin @('S-1-5-18', 'S-1-5-32-544', $trustedInstaller)) {
+        throw "Refusing a user-writable Program Files path: $programFiles"
+    }
+}
 $existingAgentTask = $false
 foreach ($taskName in @('SovrelAgent', 'SovrelUpdater')) {
     $taskFile = Join-Path (Join-Path $windowsDir 'System32\Tasks') $taskName
@@ -77,7 +97,14 @@ $install = Join-Path $programFiles 'Sovrel'
 try {
     $rootAttributes = [IO.File]::GetAttributes($install)
 } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
-    return
+    # InitializeSetup runs before Inno extracts files. Create {app} with a
+    # protected DACL atomically so another account cannot win the gap between
+    # this check and extraction. An empty directory is harmless if setup is
+    # cancelled before installation starts.
+    $initialAcl = [Security.AccessControl.DirectorySecurity]::new()
+    $initialAcl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    [IO.Directory]::CreateDirectory($install, $initialAcl) | Out-Null
+    $rootAttributes = [IO.File]::GetAttributes($install)
 }
 if (($rootAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
     ($rootAttributes -band [IO.FileAttributes]::Directory) -eq 0) {
