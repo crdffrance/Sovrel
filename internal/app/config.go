@@ -70,6 +70,9 @@ func nameOK(s string) bool {
 
 func readConfig(path string) (Config, error) {
 	var c Config
+	if err := checkPrivilegedConfigFile(path); err != nil {
+		return c, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return c, err

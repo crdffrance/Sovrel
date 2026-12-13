@@ -81,6 +81,30 @@ func TestMacSystemAgentRejectsUnsafePaths(t *testing.T) {
 	}
 }
 
+func TestMacRootConfigRejectsWritablePath(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires an isolated root CI runner")
+	}
+	dir, err := os.MkdirTemp("/private/var/root", ".sovrel-config-trust-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	config := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(config, []byte("host: test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMacSystemPlanPath(config, false); err != nil {
+		t.Fatalf("rejected a protected root config: %v", err)
+	}
+	if err := os.Chmod(config, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMacSystemPlanPath(config, false); err == nil {
+		t.Fatal("accepted a root config writable by another account")
+	}
+}
+
 func TestMacSystemAgentRejectsExtendedACL(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "owned-by-test")
 	if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {

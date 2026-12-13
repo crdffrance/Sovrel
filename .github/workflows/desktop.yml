@@ -234,6 +234,24 @@ jobs:
           go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-Content -Raw -LiteralPath $policy).Trim() -ne 'off') { throw 'Update opt-out was not saved' }
+          & $env:SOVREL_AGENT_TEST_CLI agent disable
+          if ($LASTEXITCODE -ne 0) { throw 'Could not stop the disposable test agent' }
+          $config = $env:SOVREL_AGENT_TEST_CONFIG
+          $originalAcl = Get-Acl -LiteralPath $config
+          $icacls = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'System32\icacls.exe'
+          try {
+            & $icacls $config /grant '*S-1-5-32-545:W' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the writable configuration fixture' }
+            $stdout = Join-Path $env:RUNNER_TEMP 'sovrel-untrusted-config.stdout'
+            $stderr = Join-Path $env:RUNNER_TEMP 'sovrel-untrusted-config.stderr'
+            $result = Start-Process -FilePath $env:SOVREL_AGENT_TEST_CLI -ArgumentList 'backup --all --dry-run' -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $output = (Get-Content -LiteralPath $stdout -Raw) + (Get-Content -LiteralPath $stderr -Raw)
+            if ($result.ExitCode -eq 0 -or $output -notmatch 'profile grants access to') {
+              throw "Elevated Sovrel did not reject a desktop-writable configuration: $output"
+            }
+          } finally {
+            Set-Acl -LiteralPath $config -AclObject $originalAcl
+          }
           & (Join-Path $installed 'uninstall.ps1')
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
       - name: Test one-file Windows installation and removal
@@ -456,7 +474,7 @@ jobs:
           go test -mod=readonly -c -o "$RUNNER_TEMP/system-agent.test" ./internal/app
           sudo env SOVREL_AGENT_TEST_ACCOUNT=root SOVREL_AGENT_TEST_CLI="$cli" \
             SOVREL_AGENT_TEST_CONFIG=/private/var/root/Sovrel/config.yaml \
-            "$RUNNER_TEMP/system-agent.test" -test.v -test.run '^TestInstalledAgentBackupRestore$' -test.timeout 4m
+            "$RUNNER_TEMP/system-agent.test" -test.v -test.run '^(TestInstalledAgentBackupRestore|TestMacRootConfigRejectsWritablePath)$' -test.timeout 4m
           SOVREL_AGENT_TEST_ACCOUNT="$(id -un)" SOVREL_AGENT_TEST_CLI="$cli" SOVREL_AGENT_TEST_CONFIG='/Library/Application Support/Sovrel/config.yaml' \
             go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
           test "$("$cli" version)" = "sovrel ${SOVREL_VERSION:-$version}"

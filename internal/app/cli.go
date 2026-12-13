@@ -167,6 +167,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	cmd := a[0]
 	args = a[1:]
+	if err = validatePrivilegedOperationConfig(baseConfig, *file, cmd, args); err != nil {
+		return err
+	}
 	restoreFilesMode := false
 	if cmd == "retention" || cmd == "config" && len(args) > 0 && args[0] == "compression" {
 		if *identity != "" || *fingerprint != "" {
