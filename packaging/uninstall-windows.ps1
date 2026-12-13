@@ -63,6 +63,23 @@ if ($ParentPid -gt 0) {
 foreach ($task in @('\SovrelUpdater', '\SovrelAgent')) {
     try { & $schtasksExe /End /TN $task 2>$null | Out-Null } catch { }
     try { & $schtasksExe /Delete /TN $task /F 2>$null | Out-Null } catch { }
+    $taskFile = Join-Path (Join-Path $windowsDir $nativeSystem) ('Tasks\' + $task.TrimStart([char]92))
+    $present = $false
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        try { [IO.File]::GetAttributes($taskFile) | Out-Null; $present = $true }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $present = $false }
+        if (-not $present) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($present) { throw "Could not unregister the Sovrel scheduled task: $task" }
+    # The task file can disappear before Task Scheduler has removed its
+    # registration. Query the service as well before reporting success.
+    $registered = $false
+    try {
+        & $schtasksExe /Query /TN $task /FO LIST 2>$null | Out-Null
+        $registered = ($LASTEXITCODE -eq 0)
+    } catch { }
+    if ($registered) { throw "The Sovrel scheduled task is still registered: $task" }
 }
 $startupName = 'Sovrel'
 $startupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -98,3 +115,7 @@ if (-not $KeepData) {
 }
 if (-not $ExternalInstaller) { Remove-SovrelTree $install }
 Write-Host 'CRDF Sovrel removed. Remote backups remain.'
+# A missing or already-stopped Scheduled Task can make schtasks return 1 even
+# though removal succeeded. Do not leak that stale native exit code to the
+# caller of this PowerShell script.
+$global:LASTEXITCODE = 0
