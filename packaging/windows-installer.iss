@@ -97,7 +97,7 @@ begin
     ExpandConstant('{tmp}\preflight.ps1') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or
     (ExitCode <> 0) then
   begin
-    MsgBox('The existing CRDF Sovrel installation has unsafe permissions. Finish any active backup, remove the old application while keeping backup data, restart Windows, then run this installer again.', mbError, MB_OK);
+    SuppressibleMsgBox('The existing CRDF Sovrel installation has unsafe permissions. Finish any active backup, remove the old application while keeping backup data, restart Windows, then run this installer again.', mbError, MB_OK, IDOK);
     Exit;
   end;
   Result := True;

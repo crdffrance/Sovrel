@@ -325,6 +325,10 @@ jobs:
           }
           $setup = (Get-ChildItem dist/sovrel-*-setup-windows-amd64.exe | Select-Object -First 1).FullName
           $setupLog = Join-Path $env:RUNNER_TEMP 'sovrel-setup.log'
+          Write-Host 'Checking the Windows installer preflight before silent setup'
+          $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging/preflight-windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows installer preflight failed: $LASTEXITCODE" }
           $setupResult = Invoke-SovrelInstallerPhase -Label 'first install' -FilePath $setup -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $setupLog + '"')) -LogPath $setupLog
           if ($setupResult -ne 0) {
             Get-Content -LiteralPath $setupLog -Tail 100 -ErrorAction SilentlyContinue
