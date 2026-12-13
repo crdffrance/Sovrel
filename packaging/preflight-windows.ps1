@@ -2,6 +2,17 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (-not [Environment]::Is64BitProcess) { throw 'CRDF Sovrel setup requires native 64-bit PowerShell for its permission checks.' }
 
+# Inno's RedirectionGuard can prevent Windows PowerShell from autoloading
+# Microsoft.PowerShell.Security. The preflight must not depend on Get-Acl or
+# other module cmdlets before it has validated the installation paths.
+function Get-EntryAcl([string]$Path) {
+    $attributes = [IO.File]::GetAttributes($Path)
+    if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+        return ([IO.DirectoryInfo]::new($Path)).GetAccessControl()
+    }
+    return ([IO.FileInfo]::new($Path)).GetAccessControl()
+}
+
 # Inno runs this before writing any file under {app}. An old installation
 # owned by the desktop account cannot be repaired in-place safely: already
 # open handles would retain their write rights until a full reboot.
@@ -22,7 +33,7 @@ if (($programFilesAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
     ($programFilesAttributes -band [IO.FileAttributes]::Directory) -eq 0) {
     throw "Refusing an unsafe Program Files path: $programFiles"
 }
-$programFilesAcl = Get-Acl -LiteralPath $programFiles
+$programFilesAcl = Get-EntryAcl $programFiles
 $programFilesOwner = $programFilesAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value
 $trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 if ($programFilesOwner -notin @('S-1-5-18', 'S-1-5-32-544', $trustedInstaller)) {
@@ -39,7 +50,7 @@ foreach ($rule in $programFilesAcl.GetAccessRules($true, $true, [Security.Princi
 }
 $existingAgentTask = $false
 foreach ($taskName in @('SovrelAgent', 'SovrelUpdater')) {
-    $taskFile = Join-Path (Join-Path $windowsDir 'System32\Tasks') $taskName
+    $taskFile = [IO.Path]::Combine([IO.Path]::Combine($windowsDir, 'System32\Tasks'), $taskName)
     try { $taskAttributes = [IO.File]::GetAttributes($taskFile) }
     catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
     if ($taskName -eq 'SovrelAgent') { $existingAgentTask = $true }
@@ -47,7 +58,7 @@ foreach ($taskName in @('SovrelAgent', 'SovrelUpdater')) {
         ($taskAttributes -band [IO.FileAttributes]::Directory) -ne 0) {
         throw "Refusing an unsafe scheduled task path: $taskName"
     }
-    $taskAcl = Get-Acl -LiteralPath $taskFile
+    $taskAcl = Get-EntryAcl $taskFile
     $taskOwner = $taskAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($taskOwner -notin @('S-1-5-18', 'S-1-5-32-544')) {
         throw "Refusing a user-owned scheduled task: $taskName"
@@ -62,12 +73,12 @@ foreach ($taskName in @('SovrelAgent', 'SovrelUpdater')) {
 }
 $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
 if (-not $programData) { throw 'Windows did not report ProgramData.' }
-$admin = Join-Path $programData 'Sovrel'
+$admin = [IO.Path]::Combine($programData, 'Sovrel')
 function Test-TrustedProfileEntry([string]$Path) {
     try { $attributes = [IO.File]::GetAttributes($Path) }
     catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $true }
     if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
-    $acl = Get-Acl -LiteralPath $Path
+    $acl = Get-EntryAcl $Path
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @('S-1-5-18', 'S-1-5-32-544') -or -not $acl.AreAccessRulesProtected) { return $false }
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
@@ -78,23 +89,23 @@ function Test-TrustedProfileEntry([string]$Path) {
 }
 $profileTrusted = Test-TrustedProfileEntry $admin
 foreach ($name in @('config.yaml', 'vault.json', 'secret', 'recovery-public.json', 'cache', 'plans')) {
-    if (-not (Test-TrustedProfileEntry (Join-Path $admin $name))) { $profileTrusted = $false }
+    if (-not (Test-TrustedProfileEntry ([IO.Path]::Combine($admin, $name)))) { $profileTrusted = $false }
 }
-$plans = Join-Path $admin 'plans'
-if (Test-Path -LiteralPath $plans -PathType Container) {
-    foreach ($plan in Get-ChildItem -LiteralPath $plans -Force) {
+$plans = [IO.Path]::Combine($admin, 'plans')
+if ([IO.Directory]::Exists($plans)) {
+    foreach ($plan in ([IO.DirectoryInfo]::new($plans)).EnumerateFileSystemInfos()) {
         if (-not (Test-TrustedProfileEntry $plan.FullName)) { $profileTrusted = $false }
-        if ($plan.PSIsContainer -and ($plan.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
-            -not (Test-TrustedProfileEntry (Join-Path $plan.FullName 'config.yaml'))) { $profileTrusted = $false }
+        if ($plan -is [IO.DirectoryInfo] -and ($plan.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+            -not (Test-TrustedProfileEntry ([IO.Path]::Combine($plan.FullName, 'config.yaml')))) { $profileTrusted = $false }
     }
 }
 if (-not $profileTrusted -and $existingAgentTask) {
     throw 'The existing Sovrel backup profile is writable by a desktop account while SovrelAgent is installed. Let any active backup finish, run the current sovrel agent disable, then install this update. Afterwards run sovrel agent secure, review its plan summary, restart Windows, and enable the agent as administrator.'
 }
 if (-not $profileTrusted) {
-    Write-Warning 'An existing backup profile needs administrator review after installation. Run sovrel agent secure, restart Windows, then enable the agent. The installer will not start the agent automatically.'
+    [Console]::Error.WriteLine('WARNING: An existing backup profile needs administrator review after installation. Run sovrel agent secure, restart Windows, then enable the agent. The installer will not start the agent automatically.')
 }
-$install = Join-Path $programFiles 'Sovrel'
+$install = [IO.Path]::Combine($programFiles, 'Sovrel')
 try {
     $rootAttributes = [IO.File]::GetAttributes($install)
 } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
@@ -104,7 +115,7 @@ try {
     # cancelled before installation starts.
     $initialAcl = [Security.AccessControl.DirectorySecurity]::new()
     $initialAcl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
-    [IO.Directory]::CreateDirectory($install, $initialAcl) | Out-Null
+    [void][IO.Directory]::CreateDirectory($install, $initialAcl)
     $rootAttributes = [IO.File]::GetAttributes($install)
 }
 if (($rootAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
@@ -125,24 +136,24 @@ $pending = [Collections.Generic.Queue[string]]::new()
 $pending.Enqueue($install)
 while ($pending.Count -gt 0) {
     $directory = $pending.Dequeue()
-    $parent = Get-Item -LiteralPath $directory -Force
+    $parent = [IO.DirectoryInfo]::new($directory)
     $entries.Add($parent)
     if (($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw "Refusing an existing Sovrel junction or reparse point: $directory"
     }
-    foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+    foreach ($child in ([IO.DirectoryInfo]::new($directory)).EnumerateFileSystemInfos()) {
         $entries.Add($child)
         if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Refusing an existing Sovrel junction or reparse point: $($child.FullName)"
         }
-        if ($child.PSIsContainer) { $pending.Enqueue($child.FullName) }
+        if ($child -is [IO.DirectoryInfo]) { $pending.Enqueue($child.FullName) }
     }
 }
 foreach ($entry in $entries) {
     if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw "Refusing an existing Sovrel junction or reparse point: $($entry.FullName)"
     }
-    $acl = Get-Acl -LiteralPath $entry.FullName
+    $acl = Get-EntryAcl $entry.FullName
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @('S-1-5-18', 'S-1-5-32-544')) {
         throw "Existing Sovrel installation is owned by $owner. Finish active backups, remove the old application while preserving backup data, restart Windows, then install again."

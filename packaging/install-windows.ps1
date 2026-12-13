@@ -38,6 +38,16 @@ $scheduledTasksModule = Join-Path (Join-Path $windowsDir $nativeSystem) 'Windows
 if (-not (Test-Path -LiteralPath $scheduledTasksModule -PathType Leaf)) { throw 'Windows ScheduledTasks module was not found in the system directory.' }
 $env:PSModulePath = Join-Path (Join-Path $windowsDir $nativeSystem) 'WindowsPowerShell\v1.0\Modules'
 Import-Module -Name $scheduledTasksModule -ErrorAction Stop
+
+# Inno's process mitigation can prevent autoloading the PowerShell Security
+# module. Read ACLs through .NET so all privileged checks still run.
+function Get-EntryAcl([string]$Path) {
+    $attributes = [IO.File]::GetAttributes($Path)
+    if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+        return ([IO.DirectoryInfo]::new($Path)).GetAccessControl()
+    }
+    return ([IO.FileInfo]::new($Path)).GetAccessControl()
+}
 $install = Join-Path $programFiles 'Sovrel'
 $admin = Join-Path $programData 'Sovrel'
 $kit = Join-Path $programData 'Sovrel-Recovery-Kit'
@@ -83,7 +93,7 @@ function New-PrivateDirectory([string]$Path) {
         ($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
         throw "Refusing a linked or non-directory installation path: $Path"
     }
-    $actual = Get-Acl -LiteralPath $Path
+    $actual = Get-EntryAcl $Path
     $owner = $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @('S-1-5-18', 'S-1-5-32-544') -or -not $actual.AreAccessRulesProtected) {
         throw "Refusing an existing untrusted directory: $Path"
@@ -100,15 +110,15 @@ function Set-InstallAcl([string]$Path) {
     $pending.Enqueue($Path)
     while ($pending.Count -gt 0) {
         $directory = $pending.Dequeue()
-        $parent = Get-Item -LiteralPath $directory -Force
+        $parent = [IO.DirectoryInfo]::new($directory)
         if (($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Refusing a reparse point in the program directory: $directory"
         }
-        foreach ($child in Get-ChildItem -LiteralPath $directory -Force) {
+        foreach ($child in ([IO.DirectoryInfo]::new($directory)).EnumerateFileSystemInfos()) {
             if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 throw "Refusing a reparse point in the program directory: $($child.FullName)"
             }
-            if ($child.PSIsContainer) { $pending.Enqueue($child.FullName) }
+            if ($child -is [IO.DirectoryInfo]) { $pending.Enqueue($child.FullName) }
         }
     }
     & $icaclsExe $Path /reset /T | Out-Null
@@ -126,7 +136,7 @@ function Assert-TrustedInstallEntry([string]$Entry, [bool]$Root) {
     if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw "Refusing a linked program entry: $Entry"
     }
-    $acl = Get-Acl -LiteralPath $Entry
+    $acl = Get-EntryAcl $Entry
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @('S-1-5-18', 'S-1-5-32-544') -or
         ($Root -and -not $acl.AreAccessRulesProtected)) {
@@ -154,9 +164,9 @@ function Assert-TrustedInstallTree([string]$Path) {
     $pending = [Collections.Generic.Queue[string]]::new()
     $pending.Enqueue($Path)
     while ($pending.Count -gt 0) {
-        foreach ($child in Get-ChildItem -LiteralPath ($pending.Dequeue()) -Force) {
+        foreach ($child in ([IO.DirectoryInfo]::new($pending.Dequeue())).EnumerateFileSystemInfos()) {
             Assert-TrustedInstallEntry $child.FullName $false
-            if ($child.PSIsContainer) { $pending.Enqueue($child.FullName) }
+            if ($child -is [IO.DirectoryInfo]) { $pending.Enqueue($child.FullName) }
         }
     }
 }
@@ -167,7 +177,7 @@ function Assert-TrustedProgramFilesParent([string]$Path) {
         ($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
         throw "Refusing an unsafe Program Files path: $Path"
     }
-    $acl = Get-Acl -LiteralPath $Path
+    $acl = Get-EntryAcl $Path
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @('S-1-5-18', 'S-1-5-32-544', $trustedInstaller)) {
         throw "Refusing a user-owned Program Files path: $Path"
@@ -199,7 +209,7 @@ function Test-TrustedTask([string]$TaskName) {
     if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
         throw "Refusing an unsafe scheduled task path: $TaskName"
     }
-    $acl = Get-Acl -LiteralPath $taskFile
+    $acl = Get-EntryAcl $taskFile
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @('S-1-5-18', 'S-1-5-32-544')) {
         throw "Refusing a user-owned scheduled task: $TaskName"

@@ -30,7 +30,8 @@ function Assert-SovrelTree([string]$Path, [switch]$Optional) {
     }
     if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing a linked item in the Sovrel installation: $Path" }
     if (($attributes -band [IO.FileAttributes]::Directory) -eq 0) { return }
-    $acl = Get-Acl -LiteralPath $Path
+    # Avoid PowerShell module autoload while invoked by protected Inno Setup.
+    $acl = ([IO.DirectoryInfo]::new($Path)).GetAccessControl()
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @('S-1-5-18', 'S-1-5-32-544')) {
         throw "The Sovrel directory is still owned by a desktop account: $Path. Secure the profile and restart Windows before uninstalling."
