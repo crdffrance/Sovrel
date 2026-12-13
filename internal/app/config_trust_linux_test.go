@@ -62,3 +62,23 @@ func TestLinuxArbitraryConfigKeepsExistingPolicy(t *testing.T) {
 		t.Fatalf("non-system config rejected: %v", err)
 	}
 }
+
+func TestLinuxSystemConfigPath(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{"/etc/sovrel/config.yaml", true},
+		{"/etc/sovrel/plans/documents/config.yaml", true},
+		{"/etc/sovrel/plans/job-2/config.yaml", true},
+		{"/etc/sovrel/plans/../config.yaml", true},
+		{"/etc/sovrel/plans/default/config.yaml", false},
+		{"/etc/sovrel/plans/documents/other.yaml", false},
+		{"/etc/sovrel/plans/documents/sub/config.yaml", false},
+		{"/tmp/config.yaml", false},
+	} {
+		if got := linuxSystemConfigPath(tc.path); got != tc.want {
+			t.Errorf("linuxSystemConfigPath(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}

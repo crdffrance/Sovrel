@@ -47,7 +47,20 @@ func checkSystemAgentPlanAccess(defaultConfig, planConfig string) error {
 		return err
 	}
 	if user.User.Sid.String() != windowsSystemSID {
-		return nil
+		if !windows.GetCurrentProcessToken().IsElevated() {
+			return nil
+		}
+		targets, err := update.InstalledDesktopTargets()
+		if err != nil {
+			return err
+		}
+		self, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(filepath.Clean(self), filepath.Clean(targets.CLI)) {
+			return nil // Disposable test binaries have separate local fixtures.
+		}
 	}
 	if err := checkWindowsAgentReboot(false); err != nil {
 		return err

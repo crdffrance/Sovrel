@@ -51,6 +51,8 @@ On an existing Debian server, inspect `systemctl cat sovrel-daemon.service` befo
 
 Before moving an existing Linux installation to root, review ownership and write permissions of `/etc/sovrel`, `/var/lib/sovrel`, its plan files, cache, vault, keys and SQL credentials. The root agent refuses paths that a less privileged account can replace. The installer preserves an older `sovrel` account profile until you have migrated these paths and checked its repository and sources; it does not change ownership during an active backup. A new root installation creates protected root-owned state.
 
+The privileged CLI also checks the system `config.yaml` and named system plan files before a manual backup, restore or verification. On Linux and macOS, it refuses a linked, non-root-owned or group/world-writable system configuration and writable ancestors. Finish active work, correct ownership and permissions as administrator, then retry. On Windows, it checks the installed profile ACL; use the `agent secure` migration above for an older desktop-writable profile. The installer and CLI do not silently elevate that profile.
+
 Administrators can still select `sudo sovrel agent enable --user sovrel` for a restricted installation after preparing access to configuration, secrets, cache, repository and sources for that account. New system installations store private files under root ownership.
 
 ### Resume or recover setup

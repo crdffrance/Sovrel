@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // A manual root CLI command reads the installed configuration outside the
@@ -23,4 +24,18 @@ func checkPrivilegedConfigFileAt(path, installedConfig string) error {
 		return fmt.Errorf("system configuration: %w", err)
 	}
 	return nil
+}
+
+// A named plan selected with --plan is also read directly by the root CLI.
+func linuxSystemConfigPath(path string) bool {
+	path = filepath.Clean(path)
+	if path == "/etc/sovrel/config.yaml" {
+		return true
+	}
+	relative, err := filepath.Rel("/etc/sovrel/plans", path)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(relative, string(filepath.Separator))
+	return len(parts) == 2 && validPlanName(parts[0]) && parts[1] == "config.yaml"
 }

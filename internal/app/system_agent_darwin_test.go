@@ -100,8 +100,52 @@ func TestMacRootConfigRejectsWritablePath(t *testing.T) {
 	if err := os.Chmod(config, 0666); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkMacSystemPlanPath(config, false); err == nil {
+	if err := checkPrivilegedConfigFileAt(config, config); err == nil {
 		t.Fatal("accepted a root config writable by another account")
+	}
+	plans := filepath.Join(dir, "plans", "named")
+	if err := os.MkdirAll(plans, 0700); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(plans, "config.yaml")
+	if err := os.WriteFile(named, []byte("host: named\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !macSystemConfigPath(named, config) {
+		t.Fatal("named system plan is not protected")
+	}
+	if err := checkPrivilegedConfigFileAt(named, config); err != nil {
+		t.Fatalf("rejected a protected named plan: %v", err)
+	}
+	if err := os.Chmod(named, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivilegedConfigFileAt(named, config); err == nil {
+		t.Fatal("accepted a named plan writable by another account")
+	}
+	if macSystemConfigPath(filepath.Join(dir, "plans", "..", "other", "config.yaml"), config) {
+		t.Fatal("accepted a plan outside the system plans directory")
+	}
+}
+
+func TestMacSystemConfigPath(t *testing.T) {
+	for _, candidate := range []string{
+		macSystemConfig,
+		filepath.Join(plansRoot(macSystemConfig), "named", "config.yaml"),
+	} {
+		if !macSystemConfigPath(candidate, macSystemConfig) {
+			t.Fatalf("missed installed system configuration %s", candidate)
+		}
+	}
+	for _, candidate := range []string{
+		macDesktopConfig,
+		filepath.Join(plansRoot(macSystemConfig), "bad.name", "config.yaml"),
+		filepath.Join(plansRoot(macSystemConfig), "named", "nested", "config.yaml"),
+		filepath.Join(macSystemAdmin, "other", "config.yaml"),
+	} {
+		if macSystemConfigPath(candidate, macSystemConfig) {
+			t.Fatalf("accepted unrelated configuration %s", candidate)
+		}
 	}
 }
 

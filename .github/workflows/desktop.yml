@@ -223,6 +223,16 @@ jobs:
           if (-not (Test-Path (Join-Path $installed 'Sovrel-GUI.exe'))) { throw 'GUI was not installed' }
           & (Join-Path $installed 'sovrel.exe') version
           & (Join-Path $installed 'Sovrel-GUI.exe') --version
+          $freshList = & (Join-Path $installed 'sovrel.exe') plan list
+          if ($LASTEXITCODE -ne 0 -or $freshList -notmatch '^PLAN\s+DESTINATION') { throw 'Fresh installed profile did not list zero plans' }
+          $firstInput = Join-Path $env:RUNNER_TEMP 'sovrel-first-init.input'
+          Set-Content -LiteralPath $firstInput -Value 'q' -NoNewline
+          $firstOutput = Join-Path $env:RUNNER_TEMP 'sovrel-first-init.stdout'
+          $firstError = Join-Path $env:RUNNER_TEMP 'sovrel-first-init.stderr'
+          $firstInit = Start-Process -FilePath (Join-Path $installed 'sovrel.exe') -ArgumentList 'init' -PassThru -Wait -RedirectStandardInput $firstInput -RedirectStandardOutput $firstOutput -RedirectStandardError $firstError
+          $firstText = (Get-Content -LiteralPath $firstOutput -Raw) + (Get-Content -LiteralPath $firstError -Raw)
+          if ($firstInit.ExitCode -eq 0 -or $firstText -notmatch 'Sovrel setup') { throw "Fresh init did not open the setup assistant: $firstText" }
+          if (Test-Path -LiteralPath (Join-Path $env:ProgramData 'Sovrel\config.yaml')) { throw 'Cancelled init wrote a configuration' }
           $env:SOVREL_AGENT_TEST_ACCOUNT = 'LocalSystem'
           $env:SOVREL_AGENT_TEST_CONFIG = Join-Path $env:ProgramData 'Sovrel/config.yaml'
           $env:SOVREL_AGENT_TEST_CLI = Join-Path $installed 'sovrel.exe'
@@ -251,6 +261,33 @@ jobs:
             }
           } finally {
             Set-Acl -LiteralPath $config -AclObject $originalAcl
+          }
+          $plansRoot = Join-Path $env:ProgramData 'Sovrel\plans'
+          $createdPlansRoot = -not (Test-Path -LiteralPath $plansRoot)
+          if ($createdPlansRoot) {
+            New-Item -ItemType Directory -Path $plansRoot | Out-Null
+            & $icacls $plansRoot /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+            & $icacls $plansRoot /setowner '*S-1-5-32-544' | Out-Null
+          }
+          $badPlan = Join-Path $plansRoot 'untrusted-ci'
+          try {
+            New-Item -ItemType Directory -Path $badPlan | Out-Null
+            & $icacls $badPlan /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+            & $icacls $badPlan /setowner '*S-1-5-32-544' | Out-Null
+            Set-Content -LiteralPath (Join-Path $badPlan 'config.yaml') -Value 'host: test'
+            & $icacls (Join-Path $badPlan 'config.yaml') /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+            & $icacls (Join-Path $badPlan 'config.yaml') /setowner '*S-1-5-32-544' | Out-Null
+            & $icacls (Join-Path $badPlan 'config.yaml') /grant '*S-1-5-32-545:W' | Out-Null
+            $stdout = Join-Path $env:RUNNER_TEMP 'sovrel-untrusted-agent.stdout'
+            $stderr = Join-Path $env:RUNNER_TEMP 'sovrel-untrusted-agent.stderr'
+            $result = Start-Process -FilePath $env:SOVREL_AGENT_TEST_CLI -ArgumentList '--plan untrusted-ci agent run' -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $output = (Get-Content -LiteralPath $stdout -Raw) + (Get-Content -LiteralPath $stderr -Raw)
+            if ($result.ExitCode -eq 0 -or $output -notmatch 'profile grants access to') {
+              throw "Elevated plan agent accepted a writable configuration: $output"
+            }
+          } finally {
+            Remove-Item -LiteralPath $badPlan -Recurse -Force -ErrorAction SilentlyContinue
+            if ($createdPlansRoot) { Remove-Item -LiteralPath $plansRoot -Force -ErrorAction SilentlyContinue }
           }
           & (Join-Path $installed 'uninstall.ps1')
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
