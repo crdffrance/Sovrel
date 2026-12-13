@@ -22,7 +22,7 @@ func writeNew(name string, data []byte, mode os.FileMode) error {
 	}
 	if info, err := os.Lstat(dir); err != nil {
 		return err
-	} else if err := privatefile.CheckDirectory(dir, info); err != nil {
+	} else if err := privatefile.CheckKeyDirectory(dir, info); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".sovrel-key-*")

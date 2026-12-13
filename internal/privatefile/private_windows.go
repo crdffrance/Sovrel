@@ -40,6 +40,79 @@ func CheckDirectory(path string, info os.FileInfo) error {
 	return checkACL(path)
 }
 
+// CheckKeyDirectory permits a personal directory to inherit read-only ACLs
+// from its parent. The key itself receives a protected private DACL before it
+// is published. A different account must not be able to replace that key by
+// modifying its containing directory. Installed system profiles remain strict.
+func CheckKeyDirectory(path string, info os.FileInfo) error {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("expected a real key directory: %s", path)
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	attributes, err := windows.GetFileAttributes(name)
+	if err != nil {
+		return err
+	}
+	if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("key directory is a reparse point: %s", path)
+	}
+	if installedSystemProfilePath(path) || installedProgramPath(path) {
+		return checkACL(path)
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	return checkKeyDirectoryDescriptor(sd)
+}
+
+func checkKeyDirectoryDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
+	if sd == nil {
+		return errors.New("key directory has no security descriptor")
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		return errors.New("key directory has no owner")
+	}
+	current, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	currentID := current.User.Sid.String()
+	ownerID := owner.String()
+	if ownerID != currentID && ownerID != "S-1-5-18" && ownerID != "S-1-5-32-544" {
+		return fmt.Errorf("key directory has an untrusted owner: %s", ownerID)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return errors.New("key directory has no access control list")
+	}
+	const writeRights = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA |
+		windows.FILE_WRITE_ATTRIBUTES | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER |
+		windows.GENERIC_WRITE | windows.GENERIC_ALL | 0x40 // FILE_DELETE_CHILD
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return err
+		}
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return errors.New("key directory has an unsupported access rule")
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+		if sid != currentID && sid != "S-1-5-18" && sid != "S-1-5-32-544" && uint32(ace.Mask)&writeRights != 0 {
+			return fmt.Errorf("key directory is writable by %s", sid)
+		}
+	}
+	return nil
+}
+
 func checkACL(path string) error {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {

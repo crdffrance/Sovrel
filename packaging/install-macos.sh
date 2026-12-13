@@ -36,6 +36,12 @@ if [ "$already_installed" -eq 0 ]; then
 fi
 admin='/Library/Application Support/Sovrel'
 kit="$home/Sovrel-Recovery-Kit"
+account_uid=$(id -u "$account")
+if [ -e "$admin" ] || [ -L "$admin" ]; then
+  [ ! -L "$admin" ] && [ -d "$admin" ] &&
+    [ "$(stat -f %u "$admin")" = "$account_uid" ] ||
+    fail 'The existing desktop profile belongs to another account or is not a directory.'
+fi
 existing_vault=0
 recover=0
 if [ -e "$admin/vault.json" ]; then
@@ -222,7 +228,9 @@ if [ "$recover" -eq 1 ]; then
   exit 0
 fi
 if [ ! -e "$admin/config.yaml.agent-disabled" ] && [ ! -e /Library/LaunchDaemons/com.sovrel.agent.plist ]; then
-  /usr/bin/sudo -u "$account" "$cli" --config "$admin/config.yaml" agent enable
+  # Registration needs root, while the service itself runs as the owner of
+  # this desktop profile. Never run its user-writable plans as root.
+  "$cli" --config "$admin/config.yaml" agent enable --user "$account"
 fi
 if [ "$existing_vault" -eq 1 ]; then
   printf 'Existing repository retained; no new recovery key was generated.\n'

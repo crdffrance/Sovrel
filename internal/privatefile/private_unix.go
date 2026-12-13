@@ -36,6 +36,8 @@ func CheckDirectory(path string, info os.FileInfo) error {
 	return nil
 }
 
+func CheckKeyDirectory(path string, info os.FileInfo) error { return CheckDirectory(path, info) }
+
 func Restrict(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
 
 func RestrictOpen(file *os.File, mode os.FileMode) error { return file.Chmod(mode) }
