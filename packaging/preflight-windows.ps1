@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if (-not [Environment]::Is64BitProcess) { throw 'CRDF Sovrel setup requires native 64-bit PowerShell for its permission checks.' }
 
 # Inno runs this before writing any file under {app}. An old installation
 # owned by the desktop account cannot be repaired in-place safely: already

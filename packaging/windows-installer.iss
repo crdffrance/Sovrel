@@ -83,7 +83,10 @@ var
 
 function PowerShellPath(): String;
 begin
-  Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  { Inno 6 runs as a 32-bit process even for an x64 installation. Launch the
+    native PowerShell explicitly so Program Files, system modules and the
+    scheduled-task path are checked in the same architecture as the payload. }
+  Result := ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe');
 end;
 
 function InitializeSetup(): Boolean;
