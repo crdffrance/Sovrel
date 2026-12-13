@@ -164,13 +164,21 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 		engine := flags.String("engine", "mariadb", "mysql or mariadb")
 		database := flags.String("database", "", "database name")
 		defaults := flags.String("defaults-file", "", "private client defaults file")
-		consistency := flags.String("consistency", "", "transaction, locked or best-effort")
+		consistency := flags.String("consistency", "", "transaction, locked or best-effort (default: best-effort for local sockets, transaction with --defaults-file)")
 		timeout := flags.Duration("lock-timeout", 0, "deadline for acquiring the SQL lock and exporting the database (default 5m)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		if flags.NArg() != 1 || !nameOK(flags.Arg(0)) || *database == "" {
 			return errors.New("use database add --engine mysql|mariadb --database DB [--defaults-file FILE] [--consistency transaction|locked|best-effort] NAME")
+		}
+		// Choose and persist the default only when creating a job. Existing
+		// configurations without a consistency field remain transactional.
+		if *consistency == "" {
+			*consistency = model.SQLTransaction
+			if *defaults == "" {
+				*consistency = model.SQLBestEffort
+			}
 		}
 		if err := validateSQLConsistency(*consistency, *timeout); err != nil {
 			return err
@@ -228,9 +236,7 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 			if *defaults != "" {
 				db.Content = append(db.Content, yamlScalar("defaults_file"), yamlScalar(filepath.Clean(*defaults)))
 			}
-			if *consistency != "" {
-				setConfigScalar(db, "consistency", *consistency)
-			}
+			setConfigScalar(db, "consistency", *consistency)
 			if *timeout != 0 {
 				setConfigScalar(db, "lock_timeout", timeout.String())
 			}
@@ -240,7 +246,10 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 		}); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Added database backup %s.\n", flags.Arg(0))
+		fmt.Fprintf(out, "Added database backup %s with %s consistency.\n", flags.Arg(0), *consistency)
+		if *consistency == model.SQLBestEffort {
+			fmt.Fprintln(log, "No global SQL read lock. MyISAM and MEMORY tables may contain data from different instants.")
+		}
 		return nil
 	case "set":
 		flags := flag.NewFlagSet("database set", flag.ContinueOnError)

@@ -141,20 +141,25 @@ func TestStagedDumpConsumesOnlySuccessfulExports(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), scenario.failure) || consumed || exported {
 				t.Fatalf("failed export unexpectedly reached the consumer: %v, consumed=%v", err, consumed)
 			}
-			if scenario.name == "timed-out" && !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("expected a deadline error, got %v", err)
-			}
-			args, err := os.ReadFile(done + ".args")
-			if err != nil {
-				t.Fatal(err)
-			}
-			flags := strings.Fields(string(args))
-			locked := scenario.mode == model.SQLLocked
-			if slices.Contains(flags, "--lock-all-tables") != locked ||
-				slices.Contains(flags, "--single-transaction") == locked ||
-				slices.Contains(flags, "--skip-lock-tables") == locked ||
-				!slices.Contains(flags, "--skip-force") {
-				t.Fatalf("unexpected dump flags: %q", flags)
+			if scenario.name == "locked-timed-out" {
+				// The deadline can interrupt the fixture before it finishes
+				// writing its arguments. The other cases check both flag sets.
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("expected a deadline error, got %v", err)
+				}
+			} else {
+				args, err := os.ReadFile(done + ".args")
+				if err != nil {
+					t.Fatal(err)
+				}
+				flags := strings.Fields(string(args))
+				locked := scenario.mode == model.SQLLocked
+				if slices.Contains(flags, "--lock-all-tables") != locked ||
+					slices.Contains(flags, "--single-transaction") == locked ||
+					slices.Contains(flags, "--skip-lock-tables") == locked ||
+					!slices.Contains(flags, "--skip-force") {
+					t.Fatalf("unexpected dump flags: %q", flags)
+				}
 			}
 			matches, err := filepath.Glob(filepath.Join(dir, ".sovrel-sql-*"))
 			if err != nil || len(matches) > 0 {

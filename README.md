@@ -25,7 +25,9 @@ Open the **[latest stable release](https://github.com/crdffrance/Sovrel/releases
 | Debian / Linux | `sovrel-v*-linux-amd64.tar.gz` or `sovrel-v*-linux-arm64.tar.gz` | CLI, native desktop app and systemd service. Use the [Debian installer](#quick-start-on-debian) for guided setup. |
 | Synology DSM | `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` | CLI archive and task scripts. Follow the [DSM setup guide](docs/cli.md#install-on-synology-dsm). |
 
-**Local folders and S3-compatible buckets** are supported on all four platforms. **Direct SMB** is available on Windows and macOS. File plans and MariaDB/MySQL jobs use the same repository engine. Completed locked or best-effort SQL exports can resume after a storage interruption. See the [database setup guide](docs/cli.md#mariadb-and-mysql-databases) for client and authentication requirements.
+**Local folders and S3-compatible buckets** are supported on all four platforms. **Direct SMB** is available on Windows and macOS.
+
+**MariaDB and MySQL.** In v0.1.52, new CLI jobs using a local Unix socket default to `best-effort`. This allows mixed InnoDB, MyISAM and MEMORY backups without a global read lock. Concurrent writes can leave nontransactional tables from different instants. Existing jobs keep their settings. [Set up a job](docs/cli.md#back-up-a-local-database) · [Change an existing job](docs/cli.md#existing-jobs-and-upgrades) · [Test a SQL restore](docs/cli.md#test-a-sql-restore)
 
 The release includes signed SHA-256 checksums and GitHub artifact attestations. The updater verifies the release signature and the downloaded archive. The Windows and macOS installers lack native OS code signatures, so installation can require explicit approval. See [manual download verification](docs/cli.md#verify-a-download).
 

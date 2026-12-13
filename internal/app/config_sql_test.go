@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,5 +96,60 @@ func TestDatabaseSetLockedConsistencyKeepsOtherSettings(t *testing.T) {
 	after, err := os.ReadFile(configPath)
 	if err != nil || string(after) != withDefaults {
 		t.Fatalf("the rejected SQL setting changed the configuration: %v", err)
+	}
+}
+
+func TestDatabaseAddConsistencyDefaults(t *testing.T) {
+	dir := t.TempDir()
+	defaults := filepath.Join(dir, "client.cnf")
+	if err := os.WriteFile(defaults, []byte("[client]\nuser=test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(defaults, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, engine, mode string
+		args               []string
+		socket             bool
+	}{
+		{"local-mariadb", "mariadb", model.SQLBestEffort, nil, true},
+		{"local-mysql", "mysql", model.SQLBestEffort, nil, true},
+		{"strict", "mariadb", model.SQLTransaction, []string{"--consistency", "transaction"}, true},
+		{"explicit-lock", "mysql", model.SQLLocked, []string{"--consistency", "locked"}, true},
+		{"credentials", "mariadb", model.SQLTransaction, []string{"--defaults-file", defaults}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".yaml")
+			data := fmt.Sprintf("host: sql-test\ncache_dir: %q\nbackups:\n  - name: legacy\n    database: {engine: mariadb, name: legacy}\n", filepath.Join(dir, "cache"))
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := privatefile.Restrict(path, 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := append([]string{"add", "--engine", tc.engine, "--database", "demo"}, tc.args...)
+			var out, log bytes.Buffer
+			err := runDatabase(path, append(args, "new-job"), &out, &log)
+			if runtime.GOOS == "windows" && tc.socket {
+				if err == nil || !strings.Contains(err.Error(), "--defaults-file") {
+					t.Fatalf("expected Windows credential requirement, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := readConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.Jobs) != 2 || cfg.Jobs[0].Database.Consistency != "" || cfg.Jobs[1].Database.Consistency != tc.mode {
+				t.Fatal("wrong consistency stored or legacy job modified")
+			}
+			if !strings.Contains(out.String(), tc.mode) || strings.Contains(log.String(), "MyISAM") != (tc.mode == model.SQLBestEffort) {
+				t.Fatalf("unexpected confirmation: %q %q", out.String(), log.String())
+			}
+		})
 	}
 }
