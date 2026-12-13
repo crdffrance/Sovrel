@@ -247,8 +247,14 @@ jobs:
           & $env:SOVREL_AGENT_TEST_CLI agent disable
           if ($LASTEXITCODE -ne 0) { throw 'Could not stop the disposable test agent' }
           $config = $env:SOVREL_AGENT_TEST_CONFIG
-          $originalAcl = Get-Acl -LiteralPath $config
           $icacls = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'System32\icacls.exe'
+          $createdConfig = -not (Test-Path -LiteralPath $config)
+          if ($createdConfig) {
+            Set-Content -LiteralPath $config -Value 'host: test'
+            & $icacls $config /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+            & $icacls $config /setowner '*S-1-5-32-544' | Out-Null
+          }
+          $originalAcl = Get-Acl -LiteralPath $config
           try {
             & $icacls $config /grant '*S-1-5-32-545:W' | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Could not create the writable configuration fixture' }
@@ -261,6 +267,7 @@ jobs:
             }
           } finally {
             Set-Acl -LiteralPath $config -AclObject $originalAcl
+            if ($createdConfig) { Remove-Item -LiteralPath $config -Force }
           }
           $plansRoot = Join-Path $env:ProgramData 'Sovrel\plans'
           $createdPlansRoot = -not (Test-Path -LiteralPath $plansRoot)
