@@ -13,6 +13,7 @@ import (
 type runLog struct {
 	mu       sync.Mutex // serializes journal lines and the terminal progress display
 	out      io.Writer
+	colors   terminalColors
 	start    time.Time
 	debug    bool
 	secrets  []string
@@ -25,7 +26,7 @@ func newRunLog(out io.Writer) *runLog {
 	case "1", "true", "yes", "on":
 		enabled = true
 	}
-	return &runLog{out: out, start: time.Now(), debug: enabled}
+	return &runLog{out: out, colors: modeFor(out).colors, start: time.Now(), debug: enabled}
 }
 
 func (l *runLog) protect(c Config) {
@@ -50,16 +51,16 @@ func (l *runLog) redact(message string) string {
 	return message
 }
 
-func (l *runLog) write(level, format string, args ...any) {
+func (l *runLog) write(level, style, format string, args ...any) {
 	if level == "DEBU" && !l.debug {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.writeLocked(level, format, args...)
+	l.writeLocked(level, style, format, args...)
 }
 
-func (l *runLog) writeLocked(level, format string, args ...any) {
+func (l *runLog) writeLocked(level, style, format string, args ...any) {
 	message := l.redact(fmt.Sprintf(format, args...))
 	message = strings.ReplaceAll(message, "\r", "\\r")
 	message = strings.ReplaceAll(message, "\x1b", "\\x1b")
@@ -67,12 +68,14 @@ func (l *runLog) writeLocked(level, format string, args ...any) {
 		fmt.Fprint(l.out, "\r\033[2K")
 		l.progress.lineActive = false
 	}
+	prefix := l.colors.paint(style, fmt.Sprintf("%s[%04d]", level, int(time.Since(l.start).Seconds())))
 	for _, line := range strings.Split(strings.TrimSuffix(message, "\n"), "\n") {
-		fmt.Fprintf(l.out, "%s[%04d] %s\n", level, int(time.Since(l.start).Seconds()), line)
+		fmt.Fprintf(l.out, "%s %s\n", prefix, line)
 	}
 }
 
-func (l *runLog) info(format string, args ...any)   { l.write("INFO", format, args...) }
-func (l *runLog) debugf(format string, args ...any) { l.write("DEBU", format, args...) }
-func (l *runLog) warn(format string, args ...any)   { l.write("WARN", format, args...) }
-func (l *runLog) errorf(format string, args ...any) { l.write("ERRO", format, args...) }
+func (l *runLog) success(format string, args ...any) { l.write("INFO", green, format, args...) }
+func (l *runLog) info(format string, args ...any)    { l.write("INFO", cyan, format, args...) }
+func (l *runLog) debugf(format string, args ...any)  { l.write("DEBU", magenta, format, args...) }
+func (l *runLog) warn(format string, args ...any)    { l.write("WARN", yellow, format, args...) }
+func (l *runLog) errorf(format string, args ...any)  { l.write("ERRO", red, format, args...) }

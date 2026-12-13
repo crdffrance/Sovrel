@@ -26,7 +26,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.50"
+var Version = "0.1.51"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -109,6 +109,8 @@ SOVREL_WORKERS sets the default for these commands; the built-in default is 4.
 `
 
 func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
+	defer prepareTerminal(out)()
+	defer prepareTerminal(log)()
 	journal := newRunLog(log)
 	defer func() {
 		switch err.(type) {
@@ -132,7 +134,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	global.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	identity := global.String("identity", "", "offline private recovery key")
 	fingerprint := global.String("fingerprint", "", "repository fingerprint from the offline kit")
-	global.Usage = func() { fmt.Fprintf(out, "sovrel %s%s", Version, usage) }
+	global.Usage = func() { fmt.Fprint(out, modeFor(out).colors.help()) }
 	if err = global.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -681,7 +683,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return err
 		}
 		fmt.Fprintf(out, "repository fingerprint: %s\nKeep this fingerprint with the offline private identity.\n", v.Fingerprint())
-		journal.info("Repository initialized.")
+		journal.success("Repository initialized.")
 		return nil
 	}
 	journal.debugf("Opening local vault...")
@@ -758,7 +760,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			if result.Partial {
 				kind = "sampled chunk"
 			}
-			journal.info("Restore test passed for %q (%s, %d bytes, snapshot %s).", result.Job, kind, result.Bytes, result.Snapshot)
+			journal.success("Restore test passed for %q (%s, %d bytes, snapshot %s).", result.Job, kind, result.Bytes, result.Snapshot)
 		}, workers)
 	}
 	if cmd == "verify" {
@@ -883,7 +885,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		progress.approx = cachedEstimate
 		progress.redact = journal.redact
 		progress.logLine = func(format string, args ...any) {
-			journal.writeLocked("INFO", format, args...)
+			journal.writeLocked("INFO", cyan, format, args...)
 		}
 		journal.progress = progress
 		lastSample := time.Now()
@@ -949,6 +951,6 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if partial.OmittedEntries() > 0 {
 		return partial
 	}
-	journal.info("Backup completed successfully. Run verify and prune separately.")
+	journal.success("Backup completed successfully. Run verify and prune separately.")
 	return nil
 }

@@ -17,16 +17,6 @@ import (
 	"sovrel.local/sovrel/internal/update"
 )
 
-func pathIsRegular(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode().IsRegular()
-}
-
-func updateTargetIsInstalledCLI() bool {
-	path, err := os.Executable()
-	return err == nil && path == "/usr/local/bin/sovrel"
-}
-
 func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
 	if len(args) == 1 {
 		if args[0] == "--scheduled" {
@@ -38,6 +28,7 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 			return update.SetAutomaticPolicy(policy)
 		}
 	}
+	colors := modeFor(out).colors
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
 	flags.SetOutput(out)
 	check := flags.Bool("check", false, "check for a newer signed release")
@@ -63,8 +54,9 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 	if *channel != "stable" && *channel != "preview" {
 		return errors.New("update channel must be stable or preview")
 	}
-	linuxDesktop := runtime.GOOS == "linux" && pathIsRegular("/usr/local/bin/sovrel-gui")
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || (linuxDesktop && updateTargetIsInstalledCLI()) || *desktop || *worker {
+	// Debian ships sovrel-gui even on headless servers. Only an explicit
+	// desktop request needs the asynchronous handoff on Linux.
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || *desktop || *worker {
 		if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 			return errors.New("desktop updates require Linux, Windows or macOS")
 		}
@@ -97,15 +89,15 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 			return err
 		}
 		if candidate == nil {
-			fmt.Fprintf(out, "Sovrel %s is up to date.\n", Version)
+			fmt.Fprintf(out, "Sovrel %s is up to date.\n", colors.paint(green, Version))
 			return nil
 		}
-		fmt.Fprintf(out, "Sovrel %s is available (installed: %s).\n", candidate.Tag, Version)
+		fmt.Fprintf(out, "Sovrel %s is available (installed: %s).\n", colors.paint(cyan, candidate.Tag), Version)
 		if *check {
 			return nil
 		}
 		if !*yes {
-			fmt.Fprint(out, "Install this verified desktop update? [y/N]: ")
+			fmt.Fprint(out, "Install this verified desktop update? ", colors.paint(yellow, "[y/N]"), ": ")
 			answer, readErr := bufio.NewReader(input).ReadString('\n')
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
 				return readErr
@@ -125,29 +117,29 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 	if err != nil {
 		return err
 	}
+	client := update.NewClient()
 	if *rollback {
-		version, err := update.Rollback(ctx, target)
+		version, err := client.RunLinuxTerminal(ctx, target, nil, true, out)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Restored Sovrel %s.\n", version)
+		fmt.Fprintf(out, "Restored Sovrel %s.\n", colors.paint(green, version))
 		return nil
 	}
-	client := update.NewClient()
 	candidate, err := client.CheckForPlatformChannel(ctx, Version, "linux", runtime.GOARCH, *channel)
 	if err != nil {
 		return err
 	}
 	if candidate == nil {
-		fmt.Fprintf(out, "Sovrel %s is up to date.\n", Version)
+		fmt.Fprintf(out, "Sovrel %s is up to date.\n", colors.paint(green, Version))
 		return nil
 	}
-	fmt.Fprintf(out, "Sovrel %s is available (installed: %s).\n", candidate.Tag, Version)
+	fmt.Fprintf(out, "Sovrel %s is available (installed: %s).\n", colors.paint(cyan, candidate.Tag), Version)
 	if *check {
 		return nil
 	}
 	if !*yes {
-		fmt.Fprint(out, "Install this verified update? [y/N]: ")
+		fmt.Fprint(out, "Install this verified update? ", colors.paint(yellow, "[y/N]"), ": ")
 		answer, err := bufio.NewReader(input).ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
@@ -157,10 +149,11 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 			return nil
 		}
 	}
-	if err := client.Apply(ctx, candidate, target); err != nil {
+	fmt.Fprintf(out, "Downloading and verifying Sovrel %s...\n", colors.paint(cyan, candidate.Tag))
+	if _, err := client.RunLinuxTerminal(ctx, target, candidate, false, out); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Installed Sovrel %s. The previous executable is available with sovrel update --rollback.\n", candidate.Tag)
+	fmt.Fprintf(out, "Installed Sovrel %s. To restore the previous version, run sovrel update --rollback.\n", colors.paint(green, candidate.Tag))
 	return nil
 }
 

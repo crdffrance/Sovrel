@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
-	"github.com/mattn/go-isatty"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 )
@@ -58,13 +58,13 @@ func reportOperation(ctx context.Context, event OperationProgress) {
 }
 
 type backupProgress struct {
-	out        io.Writer
-	job        string
-	start      time.Time
-	last       time.Time
-	files      int64
-	bytes      int64
-	terminal   bool
+	out   io.Writer
+	job   string
+	start time.Time
+	last  time.Time
+	files int64
+	bytes int64
+	terminalMode
 	approx     bool
 	lineActive bool
 	redact     func(string) string
@@ -122,12 +122,7 @@ func saveProgressEstimate(cacheDir, job string, files, bytes int64) error {
 
 func newBackupProgress(out io.Writer, job string, files, bytes int64) *backupProgress {
 	p := &backupProgress{out: out, job: job, start: time.Now(), files: files, bytes: bytes}
-	if f, ok := out.(*os.File); ok {
-		p.terminal = isatty.IsTerminal(f.Fd())
-	}
-	if live, ok := out.(interface{ LiveProgress() bool }); ok && live.LiveProgress() {
-		p.terminal = false
-	}
+	p.terminalMode = modeFor(out)
 	return p
 }
 
@@ -155,6 +150,11 @@ func pluralSuffix(n int64) string {
 
 func shortPath(path string, width int) string {
 	name := []rune(filepath.Base(path))
+	for i, r := range name {
+		if unicode.IsControl(r) {
+			name[i] = '?'
+		}
+	}
 	if len(name) <= width {
 		return string(name)
 	}
@@ -208,7 +208,7 @@ func (p *backupProgress) update(st model.Stats) {
 			}
 			label = "  " + shortPath(path, 20)
 		}
-		fmt.Fprintf(p.out, "\r\033[2K%s %s  %s  %s  sent %s (%s)%s", bar, percentage, progress, files, readableBytes(st.UploadedBytes), rate, label)
+		fmt.Fprintf(p.out, "\r\033[2K%s  %s  %s  sent %s (%s)%s", p.colors.paint(cyan, bar+" "+percentage), progress, files, readableBytes(st.UploadedBytes), rate, label)
 		p.lineActive = true
 		return
 	}
@@ -229,7 +229,12 @@ func (p *backupProgress) update(st model.Stats) {
 
 func (p *backupProgress) finish(success bool, st model.Stats) {
 	if p.terminal && success {
-		fmt.Fprintf(p.out, "\r\033[2K[%s] 100%%  %s  %d file%s  sent %s\n", strings.Repeat("=", 18), readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes))
+		style := green
+		if st.SkippedLockedFiles > 0 || st.SkippedSourceEntries > 0 {
+			style = yellow
+		}
+		bar := p.colors.paint(style, "["+strings.Repeat("=", 18)+"] 100%")
+		fmt.Fprintf(p.out, "\r\033[2K%s  %s  %d file%s  sent %s\n", bar, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes))
 	} else if success {
 		if p.logLine != nil {
 			p.logLine("Backup %s: 100%%  %s processed  %d file%s  uploaded %s", p.job, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes))
