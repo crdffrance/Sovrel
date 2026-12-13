@@ -19,10 +19,14 @@ import (
 //go:embed sovrel-daemon.service
 var daemonUnit []byte
 
-const daemonUnitPath = "/etc/systemd/system/sovrel-daemon.service"
+const (
+	daemonUnitPath     = "/etc/systemd/system/sovrel-daemon.service"
+	linuxSystemctlPath = "/usr/bin/systemctl"
+	linuxRunuserPath   = "/usr/sbin/runuser"
+)
 
 func systemctl(ctx context.Context, args ...string) error {
-	command := exec.CommandContext(ctx, "systemctl", args...)
+	command := exec.CommandContext(ctx, linuxSystemctlPath, args...)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemctl %s: %s: %w", strings.Join(args, " "), strings.TrimSpace(string(output)), err)
@@ -52,7 +56,11 @@ func linuxAgentUnit(account string) ([]byte, error) {
 }
 
 func checkLinuxAgentAccount(ctx context.Context, account string) error {
-	output, err := exec.CommandContext(ctx, "systemctl", "show", "--property=User", "--value", "sovrel-daemon.service").Output()
+	return checkLinuxAgentAccountWithCommand(ctx, account, linuxSystemctlPath)
+}
+
+func checkLinuxAgentAccountWithCommand(ctx context.Context, account, command string) error {
+	output, err := exec.CommandContext(ctx, command, "show", "--property=User", "--value", "sovrel-daemon.service").Output()
 	if err != nil {
 		return fmt.Errorf("check systemd agent account: %w", err)
 	}
@@ -144,20 +152,20 @@ func checkAgentAccountAccess(ctx context.Context, c Config, configPath, account 
 		if item.path == "" {
 			return fmt.Errorf("%s is not configured", item.description)
 		}
-		if err := exec.CommandContext(ctx, "runuser", "-u", account, "--", "/usr/bin/test", item.flag, item.path).Run(); err != nil {
+		if err := exec.CommandContext(ctx, linuxRunuserPath, "-u", account, "--", "/usr/bin/test", item.flag, item.path).Run(); err != nil {
 			return fmt.Errorf("%s cannot access %s (%s); adjust permissions or use agent enable --user root", account, item.description, item.path)
 		}
 	}
 	if backupScheduleLabel(c) != "off" {
 		for _, job := range c.Jobs {
 			if job.Database != nil && job.Database.DefaultsFile != "" {
-				if err := exec.CommandContext(ctx, "runuser", "-u", account, "--", "/usr/bin/test", "-r", job.Database.DefaultsFile).Run(); err != nil {
+				if err := exec.CommandContext(ctx, linuxRunuserPath, "-u", account, "--", "/usr/bin/test", "-r", job.Database.DefaultsFile).Run(); err != nil {
 					return fmt.Errorf("%s cannot read database credentials %s; adjust permissions or use agent enable --user root", account, job.Database.DefaultsFile)
 				}
 			}
 			for _, root := range job.Roots {
 				for _, flag := range []string{"-r", "-x"} {
-					if err := exec.CommandContext(ctx, "runuser", "-u", account, "--", "/usr/bin/test", flag, root.Path).Run(); err != nil {
+					if err := exec.CommandContext(ctx, linuxRunuserPath, "-u", account, "--", "/usr/bin/test", flag, root.Path).Run(); err != nil {
 						return fmt.Errorf("%s cannot access backup source %s; adjust permissions or use agent enable --user root", account, root.Path)
 					}
 				}
@@ -216,7 +224,7 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	// A local drop-in may pin a different account. Check it before
 	// changing the managed unit, so a failed migration leaves it intact.
 	if _, err := os.Lstat(daemonUnitPath); err == nil {
-		paths, err := exec.CommandContext(ctx, "systemctl", "show", "--property=DropInPaths", "--value", "sovrel-daemon.service").Output()
+		paths, err := exec.CommandContext(ctx, linuxSystemctlPath, "show", "--property=DropInPaths", "--value", "sovrel-daemon.service").Output()
 		if err != nil {
 			return fmt.Errorf("check systemd overrides: %w", err)
 		}
@@ -226,7 +234,7 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 			}
 		}
 	}
-	wasActive := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "sovrel-daemon.service").Run() == nil
+	wasActive := exec.CommandContext(ctx, linuxSystemctlPath, "is-active", "--quiet", "sovrel-daemon.service").Run() == nil
 	changed, err := installDaemonUnit(account)
 	if err != nil {
 		return err

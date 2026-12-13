@@ -325,7 +325,7 @@ func initCommand(ctx context.Context, layout setupLayout) *exec.Cmd {
 	args := []string{"--config", layout.config, "init"}
 	var command *exec.Cmd
 	if layout.user != "" && layout.user != "root" {
-		command = exec.CommandContext(ctx, "runuser", append([]string{"-u", layout.user, "--", layout.bin}, args...)...)
+		command = exec.CommandContext(ctx, "/usr/sbin/runuser", append([]string{"-u", layout.user, "--", layout.bin}, args...)...)
 	} else {
 		command = exec.CommandContext(ctx, layout.bin, args...)
 	}

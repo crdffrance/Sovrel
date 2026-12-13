@@ -6,9 +6,10 @@ Set-StrictMode -Version Latest
 # protected directory must be created with its ACL atomically, so run this
 # helper under Windows PowerShell 5.1 when launched from pwsh (for example CI).
 if ($PSVersionTable.PSEdition -ne 'Desktop') {
-    $systemDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::System)
-    if (-not $systemDir) { throw 'Windows did not report its system directory.' }
-    $legacyPowerShell = Join-Path $systemDir 'WindowsPowerShell\v1.0\powershell.exe'
+    $windowsDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+    if (-not $windowsDir) { throw 'Windows did not report its system directory.' }
+    $nativeSystem = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
+    $legacyPowerShell = Join-Path (Join-Path $windowsDir $nativeSystem) 'WindowsPowerShell\v1.0\powershell.exe'
     if (-not (Test-Path -LiteralPath $legacyPowerShell -PathType Leaf)) { throw 'Windows PowerShell 5.1 is required for secure installation.' }
     $forward = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $MyInvocation.MyCommand.Path)
     if ($NoSetup) { $forward += '-NoSetup' }
@@ -28,7 +29,11 @@ $gui = Join-Path $package $guiName
 if (-not (Test-Path -LiteralPath $cli -PathType Leaf) -or -not (Test-Path -LiteralPath $gui -PathType Leaf)) { throw 'The package must contain sovrel.exe and sovrel-gui.exe.' }
 $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
 $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
-if (-not $programFiles -or -not $programData) { throw 'Windows did not report the installation directories.' }
+$windowsDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+if (-not $programFiles -or -not $programData -or -not $windowsDir) { throw 'Windows did not report the installation directories.' }
+$nativeSystem = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
+$icaclsExe = Join-Path (Join-Path $windowsDir $nativeSystem) 'icacls.exe'
+if (-not (Test-Path -LiteralPath $icaclsExe -PathType Leaf)) { throw 'Windows ACL tool was not found in the system directory.' }
 $install = Join-Path $programFiles 'Sovrel'
 $admin = Join-Path $programData 'Sovrel'
 $kit = Join-Path $programData 'Sovrel-Recovery-Kit'
@@ -102,11 +107,11 @@ function Set-InstallAcl([string]$Path) {
             if ($child.PSIsContainer) { $pending.Enqueue($child.FullName) }
         }
     }
-    & icacls.exe $Path /reset /T | Out-Null
+    & $icaclsExe $Path /reset /T | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not reset installation permissions on $Path" }
-    & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    & $icaclsExe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not protect installation directory $Path" }
-    & icacls.exe $Path /setowner '*S-1-5-32-544' /T | Out-Null
+    & $icaclsExe $Path /setowner '*S-1-5-32-544' /T | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not assign administrator ownership of $Path" }
 }
 function Test-TrustedTask([string]$TaskName) {

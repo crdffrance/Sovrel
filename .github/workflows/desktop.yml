@@ -295,9 +295,14 @@ jobs:
         if: matrix.platform == 'macos' && matrix.arch == 'amd64'
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           sudo env SUDO_USER="$(id -un)" sh stage/install.sh --no-setup
           protected='/Library/Application Support/Sovrel-System'
+          for path in "$protected/Sovrel.app/Contents/MacOS/Sovrel" /Applications/Sovrel.app /usr/local/bin/sovrel; do
+            ls -lde "$path" || true
+          done
+          readlink /Applications/Sovrel.app || true
+          readlink /usr/local/bin/sovrel || true
           test -x "$protected/Sovrel.app/Contents/MacOS/Sovrel"
           test "$(readlink /Applications/Sovrel.app)" = "$protected/Sovrel.app"
           test "$(readlink /usr/local/bin/sovrel)" = "$protected/bin/sovrel"

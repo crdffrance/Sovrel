@@ -6,7 +6,11 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run uninstallation from an elevated PowerShell terminal.' }
 $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
 $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
-if ([string]::IsNullOrWhiteSpace($programFiles) -or [string]::IsNullOrWhiteSpace($programData)) { throw 'Windows installation directories could not be resolved.' }
+$windowsDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+if ([string]::IsNullOrWhiteSpace($programFiles) -or [string]::IsNullOrWhiteSpace($programData) -or [string]::IsNullOrWhiteSpace($windowsDir)) { throw 'Windows installation directories could not be resolved.' }
+$nativeSystem = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
+$schtasksExe = Join-Path (Join-Path $windowsDir $nativeSystem) 'schtasks.exe'
+if (-not (Test-Path -LiteralPath $schtasksExe -PathType Leaf)) { throw 'Windows Task Scheduler tool was not found in the system directory.' }
 $install = Join-Path $programFiles 'Sovrel'
 $admin = Join-Path $programData 'Sovrel'
 $kit = Join-Path $programData 'Sovrel-Recovery-Kit'
@@ -56,8 +60,8 @@ if ($ParentPid -gt 0) {
     try { Wait-Process -Id $ParentPid -Timeout 45 -ErrorAction Stop } catch { Start-Sleep -Seconds 2 }
 }
 foreach ($task in @('\SovrelUpdater', '\SovrelAgent')) {
-    try { & schtasks.exe /End /TN $task 2>$null | Out-Null } catch { }
-    try { & schtasks.exe /Delete /TN $task /F 2>$null | Out-Null } catch { }
+    try { & $schtasksExe /End /TN $task 2>$null | Out-Null } catch { }
+    try { & $schtasksExe /Delete /TN $task /F 2>$null | Out-Null } catch { }
 }
 $startupName = 'Sovrel'
 $startupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'

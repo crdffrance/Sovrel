@@ -161,6 +161,8 @@ jobs:
 
           Windows upgrades from v0.1.52 or earlier may pause automatic backups until an administrator migrates a desktop-writable profile. After any active backup finishes, disable the old agent, run the new CLI's agent secure command, restart Windows, then run agent enable --user root. The installer refuses an unsafe replacement while the old agent task is active. [Migration steps]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/docs/cli.md#system-and-personal-plans)
 
+          On macOS, plans created in the desktop app run under the signed-in account. The separate root system agent uses its own profile, created with the protected CLI and sudo. Protected folders may require Full Disk Access for that CLI; root privileges alone do not bypass macOS privacy controls. [System and personal plans]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/docs/cli.md#system-and-personal-plans)
+
           Verify SHA256SUMS and the GitHub provenance attestation with \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`. Keep your original data until you have tested a restore. [Installation guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/README.md)
           EOF
             create_flags=(--draft)

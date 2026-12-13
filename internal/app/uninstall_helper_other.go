@@ -1,5 +1,5 @@
-//go:build !darwin
+//go:build !darwin && !linux
 
 package app
 
-func validateMacUninstallHelper(string) error { return nil }
+func validateInstalledUninstallHelper(string) error { return nil }

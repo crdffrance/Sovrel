@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 fail() { printf 'sovrel uninstall: %s\n' "$*" >&2; exit 1; }
 usage() {

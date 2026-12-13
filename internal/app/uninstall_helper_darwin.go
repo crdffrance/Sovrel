@@ -4,7 +4,7 @@ package app
 
 import "fmt"
 
-func validateMacUninstallHelper(helper string) error {
+func validateInstalledUninstallHelper(helper string) error {
 	if helper != macProtectedRoot+"/bin/sovrel-uninstall" {
 		return fmt.Errorf("uninstall helper is outside the protected macOS installation: %s", helper)
 	}

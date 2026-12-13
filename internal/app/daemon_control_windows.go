@@ -52,7 +52,11 @@ func taskXMLValue(value string) string {
 }
 
 func runSchtasks(ctx context.Context, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, "schtasks.exe", args...)
+	systemDir, err := windows.KnownFolderPath(windows.FOLDERID_System, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return "", err
+	}
+	command := exec.CommandContext(ctx, filepath.Join(systemDir, "schtasks.exe"), args...)
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	output, err := command.CombinedOutput()
 	result := strings.TrimSpace(string(output))

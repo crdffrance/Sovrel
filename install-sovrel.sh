@@ -1,6 +1,8 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 if (( EUID != 0 )); then
   printf 'Run this installer as root: sudo bash install-sovrel.sh\n' >&2

@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 fail() { printf 'sovrel install: %s\n' "$*" >&2; exit 1; }
 usage() {
@@ -208,7 +210,9 @@ if [ ! -e "$admin/backup-task.sh" ]; then
 #!/bin/sh
 set -eu
 umask 077
-[ "$(id -u)" -eq 0 ] || { echo 'Select root in DSM Task Scheduler.' >&2; exit 1; }
+id_command=/bin/id
+[ -x /usr/bin/id ] && id_command=/usr/bin/id
+[ "$("$id_command" -u)" -eq 0 ] || { echo 'Select root in DSM Task Scheduler.' >&2; exit 1; }
 exec /volume1/sovrel-admin/bin/sovrel --config /volume1/sovrel-admin/config.yaml backup --all
 EOF
   )
@@ -222,7 +226,9 @@ if [ ! -e "$admin/daemon-task.sh" ]; then
 #!/bin/sh
 set -eu
 umask 077
-[ "$(id -u)" -eq 0 ] || { echo 'Select root in DSM Task Scheduler.' >&2; exit 1; }
+id_command=/bin/id
+[ -x /usr/bin/id ] && id_command=/usr/bin/id
+[ "$("$id_command" -u)" -eq 0 ] || { echo 'Select root in DSM Task Scheduler.' >&2; exit 1; }
 exec /volume1/sovrel-admin/bin/sovrel --config /volume1/sovrel-admin/config.yaml daemon run
 EOF
   )

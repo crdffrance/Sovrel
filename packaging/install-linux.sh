@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 fail() { printf 'sovrel install: %s\n' "$*" >&2; exit 1; }
 usage() {

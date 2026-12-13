@@ -28,14 +28,14 @@ func TestLinuxAgentIdentity(t *testing.T) {
 
 func TestLinuxAgentDetectsOverride(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("PATH", dir)
 	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\necho sovrel\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkLinuxAgentAccount(t.Context(), "root"); err == nil || !strings.Contains(err.Error(), "override") {
+	command := filepath.Join(dir, "systemctl")
+	if err := checkLinuxAgentAccountWithCommand(t.Context(), "root", command); err == nil || !strings.Contains(err.Error(), "override") {
 		t.Fatalf("missed systemd override: %v", err)
 	}
-	if err := checkLinuxAgentAccount(t.Context(), "sovrel"); err != nil {
+	if err := checkLinuxAgentAccountWithCommand(t.Context(), "sovrel", command); err != nil {
 		t.Fatal(err)
 	}
 }

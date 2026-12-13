@@ -252,7 +252,7 @@ func excludeSource(configPath string, args []string, out, log io.Writer) error {
 }
 
 func execAccessCheck(user, access, path string) error {
-	return exec.Command("runuser", "-u", user, "--", "/usr/bin/test", access, path).Run()
+	return exec.Command("/usr/sbin/runuser", "-u", user, "--", "/usr/bin/test", access, path).Run()
 }
 
 func defaultSourceName(path string) string {
