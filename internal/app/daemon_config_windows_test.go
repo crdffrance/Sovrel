@@ -88,7 +88,7 @@ func TestAgentRetriesConfigAfterTransientSharingViolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(config); err != nil {
-		t.Skipf("Windows does not permit Stat during the exclusive lock: %v", err)
+		t.Fatalf("Windows did not expose the changed config while reads were locked: %v", err)
 	}
 	waitState(func(state daemonState) bool { return state.PID != 0 && state.LastError != "" })
 	if err := locked.Close(); err != nil {
