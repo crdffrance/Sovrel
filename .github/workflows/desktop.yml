@@ -308,12 +308,27 @@ jobs:
           SOVREL_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
+          function Invoke-SovrelInstallerPhase {
+            param([string]$Label, [string]$FilePath, [string[]]$Arguments, [string]$LogPath)
+            Write-Host "Starting $Label"
+            $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -PassThru
+            if (-not $process.WaitForExit(180000)) {
+              Write-Host "$Label did not exit within 180 seconds (PID $($process.Id), $($process.ProcessName))."
+              if ($LogPath) { Get-Content -LiteralPath $LogPath -Tail 100 -ErrorAction SilentlyContinue }
+              Get-Process -Name 'sovrel*', 'unins*', 'is-*', powershell, pwsh -ErrorAction SilentlyContinue |
+                Select-Object ProcessName, Id | Format-Table | Out-Host
+              Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+              throw "$Label timed out"
+            }
+            Write-Host "$Label exited with code $($process.ExitCode)"
+            return $process.ExitCode
+          }
           $setup = (Get-ChildItem dist/sovrel-*-setup-windows-amd64.exe | Select-Object -First 1).FullName
           $setupLog = Join-Path $env:RUNNER_TEMP 'sovrel-setup.log'
-          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $setupLog + '"')) -PassThru -Wait
-          if ($setupResult.ExitCode -ne 0) {
+          $setupResult = Invoke-SovrelInstallerPhase -Label 'first install' -FilePath $setup -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $setupLog + '"')) -LogPath $setupLog
+          if ($setupResult -ne 0) {
             Get-Content -LiteralPath $setupLog -Tail 100 -ErrorAction SilentlyContinue
-            throw "Installer failed: $($setupResult.ExitCode)"
+            throw "Installer failed: $setupResult"
           }
           $installed = Join-Path $env:ProgramFiles 'Sovrel'
           foreach ($item in @('sovrel.exe', 'Sovrel-GUI.exe', 'unins000.exe')) {
@@ -333,14 +348,18 @@ jobs:
             throw 'The installed recovery kit is missing or unreadable'
           }
           $fingerprint = (Get-FileHash $privateKey -Algorithm SHA256).Hash
-          $removeResult = Start-Process -FilePath (Join-Path $installed 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA') -PassThru -Wait
-          if ($removeResult.ExitCode -ne 0) { throw "Keep-data uninstaller failed: $($removeResult.ExitCode)" }
+          $removeResult = Invoke-SovrelInstallerPhase -Label 'keep-data uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA')
+          if ($removeResult -ne 0) { throw "Keep-data uninstaller failed: $removeResult" }
           if (-not (Test-Path $privateKey)) { throw 'Keep-data uninstall removed the recovery kit' }
-          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -PassThru -Wait
-          if ($setupResult.ExitCode -ne 0) { throw "Reinstall failed: $($setupResult.ExitCode)" }
+          $reinstallLog = Join-Path $env:RUNNER_TEMP 'sovrel-reinstall.log'
+          $setupResult = Invoke-SovrelInstallerPhase -Label 'reinstall' -FilePath $setup -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $reinstallLog + '"')) -LogPath $reinstallLog
+          if ($setupResult -ne 0) {
+            Get-Content -LiteralPath $reinstallLog -Tail 100 -ErrorAction SilentlyContinue
+            throw "Reinstall failed: $setupResult"
+          }
           if ((Get-FileHash $privateKey -Algorithm SHA256).Hash -ne $fingerprint) { throw 'Reinstall changed the recovery identity' }
-          $removeResult = Start-Process -FilePath (Join-Path $installed 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru -Wait
-          if ($removeResult.ExitCode -ne 0) { throw "Uninstaller failed: $($removeResult.ExitCode)" }
+          $removeResult = Invoke-SovrelInstallerPhase -Label 'complete uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          if ($removeResult -ne 0) { throw "Uninstaller failed: $removeResult" }
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')) { throw 'Recovery kit remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel')) { throw 'Local state remains after uninstall' }

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,8 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 )
@@ -52,25 +55,96 @@ func secureEndpoint(u *url.URL) bool {
 	return u.Scheme == "https" || (u.Scheme == "http" && loopback)
 }
 
+// privilegedAWSOverrides prevents inherited process variables from replacing
+// the operating system trust store used by a system backup. The AWS SDK's
+// ambient endpoint and credential variables are not loaded in this mode.
+func privilegedAWSOverrides() error {
+	for _, key := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR"} {
+		if os.Getenv(key) != "" {
+			return fmt.Errorf("privileged S3 access refuses %s; install the CA in the system trust store", key)
+		}
+	}
+	return nil
+}
+
+func staticS3Config(region, access, secret, token string) aws.Config {
+	return aws.Config{
+		Region:      region,
+		Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(access, secret, token)),
+	}
+}
+
+// s3AWSConfig uses only configured or explicitly allowed credential sources
+// for a system process. In particular it cannot execute a shared profile's
+// credential_process or read a container token file named in the environment.
+// Personal clients retain the normal AWS SDK profile and TLS behavior.
+func s3AWSConfig(ctx context.Context, c Config, privileged bool) (aws.Config, error) {
+	if privileged {
+		if err := privilegedAWSOverrides(); err != nil {
+			return aws.Config{}, err
+		}
+		region := c.Region
+		if region == "" {
+			region = "us-east-1"
+		}
+		if c.AccessKeyID != "" {
+			return staticS3Config(region, c.AccessKeyID, c.SecretAccessKey, c.SessionToken), nil
+		}
+		access, secret, token := os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), os.Getenv("AWS_SESSION_TOKEN")
+		if (access == "") != (secret == "") || (token != "" && access == "") {
+			return aws.Config{}, errors.New("system S3 access requires both AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
+		}
+		if access != "" {
+			return staticS3Config(region, access, secret, token), nil
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy, transport.TLSClientConfig = nil, nil
+		metadata := imds.New(imds.Options{
+			Endpoint:          "http://169.254.169.254",
+			ClientEnableState: imds.ClientEnabled,
+			EnableFallback:    aws.FalseTernary, // Require IMDSv2.
+			HTTPClient: &http.Client{
+				Transport:     transport,
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			},
+		})
+		role := ec2rolecreds.New(func(o *ec2rolecreds.Options) { o.Client = metadata })
+		return aws.Config{Region: region, Credentials: aws.NewCredentialsCache(role)}, nil
+	}
+
+	options := []func(*awsconfig.LoadOptions) error{}
+	if c.Region != "" {
+		options = append(options, awsconfig.WithRegion(c.Region))
+	}
+	if c.AccessKeyID != "" {
+		// Personal clients retain SDK profile TLS settings and proxy support.
+		options = append(options, awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(c.AccessKeyID, c.SecretAccessKey, c.SessionToken)))
+	}
+	loaded, err := awsconfig.LoadDefaultConfig(ctx, options...)
+	if err != nil {
+		return aws.Config{}, err
+	}
+	if loaded.Region == "" {
+		loaded.Region = "us-east-1"
+	}
+	return loaded, nil
+}
+
 func newS3(ctx context.Context, c Config) (Store, error) {
+	privileged, err := privilegedS3Process()
+	if err != nil {
+		return nil, fmt.Errorf("determine S3 process privilege: %w", err)
+	}
+	return newS3WithPrivilege(ctx, c, privileged)
+}
+
+func newS3WithPrivilege(ctx context.Context, c Config, privileged bool) (Store, error) {
 	if c.Bucket == "" || strings.ContainsAny(c.Bucket, "/\\:@?#") {
 		return nil, errors.New("invalid S3 bucket")
 	}
-	opt := []func(*awsconfig.LoadOptions) error{}
-	if c.Region != "" {
-		opt = append(opt, awsconfig.WithRegion(c.Region))
-	}
-	if c.AccessKeyID != "" {
-		opt = append(opt, awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(c.AccessKeyID, c.SecretAccessKey, c.SessionToken)))
-	}
-	// MEGA S4 and other providers do not implement every AWS optional checksum.
-	// Objects have authenticated encryption and are read back after writing.
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, opt...)
+	cfg, err := s3AWSConfig(ctx, c, privileged)
 	if err != nil {
 		return nil, err
-	}
-	if cfg.Region == "" {
-		cfg.Region = "us-east-1"
 	}
 	cfg.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 	cfg.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
@@ -86,8 +160,11 @@ func newS3(ctx context.Context, c Config) (Store, error) {
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 		o.UsePathStyle = c.PathStyle
 		var transport *http.Transport
-		if configured, ok := cfg.HTTPClient.(*awshttp.BuildableClient); ok {
-			// Preserve the SDK's TLS configuration for private S3 endpoints.
+		if privileged {
+			transport = http.DefaultTransport.(*http.Transport).Clone()
+			transport.Proxy, transport.TLSClientConfig = nil, nil
+		} else if configured, ok := cfg.HTTPClient.(*awshttp.BuildableClient); ok {
+			// Preserve the SDK's TLS configuration for personal S3 endpoints.
 			transport = configured.GetTransport()
 		} else {
 			transport = http.DefaultTransport.(*http.Transport).Clone()
