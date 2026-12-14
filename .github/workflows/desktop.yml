@@ -352,6 +352,12 @@ jobs:
             throw 'The installed recovery kit is missing or unreadable'
           }
           $fingerprint = (Get-FileHash $privateKey -Algorithm SHA256).Hash
+          # A disabled agent leaves a private preference marker. Preserve it
+          # through keep-data reinstall without silently restarting the agent.
+          & (Join-Path $installed 'sovrel.exe') agent disable
+          if ($LASTEXITCODE -ne 0) { throw 'Could not disable the installed agent before keep-data reinstall' }
+          $disabledMarker = Join-Path $env:ProgramData 'Sovrel\config.yaml.agent-disabled'
+          if (-not (Test-Path -LiteralPath $disabledMarker)) { throw 'Agent preference marker is missing' }
           $removeResult = Invoke-SovrelInstallerPhase -Label 'keep-data uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA')
           if ($removeResult -ne 0) { throw "Keep-data uninstaller failed: $removeResult" }
           if (-not (Test-Path $privateKey)) { throw 'Keep-data uninstall removed the recovery kit' }
@@ -362,6 +368,8 @@ jobs:
             throw "Reinstall failed: $setupResult"
           }
           if ((Get-FileHash $privateKey -Algorithm SHA256).Hash -ne $fingerprint) { throw 'Reinstall changed the recovery identity' }
+          if (-not (Test-Path -LiteralPath $disabledMarker)) { throw 'Reinstall lost the disabled agent preference' }
+          if (Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue) { throw 'Reinstall restarted a deliberately disabled agent' }
           $removeResult = Invoke-SovrelInstallerPhase -Label 'complete uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
           if ($removeResult -ne 0) { throw "Uninstaller failed: $removeResult" }
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
