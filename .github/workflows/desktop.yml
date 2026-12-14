@@ -546,7 +546,7 @@ jobs:
           EOF
           sudo install -m 0644 "$RUNNER_TEMP/sovrel-legacy-update.plist" /Library/LaunchDaemons/com.sovrel.update.plist
           sudo launchctl bootstrap system /Library/LaunchDaemons/com.sovrel.update.plist
-          sudo installer -pkg "$package" -target /
+          sudo installer -dumplog -pkg "$package" -target /
           test "$(readlink /Applications/Sovrel.app)" = "$protected/Sovrel.app"
           test "$(readlink /usr/local/bin/sovrel)" = "$cli"
           test "$(cat "$RUNNER_TEMP/hostile-presentation/keep")" = 'outside data stays intact'
