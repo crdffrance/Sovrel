@@ -56,7 +56,18 @@ install -m 0755 "$protected/bin/sovrel" "$work/scripts/sovrel"
 xattr -cr "$work/root"
 output_dir=${SOVREL_DIST_DIR:-dist}
 mkdir -p "$output_dir"
-pkgbuild --root "$work/root" --ownership recommended --scripts "$work/scripts" \
+# An older Sovrel package installed this bundle in /Applications. PackageKit
+# otherwise relocates the new, protected bundle back over that old location,
+# leaving the protected payload incomplete during an upgrade.
+pkgbuild --analyze --root "$work/root" "$work/components.plist"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :0:RootRelativeBundlePath' "$work/components.plist")" = \
+  'Library/Application Support/Sovrel-System/Sovrel.app' ] || {
+    printf 'Unexpected macOS package bundle layout.\n' >&2
+    exit 1
+  }
+/usr/libexec/PlistBuddy -c 'Add :0:BundleIsRelocatable bool false' "$work/components.plist"
+pkgbuild --root "$work/root" --component-plist "$work/components.plist" \
+  --ownership recommended --scripts "$work/scripts" \
   --identifier fr.crdf.sovrel --version "$package_version" --install-location / \
   "$work/SovrelComponent.pkg"
 pkgutil --expand-full "$work/SovrelComponent.pkg" "$work/inspection"
