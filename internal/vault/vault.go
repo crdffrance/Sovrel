@@ -115,15 +115,15 @@ func info(id []byte) []byte { return append([]byte(v1RecoveryPrefix+suite+"\x00"
 
 func recoveryInfo(id []byte, encryption string) []byte {
 	base := info(id)
-	if encryption == EncryptionXChaCha {
-		return append(base, []byte("/"+EncryptionXChaCha)...)
+	if encryption != "" {
+		return append(base, []byte("/"+encryption)...)
 	}
-	return base // preserve the existing AES and unencrypted recovery format
+	return base // legacy AES and unencrypted envelopes shared this context
 }
 
 func readEnvelope(b []byte) (envelope, error) {
 	var e envelope
-	if len(b) > 16<<10 || json.Unmarshal(b, &e) != nil || e.Version != 1 || e.Suite != suite || len(e.ID) != 32 || len(e.Cipher) != mlkem.CiphertextSize1024+32+16 || (e.Encryption != "" && e.Encryption != EncryptionOff && e.Encryption != EncryptionXChaCha) {
+	if len(b) > 16<<10 || json.Unmarshal(b, &e) != nil || e.Version != 1 || e.Suite != suite || len(e.ID) != 32 || len(e.Cipher) != mlkem.CiphertextSize1024+32+16 || (e.Encryption != "" && e.Encryption != EncryptionAES && e.Encryption != EncryptionOff && e.Encryption != EncryptionXChaCha) {
 		return e, ErrRecoveryEnvelope
 	}
 	return e, nil
@@ -181,10 +181,7 @@ func InitWithCipher(ctx context.Context, s store.Store, localPath, secretPath, p
 	if passphrase {
 		mode = "passphrase"
 	}
-	encryption := ""
-	if cipher != EncryptionAES {
-		encryption = cipher
-	}
+	encryption := cipher
 	// Write the local binding before uploading the envelope: network failures
 	// can be retried with the identical secret and ciphertext.
 	b, err := readBinding(localPath)
@@ -201,6 +198,11 @@ func InitWithCipher(ctx context.Context, s store.Store, localPath, secretPath, p
 			return nil, e
 		}
 		defer clear(input)
+		if passphrase {
+			if e := checkPassphrase(input); e != nil {
+				return nil, e
+			}
+		}
 		master := input
 		b = binding{Version: 1, Mode: mode, PublicDigest: publicDigest[:], Encryption: encryption}
 		repoID := make([]byte, 32)
@@ -244,7 +246,8 @@ func InitWithCipher(ctx context.Context, s store.Store, localPath, secretPath, p
 	} else if err != nil {
 		return nil, err
 	}
-	if b.Mode != mode || b.Encryption != encryption || !hmac.Equal(b.PublicDigest, publicDigest[:]) {
+	storedCipher, cipherErr := NormalizeEncryption(b.Encryption)
+	if b.Mode != mode || cipherErr != nil || storedCipher != cipher || !hmac.Equal(b.PublicDigest, publicDigest[:]) {
 		return nil, errors.New("local binding uses a different recipient, secret mode or encryption mode")
 	}
 	v, err := Load(localPath, secretPath)
@@ -273,6 +276,11 @@ func InitWithCipher(ctx context.Context, s store.Store, localPath, secretPath, p
 	if !bytes.Equal(header, b.RepoEnvelope) {
 		return nil, errors.New("remote repository does not match local binding")
 	}
+	if passphrase {
+		if err := EnsurePhraseRecovery(ctx, s, localPath, secretPath); err != nil {
+			return nil, fmt.Errorf("enable recovery by phrase: %w", err)
+		}
+	}
 	return v, nil
 }
 
@@ -282,7 +290,7 @@ func readBinding(name string) (binding, error) {
 	if err != nil {
 		return b, err
 	}
-	if err = json.Unmarshal(data, &b); err != nil || b.Version != 1 || (b.Mode != "raw" && b.Mode != "passphrase") || (b.Encryption != "" && b.Encryption != EncryptionOff && b.Encryption != EncryptionXChaCha) {
+	if err = json.Unmarshal(data, &b); err != nil || b.Version != 1 || (b.Mode != "raw" && b.Mode != "passphrase") || (b.Encryption != "" && b.Encryption != EncryptionAES && b.Encryption != EncryptionOff && b.Encryption != EncryptionXChaCha) {
 		return b, errors.New("invalid local repository binding")
 	}
 	return b, nil
@@ -522,14 +530,65 @@ func Recover(ctx context.Context, s store.Store, privatePath, fingerprint string
 		return nil, err
 	}
 	master, err := hpke.Open(priv, hpke.HKDFSHA256(), hpke.AES256GCM(), recoveryInfo(e.ID, e.Encryption), e.Cipher)
+	legacyOff := false
+	if err != nil && e.Encryption == EncryptionOff {
+		// Old unencrypted repositories used the same HPKE context as AES.
+		// A remote attacker can also rewrite an old AES header to say "off",
+		// so accepting the legacy context requires a committed object below.
+		master, err = hpke.Open(priv, hpke.HKDFSHA256(), hpke.AES256GCM(), info(e.ID), e.Cipher)
+		legacyOff = err == nil
+	}
 	if err != nil || len(master) != 32 {
 		return nil, fmt.Errorf("%w: cannot decrypt recovery envelope", ErrRecoveryMismatch)
 	}
 	defer clear(master)
 	cipher, _ := NormalizeEncryption(e.Encryption) // validated by readEnvelope
 	v := createVaultCipher(master, e.ID, header, cipher)
+	if e.Encryption == "" || legacyOff {
+		if err := verifyLegacyRecoveryMode(ctx, s, v); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrRecoveryMismatch, err)
+		}
+	}
 	if !hmac.Equal([]byte(v.Fingerprint()), []byte(fingerprint)) {
 		return nil, fmt.Errorf("%w: recovery fingerprint mismatch", ErrRecoveryMismatch)
 	}
 	return v, nil
+}
+
+// Old AES and unencrypted recovery envelopes used identical HPKE context.
+// A committed marker is independent authenticated evidence of the actual
+// object mode. Without one, recovery after losing the local binding is
+// ambiguous and must fail closed instead of potentially writing cleartext.
+func verifyLegacyRecoveryMode(ctx context.Context, s store.Store, v *Vault) error {
+	keys, err := s.List(ctx, "commits/")
+	if err != nil {
+		return err
+	}
+	const maxCandidates = 64
+	checked := 0
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		id, ok := strings.CutPrefix(key, "commits/")
+		if !ok || len(id) != 64 || strings.ToLower(id) != id {
+			continue
+		}
+		if _, err := hex.DecodeString(id); err != nil {
+			continue
+		}
+		if checked == maxCandidates {
+			break
+		}
+		checked++
+		sealed, err := s.Get(ctx, key) // Store bounds commits to 1 KiB.
+		if err != nil {
+			continue
+		}
+		plain, err := v.Open(key, sealed)
+		if err == nil && bytes.Equal(plain, []byte(id)) {
+			return nil
+		}
+	}
+	return errors.New("legacy recovery mode cannot be authenticated by a committed snapshot")
 }

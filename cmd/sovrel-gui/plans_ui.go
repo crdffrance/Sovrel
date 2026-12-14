@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	quickVerification    = "Quick verification"
-	fullVerification     = "Full verification"
-	skipLockedFilesLabel = "Continue when a file or folder stays locked"
+	quickVerification      = "Quick verification"
+	fullVerification       = "Full verification"
+	skipLockedFilesLabel   = "Continue when a file or folder stays locked"
+	legacyAgentRemediation = "Automatic backups are paused. An administrator must review and secure the legacy Windows agent profile: run sovrel agent secure, restart Windows, then run sovrel agent enable --user root."
 )
 
 type planRow struct {
@@ -324,7 +325,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 	}
 	agentNotice := ""
 	if data.LegacyAgent {
-		agentNotice = "The background agent is still running the previous version. Restart Windows after active operations finish to load the update."
+		agentNotice = tr(legacyAgentRemediation)
 	}
 	if problem := strings.Join(nonEmpty(agentNotice, data.AgentError, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
 		u.protectionDetail.SetText(problem)
@@ -646,7 +647,7 @@ func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObje
 		}, u.window)
 	})
 	stop := widget.NewButton(tr("Stop background agent…"), func() {
-		showConfirmation(tr("Stop the agent on this computer?"), tr("This pauses automatic operations on all plans."), func(yes bool) {
+		showConfirmation(tr("Stop background agent…"), tr("This pauses all plans managed by this agent."), func(yes bool) {
 			if yes {
 				closeEditor()
 				u.action("Stop background agent", u.service.AgentDisable)
@@ -654,6 +655,9 @@ func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObje
 		}, u.window)
 	})
 	stop.Hidden = !data.AgentRunning
+	account := readout()
+	account.Hidden = !data.AgentRunning || data.AgentAccount == ""
+	account.SetText(tr("Agent account · %s", data.AgentAccount))
 	location, encryption := readout(), readout()
 	location.SetText(data.Destination)
 	encryption.SetText(encryptionLabel(data.Encryption))
@@ -671,7 +675,7 @@ func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObje
 		section(tr("Repository"), container.NewHBox(button(fullVerification, func() (string, error) { return u.service.Verify(true) }), button("Sync replica", u.service.ReplicaSync))),
 		section(tr("Retention"), container.NewVBox(u.retentionSettings(data, closeEditor), container.NewHBox(u.retentionPreview(data, closeEditor), prune))),
 		section(tr("Compression"), u.compressionSettings(data, closeEditor)),
-		container.NewHBox(stop),
+		container.NewVBox(account, container.NewHBox(stop)),
 	))
 }
 

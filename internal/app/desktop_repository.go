@@ -102,6 +102,22 @@ func TestDesktopRecoverySource(ctx context.Context, request DesktopSetup) error 
 	return desktopRecoverySourceError(err)
 }
 
+// DesktopPhraseRecoveryAvailable helps the wizard choose the appropriate
+// first unlock method. A damaged optional phrase record does not prevent kit
+// recovery; the caller can still present that method.
+func DesktopPhraseRecoveryAvailable(ctx context.Context, request DesktopSetup) (bool, error) {
+	repository, err := request.destination(request.Prefix)
+	if err != nil {
+		return false, DesktopDestinationInputError{err}
+	}
+	s, closeStore, err := openDesktopStore(ctx, repository, true)
+	if err != nil {
+		return false, desktopRecoverySourceError(err)
+	}
+	defer closeStore()
+	return vault.PhraseRecoveryAvailable(ctx, s)
+}
+
 func desktopRecoverySourceError(err error) error {
 	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("%w: %w", ErrDesktopRecoveryNotFound, err)
@@ -137,6 +153,27 @@ func TestDesktopDestination(ctx context.Context, request DesktopSetup) error {
 type DesktopHistory struct {
 	ConfigPath string
 	Recovery   *DesktopSetup
+	// UnlockedVault holds only derived repository keys for the current restore
+	// session. The user's phrase is never retained in the recovery form state.
+	UnlockedVault *vault.Vault
+}
+
+// OpenDesktopRecoverySession verifies the supplied phrase or kit once, then
+// returns a read-only session that does not retain the phrase.
+func OpenDesktopRecoverySession(ctx context.Context, request DesktopSetup) (DesktopHistory, []model.Snapshot, error) {
+	h := DesktopHistory{Recovery: &request}
+	s, v, _, closeStore, err := h.open(ctx)
+	if err != nil {
+		return DesktopHistory{}, nil, err
+	}
+	defer closeStore()
+	points, err := engine.ListSnapshots(ctx, s, v)
+	if err != nil {
+		return DesktopHistory{}, nil, err
+	}
+	slices.Reverse(points)
+	request.Phrase = ""
+	return DesktopHistory{Recovery: &request, UnlockedVault: v}, points, nil
 }
 
 func openDesktopStore(ctx context.Context, repository store.Config, readOnly bool) (store.Store, func(), error) {
@@ -156,6 +193,10 @@ func openDesktopStore(ctx context.Context, repository store.Config, readOnly boo
 }
 
 func (request DesktopSetup) recoverVault(ctx context.Context, s store.Store) (*vault.Vault, error) {
+	if request.Phrase != "" {
+		v, err := vault.RecoverWithPhrase(ctx, s, []byte(request.Phrase))
+		return v, desktopRecoverySourceError(err)
+	}
 	key, fingerprint := request.RecoveryPrivateKey, request.RecoveryFingerprint
 	if key == "" {
 		if !filepath.IsAbs(request.RecoveryKit) {
@@ -197,7 +238,12 @@ func (h DesktopHistory) open(ctx context.Context) (store.Store, *vault.Vault, Co
 	}
 	var v *vault.Vault
 	if h.Recovery != nil {
-		v, err = h.Recovery.recoverVault(ctx, s)
+		if h.UnlockedVault != nil {
+			v = h.UnlockedVault
+			err = vault.Validate(ctx, s, v)
+		} else {
+			v, err = h.Recovery.recoverVault(ctx, s)
+		}
 	} else {
 		v, err = vault.Load(c.LocalVault, c.SecretFile)
 		if err == nil {

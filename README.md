@@ -21,7 +21,7 @@ Open the **[latest stable release](https://github.com/crdffrance/Sovrel/releases
 | Platform | Download | What you get |
 | --- | --- | --- |
 | Windows 11 | `sovrel-v*-setup-windows-amd64.exe` | One installer for the desktop app and CLI. Open CRDF Sovrel from the Start menu. Windows ARM64 runs this x64 installer through emulation. |
-| macOS 13+ | `sovrel-v*-setup-macos-universal.pkg` | One installer for Intel and Apple silicon. Open CRDF Sovrel from Applications. |
+| macOS 13+ | `sovrel-v*-setup-macos-universal.pkg` | One installer for Intel and Apple silicon. Open CRDF Sovrel from Applications; its binaries stay in an administrator-owned system directory. |
 | Debian / Linux | `sovrel-v*-linux-amd64.tar.gz` or `sovrel-v*-linux-arm64.tar.gz` | CLI, native desktop app and systemd service. Use the [Debian installer](#quick-start-on-debian) for guided setup. |
 | Synology DSM | `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` | CLI archive and task scripts. Follow the [DSM setup guide](docs/cli.md#install-on-synology-dsm). |
 
@@ -45,7 +45,7 @@ Run `sudo sovrel setup` to resume an unfinished setup. On a minimal Debian or Ub
 
 1. Open CRDF Sovrel and choose **Create a backup plan**. Give the plan a recognizable name and add the folders to protect.
 2. Choose a destination and click **Test destination**. For S3, have an existing bucket, its region, and its access and secret keys ready. Add an HTTPS endpoint for an S3-compatible provider. For SMB, paste a UNC path such as `\\server\share\folder` or `smb://server/share/folder`. **Find connected shares** lists shares already connected on the computer.
-3. Choose **AES-256-GCM**, **XChaCha20-Poly1305**, or **Off (no file encryption)**. For encrypted plans, enter a private phrase of at least 24 characters. With encryption off, the app generates the local unlock secret automatically. Set a schedule or run on demand. Save the recovery kit, including `private.json` and `fingerprint.txt`, on a separate device or in a secure location you can reach if the original computer is lost.
+3. Choose **AES-256-GCM**, **XChaCha20-Poly1305**, or **Off (no file encryption)**. For encrypted plans, enter a private phrase of at least 24 characters. That phrase can unlock the backup on another computer. The recovery kit remains an additional method. With encryption off, the app generates a local key instead of asking for a phrase, so keep its recovery kit. Set a schedule or run on demand.
 4. Click **Back up now**. Open **Restore**, select the point by date, choose a file and restore it into a new folder. Open the restored copy before relying on the schedule.
 
 Choose **Edit plan → Schedule** to set backup, verification and cleanup intervals for a plan. Valid changes save automatically and **Next backup** refreshes when the schedule is saved. It labels retries after a failed backup. The background agent continues scheduled work with the app window closed. [Schedules, pauses and retries](docs/desktop.md#schedule-a-plan)
@@ -82,7 +82,9 @@ The tray status covers the desktop app and its agent. Commands launched directly
 The screenshots are rendered from the desktop interface using sample data. [See the setup, settings, schedule and dark-mode gallery](docs/screenshots/README.md).
 
 
-New plans default to daily backups. The Windows and macOS installers start the background agent during the initial administrator-approved installation. Debian starts the system agent as root on a new systemd installation, and Linux desktop plans run under the signed-in user. On macOS, the source files still require the backup account's macOS privacy permission. A desktop window already open during a system update picks up the new version the next time it opens.
+New plans default to daily backups. New Linux and macOS installations start a protected system agent as `root`. Windows uses `LocalSystem`. On Synology DSM, schedule the installed task as `root`. **On macOS, plans created in the desktop app run under the signed-in desktop account, not the root system agent.** Use `sudo sovrel setup` on Linux or `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' setup` on macOS to create a separate system plan. Personal plans keep their own credentials, permissions and recovery kits. macOS protected folders may require Full Disk Access for the protected Sovrel CLI used by the relevant agent; root alone does not bypass macOS privacy controls. [Check which account runs your backups](docs/cli.md#system-and-personal-plans).
+
+When upgrading an older Windows profile, an administrator must review and secure its plans before the new LocalSystem agent can run them. Finish any backup already in progress before migrating, then restart Windows. [Windows migration steps](docs/cli.md#system-and-personal-plans).
 
 ## Command line
 
@@ -99,19 +101,19 @@ sovrel restore files --name photos --path /tmp/sovrel-restore --latest
 
 ## Recovery and integrity
 
-- **Restore on a new computer.** In **Restore**, choose **Open backup…**. Test the original destination, then open the recovery kit folder or select the private key and provide the saved fingerprint. The app authenticates the repository before showing its restore points. The desktop recovery session uses read-only repository access. Use [CLI recovery](docs/cli.md#recover-from-another-machine) for a headless machine.
+- **Restore on a new computer.** In **Restore**, choose **Open backup…**. Test the original destination, then enter the phrase used when creating the backup. You can choose the recovery kit instead. The app authenticates the repository before showing its restore points and does not keep the entered phrase in the open restore session. Older phrase-based repositories need one enrollment with `sovrel recovery enable-phrase` on the original machine; until then, use their kit. The desktop recovery session uses read-only repository access. Use [CLI recovery](docs/cli.md#recover-from-another-machine) for a headless machine.
 - **Resume an interrupted transfer.** Backup and restore retry temporary S3 and SMB failures. To resume an interrupted restore later, select the same restore point, paths and folder. Sovrel authenticates the recovery state and checks existing contents before continuing.
 - **Test recovery automatically.** Scheduled verification, scheduled cleanup and desktop full verification restore a private sample, reread it, then remove it. Run `sovrel verify --restore-test` for an on-demand check. [Scope and disk requirements](docs/cli.md#interrupted-transfers-and-restore-tests).
 - **Check stored data.** Quick verification checks metadata and backup data due for its rolling check. On S3, unchanged metadata can be reused between quick checks. Full verification rereads and authenticates all stored backup data and metadata. The CLI equivalents are `sovrel verify` and `sovrel verify --full`. Verification and retention are separate from an ordinary backup.
 - **Keep daily, weekly and monthly restore points.** Choose a retention policy in **Edit plan → Maintenance**. **Retention preview** shows the points that would be kept or expired. Use the CLI to pin an important snapshot. Existing plans keep their age-based policy until changed. [Retention and compression settings](docs/cli.md#retention-and-compression).
 - **Review partial backups.** A locked or unreadable file can be omitted while the rest of the backup is saved. The snapshot is marked **Partial** and records omitted paths. Retention keeps the last complete point until a newer complete one exists. On Windows, **Edit plan → Sources → Files in use** controls whether a persistent source lock stops the run.
-- **Keep the format readable.** A repository's cipher is chosen at creation. Use a new empty destination or S3 prefix to change ciphers. Existing encrypted and unencrypted repositories remain readable with their original recovery kit. The offline recovery envelope uses ML-KEM-1024. [Repository format, security and platform limits](docs/repositories.md).
+- **Keep the format readable.** A repository's cipher is chosen at creation. Use a new empty destination or S3 prefix to change ciphers. Existing encrypted and unencrypted repositories remain readable with their original recovery kit. Phrase recovery adds a second envelope without changing saved snapshots. [Repository format, security and platform limits](docs/repositories.md).
 
 ## Update or uninstall
 
 On the desktop, use **Settings → Updates**. On a server, use `sovrel update --check` or `sovrel update` with the permissions needed to replace the installed binary. The updater verifies signed checksums and retains the previous installation for rollback. Existing plans and repositories stay in place during an update.
 
-On Windows, uninstall from **Settings → Apps → Installed apps**. On macOS and installed Debian systems, run `sudo sovrel uninstall`. Standard uninstall removes local configuration, keys and the standard local repository. Copy the recovery kit off the computer before removing it if you still need to restore remote backups. The CLI's `--keep-data` option preserves local state for a later reinstall. See [installation and removal](docs/cli.md#uninstall) for DSM and platform details.
+On Windows, uninstall from **Settings → Apps → Installed apps**. On macOS, run `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' uninstall`; on installed Debian systems, run `sudo sovrel uninstall`. Standard uninstall removes local configuration, keys and the standard local repository. Copy the recovery kit off the computer before removing it if you still need to restore remote backups. The CLI's `--keep-data` option preserves local state for a later reinstall. See [installation and removal](docs/cli.md#uninstall) for DSM and platform details.
 
 ## Further reading
 

@@ -37,6 +37,14 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 	if db.Engine == "mariadb" {
 		client, tool = "mariadb", "mariadb-dump"
 	}
+	clientExecutable, err := trustedSQLExecutable(client)
+	if err != nil {
+		return fmt.Errorf("%s SQL client: %w", client, err)
+	}
+	toolExecutable, err := trustedSQLExecutable(tool)
+	if err != nil {
+		return fmt.Errorf("%s SQL dump client: %w", tool, err)
+	}
 	// Avoid implicit client option files when using the local socket. MySQL
 	// also reads login paths with --no-defaults, so disable them explicitly.
 	// Explicit defaults_file preserves password and remote connections.
@@ -77,7 +85,7 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 		query += " AND COALESCE(UPPER(ENGINE), 'UNKNOWN') <> 'INNODB'"
 	}
 	checkArgs := append(append([]string{}, connection...), "--batch", "--skip-column-names", "--database="+db.Name, "--execute="+query)
-	check := exec.CommandContext(ctx, client, checkArgs...)
+	check := exec.CommandContext(ctx, clientExecutable, checkArgs...)
 	check.Stderr = os.Stderr
 	out, err := check.Output()
 	if err != nil {
@@ -133,7 +141,7 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 		}
 		defer cancel()
 		err := stage.capture(ctx, start, func(output io.Writer) error {
-			cmd := exec.CommandContext(dumpCtx, tool, args...)
+			cmd := exec.CommandContext(dumpCtx, toolExecutable, args...)
 			cmd.Stdout, cmd.Stderr = output, stderr
 			if err := cmd.Run(); err != nil {
 				if ctx.Err() != nil {
@@ -157,7 +165,7 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 	args = append(args, "--single-transaction", db.Name)
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(child, tool, args...)
+	cmd := exec.CommandContext(child, toolExecutable, args...)
 	cmd.Stderr = stderr
 	r, err := cmd.StdoutPipe()
 	if err != nil {

@@ -70,6 +70,11 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 	}
 	u.dispatch(func() { test.Tap(w.form.test) })
 	waitForError(0, productName+" backup found")
+	u.dispatch(func() {
+		if w.useKit.Checked != (saved.SecretMode != "phrase") {
+			t.Errorf("wizard chose the wrong default recovery method for mode %q", saved.SecretMode)
+		}
+	})
 	if testErrors {
 		// A changed path invalidates the previously successful source test.
 		u.dispatch(func() {
@@ -81,6 +86,7 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 	}
 	u.dispatch(func() { test.Tap(w.next) })
 	waitDesktop(t, u, func() bool { return w.cancel == nil && w.step == 1 })
+	u.dispatch(func() { w.useKit.SetChecked(true) })
 	if testErrors {
 		incomplete := t.TempDir()
 		u.dispatch(func() {
@@ -102,7 +108,7 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 			w.fingerprint.SetText(strings.ToUpper(fingerprint))
 			test.Tap(w.next)
 		})
-		waitForError(1, "do not match the backup")
+		waitForError(1, "does not match this backup")
 		u.dispatch(func() { w.key.SetText(filepath.Join(kit, "private.json")) })
 	} else {
 		u.dispatch(func() { w.kit.SetText(kit) })
@@ -148,4 +154,34 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 		}
 	})
 	waitDesktop(t, u, func() bool { return !u.restore.loading && u.restore.stopEntries == nil })
+	if saved.SecretMode == "phrase" {
+		secret, err := os.ReadFile(saved.SecretFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.dispatch(func() {
+			test.Tap(u.restore.openRecovery)
+			w = u.recoveryWizard
+			w.prefill(location)
+			test.Tap(w.next)
+		})
+		waitDesktop(t, u, func() bool { return w.cancel == nil && w.step == 1 })
+		u.dispatch(func() {
+			if w.useKit.Checked {
+				t.Error("phrase recovery did not open by default")
+			}
+			w.phrase.SetText(strings.TrimSpace(string(secret)))
+			test.Tap(w.next)
+		})
+		waitDesktop(t, u, func() bool { return u.recoveryWizard == nil || w.cancel == nil })
+		u.dispatch(func() {
+			if u.recoveryWizard != nil || u.restore.recovery == nil || u.restore.recovery.Phrase != "" || u.restore.history.UnlockedVault == nil {
+				t.Errorf("phrase recovery did not create a sanitized session: %s", w.message.Text)
+			}
+			test.Tap(u.restore.endRecovery)
+			if u.restore.history.UnlockedVault != nil {
+				t.Error("closing recovery retained the unlocked repository")
+			}
+		})
+	}
 }

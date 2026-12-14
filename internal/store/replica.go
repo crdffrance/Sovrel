@@ -26,7 +26,7 @@ func NewReplica(primary CASStore, copy Store) *Replica {
 }
 
 func replicatedKey(key string) bool {
-	if key == "repo/recovery-v1" {
+	if key == "repo/recovery-v1" || key == "repo/phrase-recovery-v1" {
 		return true
 	}
 	for _, prefix := range []string{"packs/", "indexes/", "snapshots/", "commits/", "expired/", "retiring/"} {
@@ -141,7 +141,7 @@ func (r *Replica) Sync(ctx context.Context, workers int) (int, error) {
 		}
 		if prefix == "repo/" {
 			for _, key := range keys {
-				if key != "repo/recovery-v1" {
+				if key != "repo/recovery-v1" && key != "repo/phrase-recovery-v1" {
 					return count, fmt.Errorf("unexpected repository header %q", key)
 				}
 			}

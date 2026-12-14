@@ -86,7 +86,7 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 			return "", errors.New("the default plan was removed; create a named plan instead")
 		}
 		if (runtime.GOOS == "linux" || custom) && !request.Recover {
-			if err := prepareLinuxDesktopIdentity(layout); err != nil {
+			if err := prepareLocalIdentity(layout); err != nil {
 				return "", err
 			}
 		}
@@ -100,6 +100,9 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 func desktopSetupLayout() (setupLayout, bool, error) {
 	layout, err := installedSetupLayout()
 	config := os.Getenv("SOVREL_CONFIG")
+	if windowsInstalledElevatedGUI() {
+		config = "" // Never let an inherited environment redirect elevated setup.
+	}
 	if config == "" {
 		return layout, false, err
 	}
@@ -213,10 +216,13 @@ func finishDesktopSetup(ctx context.Context, s store.Store, layout setupLayout, 
 	if err := os.Remove(desktopSetupMarker(layout.vault)); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Repository initialized. Fingerprint: %s. Copy %s off this computer.", v.Fingerprint(), layout.kit), nil
+	if c.SecretMode == "phrase" {
+		return fmt.Sprintf("Repository initialized. Fingerprint: %s. The phrase can recover this backup; keep %s as another method.", v.Fingerprint(), layout.kit), nil
+	}
+	return fmt.Sprintf("Repository initialized. Fingerprint: %s. Copy %s off this computer; this plan has no recovery phrase.", v.Fingerprint(), layout.kit), nil
 }
 
-func prepareLinuxDesktopIdentity(layout setupLayout) error {
+func prepareLocalIdentity(layout setupLayout) error {
 	if _, err := os.Lstat(layout.vault); err == nil {
 		return nil // setupDesktopWithLayout reports the existing repository.
 	} else if !errors.Is(err, os.ErrNotExist) {

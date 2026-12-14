@@ -59,6 +59,9 @@ func TestLinuxTerminalPairWaitsForRollbackAndReportsErrors(t *testing.T) {
 	desktopTestExecutable(t, targets.GUI, "v0.1.50", true)
 	desktopTestExecutable(t, targets.CLI+".previous", "v0.1.49", false)
 	desktopTestExecutable(t, targets.GUI+".previous", "v0.1.49", true)
+	if err := writeRollbackSeal(targets, DesktopTargets{CLI: targets.CLI + ".previous", GUI: targets.GUI + ".previous"}); err != nil {
+		t.Fatal(err)
+	}
 	client := NewClient()
 	var log bytes.Buffer
 	version, err := client.runTerminalPair(t.Context(), targets, nil, true, &log)

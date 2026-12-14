@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -101,7 +100,7 @@ func (s *Stage) capture(
 	}
 	defer s.dir.Remove(temp)
 	defer f.Close()
-	if err := privatefile.Restrict(filepath.Join(s.dir.Name(), temp), 0600); err != nil {
+	if err := privatefile.RestrictOpen(f, 0600); err != nil {
 		return fmt.Errorf("protect SQL staging file: %w", err)
 	}
 	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1))

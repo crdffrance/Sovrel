@@ -49,6 +49,7 @@ func TestUninstallScriptsRemoveLocalState(t *testing.T) {
 		} {
 			t.Run(platform+"/"+scenario.name, func(t *testing.T) {
 				root := t.TempDir()
+				binDir := filepath.Join(root, "test-bin")
 				original, err := os.ReadFile(filepath.Join("..", "..", "packaging", "uninstall-"+platform+".sh"))
 				if err != nil {
 					t.Fatal(err)
@@ -81,10 +82,12 @@ func TestUninstallScriptsRemoveLocalState(t *testing.T) {
 					}
 				}
 				scriptPath := filepath.Join(root, "uninstall-test.sh")
+				// The installed script uses a fixed system PATH. Redirect it only
+				// in this disposable fixture to the simulated service commands.
+				script = strings.Replace(script, "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "PATH="+binDir+":/usr/sbin:/usr/bin:/sbin:/bin", 1)
 				if err := os.WriteFile(scriptPath, []byte(script), 0700); err != nil {
 					t.Fatal(err)
 				}
-				binDir := filepath.Join(root, "test-bin")
 				if err := os.Mkdir(binDir, 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -116,6 +119,7 @@ func TestUninstallScriptsRemoveLocalState(t *testing.T) {
 
 func TestLinuxUninstallStopsBeforeRemovingRunningService(t *testing.T) {
 	root := t.TempDir()
+	binDir := filepath.Join(root, "test-bin")
 	original, err := os.ReadFile(filepath.Join("..", "..", "packaging", "uninstall-linux.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -137,10 +141,10 @@ func TestLinuxUninstallStopsBeforeRemovingRunningService(t *testing.T) {
 		t.Fatal(err)
 	}
 	scriptPath := filepath.Join(root, "uninstall-test.sh")
+	script = strings.Replace(script, "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "PATH="+binDir+":/usr/sbin:/usr/bin:/sbin:/bin", 1)
 	if err := os.WriteFile(scriptPath, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	binDir := filepath.Join(root, "test-bin")
 	if err := os.Mkdir(binDir, 0700); err != nil {
 		t.Fatal(err)
 	}

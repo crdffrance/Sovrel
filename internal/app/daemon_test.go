@@ -79,6 +79,65 @@ func TestDaemonStatusStaysPrivateInPublicCache(t *testing.T) {
 	}
 }
 
+func TestDaemonLockRejectsSymlinkAndHardlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix inode and symlink behavior is tested here")
+	}
+	cache := t.TempDir()
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := daemonLockPath(cache)
+	if err := os.Symlink(other, lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if lock, err := daemonLock(cache); err == nil {
+		lock.Close()
+		t.Fatal("followed a symbolic link for the daemon lock")
+	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(other, lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if lock, err := daemonLock(cache); err == nil {
+		lock.Close()
+		t.Fatal("accepted a hard link for the daemon lock")
+	}
+	info, err := os.Stat(other)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("changed linked file permissions: %v, %v", info, err)
+	}
+}
+
+func TestDaemonStateRejectsSpecialAndOversizeFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix no-follow state reads are tested here")
+	}
+	cache := t.TempDir()
+	path := daemonStatePath(cache)
+	if err := os.Symlink("/dev/zero", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDaemonState(cache); err == nil {
+		t.Fatal("followed an agent state symlink")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxDaemonRecordSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDaemonState(cache); err == nil {
+		t.Fatal("read an oversized agent state")
+	}
+}
+
 func TestNextDaemonBackup(t *testing.T) {
 	zone, err := time.LoadLocation("Europe/Paris")
 	if err != nil {
@@ -214,7 +273,7 @@ func TestDaemonRunsBackupAndStopsCleanly(t *testing.T) {
 	if err := Run(t.Context(), []string{"--config", configFile, "daemon", "status"}, &status, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(status.String(), "daemon=running") || !strings.Contains(status.String(), "last_success=") || !strings.Contains(status.String(), "next_backup=") {
+	if !strings.Contains(status.String(), "daemon=running") || !strings.Contains(status.String(), "agent_account="+agentIdentity()+"\n") || !strings.Contains(status.String(), "last_success=") || !strings.Contains(status.String(), "next_backup=") {
 		t.Fatalf("unexpected daemon status: %s", status.String())
 	}
 	if err := run(t.Context(), "daemon", "run"); err == nil || !strings.Contains(err.Error(), "already running") {

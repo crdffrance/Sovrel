@@ -29,6 +29,9 @@ func TestInstalledAgentBackupRestore(t *testing.T) {
 	if err := os.MkdirAll(plansRoot(base), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := privatefile.Restrict(plansRoot(base), 0700); err != nil {
+		t.Fatal(err)
+	}
 	dir, err := os.MkdirTemp(plansRoot(base), "agent-test-")
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +130,11 @@ func TestInstalledAgentBackupRestore(t *testing.T) {
 		return status
 	}
 	wait(25*time.Second, func(status DesktopPlanState) bool { return status.AgentRunning })
+	if expected := os.Getenv("SOVREL_AGENT_TEST_ACCOUNT"); expected != "" {
+		if status := run("agent", "status"); !strings.Contains(status, "agent_account="+expected+"\n") {
+			t.Fatalf("expected agent account %q, got %s", expected, status)
+		}
+	}
 	if out := run("snapshots"); strings.TrimSpace(out) != "" {
 		t.Fatalf("disabled schedule created a restore point: %s", out)
 	}

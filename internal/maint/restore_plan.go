@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -115,17 +114,7 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	if err := space.Check(dest, 1); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dest, 0700); err != nil {
-		return err
-	}
-	info, err := os.Lstat(dest)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("destination must be a real directory")
-	}
-	root, err := openRestoreRoot(dest, info)
+	root, err := openRestoreRoot(dest)
 	if err != nil {
 		return err
 	}
@@ -141,7 +130,7 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	if err != nil {
 		return err
 	}
-	state, err := prepareRestore(ctx, root, v, snap, selection, names, outputNames, entries, c, report)
+	state, err := prepareRestore(ctx, root, dest, v, snap, selection, names, outputNames, entries, c, report)
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 fail() { printf 'sovrel install: %s\n' "$*" >&2; exit 1; }
 usage() {
@@ -9,7 +11,7 @@ Usage: ./install.sh [--config FILE] [--public-key FILE]
                     [--recovery-kit DIR] [--secret FILE]
                     [--aws-credentials FILE] [--init] [--recover] [--no-setup]
 
-Run as the account that will execute the DSM scheduled task. Existing files
+Install as root and select root in DSM Task Scheduler. Existing files
 are kept. Without a supplied public key, a recovery kit is created at
 /volume1/sovrel-admin/recovery-kit. Copy it off the NAS.
 EOF
@@ -53,6 +55,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+[ "$(id -u)" -eq 0 ] || fail 'Run sudo ./install.sh and choose root in DSM Task Scheduler.'
 [ -x "$binary" ] || fail "Package is missing the executable sovrel binary."
 regular "$config_source"
 regular "$package_dir/uninstall.sh"
@@ -72,6 +75,12 @@ for target in "$admin" "$admin/bin" "$admin/cache" "$config_dest" "$public_dest"
   "$admin/uninstall.sh" "$admin/backup-task.sh" "$admin/daemon-task.sh" "$admin/update-task.sh"; do
   no_link "$target"
 done
+# Never elevate task scripts or a vault inherited from another account.
+if [ -e "$admin" ]; then
+  unsafe=$(find "$admin" -xdev \( ! -user root -o -type l -o -perm -0020 -o -perm -0002 \) -print -quit) ||
+    fail "Could not check the existing installation."
+  [ -z "$unsafe" ] || fail "An existing DSM installation is not root-private. Review its ownership and permissions before switching the task to root."
+fi
 if [ -e "$vault_dest" ]; then
   regular "$vault_dest"
   if [ ! -e "$config_dest" ] || [ ! -e "$secret_dest" ]; then
@@ -201,6 +210,9 @@ if [ ! -e "$admin/backup-task.sh" ]; then
 #!/bin/sh
 set -eu
 umask 077
+id_command=/bin/id
+[ -x /usr/bin/id ] && id_command=/usr/bin/id
+[ "$("$id_command" -u)" -eq 0 ] || { echo 'Select root in DSM Task Scheduler.' >&2; exit 1; }
 exec /volume1/sovrel-admin/bin/sovrel --config /volume1/sovrel-admin/config.yaml backup --all
 EOF
   )
@@ -214,6 +226,9 @@ if [ ! -e "$admin/daemon-task.sh" ]; then
 #!/bin/sh
 set -eu
 umask 077
+id_command=/bin/id
+[ -x /usr/bin/id ] && id_command=/usr/bin/id
+[ "$("$id_command" -u)" -eq 0 ] || { echo 'Select root in DSM Task Scheduler.' >&2; exit 1; }
 exec /volume1/sovrel-admin/bin/sovrel --config /volume1/sovrel-admin/config.yaml daemon run
 EOF
   )
@@ -263,7 +278,7 @@ if [ "$do_init" -eq 0 ] && [ "$auto_setup" -eq 1 ] && [ "$explicit_config" -eq 0
   fi
 fi
 if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
-  printf 'Initialize the repository as this account:\n'
+  printf 'Initialize the repository as root:\n'
   if [ -f "$credentials_dest" ]; then
     printf '  AWS_SHARED_CREDENTIALS_FILE=%s %s --config %s init\n' \
       "$credentials_dest" "$binary_dest" "$config_dest"
@@ -271,6 +286,6 @@ if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
     printf '  %s --config %s init\n' "$binary_dest" "$config_dest"
   fi
 fi
-printf 'In DSM Task Scheduler, run %s/daemon-task.sh at boot as this account.\n' "$admin"
+printf 'In DSM Task Scheduler, run %s/daemon-task.sh at boot as root.\n' "$admin"
 printf 'For a daily scheduled task instead, use %s/backup-task.sh. Enable only one.\n' "$admin"
 printf 'Remove the DSM scheduled task before running %s/uninstall.sh.\n' "$admin"

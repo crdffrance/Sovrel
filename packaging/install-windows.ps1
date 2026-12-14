@@ -2,6 +2,23 @@ param([switch]$NoSetup, [switch]$AlreadyStaged)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# .NET Core removed Directory.CreateDirectory(path, DirectorySecurity). The
+# protected directory must be created with its ACL atomically, so run this
+# helper under Windows PowerShell 5.1 when launched from pwsh (for example CI).
+if ($PSVersionTable.PSEdition -ne 'Desktop') {
+    $windowsDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+    if (-not $windowsDir) { throw 'Windows did not report its system directory.' }
+    $nativeSystem = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
+    $legacyPowerShell = Join-Path (Join-Path $windowsDir $nativeSystem) 'WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $legacyPowerShell -PathType Leaf)) { throw 'Windows PowerShell 5.1 is required for secure installation.' }
+    $forward = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $MyInvocation.MyCommand.Path)
+    if ($NoSetup) { $forward += '-NoSetup' }
+    if ($AlreadyStaged) { $forward += '-AlreadyStaged' }
+    & $legacyPowerShell @forward
+    if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell installation failed (exit code $LASTEXITCODE)." }
+    return
+}
+
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this installer from an elevated PowerShell terminal.' }
@@ -10,52 +27,42 @@ $cli = Join-Path $package 'sovrel.exe'
 $guiName = if ($AlreadyStaged) { 'Sovrel-GUI.exe' } else { 'sovrel-gui.exe' }
 $gui = Join-Path $package $guiName
 if (-not (Test-Path -LiteralPath $cli -PathType Leaf) -or -not (Test-Path -LiteralPath $gui -PathType Leaf)) { throw 'The package must contain sovrel.exe and sovrel-gui.exe.' }
-$install = Join-Path $env:ProgramFiles 'Sovrel'
-$admin = Join-Path $env:ProgramData 'Sovrel'
-$kit = Join-Path $env:ProgramData 'Sovrel-Recovery-Kit'
+$programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+$programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+$windowsDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+if (-not $programFiles -or -not $programData -or -not $windowsDir) { throw 'Windows did not report the installation directories.' }
+$nativeSystem = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
+$icaclsExe = Join-Path (Join-Path $windowsDir $nativeSystem) 'icacls.exe'
+if (-not (Test-Path -LiteralPath $icaclsExe -PathType Leaf)) { throw 'Windows ACL tool was not found in the system directory.' }
+$scheduledTasksModule = Join-Path (Join-Path $windowsDir $nativeSystem) 'WindowsPowerShell\v1.0\Modules\ScheduledTasks\ScheduledTasks.psd1'
+if (-not (Test-Path -LiteralPath $scheduledTasksModule -PathType Leaf)) { throw 'Windows ScheduledTasks module was not found in the system directory.' }
+$env:PSModulePath = Join-Path (Join-Path $windowsDir $nativeSystem) 'WindowsPowerShell\v1.0\Modules'
+Import-Module -Name $scheduledTasksModule -ErrorAction Stop
 
-function Get-DesktopUserSid {
-    # An elevated installer can run as SYSTEM or as a different admin. Find
-    # the logged-on user of this Windows session before preparing first use.
-    Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class SovrelInstallerSession {
-    [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
-    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
-    private static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int field, out IntPtr buffer, out uint size);
-    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr buffer);
-    public static string Query(uint session, int field) {
-        IntPtr buffer;
-        uint size;
-        if (!WTSQuerySessionInformation(IntPtr.Zero, session, field, out buffer, out size)) return "";
-        try { return Marshal.PtrToStringUni(buffer); }
-        finally { WTSFreeMemory(buffer); }
+# Inno's process mitigation can prevent autoloading the PowerShell Security
+# module. Read ACLs through .NET so all privileged checks still run.
+function Get-EntryAcl([string]$Path) {
+    $attributes = [IO.File]::GetAttributes($Path)
+    if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+        return ([IO.DirectoryInfo]::new($Path)).GetAccessControl()
     }
+    return ([IO.FileInfo]::new($Path)).GetAccessControl()
 }
-'@
-    $session = [uint32](Get-Process -Id $PID).SessionId
-    if ($session -eq 0) {
-        # A non-SYSTEM service is already installing for an explicit account.
-        if (-not $identity.IsSystem) { return $identity.User.Value }
-        $session = [SovrelInstallerSession]::WTSGetActiveConsoleSessionId()
-        if ($session -eq [uint32]::MaxValue) { return $identity.User.Value }
-    }
-    $name = [SovrelInstallerSession]::Query($session, 5) # WTSUserName
-    if (-not $name) { return $identity.User.Value }
-    $domain = [SovrelInstallerSession]::Query($session, 7) # WTSDomainName
-    $account = if ($domain) { [Security.Principal.NTAccount]::new($domain, $name) } else { [Security.Principal.NTAccount]::new($name) }
-    try {
-        return $account.Translate([Security.Principal.SecurityIdentifier]).Value
-    } catch {
-        Write-Warning 'Windows could not resolve the desktop account. The installer will prepare Sovrel for the installing account.'
-        return $identity.User.Value
-    }
+$install = Join-Path $programFiles 'Sovrel'
+$admin = Join-Path $programData 'Sovrel'
+$kit = Join-Path $programData 'Sovrel-Recovery-Kit'
+if ($AlreadyStaged -and -not [string]::Equals([IO.Path]::GetFullPath($package).TrimEnd('\'), [IO.Path]::GetFullPath($install).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+    throw '-AlreadyStaged requires the installer script inside the real Sovrel installation directory.'
 }
-function Set-PrivateAcl([string]$Path, [string]$DesktopSid, [switch]$Directory) {
+
+function Set-PrivateAcl([string]$Path, [switch]$Directory) {
+    $attributes = [IO.File]::GetAttributes($Path)
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing a reparse point: $Path" }
+    if ($Directory -and ($attributes -band [IO.FileAttributes]::Directory) -eq 0) { throw "Expected a directory: $Path" }
+    if (-not $Directory -and ($attributes -band [IO.FileAttributes]::Directory) -ne 0) { throw "Expected a file: $Path" }
     $inheritance = if ($Directory) { 'OICI' } else { '' }
-    $descriptor = 'D:P'
-    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', $DesktopSid) | Select-Object -Unique) {
+    $descriptor = 'O:BAD:P'
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
         $descriptor += "(A;$inheritance;FA;;;$sid)"
     }
     if ($Directory) {
@@ -65,7 +72,8 @@ function Set-PrivateAcl([string]$Path, [string]$DesktopSid, [switch]$Directory) 
         $acl = [Security.AccessControl.FileSecurity]::new()
         $item = [IO.FileInfo]::new($Path)
     }
-    $acl.SetSecurityDescriptorSddlForm($descriptor, [Security.AccessControl.AccessControlSections]::Access)
+    $sections = [Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner
+    $acl.SetSecurityDescriptorSddlForm($descriptor, $sections)
     # Windows PowerShell runs under Setup and exposes ACL methods on the file-system objects.
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
         $item.SetAccessControl($acl)
@@ -73,25 +81,268 @@ function Set-PrivateAcl([string]$Path, [string]$DesktopSid, [switch]$Directory) 
         [IO.FileSystemAclExtensions]::SetAccessControl($item, $acl)
     }
 }
-function Set-InstallAcl([string]$Path) {
-    & icacls.exe $Path /reset /T | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not reset installation permissions on $Path" }
-    & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not protect installation directory $Path" }
+function New-PrivateDirectory([string]$Path) {
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    # Create with its private DACL in the same Windows operation. If another
+    # account won a path-creation race, CreateDirectory returns its directory;
+    # the owner check below rejects it before Sovrel writes anything there.
+    [IO.Directory]::CreateDirectory($Path, $acl) | Out-Null
+    $attributes = [IO.File]::GetAttributes($Path)
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        ($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
+        throw "Refusing a linked or non-directory installation path: $Path"
+    }
+    $actual = Get-EntryAcl $Path
+    $owner = $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544') -or -not $actual.AreAccessRulesProtected) {
+        throw "Refusing an existing untrusted directory: $Path"
+    }
+    foreach ($rule in $actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+            $rule.IdentityReference.Value -notin @('S-1-5-18', 'S-1-5-32-544')) {
+            throw "Refusing a user-writable installation directory: $Path"
+        }
+    }
 }
+function Set-InstallAcl([string]$Path) {
+    $pending = [Collections.Generic.Queue[string]]::new()
+    $pending.Enqueue($Path)
+    while ($pending.Count -gt 0) {
+        $directory = $pending.Dequeue()
+        $parent = [IO.DirectoryInfo]::new($directory)
+        if (($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing a reparse point in the program directory: $directory"
+        }
+        foreach ($child in ([IO.DirectoryInfo]::new($directory)).EnumerateFileSystemInfos()) {
+            if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing a reparse point in the program directory: $($child.FullName)"
+            }
+            if ($child -is [IO.DirectoryInfo]) { $pending.Enqueue($child.FullName) }
+        }
+    }
+    & $icaclsExe $Path /reset /T | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not reset installation permissions on $Path" }
+    & $icaclsExe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not protect installation directory $Path" }
+    & $icaclsExe $Path /setowner '*S-1-5-32-544' /T | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not assign administrator ownership of $Path" }
+}
+function Assert-TrustedInstallEntry([string]$Entry) {
+    # Do this before icacls /T, and before copying an elevated binary into an
+    # existing tree. A preflight scan of a user-writable tree is not enough:
+    # another process could add a junction between the scan and icacls.
+    $attributes = [IO.File]::GetAttributes($Entry)
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing a linked program entry: $Entry"
+    }
+    $acl = Get-EntryAcl $Entry
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    # Inno can recreate {app} after the preflight when a previous uninstaller
+    # finishes its asynchronous cleanup. The parent was checked above, and
+    # effective allow rules below must grant no untrusted write access. Such
+    # an inherited root is protected immediately by Set-InstallAcl.
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544')) {
+        throw "Refusing an existing user-owned program entry: $Entry. Remove the old application while preserving backup data, restart Windows, then install again."
+    }
+    $writeRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        $sid = $rule.IdentityReference.Value
+        # Read/execute rights inherited from Program Files cannot replace the
+        # elevated binary. Permit TrustedInstaller's system-managed rights;
+        # every other principal must have no effective write capability.
+        if ($sid -in @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')) { continue }
+        if (($rule.FileSystemRights -band $writeRights) -ne 0) {
+            throw "Refusing a user-writable program entry: $Entry. Remove the old application while preserving backup data, restart Windows, then install again."
+        }
+    }
+}
+function Assert-TrustedInstallTree([string]$Path) {
+    Assert-TrustedInstallEntry $Path
+    $pending = [Collections.Generic.Queue[string]]::new()
+    $pending.Enqueue($Path)
+    while ($pending.Count -gt 0) {
+        foreach ($child in ([IO.DirectoryInfo]::new($pending.Dequeue())).EnumerateFileSystemInfos()) {
+            Assert-TrustedInstallEntry $child.FullName
+            if ($child -is [IO.DirectoryInfo]) { $pending.Enqueue($child.FullName) }
+        }
+    }
+}
+function Assert-ProtectedIdentityTree([string]$Path) {
+    # A previous keep-data uninstall may leave an identity without a vault.
+    # Accept it only if every preserved entry is still exclusively controlled
+    # by SYSTEM and Administrators. This also rejects planted links and files
+    # before the installer reads or reuses any key material.
+    $pending = [Collections.Generic.Queue[string]]::new()
+    $pending.Enqueue($Path)
+    while ($pending.Count -gt 0) {
+        $entry = $pending.Dequeue()
+        $attributes = [IO.File]::GetAttributes($entry)
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing a linked item in a preserved Sovrel identity: $entry"
+        }
+        $acl = Get-EntryAcl $entry
+        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        # Child entries may safely inherit the protected root's ACL. Inspect
+        # their effective rules as well, including inherited allow entries.
+        if ($owner -notin @('S-1-5-18', 'S-1-5-32-544') -or
+            ($entry -eq $Path -and -not $acl.AreAccessRulesProtected)) {
+            throw "Refusing an unprotected preserved Sovrel identity: $entry"
+        }
+        foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+                $rule.IdentityReference.Value -notin @('S-1-5-18', 'S-1-5-32-544')) {
+                throw "Refusing a desktop-accessible preserved Sovrel identity: $entry"
+            }
+        }
+        if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+            foreach ($child in ([IO.DirectoryInfo]::new($entry)).EnumerateFileSystemInfos()) {
+                $pending.Enqueue($child.FullName)
+            }
+        }
+    }
+}
+function Assert-TrustedProgramFilesParent([string]$Path) {
+    $trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    $attributes = [IO.File]::GetAttributes($Path)
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        ($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
+        throw "Refusing an unsafe Program Files path: $Path"
+    }
+    $acl = Get-EntryAcl $Path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544', $trustedInstaller)) {
+        throw "Refusing a user-owned Program Files path: $Path"
+    }
+    $writeRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+            ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0 -or
+            ($rule.FileSystemRights -band $writeRights) -eq 0) { continue }
+        $sid = $rule.IdentityReference.Value
+        if ($sid -notin @('S-1-5-18', 'S-1-5-32-544', $trustedInstaller)) {
+            throw "Refusing a user-writable Program Files path: $Path"
+        }
+    }
+}
+function Test-TrustedTask([string]$TaskName) {
+    $windowsDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+    if (-not $windowsDir) { throw 'Windows did not report its system directory.' }
+    $taskFile = Join-Path (Join-Path $windowsDir 'System32\Tasks') $TaskName
+    try { $attributes = [IO.File]::GetAttributes($taskFile) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $false }
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+        throw "Refusing an unsafe scheduled task path: $TaskName"
+    }
+    $acl = Get-EntryAcl $taskFile
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544')) {
+        throw "Refusing a user-owned scheduled task: $TaskName"
+    }
+    $writeRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+            $rule.IdentityReference.Value -notin @('S-1-5-18', 'S-1-5-32-544') -and
+            ($rule.FileSystemRights -band $writeRights) -ne 0) {
+            throw "Refusing a user-writable scheduled task: $TaskName"
+        }
+    }
+    return $true
+}
+Assert-TrustedProgramFilesParent $programFiles
+$existingUpdaterTask = Test-TrustedTask 'SovrelUpdater'
+$existingAgentTask = Test-TrustedTask 'SovrelAgent'
 $existingVault = Test-Path -LiteralPath (Join-Path $admin 'vault.json')
-$existingSetup = $existingVault -or (Test-Path -LiteralPath (Join-Path $admin 'config.yaml')) -or
-    (Test-Path -LiteralPath (Join-Path $admin 'config.yaml.removed')) -or (Test-Path -LiteralPath (Join-Path $admin 'plans'))
-$desktopSid = if (-not $existingSetup) { Get-DesktopUserSid } else { '' }
+# A configuration scaffold without a vault is not an initialized repository.
+# Its protected identity may still be reused after a keep-data uninstall.
+$existingSetup = $existingVault
 $recover = $false
+if (-not $existingVault) {
+    $adminExists = Test-Path -LiteralPath $admin
+    $kitExists = Test-Path -LiteralPath $kit
+    if ($adminExists -ne $kitExists) {
+        throw 'Found an incomplete Sovrel identity without a vault. Remove the abandoned installation through Sovrel uninstall, then reinstall.'
+    }
+    if ($adminExists) {
+        foreach ($directory in @($admin, $kit)) { Assert-ProtectedIdentityTree $directory }
+        $privateKey = Join-Path $kit 'private.json'
+        $publicKey = Join-Path $kit 'public.json'
+        $installedPublic = Join-Path $admin 'recovery-public.json'
+        $secret = Join-Path $admin 'secret'
+        foreach ($required in @($privateKey, $publicKey, $installedPublic, $secret)) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+                throw "Found an incomplete protected Sovrel identity without a vault: $required"
+            }
+        }
+        if (([IO.FileInfo]::new($publicKey)).Length -gt 65536 -or
+            ([IO.FileInfo]::new($installedPublic)).Length -gt 65536 -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($publicKey)) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($installedPublic))) {
+            throw 'The preserved public recovery keys differ or are invalid; refusing to reuse this identity.'
+        }
+    }
+}
 if ($existingVault) {
     foreach ($required in @('config.yaml', 'secret', 'recovery-public.json')) {
         if (-not (Test-Path -LiteralPath (Join-Path $admin $required) -PathType Leaf)) { $recover = $true }
     }
 }
-foreach ($directory in @($install, $admin, $kit)) {
-    New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    if ($directory -ne $install -and -not $existingSetup) { Set-PrivateAcl $directory $desktopSid -Directory }
+try {
+    $installAttributes = [IO.File]::GetAttributes($install)
+    if (($installAttributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        ($installAttributes -band [IO.FileAttributes]::Directory) -eq 0) {
+        throw "Refusing a linked or non-directory installation path: $install"
+    }
+} catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+    New-PrivateDirectory $install
+}
+# Direct ZIP/script installs have no Inno InitializeSetup preflight. Reject an
+# older user-writable Program Files tree before recursive ACL changes. Its
+# owner may retain writable handles even after ACLs are changed, so do not
+# silently harden it in place.
+Assert-TrustedInstallTree $install
+foreach ($directory in @($admin, $kit)) {
+    try {
+        $attributes = [IO.File]::GetAttributes($directory)
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or ($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
+            throw "Refusing a linked or non-directory installation path: $directory"
+        }
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+        New-PrivateDirectory $directory
+    }
+}
+# Inspect and protect the existing program tree before copying elevated files
+# into it. Otherwise a pre-existing child junction could redirect Copy-Item.
+Set-InstallAcl $install
+# A rollback copy from an earlier, user-writable installation has no signed
+# provenance. The next verified in-app update will create a fresh sealed pair.
+foreach ($oldRollback in @('sovrel.exe.previous', 'Sovrel-GUI.exe.previous', 'sovrel.exe.previous-seal.json')) {
+    $oldPath = Join-Path $install $oldRollback
+    if (Test-Path -LiteralPath $oldPath) {
+        Remove-Item -LiteralPath $oldPath -Force -ErrorAction Stop
+    }
 }
 if (-not $AlreadyStaged) {
     Copy-Item -LiteralPath $cli -Destination (Join-Path $install 'sovrel.exe') -Force
@@ -100,19 +351,9 @@ if (-not $AlreadyStaged) {
     Copy-Item -LiteralPath (Join-Path $package 'uninstall.ps1') -Destination (Join-Path $install 'uninstall.ps1') -Force
 }
 Set-InstallAcl $install
-$programs = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
-$shell = New-Object -ComObject WScript.Shell
-$guiTarget = Join-Path $install 'Sovrel-GUI.exe'
-$shortcut = $shell.CreateShortcut((Join-Path $programs 'CRDF Sovrel.lnk'))
-$shortcut.TargetPath = $guiTarget
-$shortcut.WorkingDirectory = $install
-$shortcut.IconLocation = (Join-Path $install 'Sovrel.ico') + ',0'
-$shortcut.Description = 'CRDF Sovrel backups'
-$shortcut.Save()
-$oldShortcut = Join-Path $programs 'Sovrel.lnk'
-if ((Test-Path -LiteralPath $oldShortcut -PathType Leaf) -and $shell.CreateShortcut($oldShortcut).TargetPath -ieq $guiTarget) {
-    Remove-Item -LiteralPath $oldShortcut -Force
-}
+# The Inno installer creates its Start Menu shortcut via [Icons]. A ZIP/script
+# install intentionally omits shortcuts instead of activating user-registered
+# WScript.Shell COM code in this elevated process.
 $privateKey = Join-Path $kit 'private.json'
 $publicKey = Join-Path $kit 'public.json'
 if (-not $existingSetup -and -not (Test-Path -LiteralPath $privateKey) -and -not (Test-Path -LiteralPath $publicKey)) {
@@ -121,13 +362,13 @@ if (-not $existingSetup -and -not (Test-Path -LiteralPath $privateKey) -and -not
 }
 if (-not $existingSetup) {
     if (-not (Test-Path -LiteralPath $privateKey -PathType Leaf) -or -not (Test-Path -LiteralPath $publicKey -PathType Leaf)) { throw 'Recovery kit is incomplete.' }
-    Set-PrivateAcl $privateKey $desktopSid
-    Set-PrivateAcl $publicKey $desktopSid
+    Set-PrivateAcl $privateKey
+    Set-PrivateAcl $publicKey
 }
 $installedPublic = Join-Path $admin 'recovery-public.json'
 if (-not $existingSetup) {
     if (-not (Test-Path -LiteralPath $installedPublic)) { Copy-Item -LiteralPath $publicKey -Destination $installedPublic }
-    Set-PrivateAcl $installedPublic $desktopSid
+    Set-PrivateAcl $installedPublic
 }
 $secret = Join-Path $admin 'secret'
 if (-not $existingSetup -and -not (Test-Path -LiteralPath $secret)) {
@@ -137,21 +378,27 @@ if (-not $existingSetup -and -not (Test-Path -LiteralPath $secret)) {
     [IO.File]::WriteAllBytes($secret, $bytes)
     [Array]::Clear($bytes, 0, $bytes.Length)
 }
-if (-not $existingSetup) { Set-PrivateAcl $secret $desktopSid }
+if (-not $existingSetup) { Set-PrivateAcl $secret }
 $installedCLI = Join-Path $install 'sovrel.exe'
-$agent = Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
+$agent = ScheduledTasks\Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
 $agentDisabled = Test-Path -LiteralPath (Join-Path $admin 'config.yaml.agent-disabled')
-if (-not $recover -and -not $agentDisabled -and ($null -eq $agent -or $agent.State -eq 'Queued')) {
+# Existing installations can contain plans writable by the desktop account.
+# Never run those plans as SYSTEM until an administrator reviews and secures
+# them with `sovrel agent secure`.
+if ($existingSetup -and -not $recover -and -not $agentDisabled) {
+    Write-Warning 'Existing backup plans require administrator review before use by the SYSTEM agent. After the current backup finishes, run sovrel agent disable, sovrel agent secure, review its plan summary, then run sovrel agent enable --user root from an elevated terminal. Existing backup data is preserved.'
+}
+if (-not $recover -and -not $agentDisabled -and -not $existingSetup -and ($null -eq $agent -or $agent.State -eq 'Queued')) {
     if ($null -ne $agent -and $agent.State -eq 'Queued') {
         # Discard only the stalled scheduler registration. Plans and data stay in place.
-        Stop-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName 'SovrelAgent' -Confirm:$false
+        ScheduledTasks\Stop-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
+        ScheduledTasks\Unregister-ScheduledTask -TaskName 'SovrelAgent' -Confirm:$false
     }
-    & $installedCLI --config (Join-Path $admin 'config.yaml') agent enable
+    & $installedCLI --config (Join-Path $admin 'config.yaml') agent enable --user root
     if ($LASTEXITCODE -ne 0) { throw 'The Sovrel backup agent could not be enabled.' }
     $deadline = [datetime]::UtcNow.AddSeconds(15)
     do {
-        $agentState = (Get-ScheduledTask -TaskName 'SovrelAgent').State
+        $agentState = (ScheduledTasks\Get-ScheduledTask -TaskName 'SovrelAgent').State
         if ($agentState -eq 'Running') { break }
         Start-Sleep -Milliseconds 250
     } while ([datetime]::UtcNow -lt $deadline)
@@ -164,14 +411,16 @@ if (-not (Test-Path -LiteralPath $policy)) {
     & $installedCLI update --automatic-policy=stable
     if ($LASTEXITCODE -ne 0) { throw 'The Sovrel automatic update policy could not be initialized.' }
 }
-$updateAction = New-ScheduledTaskAction -Execute $installedCLI -Argument 'update --scheduled' -WorkingDirectory $install
+$updateAction = ScheduledTasks\New-ScheduledTaskAction -Execute $installedCLI -Argument 'update --scheduled' -WorkingDirectory $install
 $updateTriggers = @(
-    New-ScheduledTaskTrigger -AtStartup
-    New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours(3))
+    ScheduledTasks\New-ScheduledTaskTrigger -AtStartup
+    ScheduledTasks\New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours(3))
 )
-$updateSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
-$updateAccount = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
-Register-ScheduledTask -TaskName 'SovrelUpdater' -Action $updateAction -Trigger $updateTriggers -Settings $updateSettings -Principal $updateAccount -Description 'Verify and install signed CRDF Sovrel updates' -Force | Out-Null
+$updateSettings = ScheduledTasks\New-ScheduledTaskSettingsSet -Disable -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
+$updateAccount = ScheduledTasks\New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+ScheduledTasks\Register-ScheduledTask -TaskName 'SovrelUpdater' -Action $updateAction -Trigger $updateTriggers -Settings $updateSettings -Principal $updateAccount -Description 'Verify and install signed CRDF Sovrel updates' -Force:$existingUpdaterTask | Out-Null
+if (-not (Test-TrustedTask 'SovrelUpdater')) { throw 'Sovrel updater task disappeared after registration.' }
+ScheduledTasks\Enable-ScheduledTask -TaskName 'SovrelUpdater' | Out-Null
 Write-Host "Installed CRDF Sovrel. The recovery kit path is $kit."
 if ($recover) {
     Write-Host 'Existing vault detected with missing local setup. Open CRDF Sovrel and choose Recover, or run sovrel setup --recover with the original kit.'

@@ -59,10 +59,46 @@ func TestDesktopPairUpdateRollbackAndFailedHealthCheck(t *testing.T) {
 	if err := os.Remove(broken.GUI); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceDesktopPair(t.Context(), targets, broken, "v0.1.28"); err == nil || !strings.Contains(err.Error(), "replace") {
-		t.Fatalf("expected a failed second swap, got %v", err)
+	if err := replaceDesktopPair(t.Context(), targets, broken, "v0.1.28"); err == nil {
+		t.Fatal("accepted a desktop pair with a missing GUI executable")
 	}
 	if err := checkDesktopPair(t.Context(), targets, "v0.1.24"); err != nil {
 		t.Fatalf("partial swap did not restore the CLI: %v", err)
+	}
+}
+
+func TestDesktopRollbackRejectsLegacyUnsealedPrevious(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the root installation trust checks have separate tests")
+	}
+	dir := t.TempDir()
+	targets := DesktopTargets{CLI: filepath.Join(dir, "sovrel"), GUI: filepath.Join(dir, "sovrel-gui")}
+	for _, path := range []string{targets.CLI, targets.GUI, targets.CLI + ".previous", targets.GUI + ".previous"} {
+		desktopTestExecutable(t, path, "v0.1.24", path == targets.GUI || path == targets.GUI+".previous")
+	}
+	if _, err := RollbackDesktopPair(t.Context(), targets); err == nil || !strings.Contains(err.Error(), "without a verified previous-version seal") {
+		t.Fatalf("accepted an unsealed legacy rollback: %v", err)
+	}
+}
+
+func TestDesktopRollbackRejectsChangedPreviousExecutable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the root installation trust checks have separate tests")
+	}
+	dir := t.TempDir()
+	targets := DesktopTargets{CLI: filepath.Join(dir, "sovrel"), GUI: filepath.Join(dir, "sovrel-gui")}
+	staged := DesktopTargets{CLI: filepath.Join(dir, "next-cli"), GUI: filepath.Join(dir, "next-gui")}
+	for _, path := range []string{targets.CLI, targets.GUI} {
+		desktopTestExecutable(t, path, "v0.1.24", path == targets.GUI)
+	}
+	for _, path := range []string{staged.CLI, staged.GUI} {
+		desktopTestExecutable(t, path, "v0.1.25", path == staged.GUI)
+	}
+	if err := replaceDesktopPair(t.Context(), targets, staged, "v0.1.25"); err != nil {
+		t.Fatal(err)
+	}
+	desktopTestExecutable(t, targets.CLI+".previous", "v0.1.26", false)
+	if _, err := RollbackDesktopPair(t.Context(), targets); err == nil || !strings.Contains(err.Error(), "do not match their verified seal") {
+		t.Fatalf("accepted a changed previous executable: %v", err)
 	}
 }

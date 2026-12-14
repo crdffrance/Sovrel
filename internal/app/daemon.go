@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -19,7 +20,24 @@ import (
 const daemonRetry = 15 * time.Minute
 const daemonConfigPoll = time.Second
 
+// Report the service identity from the worker, never from the CLI that
+// reads the status. The latter may be running under a different account.
+func agentIdentity() string {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		return "root"
+	}
+	account, err := user.Current()
+	if err != nil {
+		return "unknown"
+	}
+	if runtime.GOOS == "windows" && account.Uid == "S-1-5-18" {
+		return "LocalSystem"
+	}
+	return account.Username
+}
+
 type daemonState struct {
+	Account              string               `json:"account,omitempty"`
 	PID                  int                  `json:"pid"`
 	Version              string               `json:"version,omitempty"`
 	Started              time.Time            `json:"started,omitempty"`
@@ -149,7 +167,7 @@ func daemonLock(cacheDir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(daemonLockPath(cacheDir), os.O_CREATE|os.O_RDWR, mode)
+	file, err := openDaemonLockFile(cacheDir, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -360,6 +378,9 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, configPat
 	if err != nil {
 		return err
 	}
+	if err := validateRootOperationState(c); err != nil {
+		return err
+	}
 	if c.LocalVault == "" {
 		return errors.New("initialize the repository before starting the daemon")
 	}
@@ -378,6 +399,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, configPat
 	if err != nil {
 		return err
 	}
+	state.Account = agentIdentity()
 	state.PID, state.Started, state.Version = os.Getpid(), time.Now(), Version
 	state.Running, state.BackupID, state.BackupProgress = "", "", nil
 	journal := newRunLog(log)
@@ -402,7 +424,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, configPat
 			return nil
 		default:
 		}
-		if executable == "/usr/local/bin/sovrel" && initialBinary != nil {
+		if (executable == "/usr/local/bin/sovrel" || runtime.GOOS == "darwin" && executable == macProtectedCLI) && initialBinary != nil {
 			if current, err := os.Stat(executable); err == nil && !os.SameFile(initialBinary, current) {
 				journal.info("Installed binary changed; restarting after the current backup.")
 				return nil // systemd restarts the daemon with the new executable
@@ -431,7 +453,10 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, configPat
 			return err
 		}
 		if configUnavailable {
-			waitDaemonConfig(ctx, drain, configPath, configInfo, time.Minute)
+			// A replacement can make Stat succeed while opening the same file
+			// temporarily fails (notably a Windows sharing violation). Retry
+			// even when its metadata does not change again.
+			waitDaemonConfig(ctx, drain, configPath, configInfo, daemonConfigPoll)
 			continue
 		}
 		now := time.Now()
@@ -535,6 +560,9 @@ func daemonStatus(configPath string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := validateRootOperationState(c); err != nil {
+		return err
+	}
 	running, err := daemonRunning(c.CacheDir)
 	if err != nil {
 		return err
@@ -548,6 +576,9 @@ func daemonStatus(configPath string, out io.Writer) error {
 	switch {
 	case ready:
 		fmt.Fprintf(out, "daemon=running pid=%d\n", state.PID)
+		if state.Account != "" {
+			fmt.Fprintf(out, "agent_account=%s\n", state.Account)
+		}
 		if state.Running != "" {
 			fmt.Fprintf(out, "running=%s\n", state.Running)
 		}
@@ -623,8 +654,11 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 	if len(args) == 3 && args[0] == "enable" && args[1] == "--user" {
 		return enableAgentService(ctx, configPath, args[2], out)
 	}
+	if len(args) == 1 && args[0] == "secure" {
+		return secureAgentProfile(ctx, configPath, out)
+	}
 	if len(args) != 1 {
-		return errors.New("use agent run [--all], status, schedule, enable [--user sovrel|root], or disable")
+		return errors.New("use agent run [--all], status, schedule, enable [--user sovrel|root], disable, or secure")
 	}
 	switch args[0] {
 	case "run":
@@ -636,9 +670,9 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 	case "status":
 		return daemonStatus(configPath, out)
 	case "enable":
-		account := "sovrel"
-		if runtime.GOOS == "linux" {
-			account = "root"
+		account := "root"
+		if runtime.GOOS == "darwin" && filepath.Clean(configPath) == macDesktopConfig {
+			account = "sovrel"
 		}
 		return enableAgentService(ctx, configPath, account, out)
 	case "disable":
@@ -646,16 +680,24 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 		if err != nil {
 			return err
 		}
-		if err := disableDaemon(ctx, out); err != nil {
+		if err := disableDaemon(ctx, configPath, out); err != nil {
 			return err
 		}
 		marker := layout.config + ".agent-disabled"
+		if runtime.GOOS == "darwin" {
+			marker = filepath.Clean(configPath) + ".agent-disabled"
+		}
 		f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if errors.Is(err, os.ErrExist) {
 			return checkRegular(marker)
 		}
 		if err != nil {
 			return fmt.Errorf("save the agent preference: %w", err)
+		}
+		if err := privatefile.RestrictOpen(f, 0600); err != nil {
+			_ = f.Close()
+			_ = os.Remove(marker)
+			return fmt.Errorf("protect the agent preference: %w", err)
 		}
 		return f.Close()
 	default:

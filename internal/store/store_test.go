@@ -129,10 +129,17 @@ func TestS3CustomCABundle(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	cfg := Config{Endpoint: server.URL, Bucket: "sovrel-test", PathStyle: true, AccessKeyID: "test", SecretAccessKey: "test"}
+	checkPersonalAccess := func() error {
+		store, err := newS3WithPrivilege(t.Context(), cfg, false)
+		if err != nil {
+			return err
+		}
+		return store.(*s3Store).checkAccess(t.Context())
+	}
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "no-config"))
 	t.Setenv("AWS_MAX_ATTEMPTS", "1")
 	t.Setenv("AWS_CA_BUNDLE", "")
-	if err := CheckAccess(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "unknown authority") {
+	if err := checkPersonalAccess(); err == nil || !strings.Contains(err.Error(), "unknown authority") {
 		t.Fatalf("untrusted TLS certificate: %v", err)
 	}
 	bundle := filepath.Join(t.TempDir(), "s3-ca.pem")
@@ -141,7 +148,7 @@ func TestS3CustomCABundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AWS_CA_BUNDLE", bundle)
-	if err := CheckAccess(t.Context(), cfg); err != nil {
+	if err := checkPersonalAccess(); err != nil {
 		t.Fatalf("explicitly trusted S3 certificate: %v", err)
 	}
 }

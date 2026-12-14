@@ -42,6 +42,9 @@ func CachedChunkPacks(ctx context.Context, cacheDir string, v *vault.Vault, chun
 		return result, nil
 	}
 	file := filepath.Join(cacheDir, "repo-"+v.ID("cache-dir", []byte(v.Fingerprint())), "index.db")
+	if err := checkCacheIndexForRead(filepath.Dir(file), file); err != nil {
+		return nil, err
+	}
 	info, err := os.Lstat(file)
 	if err != nil {
 		return nil, err
@@ -107,15 +110,14 @@ func placeholders(n int) string { return strings.Repeat("?,", n-1) + "?" }
 
 func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, stats *model.Stats) (*cache, error) {
 	dir := filepath.Join(opt.CacheDir, "repo-"+v.ID("cache-dir", []byte(v.Fingerprint())))
+	if e := checkCacheDirBeforeCreate(dir); e != nil {
+		return nil, e
+	}
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
 	path := filepath.Join(dir, "index.db")
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if e != nil {
-		return nil, e
-	}
-	if e = f.Close(); e != nil {
+	if e := prepareCacheIndex(dir, path); e != nil {
 		return nil, e
 	}
 	db, e := sql.Open("sqlite", path)

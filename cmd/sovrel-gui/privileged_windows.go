@@ -6,12 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	sovrelapp "sovrel.local/sovrel/internal/app"
 )
 
 func privilegedAgent(action string) (string, error) {
@@ -72,6 +75,10 @@ type shellExecuteInfo struct {
 var shellExecuteEx = windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
 
 func startElevatedHiddenProgram(program string, args []string) (windows.Handle, error) {
+	return startElevatedProgram(program, args, windows.SW_HIDE)
+}
+
+func startElevatedProgram(program string, args []string, show int32) (windows.Handle, error) {
 	file, err := windows.UTF16PtrFromString(program)
 	if err != nil {
 		return 0, err
@@ -93,7 +100,7 @@ func startElevatedHiddenProgram(program string, args []string) (windows.Handle, 
 	)
 	info := shellExecuteInfo{
 		size: uint32(unsafe.Sizeof(shellExecuteInfo{})), mask: keepProcessHandle | waitForLaunch | reportErrorsInApp,
-		verb: verb, file: file, parameters: parameters, directory: directory, show: windows.SW_HIDE,
+		verb: verb, file: file, parameters: parameters, directory: directory, show: show,
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -113,4 +120,48 @@ func startElevatedHiddenProgram(program string, args []string) (windows.Handle, 
 		return 0, errors.New("Windows did not return an elevated process")
 	}
 	return info.process, nil
+}
+
+func ensureDesktopElevation(args []string) (bool, error) {
+	if override := os.Getenv("SOVREL_CONFIG"); override != "" {
+		programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, windows.KF_FLAG_DEFAULT)
+		if err != nil {
+			return false, err
+		}
+		absolute, err := filepath.Abs(override)
+		if err != nil {
+			return false, err
+		}
+		canonical := filepath.Join(programData, "Sovrel", "config.yaml")
+		if !strings.EqualFold(filepath.Clean(absolute), filepath.Clean(canonical)) {
+			if windows.GetCurrentProcessToken().IsElevated() {
+				return false, errors.New("the elevated CRDF Sovrel desktop app cannot open a custom SOVREL_CONFIG profile")
+			}
+			return false, nil // A personal profile stays in its unprivileged process.
+		}
+	}
+	if windows.GetCurrentProcessToken().IsElevated() || !sovrelapp.WindowsInstalledProfileProtected() {
+		return false, nil
+	}
+	installed, err := installedDesktopPath()
+	if err != nil {
+		return false, err
+	}
+	current, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	if !strings.EqualFold(filepath.Clean(current), filepath.Clean(installed)) {
+		return false, nil
+	}
+	process, err := startElevatedProgram(installed, args, windows.SW_SHOWNORMAL)
+	if err != nil {
+		message := "Administrator approval is required to manage CRDF Sovrel system backups.\n\n" + err.Error()
+		body, _ := windows.UTF16PtrFromString(message)
+		title, _ := windows.UTF16PtrFromString("CRDF Sovrel")
+		_, _ = windows.MessageBox(0, body, title, windows.MB_OK|windows.MB_ICONWARNING)
+		return false, fmt.Errorf("administrator approval is required to manage system backups: %w", err)
+	}
+	defer windows.CloseHandle(process)
+	return true, nil
 }

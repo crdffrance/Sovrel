@@ -128,7 +128,7 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if _, err := os.Stat(config); err != nil {
 		t.Fatalf("setup did not write the default config: %v", err)
 	}
-	if output, err := exec.Command("/usr/local/bin/sovrel", "--config", config, "status").CombinedOutput(); err != nil {
+	if output, err := exec.Command(macProtectedCLI, "--config", config, "status").CombinedOutput(); err != nil {
 		t.Fatalf("installed CLI cannot read desktop configuration: %v\n%s", err, output)
 	}
 	canvas := u.window.Canvas()
@@ -187,7 +187,7 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 		}
 	}
 	cliRestore := filepath.Join(root, "restore-cli")
-	if output, err := exec.Command("/usr/local/bin/sovrel", "--config", config, "restore", second, "--to", cliRestore).CombinedOutput(); err != nil {
+	if output, err := exec.Command(macProtectedCLI, "--config", config, "restore", second, "--to", cliRestore).CombinedOutput(); err != nil {
 		t.Fatalf("installed CLI restore: %v\n%s", err, output)
 	}
 	if content, err := os.ReadFile(filepath.Join(cliRestore, "source", "sample.txt")); err != nil || string(content) != "second version" {

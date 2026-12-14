@@ -26,10 +26,15 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.52"
+var Version = "0.1.53"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
+	if windowsInstalledElevatedGUI() {
+		if layout, err := installedSetupLayout(); err == nil {
+			return layout.config
+		}
+	}
 	if value := os.Getenv("SOVREL_CONFIG"); value != "" {
 		return value
 	}
@@ -46,7 +51,14 @@ func DefaultConfigPath() string {
 	}
 	if executable, err := os.Executable(); err == nil {
 		switch executable {
+		case macProtectedCLI:
+			if runtime.GOOS == "darwin" && os.Geteuid() == 0 {
+				return macSystemConfig
+			}
 		case "/usr/local/bin/sovrel":
+			if runtime.GOOS == "darwin" {
+				return macDesktopConfig
+			}
 			return "/etc/sovrel/config.yaml"
 		case "/volume1/sovrel-admin/bin/sovrel":
 			return "/volume1/sovrel-admin/config.yaml"
@@ -57,7 +69,7 @@ func DefaultConfigPath() string {
 
 const usage = ` - incremental backups
 
-sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fingerprint ID] COMMAND
+sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity PRIVATE --fingerprint ID] COMMAND
   plan list | create NAME | recover NAME [--kit DIR]
                                           manage independent backup plans
   keygen --private FILE --public FILE     generate an offline recovery identity
@@ -65,6 +77,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   setup [--recover [--kit DIR]]         configure or recover an installed repository
   init [--wizard]                        initialize; guide first-time setup
   secret convert                        unlock the local vault with a phrase
+  recovery enable-phrase                allow offline restore with the existing phrase
   config simplify                       convert grouped file jobs to one path per backup
   config encryption aes-256-gcm|xchacha20-poly1305|off
   config skip-locked-files on|off       set the plan's policy for locked files
@@ -83,7 +96,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--identity OFFLINE_PRIVATE --fin
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
   backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
-  agent run [--all] | status | schedule | enable [--user sovrel|root] | disable
+  agent run [--all] | status | schedule | enable [--user sovrel|root] | disable | secure
                                           schedule backup, verification and retention
   daemon ...                            alias for agent
   snapshots                              list committed snapshots
@@ -134,6 +147,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	global.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	identity := global.String("identity", "", "offline private recovery key")
 	fingerprint := global.String("fingerprint", "", "repository fingerprint from the offline kit")
+	phraseFile := global.String("phrase-file", "", "original phrase in a private file for offline recovery")
 	global.Usage = func() { fmt.Fprint(out, modeFor(out).colors.help()) }
 	if err = global.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -155,9 +169,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	cmd := a[0]
 	args = a[1:]
+	if err = validatePrivilegedOperationConfig(baseConfig, *file, cmd, args); err != nil {
+		return err
+	}
 	restoreFilesMode := false
 	if cmd == "retention" || cmd == "config" && len(args) > 0 && args[0] == "compression" {
-		if *identity != "" || *fingerprint != "" {
+		if *identity != "" || *fingerprint != "" || *phraseFile != "" {
 			return errors.New("maintenance settings use the installed local vault")
 		}
 		if cmd == "retention" {
@@ -306,22 +323,30 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if len(args) != 1 || args[0] != "convert" {
 			return errors.New("use secret convert to unlock the local vault with a phrase")
 		}
-		if *identity != "" || *fingerprint != "" {
+		if *identity != "" || *fingerprint != "" || *phraseFile != "" {
 			return errors.New("secret conversion uses the installed local vault")
 		}
 		return runSecretConvert(ctx, *file, os.Stdin, out)
+	case "recovery":
+		if len(args) != 1 || args[0] != "enable-phrase" {
+			return errors.New("use recovery enable-phrase")
+		}
+		if *identity != "" || *fingerprint != "" || *phraseFile != "" {
+			return errors.New("phrase enrollment uses the installed local vault")
+		}
+		return runPhraseEnrollment(ctx, *file, out)
 	case "source":
 		journal.debugf("Managing sources in %q", *file)
 		return runSource(*file, args, out, log)
 	case "database":
 		return runDatabase(*file, args, out, log)
 	case "replica":
-		if *identity != "" || *fingerprint != "" {
+		if *identity != "" || *fingerprint != "" || *phraseFile != "" {
 			return errors.New("replica commands use the local repository identity")
 		}
 		return runReplica(ctx, *file, args, out, journal)
 	case "daemon", "agent":
-		if *identity != "" || *fingerprint != "" {
+		if *identity != "" || *fingerprint != "" || *phraseFile != "" {
 			return errors.New("daemon commands use the local installed repository identity")
 		}
 		return runDaemonCommand(ctx, *file, args, out, log)
@@ -530,11 +555,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if (*identity == "") != (*fingerprint == "") {
 		return errors.New("offline recovery needs both --identity and --fingerprint")
 	}
-	if *identity != "" && (cmd == "init" || cmd == "backup" || cmd == "prune" || cmd == "unlock") {
+	if *phraseFile != "" && (*identity != "" || *fingerprint != "") {
+		return errors.New("choose either --phrase-file or the recovery kit")
+	}
+	offlineRecovery := *identity != "" || *phraseFile != ""
+	if offlineRecovery && (cmd == "init" || cmd == "backup" || cmd == "prune" || cmd == "unlock") {
 		return errors.New("offline recovery supports snapshots, restore, verify and status")
 	}
 	c, err := readConfig(*file)
 	if err != nil {
+		return err
+	}
+	if err := validateRootOperationState(c); err != nil {
 		return err
 	}
 	if cmd == "restore" && restoreFilesMode && selection != "" {
@@ -570,7 +602,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	var selectedJobs []string
 	if cmd == "backup" && len(backupPaths) > 0 {
-		if *identity != "" {
+		if offlineRecovery {
 			return errors.New("offline recovery cannot back up paths")
 		}
 		selectedJobs, c, err = prepareBackupPaths(ctx, *file, c, backupPaths, pos, dry, workers, backupInclude, backupExclude, out, log)
@@ -682,13 +714,19 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "repository fingerprint: %s\nKeep this fingerprint with the offline private identity.\n", v.Fingerprint())
+		if c.SecretMode == "phrase" {
+			fmt.Fprintf(out, "repository fingerprint: %s\nThe phrase can recover this repository remotely. Keep the offline kit as an additional method.\n", v.Fingerprint())
+		} else {
+			fmt.Fprintf(out, "repository fingerprint: %s\nKeep this fingerprint with the offline private identity.\n", v.Fingerprint())
+		}
 		journal.success("Repository initialized.")
 		return nil
 	}
 	journal.debugf("Opening local vault...")
 	if *identity != "" {
 		v, err = vault.Recover(ctx, s, *identity, *fingerprint)
+	} else if *phraseFile != "" {
+		v, err = vault.RecoverWithPhraseFile(ctx, s, *phraseFile)
 	} else {
 		v, err = vault.Load(c.LocalVault, c.SecretFile)
 	}
@@ -698,7 +736,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	configuredCipher, _ := vault.NormalizeEncryption(c.Encryption) // validated by readConfig
 	// An offline recovery kit authenticates the cipher in the original repository.
 	// A minimal recovery config may omit it, while an explicit value still pins it.
-	if configuredCipher != v.Encryption() && (*identity == "" || !c.encryptionDefaulted) {
+	if configuredCipher != v.Encryption() && (!offlineRecovery || !c.encryptionDefaulted) {
 		return fmt.Errorf("configuration encryption=%s differs from initialized repository encryption=%s; use a new empty repository prefix to choose another mode", c.Encryption, v.Encryption())
 	}
 	if err = vault.Validate(ctx, s, v); err != nil {
@@ -719,13 +757,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	if cmd == "backup" && c.SecretMode == "phrase" && !offlineRecovery {
+		if e := vault.EnsurePhraseRecovery(ctx, s, c.LocalVault, c.SecretFile); e != nil {
+			journal.warn("Could not enable recovery by phrase: %v. This backup will continue; keep the recovery kit safe.", e)
+		}
+	}
 	if (cmd == "backup" || cmd == "restore") && (c.Repository.LocalPath == "" || replica != nil) {
 		transfers := newTransferStore(s, c, lock, v, journal)
 		defer transfers.close()
 		s = transfers
 	}
 	release := lock.release
-	recordCompleteBackup := cmd == "backup" && all && len(jobs) == len(c.Jobs) && *identity == "" && !isScheduledTask(ctx)
+	recordCompleteBackup := cmd == "backup" && all && len(jobs) == len(c.Jobs) && !offlineRecovery && !isScheduledTask(ctx)
 	defer func() {
 		if e := release(); e != nil {
 			if store.Transient(e) && !errors.Is(e, store.ErrConflict) {
@@ -784,7 +827,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		if latest {
 			var chosen model.Snapshot
-			chosen, err = findLatestSnapshot(ctx, s, v, c.Host, *identity != "", restoreJob, selection, workers)
+			chosen, err = findLatestSnapshot(ctx, s, v, c.Host, offlineRecovery, restoreJob, selection, workers)
 			if err != nil {
 				return err
 			}

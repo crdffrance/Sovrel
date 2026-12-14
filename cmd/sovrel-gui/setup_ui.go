@@ -307,7 +307,7 @@ func (w *setupWizard) build() {
 	w.cipher.OnChanged = func(string) {
 		if w.requiresPhrase() {
 			protectionFields.Items = secretItems
-			protection.SetText(tr("Keep your phrase and recovery kit somewhere separate from this computer."))
+			protection.SetText(tr("Your phrase can recover this backup on another computer. Keep the optional recovery kit separately."))
 		} else {
 			protectionFields.Items = secretItems[:1]
 			w.phrase.SetText("")
@@ -633,7 +633,7 @@ func (u *desktopUI) showFirstBackup(plan string, reconnected bool) {
 	if reconnected {
 		text.SetText(tr("Your existing restore points are available."))
 	} else {
-		text.SetText(tr("Copy your recovery kit to a safe place outside this computer. Run your first backup when you're ready."))
+		text.SetText(tr("Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready."))
 	}
 	var ready *dialog.CustomDialog
 	actions := container.NewHBox()

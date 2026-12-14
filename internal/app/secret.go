@@ -34,7 +34,7 @@ func runSecretConvert(ctx context.Context, configPath string, input io.Reader, o
 			prompt.hideSecrets = true
 		}
 	}
-	fmt.Fprintln(out, "The local phrase will unlock the existing repository key. Keep it private and available to the backup account.")
+	fmt.Fprintln(out, "This phrase will unlock the local vault and allow recovery on another computer. Keep it private and available to the backup account.")
 	phrase, err := prompt.passphrase()
 	if err != nil {
 		return err
@@ -76,6 +76,9 @@ func runSecretConvert(ctx context.Context, configPath string, input io.Reader, o
 	if err = vault.Validate(ctx, s, converted); err != nil {
 		return err
 	}
+	if err = vault.EnsurePhraseRecovery(ctx, s, c.LocalVault, c.SecretFile); err != nil {
+		return fmt.Errorf("enable recovery by phrase: %w", err)
+	}
 	if c.SecretMode != "phrase" {
 		if err = editConfigYAML(configPath, func(root *yaml.Node) error {
 			field := yamlField(root, "secret_mode")
@@ -90,6 +93,6 @@ func runSecretConvert(ctx context.Context, configPath string, input io.Reader, o
 			return fmt.Errorf("local secret converted; update secret_mode in configuration by retrying secret convert: %w", err)
 		}
 	}
-	fmt.Fprintf(out, "Local phrase enabled. Repository fingerprint: %s\nExisting snapshots remain readable.\n", converted.Fingerprint())
+	fmt.Fprintf(out, "Repository phrase enabled for local and offline recovery. Fingerprint: %s\nExisting snapshots remain readable; keep the recovery kit as another method.\n", converted.Fingerprint())
 	return nil
 }

@@ -118,6 +118,12 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	journal := newRunLog(log)
 	executable, _ := os.Executable()
 	initialBinary := agentBinaryInfo(executable)
+	var unitPath string
+	var initialUnit os.FileInfo
+	if runtime.GOOS == "linux" && executable == "/usr/local/bin/sovrel" && defaultConfig == "/etc/sovrel/config.yaml" {
+		unitPath = "/etc/systemd/system/sovrel-daemon.service"
+		initialUnit = agentBinaryInfo(unitPath)
+	}
 	windowsInstalled := false
 	linuxUserAgent := runtime.GOOS == "linux" && executable == "/usr/local/bin/sovrel-gui"
 	if runtime.GOOS == "windows" {
@@ -143,12 +149,20 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		}
 	}()
 	refresh := func() error {
+		if err := checkSystemAgentPlanAccess(defaultConfig, ""); err != nil {
+			return err
+		}
 		plans, err := ListPlans(defaultConfig)
 		if err != nil {
 			return err
 		}
 		active := make(map[string]bool, len(plans))
 		for _, plan := range plans {
+			if err := checkSystemAgentPlanAccess(defaultConfig, plan.Config); err != nil {
+				recordWindowsAgentFailure(plan.Config, err)
+				journal.warn("Could not start plan %s: %s", plan.Name, err)
+				continue
+			}
 			if _, ok := workers[plan.Config]; ok {
 				active[plan.Config] = true
 				continue
@@ -205,8 +219,9 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if (windowsInstalled || linuxUserAgent || executable == "/usr/local/bin/sovrel") && agentBinaryReplaced(executable, initialBinary) {
-				journal.info("Installed binary changed. Finishing active operations before restarting the agent.")
+			if (windowsInstalled || linuxUserAgent || executable == "/usr/local/bin/sovrel" || runtime.GOOS == "darwin" && executable == macProtectedCLI) && agentBinaryReplaced(executable, initialBinary) ||
+				initialUnit != nil && agentBinaryReplaced(unitPath, initialUnit) {
+				journal.info("Installed binary or service changed. Finishing active operations before restarting the agent.")
 				restarting = true
 				close(drain)
 				if windowsInstalled || linuxUserAgent {

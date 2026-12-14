@@ -28,9 +28,9 @@ func InstalledDesktopTargets() (DesktopTargets, error) {
 		return DesktopTargets{CLI: "/usr/local/bin/sovrel", GUI: "/usr/local/bin/sovrel-gui"}, nil
 	case "darwin":
 		return DesktopTargets{
-			CLI:        "/usr/local/bin/sovrel",
-			GUI:        "/Applications/Sovrel.app/Contents/MacOS/Sovrel",
-			BundleInfo: "/Applications/Sovrel.app/Contents/Info.plist",
+			CLI:        "/Library/Application Support/Sovrel-System/bin/sovrel",
+			GUI:        "/Library/Application Support/Sovrel-System/Sovrel.app/Contents/MacOS/Sovrel",
+			BundleInfo: "/Library/Application Support/Sovrel-System/Sovrel.app/Contents/Info.plist",
 		}, nil
 	case "windows":
 		programFiles, err := desktopProgramFiles()
@@ -62,6 +62,9 @@ func desktopVersion(ctx context.Context, path string) (string, error) {
 }
 
 func checkDesktopPair(ctx context.Context, targets DesktopTargets, version string) error {
+	if err := requireTrustedDesktopTargets(targets); err != nil {
+		return err
+	}
 	cliVersion, err := executableVersion(ctx, targets.CLI)
 	if err != nil {
 		return fmt.Errorf("CLI version check failed: %w", err)
@@ -274,6 +277,12 @@ func restoreDesktopTargets(targets, backups DesktopTargets, indexes []int) error
 }
 
 func replaceDesktopPair(ctx context.Context, targets, staged DesktopTargets, wantVersion string) error {
+	if err := requireTrustedDesktopTargets(targets); err != nil {
+		return err
+	}
+	if err := requireTrustedDesktopTargets(staged); err != nil {
+		return err
+	}
 	paths := []string{targets.CLI, targets.GUI}
 	stages := []string{staged.CLI, staged.GUI}
 	backups := DesktopTargets{CLI: targets.CLI + ".previous", GUI: targets.GUI + ".previous"}
@@ -302,6 +311,9 @@ func replaceDesktopPair(ctx context.Context, targets, staged DesktopTargets, wan
 			return err
 		}
 	}
+	if err := writeRollbackSeal(targets, backups); err != nil {
+		return fmt.Errorf("protect previous desktop version: %w", err)
+	}
 	var replaced []int
 	for i, path := range paths {
 		if err := replaceDesktopExecutable(stages[i], path); err != nil {
@@ -326,6 +338,9 @@ func replaceDesktopPair(ctx context.Context, targets, staged DesktopTargets, wan
 // ApplyDesktopPair verifies a signed release, stages both binaries beside their
 // targets, and restores both previous binaries if the swap or health check fails.
 func (c *Client) ApplyDesktopPair(ctx context.Context, candidate *Candidate, targets DesktopTargets) error {
+	if err := requireTrustedDesktopTargets(targets); err != nil {
+		return err
+	}
 	lock, err := lockUpdate(targets.CLI)
 	if err != nil {
 		return err
@@ -334,9 +349,16 @@ func (c *Client) ApplyDesktopPair(ctx context.Context, candidate *Candidate, tar
 	return c.applyDesktopPair(ctx, candidate, targets, nil)
 }
 
+func desktopArchiveTempDir(cli string) (string, error) {
+	return os.MkdirTemp(filepath.Dir(cli), ".sovrel-desktop-update-")
+}
+
 // applyDesktopPair runs with the installation lock held. Before swapping the
 // files, an interactive updater can let the running app close cleanly.
 func (c *Client) applyDesktopPair(ctx context.Context, candidate *Candidate, targets DesktopTargets, beforeSwap func() error) error {
+	if err := requireTrustedDesktopTargets(targets); err != nil {
+		return err
+	}
 	if candidate == nil || candidate.Arch != runtime.GOARCH {
 		return errors.New("invalid desktop update candidate")
 	}
@@ -368,7 +390,10 @@ func (c *Client) applyDesktopPair(ctx context.Context, candidate *Candidate, tar
 	if err != nil || !newVersion.newerThan(oldVersion) {
 		return errors.New("refusing a desktop update that is not newer")
 	}
-	dir, err := os.MkdirTemp("", "sovrel-desktop-update-")
+	// The archive is verified again while being extracted. Keep it in the
+	// protected installation directory: an inherited TMPDIR may be writable
+	// by the desktop account even when this updater runs as root.
+	dir, err := desktopArchiveTempDir(targets.CLI)
 	if err != nil {
 		return err
 	}
@@ -383,6 +408,9 @@ func (c *Client) applyDesktopPair(ctx context.Context, candidate *Candidate, tar
 	}
 	defer os.Remove(staged.CLI)
 	defer os.Remove(staged.GUI)
+	if err := requireTrustedDesktopTargets(staged); err != nil {
+		return err
+	}
 	if err := checkDesktopPair(ctx, staged, candidate.Tag); err != nil {
 		return fmt.Errorf("signed desktop archive failed its version checks: %w", err)
 	}
@@ -397,6 +425,9 @@ func (c *Client) applyDesktopPair(ctx context.Context, candidate *Candidate, tar
 // RollbackDesktopPair swaps both installed executables with their previous
 // versions, preserving the current pair as the next rollback candidate.
 func RollbackDesktopPair(ctx context.Context, targets DesktopTargets) (string, error) {
+	if err := requireTrustedDesktopTargets(targets); err != nil {
+		return "", err
+	}
 	lock, err := lockUpdate(targets.CLI)
 	if err != nil {
 		return "", err
@@ -406,7 +437,16 @@ func RollbackDesktopPair(ctx context.Context, targets DesktopTargets) (string, e
 }
 
 func rollbackDesktopPair(ctx context.Context, targets DesktopTargets, beforeSwap func() error) (string, error) {
+	if err := requireTrustedDesktopTargets(targets); err != nil {
+		return "", err
+	}
 	backups := DesktopTargets{CLI: targets.CLI + ".previous", GUI: targets.GUI + ".previous"}
+	if err := requireTrustedDesktopTargets(backups); err != nil {
+		return "", err
+	}
+	if err := verifyRollbackSeal(targets, backups); err != nil {
+		return "", err
+	}
 	staged := DesktopTargets{}
 	pattern := ".sovrel-desktop-rollback-"
 	if runtime.GOOS == "windows" {
@@ -423,6 +463,9 @@ func rollbackDesktopPair(ctx context.Context, targets DesktopTargets, beforeSwap
 		return "", err
 	}
 	defer os.Remove(staged.GUI)
+	if err := requireTrustedDesktopTargets(staged); err != nil {
+		return "", err
+	}
 	version, err := executableVersion(ctx, staged.CLI)
 	if err != nil {
 		return "", err

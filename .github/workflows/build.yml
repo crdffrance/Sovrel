@@ -166,6 +166,10 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          # Hosted runners allow the runner account to write under /usr/local.
+          # The installed root agent correctly refuses an executable there.
+          sudo chown root:root /usr/local /usr/local/bin /usr/local/sbin
+          sudo chmod 0755 /usr/local /usr/local/bin /usr/local/sbin
           package="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-linux-$ARCH"
           sudo "$package/install.sh" --no-setup
           trap 'sudo /usr/local/bin/sovrel uninstall' EXIT
@@ -175,13 +179,18 @@ jobs:
           systemctl is-enabled --quiet sovrel-daemon.service
           systemctl is-active --quiet sovrel-daemon.service
           go test -mod=readonly -c -o "$RUNNER_TEMP/sovrel-agent.test" ./internal/app
-          sudo env SOVREL_AGENT_TEST_CONFIG=/etc/sovrel/config.yaml SOVREL_AGENT_TEST_CLI=/usr/local/bin/sovrel \
+          test "$(systemctl show -p User --value sovrel-daemon.service)" = root
+          sudo env SOVREL_AGENT_TEST_ACCOUNT=root SOVREL_AGENT_TEST_CONFIG=/etc/sovrel/config.yaml SOVREL_AGENT_TEST_CLI=/usr/local/bin/sovrel \
             "$RUNNER_TEMP/sovrel-agent.test" -test.v -test.run '^TestInstalledAgentBackupRestore$' -test.timeout 4m
+          go test -mod=readonly -c -o "$RUNNER_TEMP/sovrel-update.test" ./internal/update
+          sudo "$RUNNER_TEMP/sovrel-update.test" -test.v -test.run '^TestRootLinux(RollbackRejectsUntrustedPreviousBeforeExecution|DesktopRejectsWritableAncestor)$'
           test -x /usr/local/bin/sovrel
           test -x /usr/local/bin/sovrel-gui
           test -f /usr/local/share/applications/sovrel.desktop
           test "$(/usr/local/bin/sovrel-gui --version)" = "$VERSION_TAG"
+          printf 'obsolete desktop rollback seal\n' | sudo tee /usr/local/bin/sovrel.previous-seal.json >/dev/null
           sudo "$package/install.sh" --no-setup
+          test ! -e /usr/local/bin/sovrel.previous-seal.json
           test "$(cat /usr/local/bin/sovrel.update-policy)" = off
           sudo /usr/local/bin/sovrel uninstall
           trap - EXIT

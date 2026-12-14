@@ -6,6 +6,8 @@ Install the package for your operating system and open **CRDF Sovrel** from the 
 
 Right-click a plan to see its encryption, compression and retention settings. **Edit plan → Maintenance** shows the encryption mode and lets you adjust compression and retention. The encryption mode comes from the repository's local metadata and is set when the repository is initialized.
 
+To restore on another computer, open **Restore → Open backup…** and test the original destination. The assistant selects the phrase when the repository supports it and otherwise selects the recovery kit. You can also choose **Use the recovery kit instead**. Once the restore points open, the phrase is removed from the form state; the current read-only session keeps only the derived repository keys. Closing the recovery session drops its reference to those keys.
+
 ## Back up a database
 
 Open **Edit plan → Sources → Databases** and enter a backup name, engine, database, host, user and password. Desktop jobs store credentials in a private client file and use `transaction` by default, even on localhost. This mode requires InnoDB tables. The v0.1.52 `best-effort` default applies to new CLI jobs using a local Unix socket. See [SQL setup, consistency modes and restore tests](cli.md#mariadb-and-mysql-databases).
@@ -18,7 +20,7 @@ Open **Edit plan → Sources → Databases** and enter a backup name, engine, da
 
 Valid changes save automatically. A short typing delay lets you finish an interval or a time before it is saved. **Done** applies a valid edit still waiting to be saved and closes the editor. If a value is invalid, the editor shows the error and keeps the previous saved settings. Starting the background agent can require system administrator approval.
 
-Turn off **Back up this plan automatically** to pause future backups for that plan. Scheduled verification and cleanup follow their own settings. The agent stays idle for a plan when all three tasks are off. **Edit plan → Maintenance → Stop background agent…** stops automatic operations for every plan on the computer. Use **Cancel backup** to stop a backup already in progress.
+Turn off **Back up this plan automatically** to pause future backups for that plan. Scheduled verification and cleanup follow their own settings. The agent stays idle for a plan when all three tasks are off. **Edit plan → Maintenance → Stop background agent…** stops automatic operations for this agent’s plans. The Maintenance tab shows the active account. Linux and macOS [system plans](cli.md#system-and-personal-plans) run separately from personal plans. Use **Cancel backup** to stop a backup already in progress.
 
 ### Read the next backup time
 
@@ -54,4 +56,6 @@ Choose **Language** in the same tab, then quit and reopen Sovrel. The desktop in
 
 Use **Settings → Notifications** to choose system alerts and **Send test notification** to check delivery. Use **Settings → Updates** to choose the Stable or Preview channel, check for updates, or enable automatic installation of signed updates when the app and agent are idle.
 
-On Windows, the agent finishes active work before restarting to use an updated executable. If the Plans view reports a legacy agent after upgrading, restart Windows once after active operations finish.
+On macOS, the installer keeps the CLI and desktop bundle under `/Library/Application Support/Sovrel-System`, where other accounts cannot replace them. The Finder app in `/Applications` and the optional CLI in `/usr/local/bin` are presentation links. The system agent and automatic updater use only the protected binaries, so they can run even when `/Applications` is group-writable. Plans created in this desktop app run under your signed-in account; the separate root system agent manages plans created with `sudo` and the full protected CLI path. Root cannot bypass macOS privacy controls: grant Full Disk Access to the protected CLI when a plan reads protected folders, then test a backup and restore. An upgrade from an older app location may trigger one new macOS folder-access prompt; repeated prompts during later backups indicate a permissions problem.
+
+On Windows, the agent finishes active work before restarting to use an updated executable. An older desktop-writable profile also needs [administrator review and migration](cli.md#system-and-personal-plans) before automatic backups resume. The one-file Windows installer adds the Start menu shortcut. A direct ZIP/script installation omits the shortcut; open `C:\Program Files\Sovrel\Sovrel-GUI.exe` to launch the app.

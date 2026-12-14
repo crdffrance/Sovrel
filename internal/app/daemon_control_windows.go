@@ -21,6 +21,30 @@ import (
 
 const windowsAgentTask = `\SovrelAgent`
 
+func windowsAgentTaskFile() (string, error) {
+	windowsDir, err := windows.KnownFolderPath(windows.FOLDERID_Windows, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(windowsDir, "System32", "Tasks", "SovrelAgent"), nil
+}
+
+func trustedExistingWindowsAgentTask() (bool, error) {
+	path, err := windowsAgentTaskFile()
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if err := checkWindowsProgramPath(path, false); err != nil {
+		return false, fmt.Errorf("refusing pre-existing user-controlled SovrelAgent task: %w", err)
+	}
+	return true, nil
+}
+
 func taskXMLValue(value string) string {
 	var out bytes.Buffer
 	_ = xml.EscapeText(&out, []byte(value))
@@ -28,7 +52,11 @@ func taskXMLValue(value string) string {
 }
 
 func runSchtasks(ctx context.Context, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, "schtasks.exe", args...)
+	systemDir, err := windows.KnownFolderPath(windows.FOLDERID_System, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return "", err
+	}
+	command := exec.CommandContext(ctx, filepath.Join(systemDir, "schtasks.exe"), args...)
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	output, err := command.CombinedOutput()
 	result := strings.TrimSpace(string(output))
@@ -68,6 +96,21 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if !strings.EqualFold(filepath.Clean(self), targets.CLI) {
 		return errors.New("enable the Windows agent from the installed Sovrel CLI")
 	}
+	if err := checkWindowsAgentProfile(configPath, ""); err != nil {
+		return err
+	}
+	plans, err := ListPlans(configPath)
+	if err != nil {
+		return err
+	}
+	for _, plan := range plans {
+		if err := checkWindowsAgentProfile(configPath, plan.Config); err != nil {
+			return err
+		}
+	}
+	if err := checkWindowsAgentReboot(true); err != nil {
+		return err
+	}
 	c, activeConfig, err := agentEnableConfig(configPath)
 	if err != nil {
 		return err
@@ -90,10 +133,10 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	}
 	data := []byte(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<RegistrationInfo><Description>Sovrel scheduled backup, verification and retention agent</Description></RegistrationInfo>
+<RegistrationInfo><Description>Sovrel scheduled backup, verification and retention agent</Description><SecurityDescriptor>D:P(A;;FA;;;SY)(A;;FA;;;BA)</SecurityDescriptor></RegistrationInfo>
 <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
 <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowStartOnDemand>true</AllowStartOnDemand><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfIdle>false</RunOnlyIfIdle><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure></Settings>
+<Settings><Enabled>false</Enabled><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowStartOnDemand>true</AllowStartOnDemand><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfIdle>false</RunOnlyIfIdle><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure></Settings>
 <Actions Context="Author"><Exec><Command>` + taskXMLValue(layout.bin) + `</Command><Arguments>--config "` + taskXMLValue(configPath) + `" agent run --all</Arguments></Exec></Actions></Task>`)
 	file, err := os.CreateTemp(filepath.Dir(layout.bin), ".sovrel-agent-*.xml")
 	if err != nil {
@@ -115,7 +158,26 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := schtasks(ctx, "/Create", "/TN", windowsAgentTask, "/XML", file.Name(), "/F"); err != nil {
+	replace, err := trustedExistingWindowsAgentTask()
+	if err != nil {
+		return err
+	}
+	args := []string{"/Create", "/TN", windowsAgentTask, "/XML", file.Name()}
+	if replace {
+		args = append(args, "/F")
+	}
+	if err := schtasks(ctx, args...); err != nil {
+		return err
+	}
+	if registered, trustErr := trustedExistingWindowsAgentTask(); trustErr != nil || !registered {
+		removeErr := schtasks(ctx, "/Delete", "/TN", windowsAgentTask, "/F")
+		if trustErr == nil {
+			trustErr = errors.New("SovrelAgent task disappeared after registration")
+		}
+		return errors.Join(trustErr, removeErr)
+	}
+	if err := schtasks(ctx, "/Change", "/TN", windowsAgentTask, "/ENABLE"); err != nil {
+		_ = schtasks(ctx, "/Delete", "/TN", windowsAgentTask, "/F")
 		return err
 	}
 	requested := time.Now()
@@ -174,13 +236,35 @@ func waitForWindowsAgent(parent context.Context, configPath, cacheDir string, re
 	}
 }
 
-func disableDaemon(ctx context.Context, out io.Writer) error {
+func disableDaemon(ctx context.Context, configPath string, out io.Writer) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("disable the Windows agent from an elevated terminal")
 	}
-	if err := schtasks(ctx, "/End", "/TN", windowsAgentTask); err != nil {
+	plans, err := ListPlans(configPath)
+	if err != nil {
 		return err
 	}
+	for _, plan := range plans {
+		c, err := readConfig(plan.Config)
+		if err != nil {
+			continue
+		}
+		running, err := daemonRunning(c.CacheDir)
+		if err != nil {
+			return err
+		}
+		if running {
+			state, err := readDaemonState(c.CacheDir)
+			if err != nil {
+				return err
+			}
+			if state.Running != "" {
+				return fmt.Errorf("plan %s is %s; wait until it finishes before disabling the agent", plan.Name, state.Running)
+			}
+		}
+	}
+	// An idle or queued task cannot be ended, but still needs to be removed.
+	_ = schtasks(ctx, "/End", "/TN", windowsAgentTask)
 	if err := schtasks(ctx, "/Delete", "/TN", windowsAgentTask, "/F"); err != nil {
 		return err
 	}

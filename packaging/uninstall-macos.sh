@@ -1,6 +1,20 @@
 #!/bin/sh
 set -eu
 umask 077
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+protected='/Library/Application Support/Sovrel-System'
+cli="$protected/bin/sovrel"
+app="$protected/Sovrel.app"
+
+remove_presentation_link() {
+  link=$1
+  target=$2
+  if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then
+    rm -f "$link"
+  fi
+}
 
 usage() { printf 'Usage: sudo sovrel uninstall [--keep-data]\n'; }
 [ "$(id -u)" -eq 0 ] || { printf 'Run as root.\n' >&2; exit 1; }
@@ -29,14 +43,50 @@ if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-}" != root ]; then
   fi
 fi
 launchctl bootout system/com.sovrel.update >/dev/null 2>&1 || true
-rm -f /Library/LaunchDaemons/com.sovrel.update.plist /usr/local/bin/sovrel.update-policy
+rm -f /Library/LaunchDaemons/com.sovrel.update.plist
+launchctl bootout system/com.sovrel.system-agent >/dev/null 2>&1 || true
+rm -f /Library/LaunchDaemons/com.sovrel.system-agent.plist
 launchctl bootout system/com.sovrel.agent >/dev/null 2>&1 || true
 rm -f /Library/LaunchDaemons/com.sovrel.agent.plist
-rm -rf /Applications/Sovrel.app
-rm -f /usr/local/bin/sovrel /usr/local/sbin/sovrel-install /usr/local/sbin/sovrel-uninstall
+remove_presentation_link /Applications/Sovrel.app "$app"
+remove_presentation_link /usr/local/bin/sovrel "$cli"
+remove_presentation_link /usr/local/sbin/sovrel-install "$protected/bin/sovrel-install"
+remove_presentation_link /usr/local/sbin/sovrel-uninstall "$protected/bin/sovrel-uninstall"
+for path in /Library '/Library/Application Support' "$protected"; do
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    mode=$(stat -f %Lp "$path")
+    if [ -L "$path" ] || [ ! -d "$path" ] || [ "$(stat -f %u "$path")" != 0 ] ||
+       [ "$((0$mode & 022))" -ne 0 ] ||
+       [ "$(LC_ALL=C /bin/ls -lde "$path" | /usr/bin/wc -l | /usr/bin/tr -d ' ')" != 1 ]; then
+      printf 'The protected Sovrel path is not safe to remove: %s\n' "$path" >&2
+      exit 1
+    fi
+  fi
+done
+if [ -d "$protected" ]; then
+  rm -rf "$protected"
+fi
 pkgutil --forget fr.crdf.sovrel >/dev/null 2>&1 || true
 if [ "$keep" -eq 0 ]; then
-  rm -rf '/Library/Application Support/Sovrel' "$home/Sovrel-Recovery-Kit"
+  rm -rf /private/var/root/Sovrel /private/var/root/Sovrel-Recovery-Kit
+  desktop_profile='/Library/Application Support/Sovrel'
+  if [ -e "$desktop_profile" ] || [ -L "$desktop_profile" ]; then
+    [ ! -L "$desktop_profile" ] && [ -d "$desktop_profile" ] &&
+      [ "$(stat -f %u "$desktop_profile")" = "$(id -u "$account")" ] || {
+        printf 'The desktop profile belongs to another account or is a link: %s\n' "$desktop_profile" >&2
+        exit 1
+      }
+    # The desktop account removes its own, possibly user-controlled tree.
+    # Root only removes the now-empty directory entry in the protected parent.
+    /usr/bin/sudo -u "$account" /bin/sh -c '
+      for item in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -e "$item" ] || [ -L "$item" ] || continue
+        /bin/rm -rf "$item"
+      done
+    ' sh "$desktop_profile"
+    /bin/rmdir "$desktop_profile"
+  fi
+  /usr/bin/sudo -u "$account" /bin/rm -rf "$home/Sovrel-Recovery-Kit"
   printf 'Removed application, local configuration, cache and keys. Remote backups remain.\n'
 else
   printf 'Removed application. Local configuration and keys remain.\n'

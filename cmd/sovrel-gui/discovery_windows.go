@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func discoverConnectedShares() ([]string, error) {
@@ -17,7 +20,11 @@ func discoverConnectedShares() ([]string, error) {
 	defer cancel()
 	script := `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Get-SmbMapping -ErrorAction Stop | Where-Object Status -eq 'OK' | Select-Object -ExpandProperty RemotePath | ConvertTo-Json -Compress`
-	command := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	systemDir, err := windows.KnownFolderPath(windows.FOLDERID_System, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return nil, err
+	}
+	command := exec.CommandContext(ctx, filepath.Join(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", script)
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	output, err := command.Output()
 	if err != nil {

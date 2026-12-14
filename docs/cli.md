@@ -16,7 +16,44 @@ sudo ./install.sh --config ./config.yaml --init
 
 The installer creates the `sovrel` account, installs the CLI and desktop app in `/usr/local/bin`, and puts the public key in `/etc/sovrel`. A new recovery kit is normally created under `/root/sovrel-recovery-kit`. Keep the private key and the fingerprint printed by `init` off the server. Pass `--public-key FILE` to preserve an existing recovery identity. For `secret_mode: phrase`, use `--secret FILE` with a private passphrase file. File mode generates a 32-byte secret if it is missing. To add the desktop component to an older CLI-only install, rerun the Linux installer.
 
-Run manual commands under the same account as the agent. On Debian, the system service runs as root by default, so use `sudo sovrel COMMAND`. If you choose the dedicated service account with `sudo sovrel agent enable --user sovrel`, run manual commands with `sudo -u sovrel /usr/local/bin/sovrel --config /etc/sovrel/config.yaml COMMAND`. That account needs read and directory traversal access to every configured source.
+Use `sudo sovrel COMMAND` for system plans. A previous installation can still use the dedicated `sovrel` account. Check the effective account before changing ownership or running a manual backup.
+
+## System and personal plans
+
+| Platform | System agent | System configuration |
+| --- | --- | --- |
+| Debian and Ubuntu | `sovrel-daemon.service` as `root` | `/etc/sovrel/config.yaml` |
+| macOS | `com.sovrel.system-agent` as `root` | `/private/var/root/Sovrel/config.yaml` |
+| Windows | `SovrelAgent` as `LocalSystem` | `%ProgramData%\Sovrel\config.yaml` |
+| Synology DSM | Boot task as `root` | `/volume1/sovrel-admin/config.yaml` |
+
+For a new system plan, install the full package and use the protected CLI for privileged commands. Use a separate destination or empty prefix for each new plan. Skip setup if the system plan already exists. On Linux:
+
+```sh
+sudo sovrel setup
+sudo sovrel agent status
+```
+
+On macOS:
+
+```sh
+sudo '/Library/Application Support/Sovrel-System/bin/sovrel' setup
+sudo '/Library/Application Support/Sovrel-System/bin/sovrel' agent status
+```
+
+Look for `daemon=running` and `agent_account=root`. Check `last_success` after the first scheduled run and test a restore. On Windows, `sovrel agent status` reports `agent_account=LocalSystem`. The **Maintenance** tab shows the account running the selected desktop plan.
+
+An older Windows profile may still grant its desktop user write access to `%ProgramData%\Sovrel`. A LocalSystem agent cannot safely load those plans. For an upgrade from v0.1.52 or earlier, first wait for the current backup to finish. In an elevated terminal, run the **currently installed** `sovrel agent disable`, then install the new version. The installer refuses to replace the application while the old agent task can still run against a writable profile. After installation, run the **new** `sovrel agent secure` as administrator and review the printed plan sources, destinations and config hashes. Restart Windows to close old file handles, then run `sovrel agent enable --user root` and check `sovrel agent status` for `daemon=running`. Verify that the previous restore points still appear and restore a file. The migration changes local access to the profile, not the repository format or restore points. Keep the recovery kit safe before making changes.
+
+Personal desktop plans on Linux and macOS run under their owner's account. On macOS, **a plan created or edited in the desktop app is a personal plan**; the separate root system agent does not run it. Use `sovrel agent status` without sudo for these plans. Stopping the personal agent leaves the system agent running. Sovrel keeps the system vault, cache and keys separate so that editing a desktop plan cannot direct the root service to read arbitrary files. A system plan needs its own recovery kit and must be created with the protected CLI and `sudo`, as shown above. Save `/private/var/root/Sovrel-Recovery-Kit` offline. For protected macOS folders, grant Full Disk Access to the protected Sovrel CLI for the agent that reads them; root privileges alone do not bypass macOS privacy controls. The root agent and updater execute `/Library/Application Support/Sovrel-System/bin/sovrel` from an administrator-owned directory. `/usr/local/bin/sovrel` is a convenience link for personal CLI use; use the protected path for commands run with `sudo`.
+
+On an existing Debian server, inspect `systemctl cat sovrel-daemon.service` before changing accounts. A local override can pin a different user or command. Review it with the administrator. `sudo sovrel agent enable --user root` configures the next start. The current supervisor finishes work before reloading a replaced service file. Older agents may require a restart after work finishes. Verify the account again with `sudo sovrel agent status`. Check repository permissions and local SQL socket authentication before switching. Keep the existing identity for vault and repository recovery.
+
+Before moving an existing Linux installation to root, review ownership and write permissions of `/etc/sovrel`, `/var/lib/sovrel`, its plan files, cache, vault, keys and SQL credentials. The root agent refuses paths that a less privileged account can replace. The installer preserves an older `sovrel` account profile until you have migrated these paths and checked its repository and sources; it does not change ownership during an active backup. A new root installation creates protected root-owned state.
+
+The privileged CLI also checks the system `config.yaml` and named system plan files before a manual backup, restore or verification. On Linux and macOS, it refuses a linked, non-root-owned or group/world-writable system configuration and writable ancestors. Finish active work, correct ownership and permissions as administrator, then retry. On Windows, it checks the installed profile ACL; use the `agent secure` migration above for an older desktop-writable profile. The installer and CLI do not silently elevate that profile.
+
+Administrators can still select `sudo sovrel agent enable --user sovrel` for a restricted installation after preparing access to configuration, secrets, cache, repository and sources for that account. New system installations store private files under root ownership.
 
 ### Resume or recover setup
 
@@ -26,11 +63,11 @@ If the original vault exists but `/etc/sovrel/config.yaml` or `/etc/sovrel/secre
 
 ## Install on Synology DSM
 
-Choose `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` from the [latest stable release](https://github.com/crdffrance/Sovrel/releases/latest). These are CLI archives. Run `./install.sh` as the account that will run backups. For an installation using a prepared configuration, run `./install.sh --config ./config.yaml --init`.
+Choose `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` from the [latest stable release](https://github.com/crdffrance/Sovrel/releases/latest). Run `sudo ./install.sh` or `sudo ./install.sh --config ./config.yaml --init`. Before upgrading a non-root installation, review existing ownership and task scripts. The installer refuses an unsafe administration tree.
 
 The standard layout is `/volume1/sovrel-admin`, with the CLI in `bin/sovrel`, settings in `config.yaml`, and the offline identity in `recovery-kit`. Copy the kit and fingerprint away from the NAS. Run a backup and test a restore as the task account before enabling automation.
 
-In DSM Task Scheduler, create one triggered user-defined script at boot for the same account. Use `/volume1/sovrel-admin/daemon-task.sh` as the command. Run it once from the scheduler and check `/volume1/sovrel-admin/bin/sovrel agent status`. Restart the task after updating the executable. If you installed Sovrel as root, schedule `/volume1/sovrel-admin/update-task.sh` as a daily task under the same account to install verified updates. If you use the supplied daily `backup-task.sh` instead, disable the boot-up daemon task. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
+In DSM Task Scheduler, create one triggered user-defined script at boot as `root`. Use `/volume1/sovrel-admin/daemon-task.sh`. Run it once from the scheduler and check `sudo /volume1/sovrel-admin/bin/sovrel agent status`. Schedule `/volume1/sovrel-admin/update-task.sh` daily as `root` for verified updates. If you use the supplied daily `backup-task.sh` instead, disable the boot-up daemon task. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
 
 ## Verify a download
 
@@ -130,7 +167,7 @@ repository:
   # session_token: YOUR_OPTIONAL_SESSION_TOKEN
 ```
 
-Keep this file private. The Debian installer uses mode `0640` and ownership `root:sovrel`; the DSM configuration uses `0600`. When both inline key fields are absent, existing AWS profile or environment credentials still work. Inline keys take precedence. After migrating keys into YAML, test `sovrel snapshots` before removing the old credential source. The backup identity needs list access to the prefix and permission to read and create objects. CLI restore also needs permission to write `control/lock-v1` to prevent concurrent pruning. Scheduled pruning requires delete permission. You can run pruning separately with a maintenance identity that has deletion rights.
+Keep this file private. The Debian installer uses mode `0640` and ownership `root:sovrel`; the DSM configuration uses `0600`. Personal, non-elevated clients can use an AWS profile or environment credentials when the inline keys are absent. A root process, elevated Windows client or LocalSystem agent does not load AWS shared profile files or run their `credential_process`; use inline keys, static AWS environment credentials supplied by a trusted administrator, or an EC2 instance role. Set `region` and any S3-compatible `endpoint` in this YAML for a privileged plan. The privileged client ignores AWS endpoint and proxy environment settings and refuses process-level certificate overrides; install a private CA in the operating system trust store. Inline keys take precedence. After migrating keys into YAML, test `sovrel snapshots` before removing the old credential source. The backup identity needs list access to the prefix and permission to read and create objects. CLI restore also needs permission to write `control/lock-v1` to prevent concurrent pruning. Scheduled pruning requires delete permission. You can run pruning separately with a maintenance identity that has deletion rights.
 
 See the complete [Debian](../examples/debian.yaml) and [DSM](../examples/dsm.yaml) examples. A folder entry needs only `path: /absolute/directory`. `name` overrides the generated job name; `alias` sets its top-level name in a restore. Retention groups restore points by `host` and job name, so keep those values stable. Use `retention_days` or `keep_forever` for per-folder history. Older grouped jobs still interpret `retention_days: 0` as unlimited history.
 
@@ -161,20 +198,27 @@ Switching profiles preserves deduplication and the ability to read existing snap
 
 ## Recover from another machine
 
-Copy the original offline private identity and fingerprint to the recovery machine. The CLI accepts a minimal configuration containing the original `repository` block, an absolute `cache_dir`, and a separate `host`. Without an explicit `encryption` field, offline recovery takes the cipher from the authenticated repository. An explicit cipher must match.
+For a phrase-based repository, copy only the original destination settings to the recovery machine. The CLI accepts a minimal configuration containing the original `repository` block, an absolute `cache_dir`, and a separate `host`. Put the original phrase in a private file (`0600` or `0400`) and use `--phrase-file`; do not pass it on the command line. Without an explicit `encryption` field, offline recovery takes the cipher from the authenticated repository. An explicit cipher must match.
+
+```sh
+sovrel --config recovery.yaml --phrase-file /private/path/phrase snapshots
+sovrel --config recovery.yaml --phrase-file /private/path/phrase restore FULL_ID --to /tmp/sovrel-restore
+```
+
+The recovery kit remains an alternative. For an older repository not yet enrolled for phrase recovery, copy its original private identity and fingerprint instead:
 
 ```sh
 sovrel --config recovery.yaml --identity recovery-private.json --fingerprint FINGERPRINT snapshots
 sovrel --config recovery.yaml --identity recovery-private.json --fingerprint FINGERPRINT restore FULL_ID --to /tmp/sovrel-restore
 ```
 
-Compare restored files with known originals. You can use the offline kit without the original computer's local vault, secret or cache. The repository location and access remain necessary. Desktop **Open backup…** can also recover from read-only connections. See [restore compatibility](repositories.md#backup-and-restore-compatibility).
+Compare restored files with known originals. Both recovery methods work without the original computer's local vault or cache. The repository location and access remain necessary. To enable phrase recovery for an existing phrase-based repository while its local vault still exists, run `sovrel recovery enable-phrase` once as the backup account. The next backup also attempts enrollment. Until it succeeds, the kit is required for offline recovery. Desktop **Open backup…** can also recover from read-only connections. See [restore compatibility](repositories.md#backup-and-restore-compatibility).
 
 ## Existing installations and local secrets
 
 Test an existing repository as the usual backup account with `sovrel --config /path/to/config.yaml snapshots`. Preserve its keys, prefix, host name and mount markers. The repository format remains readable. `sovrel config simplify` converts grouped legacy `roots` to individual paths while preserving earlier snapshot IDs and their retention rules. The first `backup files --path DIR` or `backup files --all` can also migrate that configuration.
 
-Run `sovrel secret convert` as an authorized backup administrator to convert a 32-byte local secret into a passphrase. Enter a unique phrase of at least 24 characters twice. The command keeps the repository key, fingerprint and snapshots, verifies the destination, then updates the vault, secret and `secret_mode`. If interrupted, rerun it with the same phrase. Leave the old secret file and its mode in place until the command succeeds.
+Run `sovrel secret convert` as an authorized backup administrator to convert a 32-byte local secret into a passphrase. Enter a unique phrase of at least 24 characters twice. The command keeps the repository key, fingerprint and snapshots, verifies the destination, then updates the vault, secret and `secret_mode`, and enrolls offline phrase recovery. If interrupted, rerun it with the same phrase. Leave the old secret file and its mode in place until the command succeeds.
 
 ### Initialize a repository without the assistant
 
@@ -207,7 +251,7 @@ The Debian installer includes `sovrel-gui` even on servers without a graphical s
 
 ## Automatic updates
 
-The full native installers register an operating-system update task on Windows, macOS and systemd Linux. The installer selects Stable the first time it creates a machine update policy, including when upgrading an existing installation. Once set, that policy is kept on in-place upgrades. Install the full package once when moving from a build that only updated the executables. Use the desktop settings or an elevated terminal to change the machine policy.
+The full native installers register an operating-system update task on Windows, macOS and systemd Linux when the installation paths meet the platform's privilege checks. The installer selects Stable the first time it creates a machine update policy, including when upgrading an existing installation. Once set, that policy is kept on in-place upgrades. Install the full package once when moving from a build that only updated the executables. Use the desktop settings or an elevated terminal to change the machine policy. On macOS, the root updater uses the protected CLI and bundle under `/Library/Application Support/Sovrel-System`; the app in `/Applications` is only a presentation link.
 
 ```text
 sovrel update --automatic-policy=stable
@@ -215,12 +259,12 @@ sovrel update --automatic-policy=preview
 sovrel update --automatic-policy=off
 ```
 
-The scheduler runs the installed CLI, verifies the signed release and keeps the previous version available for rollback. The backup agent and an open desktop app can finish using the already-loaded binaries. An existing desktop window shows the new version on its next launch. Linux personal plans remain under the user's systemd session. macOS background backups run under the desktop account and use its folder permissions.
+The scheduler runs the installed CLI and verifies the signed release. A desktop rollback requires the previous CLI and GUI to match a protected SHA-256 seal created during the preceding update; older unsealed rollback files are refused. The backup agent and an open desktop app can finish using the already-loaded binaries. An existing desktop window shows the new version on its next launch. Linux personal plans remain under the user's systemd session. macOS runs separate system and personal agents. Each needs access to its own sources.
 
 ## Uninstall
 
-- **Windows.** Uninstall from Settings or run `sovrel uninstall` in an elevated PowerShell terminal. Use `--keep-data` to preserve local state.
-- **macOS.** From the desktop account that owns CRDF Sovrel's files, run `sudo sovrel uninstall`. The optional `--keep-data` flag preserves local state.
+- **Windows.** Uninstall from Settings or run `sovrel uninstall` in an elevated PowerShell terminal. Use `--keep-data` to preserve local state. Purging an older desktop-writable profile requires `agent secure` and a Windows restart first; the uninstaller refuses linked directories and unsafe permissions rather than deleting outside Sovrel's folders.
+- **macOS.** From the desktop account that owns CRDF Sovrel's files, run `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' uninstall`. The optional `--keep-data` flag preserves local state.
 - **Debian.** Run `sudo sovrel uninstall`. This stops the daemon and timers and removes standard paths under `/etc/sovrel`, `/var/lib/sovrel` and `/root/sovrel-recovery-kit`. It also removes the invoking desktop account's managed personal data. Other users can run `sovrel-gui --remove-personal-data` from their own accounts before removing the application. Use `--keep-data` to retain local state.
 - **DSM.** Remove the boot-up, backup and update tasks you registered first. Run `/volume1/sovrel-admin/bin/sovrel uninstall`. This removes the administration directory and the standard local repository at `/volume1/sovrel-repository`. Use `--keep-data` to retain local state.
 
@@ -233,6 +277,8 @@ Store a copy of the offline kit elsewhere before uninstalling if you need to res
 Starting with **v0.1.52**, `sovrel database add` saves `best-effort` for a new job that uses a local Unix socket. It can export InnoDB, MyISAM and MEMORY together without requesting a global read lock. **Concurrent writes can leave MyISAM and MEMORY data from different instants.** Choose a different mode below if that trade-off is unacceptable.
 
 Install `mariadb` and `mariadb-dump` or `mysql` and `mysqldump` in the backup account's `PATH`. Run these commands as the account that runs the agent. The database must accept that account through `unix_socket` (MariaDB) or `auth_socket` (MySQL). For MariaDB, check the identity first.
+
+For a root agent on Linux or macOS, the SQL client and dump binary must resolve to an administrator-owned executable in a path that other accounts cannot modify. A user-writable Homebrew prefix is refused; install the clients in a protected path before configuring a root SQL plan.
 
 ```sh
 mariadb --no-defaults --protocol=socket -e 'SELECT CURRENT_USER()'

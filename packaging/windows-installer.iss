@@ -60,12 +60,24 @@ FinishedLabel=Open {#ProductName} to create a backup plan or resume using an exi
 FinishedLabelNoIcons=Open {#ProductName} to create a backup plan or resume using an existing one.
 
 [Files]
+Source: "{#SourceRoot}\packaging\preflight-windows.ps1"; DestName: "preflight.ps1"; Flags: dontcopy noencryption
 Source: "{#SourceRoot}\stage\sovrel.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\stage\sovrel-gui.exe"; DestDir: "{app}"; DestName: "Sovrel-GUI.exe"; Flags: ignoreversion
 Source: "{#SourceRoot}\packaging\assets\Sovrel.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\packaging\install-windows.ps1"; DestDir: "{app}"; DestName: "install.ps1"; Flags: ignoreversion
 Source: "{#SourceRoot}\packaging\uninstall-windows.ps1"; DestDir: "{app}"; DestName: "uninstall.ps1"; Flags: ignoreversion
 Source: "{#SourceRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+
+[Dirs]
+; A keep-data uninstall leaves the application directory in place. Remove it
+; after a later full uninstall when empty, without deleting user files.
+Name: "{app}"; Flags: uninsalwaysuninstall
+
+[Icons]
+Name: "{commonprograms}\CRDF Sovrel"; Filename: "{app}\Sovrel-GUI.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Sovrel.ico"; Comment: "CRDF Sovrel backups"
+
+[InstallDelete]
+Type: files; Name: "{commonprograms}\Sovrel.lnk"
 
 [Run]
 Filename: "{app}\Sovrel-GUI.exe"; Description: "Open {#ProductName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
@@ -76,7 +88,28 @@ var
 
 function PowerShellPath(): String;
 begin
-  Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  { Inno 6 runs as a 32-bit process even for an x64 installation. Launch the
+    native PowerShell explicitly so Program Files, system modules and the
+    scheduled-task path are checked in the same architecture as the payload. }
+  Result := ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe');
+end;
+
+function InitializeSetup(): Boolean;
+var
+  ExitCode: Integer;
+begin
+  Result := False;
+  ExtractTemporaryFile('preflight.ps1');
+  ExitCode := -1;
+  if not ExecAndLogOutput(PowerShellPath(), '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{tmp}\preflight.ps1') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode, nil) or
+    (ExitCode <> 0) then
+  begin
+    Log('CRDF Sovrel preflight failed with exit code ' + IntToStr(ExitCode));
+    SuppressibleMsgBox('CRDF Sovrel could not verify the installation path or existing backup profile. See the setup log for details before retrying.', mbError, MB_OK, IDOK);
+    Exit;
+  end;
+  Result := True;
 end;
 
 procedure RunPowerShell(const Arguments, ErrorText: String);

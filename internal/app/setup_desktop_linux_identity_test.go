@@ -16,7 +16,7 @@ func TestPrepareLinuxDesktopIdentity(t *testing.T) {
 		public: filepath.Join(root, "data", "recovery-public.json"),
 		vault:  filepath.Join(root, "data", "vault.json"),
 	}
-	if err := prepareLinuxDesktopIdentity(layout); err != nil {
+	if err := prepareLocalIdentity(layout); err != nil {
 		t.Fatal(err)
 	}
 	private := filepath.Join(layout.kit, "private.json")
@@ -40,7 +40,7 @@ func TestPrepareLinuxDesktopIdentity(t *testing.T) {
 			t.Fatalf("directory %s mode %o", name, info.Mode().Perm())
 		}
 	}
-	if err := prepareLinuxDesktopIdentity(layout); err != nil {
+	if err := prepareLocalIdentity(layout); err != nil {
 		t.Fatal(err)
 	}
 	second, err := os.ReadFile(private)
@@ -53,7 +53,7 @@ func TestPrepareLinuxDesktopIdentity(t *testing.T) {
 	if err := os.WriteFile(layout.public, []byte("different"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareLinuxDesktopIdentity(layout); err == nil {
+	if err := prepareLocalIdentity(layout); err == nil {
 		t.Fatal("mismatched installed public key was accepted")
 	}
 }

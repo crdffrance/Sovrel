@@ -3,6 +3,7 @@ package vault
 import (
 	"bytes"
 	"context"
+	"crypto/hpke"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -27,7 +28,7 @@ func TestRecoveryAndIntegrity(t *testing.T) {
 			key := make([]byte, 32)
 			rand.Read(key)
 			if mode == "passphrase" {
-				key = []byte("local unlock only\n")
+				key = []byte("A long unique local unlock phrase\n")
 			}
 			if err = os.WriteFile(path("secret"), key, 0600); err != nil {
 				t.Fatal(err)
@@ -311,6 +312,87 @@ func InitSecretForTest(name string) error {
 	return os.WriteFile(name, b, 0600)
 }
 
+func TestInitRejectsShortPassphraseBeforeWritingBinding(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	name := func(base string) string { return filepath.Join(dir, base) }
+	s, err := store.New(ctx, store.Config{LocalPath: name("repo")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Keygen(name("private"), name("public")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name("secret"), []byte("short phrase\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InitWithCipher(ctx, s, name("binding"), name("secret"), name("public"), true, EncryptionAES); err == nil {
+		t.Fatal("short passphrase was accepted for a new repository")
+	}
+	if _, err := os.Lstat(name("binding")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("binding was written despite weak phrase: %v", err)
+	}
+	if _, err := s.Get(ctx, recoveryKey); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("remote recovery header was written despite weak phrase: %v", err)
+	}
+}
+
+func TestExistingShortPassphraseRemainsReadable(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	name := func(base string) string { return filepath.Join(dir, base) }
+	s, err := store.New(ctx, store.Config{LocalPath: name("repo")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Keygen(name("private"), name("public")); err != nil {
+		t.Fatal(err)
+	}
+	oldPhrase := []byte("A long unique original phrase\n")
+	if err := os.WriteFile(name("secret"), oldPhrase, 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := InitWithCipher(ctx, s, name("binding"), name("secret"), name("public"), true, EncryptionAES)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := readBinding(name("binding"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := readEnvelope(b.RepoEnvelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master, err := unwrapSecret(b, e.ID, bytes.TrimSuffix(oldPhrase, []byte("\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := []byte("old short")
+	if _, err := rand.Read(b.Salt); err != nil {
+		t.Fatal(err)
+	}
+	aead, err := newAEAD(localKEK(short, b.Salt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Wrapped = aead.Seal(nil, nil, master, info(e.ID))
+	encoded, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replacePrivate(name("binding"), encoded); err != nil {
+		t.Fatal(err)
+	}
+	if err := replacePrivate(name("secret"), append(short, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(name("binding"), name("secret"))
+	if err != nil || loaded.Fingerprint() != v.Fingerprint() {
+		t.Fatalf("existing short passphrase was rejected: %v", err)
+	}
+}
+
 // A public, synthetic fixture written with the Go 1.27.4 HPKE implementation.
 // This passes even if the current writer changes, and catches read incompatibility.
 func TestVersionOneInteroperability(t *testing.T) {
@@ -345,6 +427,30 @@ func TestVersionOneInteroperability(t *testing.T) {
 	if err = s.PutNew(t.Context(), recoveryKey, fixture.Envelope); err != nil {
 		t.Fatal(err)
 	}
+	// Legacy recovery needs a committed object to distinguish AES from the
+	// unencrypted mode, which formerly shared the same HPKE context.
+	e, err := readEnvelope(fixture.Envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey, err := hpke.MLKEM1024().NewPrivateKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master, err := hpke.Open(privateKey, hpke.HKDFSHA256(), hpke.AES256GCM(), info(e.ID), e.Cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := createVaultCipher(master, e.ID, fixture.Envelope, EncryptionAES)
+	commitID := strings.Repeat("a", 64)
+	commitKey := "commits/" + commitID
+	commit, err := legacy.Seal(commitKey, []byte(commitID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutNew(t.Context(), commitKey, commit); err != nil {
+		t.Fatal(err)
+	}
 	v, err := Recover(t.Context(), s, path, fixture.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
@@ -352,5 +458,138 @@ func TestVersionOneInteroperability(t *testing.T) {
 	plain, err := v.Open("vector", fixture.Ciphertext)
 	if err != nil || string(plain) != "sovrel v1 interoperability" {
 		t.Fatalf("fixture read: %q, %v", plain, err)
+	}
+}
+
+func TestRecoveryModeCannotBeChangedBetweenAESAndOff(t *testing.T) {
+	for _, mode := range []string{EncryptionAES, EncryptionOff} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			name := func(base string) string { return filepath.Join(dir, base) }
+			s, err := store.New(ctx, store.Config{LocalPath: name("repo")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Keygen(name("private"), name("public")); err != nil {
+				t.Fatal(err)
+			}
+			if err := InitSecretForTest(name("secret")); err != nil {
+				t.Fatal(err)
+			}
+			v, err := InitWithCipher(ctx, s, name("binding"), name("secret"), name("public"), false, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			header, err := s.Get(ctx, recoveryKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e, err := readEnvelope(header)
+			if err != nil || e.Encryption != mode {
+				t.Fatalf("new recovery mode is not explicit: %q, %v", e.Encryption, err)
+			}
+			if _, err := Recover(ctx, s, name("private"), v.Fingerprint()); err != nil {
+				t.Fatalf("original recovery: %v", err)
+			}
+			if mode == EncryptionAES {
+				e.Encryption = EncryptionOff
+			} else {
+				e.Encryption = EncryptionAES
+			}
+			altered, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Delete(ctx, recoveryKey); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PutNew(ctx, recoveryKey, altered); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Recover(ctx, s, name("private"), v.Fingerprint()); err == nil {
+				t.Fatal("recovery accepted a modified encryption mode")
+			}
+		})
+	}
+}
+
+func TestLegacyRecoveryModesRequireAuthenticatedCommit(t *testing.T) {
+	for _, mode := range []string{EncryptionAES, EncryptionOff} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			name := func(base string) string { return filepath.Join(dir, base) }
+			s, err := store.New(ctx, store.Config{LocalPath: name("repo")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Keygen(name("private"), name("public")); err != nil {
+				t.Fatal(err)
+			}
+			identity, err := readIdentity(name("public"), "public")
+			if err != nil {
+				t.Fatal(err)
+			}
+			publicKey, err := hpke.MLKEM1024().NewPublicKey(identity.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			master, repoID := bytes.Repeat([]byte{0x51}, 32), bytes.Repeat([]byte{0x27}, 32)
+			ciphertext, err := hpke.Seal(publicKey, hpke.HKDFSHA256(), hpke.AES256GCM(), info(repoID), master)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacyMode := ""
+			if mode == EncryptionOff {
+				legacyMode = EncryptionOff
+			}
+			header, err := json.Marshal(envelope{Version: 1, Suite: suite, ID: repoID, Cipher: ciphertext, Encryption: legacyMode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PutNew(ctx, recoveryKey, header); err != nil {
+				t.Fatal(err)
+			}
+			v := createVaultCipher(master, repoID, header, mode)
+			if _, err := Recover(ctx, s, name("private"), v.Fingerprint()); err == nil {
+				t.Fatal("empty legacy repository is ambiguous but recovered")
+			}
+			id := strings.Repeat("b", 64)
+			key := "commits/" + id
+			commit, err := v.Seal(key, []byte(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PutNew(ctx, key, commit); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Recover(ctx, s, name("private"), v.Fingerprint()); err != nil {
+				t.Fatalf("legacy backup no longer recovers: %v", err)
+			}
+			if mode == EncryptionAES {
+				legacyMode = EncryptionOff
+			} else {
+				legacyMode = ""
+			}
+			var altered envelope
+			if err := json.Unmarshal(header, &altered); err != nil {
+				t.Fatal(err)
+			}
+			altered.Encryption = legacyMode
+			modified, err := json.Marshal(altered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Delete(ctx, recoveryKey); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PutNew(ctx, recoveryKey, modified); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Recover(ctx, s, name("private"), v.Fingerprint()); err == nil {
+				t.Fatal("legacy recovery accepted a forged AES/off mode")
+			}
+		})
 	}
 }

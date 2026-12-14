@@ -19,9 +19,44 @@ import (
 	"time"
 )
 
-const macAgentLabel = "com.sovrel.agent"
-const macAgentPlist = "/Library/LaunchDaemons/com.sovrel.agent.plist"
-const macAgentService = "system/" + macAgentLabel
+type macRegistration struct {
+	label, config, account, logName string
+}
+
+func (r macRegistration) plist() string   { return "/Library/LaunchDaemons/" + r.label + ".plist" }
+func (r macRegistration) service() string { return "system/" + r.label }
+
+func macRegistrationFor(path string) (macRegistration, error) {
+	switch filepath.Clean(path) {
+	case macSystemConfig:
+		return macRegistration{"com.sovrel.system-agent", macSystemConfig, "root", "agent"}, nil
+	case macDesktopConfig:
+		return macRegistration{"com.sovrel.agent", macDesktopConfig, "", "desktop-agent"}, nil
+	default:
+		return macRegistration{}, errors.New("agent management requires an installed Sovrel profile")
+	}
+}
+
+// A persistent root service may only execute a binary on a trusted path.
+func checkMacRootPath(path string, directory bool) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != 0 || info.Mode().Perm()&0022 != 0 ||
+		(directory && !info.IsDir()) || (!directory && (!info.Mode().IsRegular() || info.Mode().Perm()&0100 == 0)) {
+		return fmt.Errorf("system agent requires a root-owned path writable only by root: %s", path)
+	}
+	acl, err := macRootPathHasExtendedACL(path)
+	if err != nil {
+		return err
+	}
+	if acl {
+		return fmt.Errorf("system agent refuses an extended ACL on %s", path)
+	}
+	return nil
+}
 
 func xmlValue(value string) string {
 	var out bytes.Buffer
@@ -113,9 +148,9 @@ func prepareMacAgentLog(path string, uid int, create bool) error {
 	return file.Chown(uid, -1)
 }
 
-func bootstrapMacAgent(ctx context.Context) error {
+func bootstrapMacAgent(ctx context.Context, plist string) error {
 	for attempt := 0; ; attempt++ {
-		err := launchctl(ctx, "bootstrap", "system", macAgentPlist)
+		err := launchctl(ctx, "bootstrap", "system", plist)
 		if err == nil || attempt == 9 || ctx.Err() != nil {
 			return err
 		}
@@ -129,71 +164,100 @@ func bootstrapMacAgent(ctx context.Context) error {
 	}
 }
 
+func (r macRegistration) data(logDir string) []byte {
+	return []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>` + r.label + `</string>
+<key>ProgramArguments</key><array><string>` + xmlValue(macProtectedCLI) + `</string><string>--config</string><string>` + xmlValue(r.config) + `</string><string>agent</string><string>run</string><string>--all</string></array>
+<key>UserName</key><string>` + xmlValue(r.account) + `</string><key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>ExitTimeOut</key><integer>180</integer>
+<key>StandardOutPath</key><string>` + logDir + "/" + r.logName + `.log</string>
+<key>StandardErrorPath</key><string>` + logDir + "/" + r.logName + `-error.log</string>
+</dict></plist>`)
+}
+
 func enableDaemon(ctx context.Context, configPath, account string, out io.Writer) error {
 	if os.Geteuid() != 0 {
 		return errors.New("enable the macOS agent as root")
 	}
-	layout, err := installedSetupLayout()
+	r, err := macRegistrationFor(configPath)
 	if err != nil {
 		return err
-	}
-	if filepath.Clean(configPath) != layout.config {
-		return errors.New("agent enable requires the installed configuration")
-	}
-	desktopAccount, uid, err := macAgentAccount(layout.admin)
-	if err != nil {
-		return err
-	}
-	if account != "sovrel" && account != desktopAccount {
-		return fmt.Errorf("the macOS agent runs as the Sovrel desktop account (%s)", desktopAccount)
-	}
-	c, activeConfig, err := agentEnableConfig(configPath)
-	if err != nil {
-		return err
-	}
-	if activeConfig != "" {
-		if err := validateAgentTasks(c); err != nil {
-			return err
-		}
-		if _, err := os.Stat(c.LocalVault); err != nil {
-			return fmt.Errorf("initialize the repository first: %w", err)
-		}
 	}
 	logDir := "/Library/Logs/Sovrel"
-	if err := prepareMacAgentLogs(logDir, uid); err != nil {
-		return err
+	if r.config == macSystemConfig {
+		if account != "root" {
+			return errors.New("the macOS system profile requires root")
+		}
+		for _, path := range []string{"/Library", "/Library/Application Support", macProtectedRoot, macProtectedRoot + "/bin", macProtectedCLI} {
+			if err := checkMacRootPath(path, path != macProtectedCLI); err != nil {
+				return err
+			}
+		}
+		if err := os.Mkdir(macSystemAdmin, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if err := checkMacRootPath(macSystemAdmin, true); err != nil {
+			return err
+		}
+		if err := os.Chmod(macSystemAdmin, 0700); err != nil {
+			return err
+		}
+		if err := os.Mkdir(logDir, 0711); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if err := checkMacRootPath(logDir, true); err != nil {
+			return err
+		}
+		for _, name := range []string{"agent.log", "agent-error.log"} {
+			if err := prepareMacAgentLog(filepath.Join(logDir, name), 0, true); err != nil {
+				return err
+			}
+		}
+	} else {
+		desktop, uid, err := macAgentAccount(macDesktopAdmin)
+		if err != nil {
+			return err
+		}
+		if account != "sovrel" && account != desktop {
+			return errors.New("desktop plans belong to the desktop account. Use sudo sovrel setup for system backups")
+		}
+		r.account = desktop
+		if err := prepareMacAgentLogs(logDir, uid); err != nil {
+			return err
+		}
 	}
-	data := []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>` + macAgentLabel + `</string>
-<key>ProgramArguments</key><array><string>/usr/local/bin/sovrel</string><string>--config</string><string>` + xmlValue(layout.config) + `</string><string>agent</string><string>run</string><string>--all</string></array>
-<key>UserName</key><string>` + xmlValue(desktopAccount) + `</string><key>RunAtLoad</key><true/>
-<key>KeepAlive</key><true/>
-<key>ExitTimeOut</key><integer>180</integer>
-<key>StandardOutPath</key><string>` + logDir + `/desktop-agent.log</string>
-<key>StandardErrorPath</key><string>` + logDir + `/desktop-agent-error.log</string>
-</dict></plist>`)
-	existing, err := os.ReadFile(macAgentPlist)
+	// Each service reads its own plans at runtime under its own identity.
+	data := r.data(logDir)
+	existing, err := os.ReadFile(r.plist())
 	if err == nil {
-		if !bytes.Contains(existing, []byte("<string>"+macAgentLabel+"</string>")) {
+		if !bytes.Contains(existing, []byte("<string>"+r.label+"</string>")) {
 			return errors.New("existing launchd service is not managed by Sovrel")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if bytes.Equal(existing, data) {
-		if launchctl(ctx, "print", macAgentService) == nil {
+		if launchctl(ctx, "print", r.service()) == nil {
 			fmt.Fprintln(out, "Sovrel agent is already enabled.")
 			return nil
 		}
-		if err := bootstrapMacAgent(ctx); err != nil {
+		if err := bootstrapMacAgent(ctx, r.plist()); err != nil {
 			return err
 		}
 		fmt.Fprintln(out, "Sovrel agent started with launchd.")
 		return nil
 	}
-	file, err := os.CreateTemp(filepath.Dir(macAgentPlist), ".sovrel-agent-*.plist")
+	// launchctl bootout terminates the current process immediately, even when
+	// it is saving a restore point. An installer or a second Enable request
+	// must not replace a loaded job with different arguments. The old agent
+	// can drain after its executable changes; refresh this plist once stopped.
+	if launchctl(ctx, "print", r.service()) == nil {
+		return errors.New("the macOS agent is running with an older service definition; finish the active operation and stop the agent before enabling the updated service")
+	}
+	file, err := os.CreateTemp(filepath.Dir(r.plist()), ".sovrel-agent-*.plist")
 	if err != nil {
 		return err
 	}
@@ -213,31 +277,30 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if launchctl(ctx, "print", macAgentService) == nil {
-		if err := launchctl(ctx, "bootout", macAgentService); err != nil {
-			return err
-		}
-	}
-	if err := os.Rename(file.Name(), macAgentPlist); err != nil {
+	if err := os.Rename(file.Name(), r.plist()); err != nil {
 		return err
 	}
-	if err := bootstrapMacAgent(ctx); err != nil {
+	if err := bootstrapMacAgent(ctx, r.plist()); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "Sovrel agent enabled and started with launchd.")
+	fmt.Fprintf(out, "Sovrel agent enabled and started as %s with launchd.\n", r.account)
 	return nil
 }
 
-func disableDaemon(ctx context.Context, out io.Writer) error {
+func disableDaemon(ctx context.Context, configPath string, out io.Writer) error {
 	if os.Geteuid() != 0 {
 		return errors.New("disable the macOS agent as root")
 	}
-	if launchctl(ctx, "print", macAgentService) == nil {
-		if err := launchctl(ctx, "bootout", macAgentService); err != nil {
+	r, err := macRegistrationFor(configPath)
+	if err != nil {
+		return err
+	}
+	if launchctl(ctx, "print", r.service()) == nil {
+		if err := launchctl(ctx, "bootout", r.service()); err != nil {
 			return err
 		}
 	}
-	if err := os.Remove(macAgentPlist); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(r.plist()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	fmt.Fprintln(out, "Sovrel agent disabled.")

@@ -27,12 +27,25 @@ func uninstallWindows(args []string, keepData bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	installed := filepath.Join(os.Getenv("ProgramFiles"), "Sovrel", "sovrel.exe")
+	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return err
+	}
+	installed := filepath.Join(programFiles, "Sovrel", "sovrel.exe")
 	if !strings.EqualFold(executable, installed) {
 		return errors.New("uninstall requires the installed Sovrel executable")
 	}
+	if err := checkWindowsProgramPath(filepath.Dir(installed), true); err != nil {
+		return err
+	}
+	if err := checkWindowsProgramPath(installed, false); err != nil {
+		return err
+	}
 	installer := filepath.Join(filepath.Dir(installed), "unins000.exe")
-	if info, err := os.Stat(installer); err == nil && info.Mode().IsRegular() {
+	if info, err := os.Lstat(installer); err == nil && info.Mode().IsRegular() {
+		if err := checkWindowsProgramPath(installer, false); err != nil {
+			return err
+		}
 		arguments := []string{"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"}
 		if keepData {
 			arguments = append(arguments, "/KEEPDATA")
@@ -50,30 +63,19 @@ func uninstallWindows(args []string, keepData bool, out io.Writer) error {
 		return err
 	}
 	helper := filepath.Join(filepath.Dir(installed), "uninstall.ps1")
-	data, err := os.ReadFile(helper)
+	if err := checkWindowsProgramPath(helper, false); err != nil {
+		return err
+	}
+	systemDir, err := windows.KnownFolderPath(windows.FOLDERID_System, windows.KF_FLAG_DEFAULT)
 	if err != nil {
 		return err
 	}
-	staged, err := os.CreateTemp("", "sovrel-uninstall-*.ps1")
-	if err != nil {
-		return err
-	}
-	if _, err := staged.Write(data); err != nil {
-		staged.Close()
-		os.Remove(staged.Name())
-		return err
-	}
-	if err := staged.Close(); err != nil {
-		os.Remove(staged.Name())
-		return err
-	}
-	commandArgs := []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", staged.Name(), "-ParentPid", strconv.Itoa(os.Getpid())}
+	commandArgs := []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper, "-ParentPid", strconv.Itoa(os.Getpid())}
 	if keepData {
 		commandArgs = append(commandArgs, "-KeepData")
 	}
-	command := exec.Command("powershell.exe", commandArgs...)
+	command := exec.Command(filepath.Join(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe"), commandArgs...)
 	if err := command.Start(); err != nil {
-		os.Remove(staged.Name())
 		return err
 	}
 	if err := command.Process.Release(); err != nil {

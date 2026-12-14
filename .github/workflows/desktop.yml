@@ -85,17 +85,21 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          foreach ($script in @('packaging/install-windows.ps1', 'packaging/uninstall-windows.ps1')) {
+          foreach ($script in @('packaging/install-windows.ps1', 'packaging/uninstall-windows.ps1', 'packaging/preflight-windows.ps1')) {
             $tokens = $null
             $parseErrors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$tokens, [ref]$parseErrors) | Out-Null
             if ($parseErrors.Count -ne 0) { $parseErrors | Format-List; exit 1 }
           }
+          $privilegedScripts = @('packaging/install-windows.ps1', 'packaging/uninstall-windows.ps1')
+          $unsafe = Select-String -Path $privilegedScripts -Pattern 'New-Object\s+-ComObject\s+WScript\.Shell|&\s+(icacls|schtasks)\.exe\b'
+          if ($unsafe) { $unsafe | Format-List; throw 'Privileged Windows packaging must not use user-registered COM or PATH-resolved tools' }
+          if (-not (Select-String -Path packaging/windows-installer.iss -Pattern '^\[Icons\]$')) { throw 'The Windows installer must create its Start Menu shortcut' }
       - name: Validate macOS installer syntax
         if: matrix.platform == 'macos'
         shell: bash
         run: |
-          for script in packaging/install-macos.sh packaging/uninstall-macos.sh packaging/build-macos-pkg.sh; do
+          for script in packaging/install-macos.sh packaging/uninstall-macos.sh packaging/build-macos-pkg.sh packaging/macos-pkg-scripts/preinstall packaging/macos-pkg-scripts/postinstall; do
             sh -n "$script"
           done
           xmllint --nonet --noout packaging/macos-installer/Distribution.xml
@@ -105,7 +109,7 @@ jobs:
         run: go test -mod=readonly -count=1 ./...
       - name: Test Windows backup and restore
         if: matrix.platform == 'windows'
-        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestExclusiveRepositoryAccess|TestWindowsDaemonStateSurvivesConcurrentReader|TestWindowsDaemonStateReadWaitsForSharingLock|TestWindowsAgentReportsStartupFailure|TestScheduledPlanOffersToStartTheAgent|TestPlanMenusShowRepositoryEncryption|TestBackupHandlesLegacySourceSnapshotModes|TestAgentDetectsExecutableReplacement|TestScheduledBackupWaitsForBusyRepository|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestDesktopAgentControlKeepsProfilesSeparate|TestPlanSetupAndRestoreNavigation|TestCopyActivityLogs|TestPlanScheduleSavesAutomatically|TestAgentReloadsScheduleWhileIdle|TestScheduledBackupStatusShowsRetry|TestAgentScheduleCommandAndIntervals|TestDaemonRetriesFromFailureCompletion|TestPlanEditorStaysOpenWhileEditingFolders|TestSettingsTabsKeepPreferencesAndUpdateActions|TestTrayTracksOverlappingBackups|TestTrayCancelActionTargetsTheActiveBackup|TestCancelScheduledBackupKeepsItsScheduleAndPreviousSnapshot|TestTrayFramesKeepLogoAndRotateBadge|TestTrayAttentionBadgeRemainsVisibleDuringBackup|TestNeedsAttentionUsesRedStatusAndTrayAlert|TestMonitorReportsScheduledBackupOnOtherPlan|TestFirstPlanButtonUsesDefaultWithoutConfiguration|TestFirstPlanButtonOffersRecoveryForExistingVault|TestRestoreTreeFiltersFileAndPreservesFolders|TestProgressPanelFollowsBackupAndVerification|TestProgressPanelShowsThroughputAndRemainingTime|TestScheduledBackupProgressFollowsSelectedPlan|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestWindowsDesktopPairUpdateRollback|TestWindowsBackupLockedSourceFiles|TestWindowsSourceLockRetry|TestWindowsBackupDirectoryJunctions|TestBackupContinuesWhenAFileDisappears|TestBackupContinuesWhenAnotherSourceIsUnavailable|TestSkipLockedFilesConfigSwitch|TestPlanMaintenanceCanSaveAndPreviewRetention|TestCalendarRetention|TestRollingS3MetadataCache|TestCompressionProfilesRoundTrip|TestSimpleBackupAndRestorePaths|TestRestorePreservesFilesWithCrossPlatformNames|TestPortableRestoreNamePolicy|TestActionFailureHintDistinguishesSourceLocks' ./...
+        run: go test -mod=readonly -count=1 -run 'TestWindowsLocalRoundTrip|TestExclusiveRepositoryAccess|TestWindowsDaemonStateSurvivesConcurrentReader|TestWindowsDaemonStateReadWaitsForSharingLock|TestWindowsAgentReportsStartupFailure|TestScheduledPlanOffersToStartTheAgent|TestPlanMenusShowRepositoryEncryption|TestBackupHandlesLegacySourceSnapshotModes|TestAgentDetectsExecutableReplacement|TestScheduledBackupWaitsForBusyRepository|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestDesktopAgentControlKeepsProfilesSeparate|TestPlanSetupAndRestoreNavigation|TestCopyActivityLogs|TestPlanScheduleSavesAutomatically|TestAgentReloadsScheduleWhileIdle|TestAgentRetriesConfigAfterTransientSharingViolation|TestScheduledBackupStatusShowsRetry|TestAgentScheduleCommandAndIntervals|TestDaemonRetriesFromFailureCompletion|TestPlanEditorStaysOpenWhileEditingFolders|TestSettingsTabsKeepPreferencesAndUpdateActions|TestTrayTracksOverlappingBackups|TestTrayCancelActionTargetsTheActiveBackup|TestCancelScheduledBackupKeepsItsScheduleAndPreviousSnapshot|TestTrayFramesKeepLogoAndRotateBadge|TestTrayAttentionBadgeRemainsVisibleDuringBackup|TestNeedsAttentionUsesRedStatusAndTrayAlert|TestMonitorReportsScheduledBackupOnOtherPlan|TestFirstPlanButtonUsesDefaultWithoutConfiguration|TestFirstPlanButtonOffersRecoveryForExistingVault|TestRestoreTreeFiltersFileAndPreservesFolders|TestProgressPanelFollowsBackupAndVerification|TestProgressPanelShowsThroughputAndRemainingTime|TestScheduledBackupProgressFollowsSelectedPlan|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestWindowsDesktopPairUpdateRollback|TestWindowsBackupLockedSourceFiles|TestWindowsSourceLockRetry|TestWindowsBackupDirectoryJunctions|TestBackupContinuesWhenAFileDisappears|TestBackupContinuesWhenAnotherSourceIsUnavailable|TestSkipLockedFilesConfigSwitch|TestPlanMaintenanceCanSaveAndPreviewRetention|TestCalendarRetention|TestRollingS3MetadataCache|TestCompressionProfilesRoundTrip|TestSimpleBackupAndRestorePaths|TestRestorePreservesFilesWithCrossPlatformNames|TestPortableRestoreNamePolicy|TestActionFailureHintDistinguishesSourceLocks|TestPrivilegedS3|TestS3CustomCABundle' ./...
       - name: Test Windows SMB backup and restore
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh
@@ -173,6 +177,41 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: ./tests/cli-windows-e2e.ps1 -Binary (Resolve-Path stage/sovrel.exe).Path
+      - name: Reject a writable legacy Windows install tree
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installed = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'Sovrel'
+          if (Test-Path -LiteralPath $installed) { throw 'Expected a clean Windows install path' }
+          $system = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'System32'
+          $icacls = Join-Path $system 'icacls.exe'
+          $ps51 = Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+          try {
+            New-Item -ItemType Directory -Path $installed | Out-Null
+            & $icacls $installed /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not protect the fixture root' }
+            & $icacls $installed /setowner '*S-1-5-32-544' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not assign fixture ownership' }
+            $unsafe = Join-Path $installed 'writable-child'
+            New-Item -ItemType Directory -Path $unsafe | Out-Null
+            & $icacls $unsafe /setowner '*S-1-5-32-544' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not assign child ownership' }
+            & $icacls $unsafe /grant:r '*S-1-5-32-545:(OI)(CI)F' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not make the child writable' }
+            $stdout = Join-Path $env:RUNNER_TEMP 'sovrel-unsafe-install.stdout'
+            $stderr = Join-Path $env:RUNNER_TEMP 'sovrel-unsafe-install.stderr'
+            $script = (Resolve-Path stage/install.ps1).Path
+            $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $script + '" -NoSetup'
+            $process = Start-Process -FilePath $ps51 -ArgumentList $arguments -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $output = (Get-Content -LiteralPath $stdout -Raw) + (Get-Content -LiteralPath $stderr -Raw)
+            if ($process.ExitCode -eq 0 -or $output -notmatch 'Refusing a user-writable program entry') {
+              throw "The ZIP installer did not reject a writable child before recursive ACL changes: $output"
+            }
+            if (Test-Path -LiteralPath (Join-Path $installed 'sovrel.exe')) { throw 'The ZIP installer wrote into an unsafe tree' }
+          } finally {
+            Remove-Item -LiteralPath $installed -Recurse -Force -ErrorAction Stop
+          }
       - name: Test installed Windows agent and removal
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -184,6 +223,17 @@ jobs:
           if (-not (Test-Path (Join-Path $installed 'Sovrel-GUI.exe'))) { throw 'GUI was not installed' }
           & (Join-Path $installed 'sovrel.exe') version
           & (Join-Path $installed 'Sovrel-GUI.exe') --version
+          $freshList = & (Join-Path $installed 'sovrel.exe') plan list
+          if ($LASTEXITCODE -ne 0 -or $freshList -notmatch '^PLAN\s+DESTINATION') { throw 'Fresh installed profile did not list zero plans' }
+          $firstInput = Join-Path $env:RUNNER_TEMP 'sovrel-first-init.input'
+          Set-Content -LiteralPath $firstInput -Value 'q' -NoNewline
+          $firstOutput = Join-Path $env:RUNNER_TEMP 'sovrel-first-init.stdout'
+          $firstError = Join-Path $env:RUNNER_TEMP 'sovrel-first-init.stderr'
+          $firstInit = Start-Process -FilePath (Join-Path $installed 'sovrel.exe') -ArgumentList 'init' -PassThru -Wait -RedirectStandardInput $firstInput -RedirectStandardOutput $firstOutput -RedirectStandardError $firstError
+          $firstText = (Get-Content -LiteralPath $firstOutput -Raw) + (Get-Content -LiteralPath $firstError -Raw)
+          if ($firstInit.ExitCode -eq 0 -or $firstText -notmatch 'Sovrel setup') { throw "Fresh init did not open the setup assistant: $firstText" }
+          if (Test-Path -LiteralPath (Join-Path $env:ProgramData 'Sovrel\config.yaml')) { throw 'Cancelled init wrote a configuration' }
+          $env:SOVREL_AGENT_TEST_ACCOUNT = 'LocalSystem'
           $env:SOVREL_AGENT_TEST_CONFIG = Join-Path $env:ProgramData 'Sovrel/config.yaml'
           $env:SOVREL_AGENT_TEST_CLI = Join-Path $installed 'sovrel.exe'
           $policy = "${env:SOVREL_AGENT_TEST_CLI}.update-policy"
@@ -193,14 +243,64 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Exercise the same post-install path used after Inno stages the program.
-          $postInstall = Join-Path $installed 'install.ps1'
-          Copy-Item ./stage/install.ps1 $postInstall
-          & $postInstall -NoSetup -AlreadyStaged
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-Content -Raw -LiteralPath $policy).Trim() -ne 'off') { throw 'Reinstallation did not preserve the update opt-out' }
-          & ./stage/uninstall.ps1
+          if ((Get-Content -Raw -LiteralPath $policy).Trim() -ne 'off') { throw 'Update opt-out was not saved' }
+          & $env:SOVREL_AGENT_TEST_CLI agent disable
+          if ($LASTEXITCODE -ne 0) { throw 'Could not stop the disposable test agent' }
+          $config = $env:SOVREL_AGENT_TEST_CONFIG
+          $icacls = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'System32\icacls.exe'
+          $createdConfig = -not (Test-Path -LiteralPath $config)
+          if ($createdConfig) {
+            Set-Content -LiteralPath $config -Value 'host: test'
+            & $icacls $config /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+            & $icacls $config /setowner '*S-1-5-32-544' | Out-Null
+          }
+          $originalAcl = Get-Acl -LiteralPath $config
+          try {
+            & $icacls $config /grant '*S-1-5-32-545:W' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the writable configuration fixture' }
+            $stdout = Join-Path $env:RUNNER_TEMP 'sovrel-untrusted-config.stdout'
+            $stderr = Join-Path $env:RUNNER_TEMP 'sovrel-untrusted-config.stderr'
+            $result = Start-Process -FilePath $env:SOVREL_AGENT_TEST_CLI -ArgumentList 'backup --all --dry-run' -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $output = (Get-Content -LiteralPath $stdout -Raw) + (Get-Content -LiteralPath $stderr -Raw)
+            if ($result.ExitCode -eq 0 -or $output -notmatch 'profile grants access to') {
+              throw "Elevated Sovrel did not reject a desktop-writable configuration: $output"
+            }
+          } finally {
+            Set-Acl -LiteralPath $config -AclObject $originalAcl
+            if ($createdConfig) { Remove-Item -LiteralPath $config -Force }
+          }
+          $plansRoot = Join-Path $env:ProgramData 'Sovrel\plans'
+          $createdPlansRoot = -not (Test-Path -LiteralPath $plansRoot)
+          if ($createdPlansRoot) {
+            New-Item -ItemType Directory -Path $plansRoot | Out-Null
+            & $icacls $plansRoot /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+            & $icacls $plansRoot /setowner '*S-1-5-32-544' | Out-Null
+          }
+          $badPlan = Join-Path $plansRoot 'untrusted-ci'
+          try {
+            New-Item -ItemType Directory -Path $badPlan | Out-Null
+            & $icacls $badPlan /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+            & $icacls $badPlan /setowner '*S-1-5-32-544' | Out-Null
+            Set-Content -LiteralPath (Join-Path $badPlan 'config.yaml') -Value 'host: test'
+            & $icacls (Join-Path $badPlan 'config.yaml') /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+            & $icacls (Join-Path $badPlan 'config.yaml') /setowner '*S-1-5-32-544' | Out-Null
+            & $icacls (Join-Path $badPlan 'config.yaml') /grant '*S-1-5-32-545:W' | Out-Null
+            $stdout = Join-Path $env:RUNNER_TEMP 'sovrel-untrusted-agent.stdout'
+            $stderr = Join-Path $env:RUNNER_TEMP 'sovrel-untrusted-agent.stderr'
+            $result = Start-Process -FilePath $env:SOVREL_AGENT_TEST_CLI -ArgumentList '--plan untrusted-ci agent run' -PassThru -Wait -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $output = (Get-Content -LiteralPath $stdout -Raw) + (Get-Content -LiteralPath $stderr -Raw)
+            if ($result.ExitCode -eq 0 -or $output -notmatch 'profile grants access to') {
+              throw "Elevated plan agent accepted a writable configuration: $output"
+            }
+          } finally {
+            Remove-Item -LiteralPath $badPlan -Recurse -Force -ErrorAction SilentlyContinue
+            if ($createdPlansRoot) { Remove-Item -LiteralPath $plansRoot -Force -ErrorAction SilentlyContinue }
+          }
+          & (Join-Path $installed 'uninstall.ps1')
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
+          foreach ($taskName in @('SovrelAgent', 'SovrelUpdater')) {
+            if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { throw "Scheduled task remained after uninstall: $taskName" }
+          }
       - name: Test one-file Windows installation and removal
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh
@@ -208,12 +308,31 @@ jobs:
           SOVREL_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
+          function Invoke-SovrelInstallerPhase {
+            param([string]$Label, [string]$FilePath, [string[]]$Arguments, [string]$LogPath)
+            Write-Host "Starting $Label"
+            $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -PassThru
+            if (-not $process.WaitForExit(180000)) {
+              Write-Host "$Label did not exit within 180 seconds (PID $($process.Id), $($process.ProcessName))."
+              if ($LogPath) { Get-Content -LiteralPath $LogPath -Tail 100 -ErrorAction SilentlyContinue }
+              Get-Process -Name 'sovrel*', 'unins*', 'is-*', powershell, pwsh -ErrorAction SilentlyContinue |
+                Select-Object ProcessName, Id | Format-Table | Out-Host
+              Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+              throw "$Label timed out"
+            }
+            Write-Host "$Label exited with code $($process.ExitCode)"
+            return $process.ExitCode
+          }
           $setup = (Get-ChildItem dist/sovrel-*-setup-windows-amd64.exe | Select-Object -First 1).FullName
           $setupLog = Join-Path $env:RUNNER_TEMP 'sovrel-setup.log'
-          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $setupLog + '"')) -PassThru -Wait
-          if ($setupResult.ExitCode -ne 0) {
+          Write-Host 'Checking the Windows installer preflight before silent setup'
+          $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packaging/preflight-windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows installer preflight failed: $LASTEXITCODE" }
+          $setupResult = Invoke-SovrelInstallerPhase -Label 'first install' -FilePath $setup -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $setupLog + '"')) -LogPath $setupLog
+          if ($setupResult -ne 0) {
             Get-Content -LiteralPath $setupLog -Tail 100 -ErrorAction SilentlyContinue
-            throw "Installer failed: $($setupResult.ExitCode)"
+            throw "Installer failed: $setupResult"
           }
           $installed = Join-Path $env:ProgramFiles 'Sovrel'
           foreach ($item in @('sovrel.exe', 'Sovrel-GUI.exe', 'unins000.exe')) {
@@ -233,14 +352,35 @@ jobs:
             throw 'The installed recovery kit is missing or unreadable'
           }
           $fingerprint = (Get-FileHash $privateKey -Algorithm SHA256).Hash
-          $removeResult = Start-Process -FilePath (Join-Path $installed 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA') -PassThru -Wait
-          if ($removeResult.ExitCode -ne 0) { throw "Keep-data uninstaller failed: $($removeResult.ExitCode)" }
+          # A disabled agent leaves a private preference marker. Preserve it
+          # through keep-data reinstall without silently restarting the agent.
+          & (Join-Path $installed 'sovrel.exe') agent disable
+          if ($LASTEXITCODE -ne 0) { throw 'Could not disable the installed agent before keep-data reinstall' }
+          $disabledMarker = Join-Path $env:ProgramData 'Sovrel\config.yaml.agent-disabled'
+          if (-not (Test-Path -LiteralPath $disabledMarker)) { throw 'Agent preference marker is missing' }
+          $removeResult = Invoke-SovrelInstallerPhase -Label 'keep-data uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA')
+          if ($removeResult -ne 0) { throw "Keep-data uninstaller failed: $removeResult" }
           if (-not (Test-Path $privateKey)) { throw 'Keep-data uninstall removed the recovery kit' }
-          $setupResult = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -PassThru -Wait
-          if ($setupResult.ExitCode -ne 0) { throw "Reinstall failed: $($setupResult.ExitCode)" }
+          $reinstallLog = Join-Path $env:RUNNER_TEMP 'sovrel-reinstall.log'
+          $setupResult = Invoke-SovrelInstallerPhase -Label 'reinstall' -FilePath $setup -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $reinstallLog + '"')) -LogPath $reinstallLog
+          if ($setupResult -ne 0) {
+            Get-Content -LiteralPath $reinstallLog -Tail 100 -ErrorAction SilentlyContinue
+            throw "Reinstall failed: $setupResult"
+          }
           if ((Get-FileHash $privateKey -Algorithm SHA256).Hash -ne $fingerprint) { throw 'Reinstall changed the recovery identity' }
-          $removeResult = Start-Process -FilePath (Join-Path $installed 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru -Wait
-          if ($removeResult.ExitCode -ne 0) { throw "Uninstaller failed: $($removeResult.ExitCode)" }
+          if (-not (Test-Path -LiteralPath $disabledMarker)) { throw 'Reinstall lost the disabled agent preference' }
+          if (Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue) { throw 'Reinstall restarted a deliberately disabled agent' }
+          $removeResult = Invoke-SovrelInstallerPhase -Label 'complete uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          if ($removeResult -ne 0) { throw "Uninstaller failed: $removeResult" }
+          # Inno removes its own uninstaller and directory after the main
+          # process exits. Give that short asynchronous cleanup time to finish.
+          for ($attempt = 0; $attempt -lt 40; $attempt++) {
+            if (-not (Test-Path $installed) -and
+                -not (Test-Path (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')) -and
+                -not (Test-Path (Join-Path $env:ProgramData 'Sovrel'))) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path $installed) { Get-ChildItem -LiteralPath $installed -Force -ErrorAction SilentlyContinue | Select-Object Name | Format-Table | Out-Host }
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')) { throw 'Recovery kit remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel')) { throw 'Local state remains after uninstall' }
@@ -260,6 +400,7 @@ jobs:
           if [[ -n "$SOVREL_VERSION" ]]; then version_flags="-X sovrel.local/sovrel/internal/app.Version=$SOVREL_VERSION"; fi
           go build -mod=readonly -trimpath -ldflags "$version_flags" -o stage/sovrel ./cmd/sovrel
           go build -mod=readonly -tags production -trimpath -ldflags "$version_flags" -o stage/sovrel-gui ./cmd/sovrel-gui
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o stage/sovrel-publish ./packaging/macos-publish
           if [[ "$GOARCH" == arm64 ]]; then
             test "$(lipo -archs stage/sovrel)" = arm64
             test "$(lipo -archs stage/sovrel-gui)" = arm64
@@ -280,7 +421,7 @@ jobs:
           mkdir -p stage/docs/screenshots stage/packaging/assets
           cp docs/screenshots/*.png docs/screenshots/README.md stage/docs/screenshots/
           cp packaging/assets/Sovrel.png stage/packaging/assets/
-          chmod 0755 stage/install.sh stage/uninstall.sh stage/sovrel stage/sovrel-gui
+          chmod 0755 stage/install.sh stage/uninstall.sh stage/sovrel stage/sovrel-gui stage/sovrel-publish
           name="sovrel-desktop-macos-$GOARCH.tar.gz"
           if [[ -n "$SOVREL_VERSION" ]]; then name="sovrel-$SOVREL_VERSION-desktop-macos-$GOARCH.tar.gz"; fi
           tar -czf "dist/$name" -C stage .
@@ -298,13 +439,35 @@ jobs:
         if: matrix.platform == 'macos' && matrix.arch == 'amd64'
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           sudo env SUDO_USER="$(id -un)" sh stage/install.sh --no-setup
-          test -x /Applications/Sovrel.app/Contents/MacOS/Sovrel
-          /usr/local/bin/sovrel version
-          /Applications/Sovrel.app/Contents/MacOS/Sovrel --version
+          protected='/Library/Application Support/Sovrel-System'
+          for path in "$protected/Sovrel.app/Contents/MacOS/Sovrel" /Applications/Sovrel.app /usr/local/bin/sovrel; do
+            ls -lde "$path" || true
+          done
+          readlink /Applications/Sovrel.app || true
+          readlink /usr/local/bin/sovrel || true
+          test -x "$protected/Sovrel.app/Contents/MacOS/Sovrel"
+          test "$(readlink /Applications/Sovrel.app)" = "$protected/Sovrel.app"
+          test "$(readlink /usr/local/bin/sovrel)" = "$protected/bin/sovrel"
+          "$protected/bin/sovrel" version
+          "$protected/Sovrel.app/Contents/MacOS/Sovrel" --version
+          printf 'remove this hidden file\n' > '/Library/Application Support/Sovrel/.uninstall-hidden'
           sudo env SUDO_USER="$(id -un)" sh stage/uninstall.sh
-          test ! -e /Applications/Sovrel.app
+          test ! -L /Applications/Sovrel.app
+          test ! -e "$protected"
+          test ! -e '/Library/Application Support/Sovrel'
+          target="$RUNNER_TEMP/sovrel-profile-link-target"
+          mkdir -p "$target"
+          printf 'keep\n' > "$target/sentinel"
+          sudo ln -s "$target" '/Library/Application Support/Sovrel'
+          if sudo env SUDO_USER="$(id -un)" sh stage/install.sh --no-setup > "$RUNNER_TEMP/sovrel-linked-profile.out" 2>&1; then
+            echo 'Installer accepted a linked desktop profile' >&2
+            exit 1
+          fi
+          grep -Fq 'existing desktop profile belongs to another account or is not a directory' "$RUNNER_TEMP/sovrel-linked-profile.out"
+          test "$(cat "$target/sentinel")" = keep
+          sudo rm '/Library/Application Support/Sovrel'
       - name: Upload unsigned test package
         if: matrix.platform != 'windows' || matrix.arch != 'arm64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -346,25 +509,69 @@ jobs:
           test -f "$amd64" && test -f "$arm64"
           sh packaging/build-macos-pkg.sh "$amd64" "$arm64" "$label" "$version"
           package="dist/sovrel-$label-setup-macos-universal.pkg"
+          protected='/Library/Application Support/Sovrel-System'
+          cli="$protected/bin/sovrel"
+          gui="$protected/Sovrel.app/Contents/MacOS/Sovrel"
           pkgutil --check-signature "$package" >/dev/null 2>&1 || true
+          go test -mod=readonly -c -o "$RUNNER_TEMP/update-trust.test" ./internal/update
+          sudo "$RUNNER_TEMP/update-trust.test" -test.v -test.run '^TestRoot(DesktopUpdateAndRollbackRejectWritableInstallation|RollbackRejectsUntrustedPreviousBeforeExecution)$'
+          sudo ln -s "$RUNNER_TEMP" "$protected"
+          if sudo /bin/sh packaging/macos-pkg-scripts/preinstall > "$RUNNER_TEMP/preinstall.out" 2>&1; then
+            echo 'Preinstall accepted a planted protected-directory symlink' >&2
+            exit 1
+          fi
+          grep -Fq "Symbolic link in package destination: $protected" "$RUNNER_TEMP/preinstall.out"
+          sudo rm "$protected"
+          applications_mode=$(stat -f %Lp /Applications)
+          if (( (0$applications_mode & 022) == 0 )); then
+            sudo chmod g+w /Applications
+            trap 'sudo chmod "$applications_mode" /Applications' EXIT
+          fi
+          mkdir -p "$RUNNER_TEMP/hostile-presentation"
+          printf 'outside data stays intact\n' > "$RUNNER_TEMP/hostile-presentation/keep"
+          sudo ln -s "$RUNNER_TEMP/hostile-presentation" /Applications/Sovrel.app
           sudo install -d -m 0700 /Library/Logs/Sovrel
           printf 'legacy agent log fixture\n' | sudo tee /Library/Logs/Sovrel/agent.log >/dev/null
           sudo chmod 0644 /Library/Logs/Sovrel/agent.log
-          sudo installer -pkg "$package" -target /
-          sudo launchctl print system/com.sovrel.agent >/dev/null
-          if [[ -f /usr/local/bin/sovrel.update-policy ]]; then
-            test "$(cat /usr/local/bin/sovrel.update-policy)" = stable
-            sudo launchctl print system/com.sovrel.update >/dev/null
-            sudo /usr/local/bin/sovrel update --automatic-policy=off
+          # Simulate the updater service from an older release. It is loaded
+          # but never executes; the package must replace and reload its guard.
+          cat > "$RUNNER_TEMP/sovrel-legacy-update.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>Label</key><string>com.sovrel.update</string>
+          <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>exec /usr/local/bin/sovrel update --scheduled</string></array>
+          <key>RunAtLoad</key><false/>
+          </dict></plist>
+          EOF
+          sudo install -m 0644 "$RUNNER_TEMP/sovrel-legacy-update.plist" /Library/LaunchDaemons/com.sovrel.update.plist
+          sudo launchctl bootstrap system /Library/LaunchDaemons/com.sovrel.update.plist
+          if ! sudo installer -dumplog -pkg "$package" -target /; then
+            sudo tail -200 /var/log/install.log >&2 || true
+            exit 1
           fi
+          test "$(readlink /Applications/Sovrel.app)" = "$protected/Sovrel.app"
+          test "$(readlink /usr/local/bin/sovrel)" = "$cli"
+          test "$(cat "$RUNNER_TEMP/hostile-presentation/keep")" = 'outside data stays intact'
+          test -x "$cli" && test -x "$gui"
+          sudo launchctl print system/com.sovrel.agent >/dev/null
+          sudo launchctl print system/com.sovrel.update >/dev/null
+          test "$(cat "$cli.update-policy")" = stable
+          grep -Fq "$gui" /Library/LaunchDaemons/com.sovrel.update.plist
+          sudo "$cli" update --automatic-policy=off
           test ! -r /Library/Logs/Sovrel/agent.log
-          SOVREL_AGENT_TEST_CLI=/usr/local/bin/sovrel SOVREL_AGENT_TEST_CONFIG='/Library/Application Support/Sovrel/config.yaml' \
+          sudo launchctl print system/com.sovrel.system-agent >/dev/null
+          go test -mod=readonly -c -o "$RUNNER_TEMP/system-agent.test" ./internal/app
+          sudo env SOVREL_AGENT_TEST_ACCOUNT=root SOVREL_AGENT_TEST_CLI="$cli" \
+            SOVREL_AGENT_TEST_CONFIG=/private/var/root/Sovrel/config.yaml \
+            "$RUNNER_TEMP/system-agent.test" -test.v -test.run '^(TestInstalledAgentBackupRestore|TestMacRootConfigRejectsWritablePath)$' -test.timeout 4m
+          SOVREL_AGENT_TEST_ACCOUNT="$(id -un)" SOVREL_AGENT_TEST_CLI="$cli" SOVREL_AGENT_TEST_CONFIG='/Library/Application Support/Sovrel/config.yaml' \
             go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
-          test "$(/usr/local/bin/sovrel version)" = "sovrel ${SOVREL_VERSION:-$version}"
-          test "$(/Applications/Sovrel.app/Contents/MacOS/Sovrel --version)" = "${SOVREL_VERSION:-$version}"
-          test "$(plutil -extract CFBundleDisplayName raw '/Applications/Sovrel.app/Contents/Resources/en.lproj/InfoPlist.strings')" = 'CRDF Sovrel'
+          test "$("$cli" version)" = "sovrel ${SOVREL_VERSION:-$version}"
+          test "$("$gui" --version)" = "${SOVREL_VERSION:-$version}"
+          test "$(plutil -extract CFBundleDisplayName raw "$protected/Sovrel.app/Contents/Resources/en.lproj/InfoPlist.strings")" = 'CRDF Sovrel'
           for key in CFBundleShortVersionString CFBundleVersion; do
-            test "$(plutil -extract "$key" raw /Applications/Sovrel.app/Contents/Info.plist)" = "$version"
+            test "$(plutil -extract "$key" raw "$protected/Sovrel.app/Contents/Info.plist")" = "$version"
           done
           test -f "$HOME/Sovrel-Recovery-Kit/private.json"
           fixture=$(mktemp -d "$RUNNER_TEMP/sovrel-installed.XXXXXX")
@@ -373,7 +580,6 @@ jobs:
           SOVREL_INSTALLED_FIXTURE="$fixture" SOVREL_INSTALLED_JOURNEY=1 go test -mod=readonly -tags production -count=1 -run '^TestInstalledMacFirstRunJourney$' ./cmd/sovrel-gui
           fingerprint=$(shasum -a 256 "$HOME/Sovrel-Recovery-Kit/private.json" | awk '{print $1}')
           vault=$(shasum -a 256 '/Library/Application Support/Sovrel/vault.json' | awk '{print $1}')
-          cli=/usr/local/bin/sovrel
           config='/Library/Application Support/Sovrel/config.yaml'
           wait_for_agent() {
             local plan=$1 previous_pid=$2 required_state=$3 expected_pid=${4:-} agent_status pid
@@ -403,10 +609,10 @@ jobs:
           "$cli" --config "$config" verify --full
           "$cli" --config "$config" restore latest --to "$fixture/restore-scheduled"
           cmp "$fixture/source/sample.txt" "$fixture/restore-scheduled/source/sample.txt"
+          printf 'obsolete desktop rollback seal\n' | sudo tee "$cli.previous-seal.json" >/dev/null
           sudo installer -pkg "$package" -target /
-          if [[ -f /usr/local/bin/sovrel.update-policy ]]; then
-            test "$(cat /usr/local/bin/sovrel.update-policy)" = off
-          fi
+          test ! -e "$cli.previous-seal.json"
+          test "$(cat "$cli.update-policy")" = off
           after=$(wait_for_agent default "$before" 'last_success=')
           wait_for_agent secondary "$before" '' "$after" >/dev/null
           printf 'Both plans moved from agent %s to %s.\n' "$before" "$after"
@@ -418,11 +624,13 @@ jobs:
             echo 'Reinstall changed the original vault.' >&2
             exit 1
           fi
-          sudo env SUDO_USER="$(id -un)" /bin/sh /usr/local/sbin/sovrel-uninstall
-          test ! -e /Applications/Sovrel.app
-          test ! -e /usr/local/bin/sovrel
+          sudo env SUDO_USER="$(id -un)" /bin/sh "$protected/bin/sovrel-uninstall"
+          test ! -L /Applications/Sovrel.app
+          test ! -L /usr/local/bin/sovrel
+          test ! -e "$protected"
           test ! -e "$HOME/Sovrel-Recovery-Kit"
           test ! -e '/Library/Application Support/Sovrel/config.yaml'
+          test ! -e '/Library/LaunchDaemons/com.sovrel.system-agent.plist'
 
           echo 'Testing an upgrade from the published v0.1.30 macOS installer.'
           legacy="$fixture/legacy"
@@ -432,16 +640,22 @@ jobs:
             https://github.com/crdffrance/Sovrel/releases/download/v0.1.30/sovrel-v0.1.30-setup-macos-universal.pkg
           printf 'd0e7b14448dd07bd8470dcdd8fa72fb8b0235d7f87a5be744e7f8341190cbd70  %s\n' "$legacy_package" | shasum -a 256 -c
           sudo installer -pkg "$legacy_package" -target /
-          [[ $("$cli" version) =~ ^sovrel\ v?0\.1\.30$ ]]
+          legacy_cli=/usr/local/bin/sovrel
+          [[ $("$legacy_cli" version) =~ ^sovrel\ v?0\.1\.30$ ]]
           printf 'backup committed by Sovrel v0.1.30' > "$legacy/source/example.txt"
           printf '%s\n' local legacy-mac "$legacy/repository" "$legacy/source" legacy-files \
-            30 02:15 off off off 30 auto aes-256-gcm random y | "$cli" --config "$config" setup
-          "$cli" --config "$config" backup --all
-          snapshot=$("$cli" --config "$config" snapshots | awk 'NR == 1 {print $1}')
+            30 02:15 off off off 30 auto aes-256-gcm random y | "$legacy_cli" --config "$config" setup
+          "$legacy_cli" --config "$config" backup --all
+          snapshot=$("$legacy_cli" --config "$config" snapshots | awk 'NR == 1 {print $1}')
           [[ $snapshot =~ ^[0-9a-f]{64}$ ]]
           shasum -a 256 "$config" "${config%/*}/vault.json" "${config%/*}/secret" \
             "$HOME/Sovrel-Recovery-Kit/private.json" > "$legacy/installation.sha256"
-          sudo installer -pkg "$package" -target /
+          if ! sudo installer -pkg "$package" -target /; then
+            sudo grep -E 'sovrel|Sovrel|postinstall|preinstall' /var/log/install.log | tail -100 >&2 || true
+            exit 1
+          fi
+          test "$(readlink /Applications/Sovrel.app)" = "$protected/Sovrel.app"
+          test "$(readlink /usr/local/bin/sovrel)" = "$cli"
           shasum -a 256 -c "$legacy/installation.sha256"
           "$cli" --config "$config" verify --full
           "$cli" --config "$config" restore "$snapshot" --to "$legacy/restored"

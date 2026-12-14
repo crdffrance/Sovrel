@@ -69,6 +69,9 @@ func runReplica(ctx context.Context, configPath string, args []string, out io.Wr
 	if err != nil {
 		return err
 	}
+	if err := validateRootOperationState(c); err != nil {
+		return err
+	}
 	journal.protect(c)
 	if c.Replica == nil {
 		return errors.New("configure replica in config.yaml first")

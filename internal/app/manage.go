@@ -190,8 +190,17 @@ func runUninstall(ctx context.Context, args []string, out, log io.Writer) error 
 	}
 	helper := ""
 	switch path {
+	case macProtectedCLI:
+		if runtime.GOOS != "darwin" {
+			return errors.New("uninstall requires an installed Sovrel executable")
+		}
+		helper = macProtectedRoot + "/bin/sovrel-uninstall"
 	case "/usr/local/bin/sovrel":
-		helper = "/usr/local/sbin/sovrel-uninstall"
+		if runtime.GOOS == "darwin" {
+			helper = macProtectedRoot + "/bin/sovrel-uninstall"
+		} else {
+			helper = "/usr/local/sbin/sovrel-uninstall"
+		}
 	case "/volume1/sovrel-admin/bin/sovrel":
 		helper = "/volume1/sovrel-admin/uninstall.sh"
 	default:
@@ -201,6 +210,9 @@ func runUninstall(ctx context.Context, args []string, out, log io.Writer) error 
 		return fmt.Errorf("uninstall helper is unavailable: %w", err)
 	} else if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return fmt.Errorf("uninstall helper must be an executable regular file: %s", helper)
+	}
+	if err := validateInstalledUninstallHelper(helper); err != nil {
+		return err
 	}
 	helperArgs, err := uninstallHelperArgs(ctx, helper, keepData, help)
 	if err != nil {
@@ -215,7 +227,7 @@ func runUninstall(ctx context.Context, args []string, out, log io.Writer) error 
 			}
 		}
 	}
-	if !help && path == "/usr/local/bin/sovrel" {
+	if !help && runtime.GOOS == "linux" && path == "/usr/local/bin/sovrel" {
 		if _, err := os.Stat("/run/systemd/system"); err == nil {
 			// The installed helper may predate the current binary after an update.
 			// Stop and check services here before any helper can remove local state.
@@ -224,10 +236,10 @@ func runUninstall(ctx context.Context, args []string, out, log io.Writer) error 
 				{"disable", "--now", "sovrel-backup.timer"},
 				{"stop", "sovrel-backup.service"},
 			} {
-				_ = exec.CommandContext(ctx, "systemctl", args...).Run()
+				_ = exec.CommandContext(ctx, "/usr/bin/systemctl", args...).Run()
 			}
 			for _, unit := range []string{"sovrel-daemon.service", "sovrel-backup.service"} {
-				if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", unit).Run() == nil {
+				if exec.CommandContext(ctx, "/usr/bin/systemctl", "is-active", "--quiet", unit).Run() == nil {
 					return fmt.Errorf("%s is still running; stop it before uninstalling", unit)
 				}
 			}

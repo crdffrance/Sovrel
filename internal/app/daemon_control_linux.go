@@ -19,10 +19,14 @@ import (
 //go:embed sovrel-daemon.service
 var daemonUnit []byte
 
-const daemonUnitPath = "/etc/systemd/system/sovrel-daemon.service"
+const (
+	daemonUnitPath     = "/etc/systemd/system/sovrel-daemon.service"
+	linuxSystemctlPath = "/usr/bin/systemctl"
+	linuxRunuserPath   = "/usr/sbin/runuser"
+)
 
 func systemctl(ctx context.Context, args ...string) error {
-	command := exec.CommandContext(ctx, "systemctl", args...)
+	command := exec.CommandContext(ctx, linuxSystemctlPath, args...)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemctl %s: %s: %w", strings.Join(args, " "), strings.TrimSpace(string(output)), err)
@@ -40,13 +44,40 @@ func requireDaemonSystemd() error {
 	return nil
 }
 
+func linuxAgentUnit(account string) ([]byte, error) {
+	switch account {
+	case "root":
+		return daemonUnit, nil
+	case "sovrel":
+		return bytes.Replace(daemonUnit, []byte("User=root\nGroup=root\n"), []byte("User=sovrel\nGroup=sovrel\n"), 1), nil
+	default:
+		return nil, errors.New("daemon account must be sovrel or root")
+	}
+}
+
+func checkLinuxAgentAccount(ctx context.Context, account string) error {
+	return checkLinuxAgentAccountWithCommand(ctx, account, linuxSystemctlPath)
+}
+
+func checkLinuxAgentAccountWithCommand(ctx context.Context, account, command string) error {
+	output, err := exec.CommandContext(ctx, command, "show", "--property=User", "--value", "sovrel-daemon.service").Output()
+	if err != nil {
+		return fmt.Errorf("check systemd agent account: %w", err)
+	}
+	effective := strings.TrimSpace(string(output))
+	if effective == "" || effective == "0" {
+		effective = "root"
+	}
+	if effective != account {
+		return fmt.Errorf("systemd selects %s instead of %s. Review sovrel-daemon.service overrides with systemctl cat sovrel-daemon.service. No running job was stopped", effective, account)
+	}
+	return nil
+}
+
 func installDaemonUnit(account string) (bool, error) {
-	unit := daemonUnit
-	if account == "root" {
-		unit = bytes.ReplaceAll(daemonUnit, []byte("User=sovrel\nGroup=sovrel\n"), []byte("User=root\nGroup=root\n"))
-		// Keep the installed state directory's ownership. systemd would
-		// otherwise recursively chown existing vault and cache files.
-		unit = bytes.ReplaceAll(unit, []byte("StateDirectory=sovrel\nStateDirectoryMode=0700\n"), nil)
+	unit, err := linuxAgentUnit(account)
+	if err != nil {
+		return false, err
 	}
 	if info, err := os.Lstat(daemonUnitPath); err == nil {
 		if !info.Mode().IsRegular() {
@@ -121,20 +152,20 @@ func checkAgentAccountAccess(ctx context.Context, c Config, configPath, account 
 		if item.path == "" {
 			return fmt.Errorf("%s is not configured", item.description)
 		}
-		if err := exec.CommandContext(ctx, "runuser", "-u", account, "--", "/usr/bin/test", item.flag, item.path).Run(); err != nil {
+		if err := exec.CommandContext(ctx, linuxRunuserPath, "-u", account, "--", "/usr/bin/test", item.flag, item.path).Run(); err != nil {
 			return fmt.Errorf("%s cannot access %s (%s); adjust permissions or use agent enable --user root", account, item.description, item.path)
 		}
 	}
 	if backupScheduleLabel(c) != "off" {
 		for _, job := range c.Jobs {
 			if job.Database != nil && job.Database.DefaultsFile != "" {
-				if err := exec.CommandContext(ctx, "runuser", "-u", account, "--", "/usr/bin/test", "-r", job.Database.DefaultsFile).Run(); err != nil {
+				if err := exec.CommandContext(ctx, linuxRunuserPath, "-u", account, "--", "/usr/bin/test", "-r", job.Database.DefaultsFile).Run(); err != nil {
 					return fmt.Errorf("%s cannot read database credentials %s; adjust permissions or use agent enable --user root", account, job.Database.DefaultsFile)
 				}
 			}
 			for _, root := range job.Roots {
 				for _, flag := range []string{"-r", "-x"} {
-					if err := exec.CommandContext(ctx, "runuser", "-u", account, "--", "/usr/bin/test", flag, root.Path).Run(); err != nil {
+					if err := exec.CommandContext(ctx, linuxRunuserPath, "-u", account, "--", "/usr/bin/test", flag, root.Path).Run(); err != nil {
 						return fmt.Errorf("%s cannot access backup source %s; adjust permissions or use agent enable --user root", account, root.Path)
 					}
 				}
@@ -162,6 +193,20 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if err != nil {
 		return err
 	}
+	if account == "root" {
+		if err := checkSystemAgentPlanAccess(configPath, ""); err != nil {
+			return err
+		}
+		plans, err := ListPlans(configPath)
+		if err != nil {
+			return err
+		}
+		for _, plan := range plans {
+			if err := checkSystemAgentPlanAccess(configPath, plan.Config); err != nil {
+				return fmt.Errorf("cannot run plan %s as root: %w", plan.Name, err)
+			}
+		}
+	}
 	if activeConfig != "" {
 		if err := validateAgentTasks(c); err != nil {
 			return err
@@ -176,7 +221,20 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 			return err
 		}
 	}
-	wasActive := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "sovrel-daemon.service").Run() == nil
+	// A local drop-in may pin a different account. Check it before
+	// changing the managed unit, so a failed migration leaves it intact.
+	if _, err := os.Lstat(daemonUnitPath); err == nil {
+		paths, err := exec.CommandContext(ctx, linuxSystemctlPath, "show", "--property=DropInPaths", "--value", "sovrel-daemon.service").Output()
+		if err != nil {
+			return fmt.Errorf("check systemd overrides: %w", err)
+		}
+		if len(bytes.TrimSpace(paths)) != 0 {
+			if err := checkLinuxAgentAccount(ctx, account); err != nil {
+				return err
+			}
+		}
+	}
+	wasActive := exec.CommandContext(ctx, linuxSystemctlPath, "is-active", "--quiet", "sovrel-daemon.service").Run() == nil
 	changed, err := installDaemonUnit(account)
 	if err != nil {
 		return err
@@ -184,18 +242,21 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if err := systemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}
-	if err := systemctl(ctx, "enable", "--now", "sovrel-daemon.service"); err != nil {
+	if err := checkLinuxAgentAccount(ctx, account); err != nil {
 		return err
 	}
-	if changed && wasActive {
-		if err := systemctl(ctx, "try-restart", "sovrel-daemon.service"); err != nil {
-			return err
-		}
+	if err := systemctl(ctx, "enable", "--now", "sovrel-daemon.service"); err != nil {
+		return err
 	}
 	if _, err := os.Stat("/etc/systemd/system/sovrel-backup.timer"); err == nil {
 		if err := systemctl(ctx, "disable", "--now", "sovrel-backup.timer"); err != nil {
 			return err
 		}
+	}
+	if changed && wasActive {
+		// Never send SIGTERM to a worker while it may be uploading a snapshot.
+		fmt.Fprintf(out, "Sovrel agent configured as %s for its next start. Running operations were left intact.\n", account)
+		return nil
 	}
 	if activeConfig == "" {
 		fmt.Fprintf(out, "Sovrel agent enabled as %s. Waiting for a backup plan.\n", account)
@@ -205,7 +266,7 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	return nil
 }
 
-func disableDaemon(ctx context.Context, out io.Writer) error {
+func disableDaemon(ctx context.Context, configPath string, out io.Writer) error {
 	if err := requireDaemonSystemd(); err != nil {
 		return err
 	}

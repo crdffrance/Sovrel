@@ -10,7 +10,8 @@ import (
 	"path/filepath"
 )
 
-const macDesktopProgram = "/Applications/Sovrel.app/Contents/MacOS/Sovrel"
+const macDesktopProgram = macProtectedGUI
+const macLegacyDesktopProgram = "/Applications/Sovrel.app/Contents/MacOS/Sovrel"
 const macDesktopLabel = "fr.crdf.sovrel.gui"
 
 func desktopStartupPath() (string, error) {
@@ -33,15 +34,30 @@ func desktopStartupStatus() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(data, desktopStartupPlist()), nil
+	if bytes.Equal(data, desktopStartupPlist()) {
+		return true, nil
+	}
+	if bytes.Equal(data, desktopStartupPlistFor(macLegacyDesktopProgram)) {
+		// Existing users keep launch-at-login enabled. Move the next login to
+		// the protected executable instead of a replaceable /Applications link.
+		if err := setDesktopStartup(true); err != nil {
+			return true, fmt.Errorf("migrate Sovrel launch at login: %w", err)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func desktopStartupPlist() []byte {
+	return desktopStartupPlistFor(macDesktopProgram)
+}
+
+func desktopStartupPlistFor(program string) []byte {
 	return []byte(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>` + macDesktopLabel + `</string>
-<key>ProgramArguments</key><array><string>` + macDesktopProgram + `</string><string>--background</string></array>
+<key>ProgramArguments</key><array><string>` + program + `</string><string>--background</string></array>
 <key>RunAtLoad</key><true/>
 </dict></plist>
 `)
@@ -56,7 +72,9 @@ func setDesktopStartup(enabled bool) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(current) != macDesktopProgram {
+	currentInfo, currentErr := os.Stat(current)
+	installedInfo, installedErr := os.Stat(macDesktopProgram)
+	if currentErr != nil || installedErr != nil || !os.SameFile(currentInfo, installedInfo) {
 		return fmt.Errorf("install Sovrel before enabling launch at sign-in")
 	}
 	if !enabled {

@@ -57,6 +57,10 @@ func TestDesktopSetupLocalBackupRestore(t *testing.T) {
 	if err := os.Remove(header); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate failure before either recovery envelope reached the destination.
+	if err := os.Remove(filepath.Join(configured.Repository.LocalPath, filepath.FromSlash(configured.Repository.Prefix), "repo", "phrase-recovery-v1")); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeSetupFile(desktopSetupMarker(layout.vault), []byte("Sovrel desktop setup\n"), 0600, os.Geteuid(), os.Getegid()); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +79,40 @@ func TestDesktopSetupLocalBackupRestore(t *testing.T) {
 		if err := Run(context.Background(), command, &out, &log); err != nil {
 			t.Fatalf("%v: %v\n%s\n%s", args, err, out.String(), log.String())
 		}
+	}
+	if err := os.Remove(filepath.Join(configured.Repository.LocalPath, filepath.FromSlash(configured.Repository.Prefix), "repo", "phrase-recovery-v1")); err != nil {
+		t.Fatal(err)
+	}
+	var enrollmentOut, enrollmentLog bytes.Buffer
+	if err := Run(t.Context(), []string{"--config", layout.config, "recovery", "enable-phrase"}, &enrollmentOut, &enrollmentLog); err != nil || !strings.Contains(enrollmentOut.String(), "ready") {
+		t.Fatalf("enroll old repository without another backup: %v, output=%s, log=%s", err, enrollmentOut.String(), enrollmentLog.String())
+	}
+	session, points, err := OpenDesktopRecoverySession(t.Context(), DesktopSetup{
+		RepositoryType: "local", LocalPath: configured.Repository.LocalPath,
+		Prefix: configured.Repository.Prefix, Phrase: "A long memorable phrase for this test",
+		RecoveryKit: filepath.Join(root, "missing-kit"),
+	})
+	if err != nil || len(points) != 1 || session.Recovery.Phrase != "" || session.UnlockedVault == nil {
+		t.Fatalf("phrase-only desktop recovery session: points=%d, error=%v", len(points), err)
+	}
+	if _, err := session.Entries(t.Context(), points[0].ID); err != nil {
+		t.Fatalf("reopen restore point without retaining phrase: %v", err)
+	}
+	if err := os.Rename(layout.vault, layout.vault+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	var offlineOut, offlineLog bytes.Buffer
+	if err := Run(t.Context(), []string{"--config", layout.config, "--phrase-file", layout.secret, "snapshots"}, &offlineOut, &offlineLog); err != nil || !strings.Contains(offlineOut.String(), points[0].ID) {
+		t.Fatalf("CLI phrase-only recovery: %v, output=%s, log=%s", err, offlineOut.String(), offlineLog.String())
+	}
+	if err := Run(t.Context(), []string{"--config", layout.config, "--phrase-file", layout.secret, "restore", points[0].ID, "--to", filepath.Join(root, "restored-by-phrase")}, &offlineOut, &offlineLog); err != nil {
+		t.Fatalf("restore old snapshot with only the phrase: %v, log=%s", err, offlineLog.String())
+	}
+	if recovered, err := os.ReadFile(filepath.Join(root, "restored-by-phrase", "source", "sample.txt")); err != nil || string(recovered) != "Sovrel desktop backup test\n" {
+		t.Fatalf("phrase-only restored file: %q, %v", recovered, err)
+	}
+	if err := os.Rename(layout.vault+".saved", layout.vault); err != nil {
+		t.Fatal(err)
 	}
 	restored, err := os.ReadFile(filepath.Join(root, "restored", "source", "sample.txt"))
 	if err != nil || string(restored) != "Sovrel desktop backup test\n" {

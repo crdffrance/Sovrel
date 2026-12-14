@@ -53,6 +53,16 @@ func main() {
 	}
 	smoke := len(os.Args) == 2 && os.Args[1] == "--smoke-test"
 	noTray := len(os.Args) == 2 && os.Args[1] == "--no-tray"
+	if !smoke {
+		relaunched, err := ensureDesktopElevation(os.Args[1:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return
+		}
+		if relaunched {
+			return
+		}
+	}
 	appID := "fr.crdf.sovrel"
 	if smoke {
 		// Hosted Windows runners do not provide a normal desktop profile for
