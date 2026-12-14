@@ -104,6 +104,32 @@ func TestInterruptedRestore(t *testing.T) {
 	}
 }
 
+func TestInterruptedMultiPathRestoreKeepsSelection(t *testing.T) {
+	r := setup(t)
+	r.chunks(t, "alpha")
+	missingPack := r.chunks(t, "bravo")
+	r.chunks(t, "charlie")
+	id := r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("a", "alpha"), r.file("b", "bravo"), r.file("c", "charlie")})
+	dest := t.TempDir()
+	if err := RestorePathsWithProgress(t.Context(), interruptedRead{r.s, "packs/" + missingPack}, r.v, id, []string{"b", "a"}, dest, "", nil, 1); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("expected interrupted transfer: %v", err)
+	}
+	if err := RestorePathsWithProgress(t.Context(), r.s, r.v, id, []string{"a", "c"}, dest, "", nil, 1); err == nil {
+		t.Fatal("resumed with a changed selection")
+	}
+	if err := RestorePathsWithProgress(t.Context(), r.s, r.v, id, []string{"a", "b"}, dest, "", nil, 1); err != nil {
+		t.Fatalf("resume selected files: %v", err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if _, err := os.ReadFile(filepath.Join(dest, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dest, "c")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("restored an unselected file", err)
+	}
+}
+
 func TestRestoreExercise(t *testing.T) {
 	r := setup(t)
 	r.chunks(t, "old")

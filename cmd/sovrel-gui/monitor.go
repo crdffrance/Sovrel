@@ -95,7 +95,11 @@ func agentProblemText(state app.DesktopPlanState) string {
 	if state.SkippedLockedFiles+state.SkippedSourceEntries > 0 {
 		partial = "The latest backup omitted files. Review its restore point."
 	}
-	return strings.Join(nonEmpty(missingAgent, partial, state.AgentError, state.BackupError, state.VerifyError, state.PruneError), "\n")
+	stale := ""
+	if limit := app.ProtectionAgeLimit(state.BackupInterval, state.ProtectionMaxAge); limit > 0 && !state.LastSuccess.IsZero() && time.Since(state.LastSuccess) > limit {
+		stale = "No recent complete restore point. Review the backup schedule and latest activity."
+	}
+	return strings.Join(nonEmpty(missingAgent, partial, stale, state.AgentError, state.BackupError, state.VerifyError, state.PruneError), "\n")
 }
 
 func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, last map[string]*agentNoticeState) {

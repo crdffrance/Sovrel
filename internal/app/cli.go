@@ -101,6 +101,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   daemon ...                            alias for agent
   snapshots                              list committed snapshots
   restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore or resume in DIR
+  restore SNAPSHOT --to DIR --paths-json '["a","b"]' restore selected paths together
   restore list                          list available snapshots
   verify [--full] [--restore-test]       verify packs and optionally test recovery
   retention show | set | pin | unpin    manage restore-point retention
@@ -461,7 +462,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	var all, dry, full, apply, latest, configure, estimate bool
 	var skipLockedFiles, resumeSQL, restoreTest bool
 	workers := parallel.DefaultWorkers
-	var dest, selection, token, backupJob, restoreJob, backupInclude, backupExclude string
+	var dest, selection, pathsJSON, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
 	if parallelCommand {
 		if value := os.Getenv("SOVREL_WORKERS"); value != "" {
@@ -489,6 +490,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "restore":
 		flags.StringVar(&dest, "to", "", "destination")
 		flags.StringVar(&selection, "path", "", "path or directory in the snapshot")
+		flags.StringVar(&pathsJSON, "paths-json", "", "JSON array of paths to restore together")
 		flags.StringVar(&restoreJob, "job", "", "backup name for latest snapshot selection")
 		flags.BoolVar(&latest, "latest", false, "restore the latest matching snapshot")
 	case "verify":
@@ -811,9 +813,19 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return verifyRepository(s, "Verify")
 	}
 	if cmd == "restore" {
-		selection, restoreJob, err = resolveRestorePath(c, selection, restoreJob)
-		if err != nil {
-			return err
+		var selectedPaths []string
+		if pathsJSON != "" {
+			if selection != "" || latest || restoreJob != "" || pos == "latest" {
+				return errors.New("--paths-json requires an explicit snapshot and cannot be combined with --path, --job or --latest")
+			}
+			if err := json.Unmarshal([]byte(pathsJSON), &selectedPaths); err != nil || len(selectedPaths) == 0 {
+				return errors.New("--paths-json needs a nonempty JSON array of archive paths")
+			}
+		} else {
+			selection, restoreJob, err = resolveRestorePath(c, selection, restoreJob)
+			if err != nil {
+				return err
+			}
 		}
 		if latest {
 			pending, e := maint.PendingRestore(dest, v, selection)
@@ -847,6 +859,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		journal.info("Restoring into %s...", dest)
 		reportOperation(ctx, OperationProgress{Phase: PhaseRestore})
+		if len(selectedPaths) > 0 {
+			return maint.RestorePathsWithProgress(ctx, s, v, pos, selectedPaths, dest, cache, observeRestore(ctx, journal), workers)
+		}
 		return maint.RestoreWithProgress(ctx, s, v, pos, selection, dest, cache, observeRestore(ctx, journal), workers)
 	}
 	if cmd == "status" {

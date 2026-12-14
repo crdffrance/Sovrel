@@ -54,9 +54,9 @@ Choose **Edit plan → Schedule** to set backup, verification and cleanup interv
 
 | Where | What you can do |
 | --- | --- |
-| **Plans** | Run a backup, compare the latest restore point with the last complete point, check the next run and inspect **Integrity**. A partial point remains available but does not count as a complete backup. Use **Quick verification** or **Full verification**, or select a running plan to see its scheduled backup's progress and rate. Right-click a plan and choose **Remove plan…** to stop its future runs and keep its repository and recovery kit. |
-| **Edit plan** | Add or remove folders, configure SQL jobs, set intervals, and test the saved destination. Choose retention and compression under **Maintenance**. |
-| **Restore** | Filter dated restore points and search their file tree. Restore one item or a whole point into a fresh folder. **Omitted files…** explains what a partial backup left out. |
+| **Plans** | Run a backup, compare the latest restore point with the last complete point, check the next run and inspect **Integrity**. A partial point remains available but does not count as a complete backup. Set a freshness warning under **Edit plan → Schedule**. Use **Quick verification** or **Full verification**, or select a running plan to see its scheduled backup's progress and rate. Right-click a plan and choose **Remove plan…** to stop its future runs and keep its repository and recovery kit. |
+| **Edit plan** | Add or remove folders, configure SQL jobs, set intervals, and test the saved destination. Under **Maintenance**, reconnect an S3 or SMB account after its credentials change; Sovrel checks access and repository identity before saving. Choose retention and compression there too. |
+| **Restore** | Filter dated restore points, search one point or use **Find across dates** to locate versions of a file. Select one item, add several files or folders to the restore selection, or restore a whole point into a fresh folder. **Omitted files…** explains what a partial backup left out. |
 | **Activity** | Review manual and scheduled operations. **Copy logs** copies the retained operation history and session log as plain text. A running backup or restore shows its phase, progress, rate and estimated time remaining when enough data is available. |
 | **About** | Open **About** beside **Settings** for the installed version and the CRDF website. |
 | **Settings → Desktop** | Start CRDF Sovrel at sign-in. On macOS, **Show CRDF Sovrel in the Dock** adds a Dock icon alongside the menu-bar icon. |

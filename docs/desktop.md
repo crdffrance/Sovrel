@@ -22,6 +22,8 @@ Open **Edit plan → Sources → Databases** and enter a backup name, engine, da
 2. Turn on **Back up this plan automatically** and choose a frequency. **Daily at (local time)** appears for the `daily` frequency. Enter a time in `HH:MM`. An interval such as `6h` follows the agent's backup runs.
 3. Open **Integrity and retention schedules** to set **Verify** and **Clean up** independently. Choose `off` to pause either task.
 
+**Alert if no complete point for** controls the plan's freshness warning. `auto` means twice the backup interval; choose a duration such as `24h` or `7d`, or `off` to disable this warning. A partial backup does not clear the warning.
+
 Valid changes save automatically. A short typing delay lets you finish an interval or a time before it is saved. **Done** applies a valid edit still waiting to be saved and closes the editor. If a value is invalid, the editor shows the error and keeps the previous saved settings. Starting the background agent can require system administrator approval.
 
 Turn off **Back up this plan automatically** to pause future backups for that plan. Scheduled verification and cleanup follow their own settings. The agent stays idle for a plan when all three tasks are off. **Edit plan → Maintenance → Stop background agent…** stops automatic operations for this agent’s plans. The Maintenance tab shows the active account. Linux and macOS [system plans](cli.md#system-and-personal-plans) run separately from personal plans. Use **Cancel backup** to stop a backup already in progress.
@@ -47,6 +49,12 @@ A successful **Back up now** run for the whole plan resets its backup schedule. 
 2. Click **Copy logs**. When **Logs copied** appears, paste the report into a support message or a text file.
 
 The plain-text report includes the app version and platform, up to 60 recent operations across plans, and up to 1 MiB of the current desktop session log. The history includes reported results from scheduled tasks. The report marks older session entries that were trimmed. Review any local paths or server names before sharing it.
+
+## Find and restore files
+
+In **Restore**, use **Find across dates** to search file paths in every restore point. The search reads authenticated backup manifests and shows up to 250 matching file versions. Choose a result to open its restore point. To restore several items together, select each file or folder in the tree and click **Add to restore**; the summary shows the selected file count and size. Choose an empty destination and confirm the restore. If it is interrupted, choose the same point, selection and destination to continue.
+
+If an S3 key or SMB password changes, open **Edit plan → Maintenance → Reconnect account…**. Enter the replacement account and secret. Sovrel checks access and verifies that the location contains the plan's original repository before it saves the new credentials. For SMB, it also checks write access. This control does not move a repository.
 
 ## Use the tray or menu bar
 

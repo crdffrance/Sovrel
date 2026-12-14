@@ -115,6 +115,19 @@ func TestMonitorReportsScheduledBackupOnOtherPlan(t *testing.T) {
 	await("")
 }
 
+func TestAgentAttentionIncludesStoppedAndStalePlans(t *testing.T) {
+	state := app.DesktopPlanState{BackupInterval: "6h", LastSuccess: time.Now().Add(-48 * time.Hour)}
+	problem := agentProblemText(state)
+	if !strings.Contains(problem, "not running") || !strings.Contains(problem, "No recent complete") {
+		t.Fatal(problem)
+	}
+	state.AgentRunning = true
+	state.ProtectionMaxAge = "off"
+	if problem := agentProblemText(state); problem != "" {
+		t.Fatal(problem)
+	}
+}
+
 func TestAgentNotificationsRespectCategoriesAndChanges(t *testing.T) {
 	var notices []string
 	s := &Service{onNotify: func(title, body string) error {
