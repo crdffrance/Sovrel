@@ -434,5 +434,6 @@
   "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Deze back-up vereist de herstelkit. Herstel via geheime zin was bij het maken niet ingeschakeld.",
   "The phrase or recovery kit does not match this backup. Check the original credentials.": "De geheime zin of herstelkit past niet bij deze back-up. Controleer de oorspronkelijke gegevens.",
   "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Met uw geheime zin kunt u deze back-up op een andere computer herstellen. Bewaar de optionele herstelkit apart.",
-  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Bewaar uw herstelgegevens veilig. De zin voor dit plan ontgrendelt het op een andere computer; de herstelkit is een extra optie. Start uw eerste back-up wanneer u klaar bent."
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Bewaar uw herstelgegevens veilig. De zin voor dit plan ontgrendelt het op een andere computer; de herstelkit is een extra optie. Start uw eerste back-up wanneer u klaar bent.",
+  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Herstel via geheime zin kon niet worden gecontroleerd. Gebruik de herstelkit en bekijk Activiteit."
 }

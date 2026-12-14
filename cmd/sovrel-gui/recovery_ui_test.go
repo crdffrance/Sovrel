@@ -70,6 +70,11 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 	}
 	u.dispatch(func() { test.Tap(w.form.test) })
 	waitForError(0, productName+" backup found")
+	u.dispatch(func() {
+		if w.useKit.Checked != (saved.SecretMode != "phrase") {
+			t.Errorf("wizard chose the wrong default recovery method for mode %q", saved.SecretMode)
+		}
+	})
 	if testErrors {
 		// A changed path invalidates the previously successful source test.
 		u.dispatch(func() {

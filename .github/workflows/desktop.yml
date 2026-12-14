@@ -372,6 +372,15 @@ jobs:
           if (Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue) { throw 'Reinstall restarted a deliberately disabled agent' }
           $removeResult = Invoke-SovrelInstallerPhase -Label 'complete uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
           if ($removeResult -ne 0) { throw "Uninstaller failed: $removeResult" }
+          # Inno removes its own uninstaller and directory after the main
+          # process exits. Give that short asynchronous cleanup time to finish.
+          for ($attempt = 0; $attempt -lt 40; $attempt++) {
+            if (-not (Test-Path $installed) -and
+                -not (Test-Path (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')) -and
+                -not (Test-Path (Join-Path $env:ProgramData 'Sovrel'))) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path $installed) { Get-ChildItem -LiteralPath $installed -Force -ErrorAction SilentlyContinue | Select-Object Name | Format-Table | Out-Host }
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')) { throw 'Recovery kit remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel')) { throw 'Local state remains after uninstall' }

@@ -102,6 +102,22 @@ func TestDesktopRecoverySource(ctx context.Context, request DesktopSetup) error 
 	return desktopRecoverySourceError(err)
 }
 
+// DesktopPhraseRecoveryAvailable helps the wizard choose the appropriate
+// first unlock method. A damaged optional phrase record does not prevent kit
+// recovery; the caller can still present that method.
+func DesktopPhraseRecoveryAvailable(ctx context.Context, request DesktopSetup) (bool, error) {
+	repository, err := request.destination(request.Prefix)
+	if err != nil {
+		return false, DesktopDestinationInputError{err}
+	}
+	s, closeStore, err := openDesktopStore(ctx, repository, true)
+	if err != nil {
+		return false, desktopRecoverySourceError(err)
+	}
+	defer closeStore()
+	return vault.PhraseRecoveryAvailable(ctx, s)
+}
+
 func desktopRecoverySourceError(err error) error {
 	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("%w: %w", ErrDesktopRecoveryNotFound, err)

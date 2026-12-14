@@ -434,5 +434,6 @@
   "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Для цієї копії потрібен комплект відновлення. Відновлення за фразою не було ввімкнено під час її створення.",
   "The phrase or recovery kit does not match this backup. Check the original credentials.": "Фраза або комплект не відповідає цій копії. Перевірте початкові облікові дані.",
   "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Ваша фраза дає змогу відновити цю копію на іншому комп’ютері. Зберігайте необов’язковий комплект окремо.",
-  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Надійно зберігайте дані відновлення. Фраза цього плану розблокує його на іншому комп’ютері; комплект є додатковим способом. Запустіть перше копіювання, коли будете готові."
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Надійно зберігайте дані відновлення. Фраза цього плану розблокує його на іншому комп’ютері; комплект є додатковим способом. Запустіть перше копіювання, коли будете готові.",
+  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Не вдалося перевірити відновлення за фразою. Скористайтеся комплектом відновлення та перегляньте активність."
 }

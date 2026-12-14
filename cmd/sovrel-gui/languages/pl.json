@@ -434,5 +434,6 @@
   "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Ta kopia wymaga zestawu odzyskiwania. Odzyskiwanie hasłem nie było włączone podczas jej tworzenia.",
   "The phrase or recovery kit does not match this backup. Check the original credentials.": "Hasło lub zestaw nie pasuje do tej kopii. Sprawdź oryginalne dane dostępu.",
   "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Tajne hasło pozwala odzyskać tę kopię na innym komputerze. Opcjonalny zestaw przechowuj osobno.",
-  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Przechowuj dane odzyskiwania bezpiecznie. Hasło tego planu odblokuje go na innym komputerze; zestaw to dodatkowa możliwość. Rozpocznij pierwszą kopię, gdy będziesz gotowy."
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Przechowuj dane odzyskiwania bezpiecznie. Hasło tego planu odblokuje go na innym komputerze; zestaw to dodatkowa możliwość. Rozpocznij pierwszą kopię, gdy będziesz gotowy.",
+  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Nie można sprawdzić odzyskiwania hasłem. Użyj zestawu odzyskiwania i sprawdź Aktywność."
 }

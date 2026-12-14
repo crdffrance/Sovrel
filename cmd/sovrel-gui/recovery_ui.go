@@ -24,7 +24,7 @@ type recoveryWizard struct {
 	kit, key, fingerprint, phrase *widget.Entry
 	separate, useKit              *widget.Check
 	back, next                    *widget.Button
-	heading, message              *widget.Label
+	heading, message, methodHelp  *widget.Label
 	progress                      *widget.ProgressBarInfinite
 	pages                         [2]fyne.CanvasObject
 	content                       *fyne.Container
@@ -114,6 +114,7 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	locationHelp, kitHelp := readout(), readout()
 	locationHelp.SetText(tr("Choose where the backup is stored. %s will open it with read-only access.", productName))
 	kitHelp.SetText(tr("Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead."))
+	w.methodHelp = kitHelp
 	w.pages = [2]fyne.CanvasObject{
 		container.NewVBox(locationHelp, w.form.object),
 		container.NewVBox(kitHelp, phraseForm, w.useKit, kitForm, w.separate, keyForm),
@@ -216,14 +217,34 @@ func (w *recoveryWizard) checkSource(advance bool) {
 	}
 	w.checked = false
 	request := w.form.request()
+	var phraseAvailable bool
+	var phraseCheckError error
 	w.run(request, 20*time.Second, "Checking the backup location…", func(ctx context.Context) ([]model.Snapshot, error) {
-		return nil, app.TestDesktopRecoverySource(ctx, request)
+		if err := app.TestDesktopRecoverySource(ctx, request); err != nil {
+			return nil, err
+		}
+		phraseAvailable, phraseCheckError = app.DesktopPhraseRecoveryAvailable(ctx, request)
+		return nil, nil
 	}, func([]model.Snapshot) {
 		w.checked = true
+		w.useKit.SetChecked(!phraseAvailable)
+		if phraseAvailable {
+			w.methodHelp.SetText(tr("Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead."))
+		} else {
+			w.methodHelp.SetText(tr("This backup needs its recovery kit. Phrase recovery was not enabled when it was created."))
+		}
+		if phraseCheckError != nil {
+			w.methodHelp.SetText(tr("Phrase recovery could not be checked. Use the recovery kit and see Activity."))
+			w.ui.log("Backup recovery · phrase method unavailable: " + destinationError(request, phraseCheckError))
+		}
 		if advance {
 			w.showStep(1)
 		} else {
-			w.message.SetText(tr("%s backup found. Continue with your secret phrase or recovery kit.", productName))
+			if phraseAvailable {
+				w.message.SetText(tr("%s backup found. Continue with your secret phrase or recovery kit.", productName))
+			} else {
+				w.message.SetText(tr("%s backup found. Continue with the recovery kit.", productName))
+			}
 		}
 	})
 }

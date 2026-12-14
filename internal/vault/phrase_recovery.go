@@ -46,6 +46,35 @@ func readPhraseRecovery(data []byte) (phraseRecoveryEnvelope, error) {
 	return e, nil
 }
 
+// PhraseRecoveryAvailable inspects the read-only repository metadata without
+// deriving a key. A missing record means that the recovery kit is still needed.
+func PhraseRecoveryAvailable(ctx context.Context, s store.Store) (bool, error) {
+	header, err := s.Get(ctx, recoveryKey)
+	if err != nil {
+		return false, err
+	}
+	legacy, err := readEnvelope(header)
+	if err != nil {
+		return false, err
+	}
+	data, err := s.Get(ctx, phraseRecoveryKey)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	e, err := readPhraseRecovery(data)
+	if err != nil {
+		return false, err
+	}
+	digest := sha256.Sum256(header)
+	if !hmac.Equal(e.HeaderDigest, digest[:]) || legacy.Encryption != "" && legacy.Encryption != e.Encryption {
+		return false, ErrRecoveryMismatch
+	}
+	return true, nil
+}
+
 // RecoverWithPhrase opens a repository using only its original phrase and the
 // remote repository. A repository initialized before this format must first be
 // enrolled from a machine that still has its local vault, or use its kit.
@@ -111,7 +140,7 @@ func EnsurePhraseRecovery(ctx context.Context, s store.Store, localPath, secretP
 		return err
 	}
 	if b.Mode != "passphrase" {
-		return nil
+		return errors.New("local vault is not in phrase mode")
 	}
 	v, err := Load(localPath, secretPath)
 	if err != nil {

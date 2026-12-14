@@ -434,5 +434,6 @@
   "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Den här kopian kräver sitt återställningspaket. Frasåterställning var inte aktiverad när den skapades.",
   "The phrase or recovery kit does not match this backup. Check the original credentials.": "Frasen eller återställningspaketet matchar inte kopian. Kontrollera de ursprungliga uppgifterna.",
   "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Din fras kan återställa kopian på en annan dator. Förvara det valfria återställningspaketet separat.",
-  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Förvara dina återställningsuppgifter säkert. Planens fras låser upp den på en annan dator; paketet är ett extra alternativ. Starta den första säkerhetskopian när du är redo."
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Förvara dina återställningsuppgifter säkert. Planens fras låser upp den på en annan dator; paketet är ett extra alternativ. Starta den första säkerhetskopian när du är redo.",
+  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Frasåterställning kunde inte kontrolleras. Använd återställningspaketet och se Aktivitet."
 }

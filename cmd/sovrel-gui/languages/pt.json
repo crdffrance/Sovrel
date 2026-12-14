@@ -434,5 +434,6 @@
   "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Esta cópia requer o seu kit de recuperação. A recuperação por frase não estava ativa quando foi criada.",
   "The phrase or recovery kit does not match this backup. Check the original credentials.": "A frase ou o kit não corresponde a esta cópia. Verifique as credenciais originais.",
   "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "A sua frase permite recuperar esta cópia noutro computador. Guarde o kit opcional separadamente.",
-  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Guarde os dados de recuperação em segurança. A frase deste plano desbloqueia-o noutro computador; o kit é outra opção. Inicie a primeira cópia quando estiver pronto."
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Guarde os dados de recuperação em segurança. A frase deste plano desbloqueia-o noutro computador; o kit é outra opção. Inicie a primeira cópia quando estiver pronto.",
+  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Não foi possível verificar a recuperação por frase. Use o kit de recuperação e consulte Atividade."
 }
