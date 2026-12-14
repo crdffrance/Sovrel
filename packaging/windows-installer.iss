@@ -68,6 +68,11 @@ Source: "{#SourceRoot}\packaging\install-windows.ps1"; DestDir: "{app}"; DestNam
 Source: "{#SourceRoot}\packaging\uninstall-windows.ps1"; DestDir: "{app}"; DestName: "uninstall.ps1"; Flags: ignoreversion
 Source: "{#SourceRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
+[Dirs]
+; A keep-data uninstall leaves the application directory in place. Remove it
+; after a later full uninstall when empty, without deleting user files.
+Name: "{app}"; Flags: uninsalwaysuninstall
+
 [Icons]
 Name: "{commonprograms}\CRDF Sovrel"; Filename: "{app}\Sovrel-GUI.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Sovrel.ico"; Comment: "CRDF Sovrel backups"
 
