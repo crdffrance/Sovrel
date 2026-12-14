@@ -113,11 +113,13 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	}
 	locationHelp, kitHelp := readout(), readout()
 	locationHelp.SetText(tr("Choose where the backup is stored. %s will open it with read-only access.", productName))
-	kitHelp.SetText(tr("Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead."))
+	kitHelp.SetText(tr("Choose the original secret phrase or the recovery kit. You only need one."))
+	openWarning := readout()
+	openWarning.SetText(tr("Opening the backup only lists its restore points. No files are restored until you choose a destination and confirm."))
 	w.methodHelp = kitHelp
 	w.pages = [2]fyne.CanvasObject{
 		container.NewVBox(locationHelp, w.form.object),
-		container.NewVBox(kitHelp, phraseForm, w.useKit, kitForm, w.separate, keyForm),
+		container.NewVBox(title(tr("How would you like to unlock this backup?")), kitHelp, phraseForm, w.useKit, kitForm, w.separate, keyForm, widget.NewSeparator(), openWarning),
 	}
 	w.content = container.NewStack(w.pages[:]...)
 	w.back = widget.NewButton(tr("Back"), func() { w.showStep(0) })
@@ -229,8 +231,10 @@ func (w *recoveryWizard) checkSource(advance bool) {
 		w.checked = true
 		w.useKit.SetChecked(!phraseAvailable)
 		if phraseAvailable {
-			w.methodHelp.SetText(tr("Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead."))
+			w.useKit.Enable()
+			w.methodHelp.SetText(tr("Choose the original secret phrase or the recovery kit. You only need one."))
 		} else {
+			w.useKit.Disable()
 			w.methodHelp.SetText(tr("This backup needs its recovery kit. Phrase recovery was not enabled when it was created."))
 		}
 		if phraseCheckError != nil {

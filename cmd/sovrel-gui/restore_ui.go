@@ -558,6 +558,19 @@ func confirmEmptyFolder(destination string) error {
 	return nil
 }
 
+func restoreSafetyMessage(point model.Snapshot, resuming bool) string {
+	message := tr("Warning: restored files will be readable in the destination. Choose a private folder.")
+	if resuming {
+		message += "\n" + tr("Sovrel will check the files from the interrupted restore and continue in this folder.")
+	} else {
+		message += "\n" + tr("Sovrel writes to a new or empty folder and will not overwrite existing files.")
+	}
+	if omitted := point.OmittedEntries(); omitted > 0 {
+		message += "\n" + tr("This restore point is partial: %s were omitted during backup and cannot be restored.", countLabel(omitted, "source entry"))
+	}
+	return message
+}
+
 func (r *restoreViewState) confirmRestore() {
 	if r.restore.Disabled() {
 		return
@@ -576,10 +589,13 @@ func (r *restoreViewState) confirmRestore() {
 	confirm := readout()
 	confirm.SetText(message)
 	title, action := tr("Restore this backup?"), tr("Restore")
-	if maint.HasRestoreMarker(destination) {
+	resuming := maint.HasRestoreMarker(destination)
+	if resuming {
 		title, action = tr("Resume interrupted restore?"), tr("Resume")
 	}
-	box := dialog.NewCustomConfirm(title, action, tr("Cancel"), confirm, func(yes bool) {
+	warning := readout()
+	warning.SetText(restoreSafetyMessage(point, resuming))
+	box := dialog.NewCustomConfirm(title, action, tr("Cancel"), container.NewVBox(confirm, widget.NewSeparator(), warning), func(yes bool) {
 		if !yes {
 			return
 		}
@@ -599,7 +615,7 @@ func (r *restoreViewState) confirmRestore() {
 			r.openResult.Show()
 		})
 	}, r.ui.window)
-	box.Resize(fyne.NewSize(min(r.ui.window.Canvas().Size().Width-44, 500), 235))
+	box.Resize(fyne.NewSize(min(r.ui.window.Canvas().Size().Width-44, 590), min(r.ui.window.Canvas().Size().Height-50, 350)))
 	box.Show()
 }
 

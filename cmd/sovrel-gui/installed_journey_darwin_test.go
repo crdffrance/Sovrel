@@ -175,9 +175,16 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 		onUI(func() {
 			u.restore.destination.SetText(item.destination)
 			test.Tap(u.restore.restore)
-			size := canvas.Size()
-			test.TapCanvas(canvas, fyne.NewPos(size.Width/2+50, size.Height/2+84))
+			confirm := journeyDialogButton(canvas, "Restore")
+			if confirm == nil {
+				t.Error("restore confirmation is missing")
+				return
+			}
+			test.Tap(confirm)
 		})
+		if t.Failed() {
+			t.FailNow()
+		}
 		waitInstalledDesktop(t, onUI, func() bool {
 			return !u.busy && len(u.results) == index+3 && u.results[0].Operation == "Restore" && u.results[0].Outcome == "Completed"
 		})

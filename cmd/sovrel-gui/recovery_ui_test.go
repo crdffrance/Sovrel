@@ -74,6 +74,9 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 		if w.useKit.Checked != (saved.SecretMode != "phrase") {
 			t.Errorf("wizard chose the wrong default recovery method for mode %q", saved.SecretMode)
 		}
+		if w.useKit.Disabled() != (saved.SecretMode != "phrase") {
+			t.Errorf("wizard offered an unavailable phrase method for mode %q", saved.SecretMode)
+		}
 	})
 	if testErrors {
 		// A changed path invalidates the previously successful source test.

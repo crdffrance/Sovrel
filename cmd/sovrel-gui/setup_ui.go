@@ -633,7 +633,15 @@ func (u *desktopUI) showFirstBackup(plan string, reconnected bool) {
 	if reconnected {
 		text.SetText(tr("Your existing restore points are available."))
 	} else {
-		text.SetText(tr("Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready."))
+		prompt := tr("Would you like to save a recovery kit as another way to restore? A kit is ready on this computer. Keep a copy somewhere else.")
+		config, err := app.PlanConfigPath(app.DefaultConfigPath(), plan)
+		if err == nil {
+			state, stateErr := app.ReadDesktopPlan(config)
+			if stateErr == nil && state.Encryption == vault.EncryptionOff {
+				prompt = tr("This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.")
+			}
+		}
+		text.SetText(prompt)
 	}
 	var ready *dialog.CustomDialog
 	actions := container.NewHBox()
@@ -643,8 +651,13 @@ func (u *desktopUI) showFirstBackup(plan string, reconnected bool) {
 	start := widget.NewButton(tr("Back up now"), func() { ready.Hide(); u.startBackup() })
 	start.Importance = widget.HighImportance
 	actions.Add(start)
-	ready = dialog.NewCustom(tr("Backup plan ready"), tr("Done"), container.NewVBox(text, actions), u.window)
-	ready.Resize(fyne.NewSize(460, 190))
+	closeLabel := tr("Not now")
+	if reconnected {
+		closeLabel = tr("Done")
+	}
+	ready = dialog.NewCustom(tr("Backup plan ready"), closeLabel, container.NewVBox(text, actions), u.window)
+	size := u.window.Canvas().Size()
+	ready.Resize(fyne.NewSize(min(size.Width-44, 560), min(size.Height-50, 250)))
 	ready.Show()
 }
 

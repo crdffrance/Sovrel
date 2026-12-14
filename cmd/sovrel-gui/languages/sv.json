@@ -435,5 +435,15 @@
   "The phrase or recovery kit does not match this backup. Check the original credentials.": "Frasen eller återställningspaketet matchar inte kopian. Kontrollera de ursprungliga uppgifterna.",
   "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Din fras kan återställa kopian på en annan dator. Förvara det valfria återställningspaketet separat.",
   "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Förvara dina återställningsuppgifter säkert. Planens fras låser upp den på en annan dator; paketet är ett extra alternativ. Starta den första säkerhetskopian när du är redo.",
-  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Frasåterställning kunde inte kontrolleras. Använd återställningspaketet och se Aktivitet."
+  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Frasåterställning kunde inte kontrolleras. Använd återställningspaketet och se Aktivitet.",
+  "Not now": "Inte nu",
+  "Would you like to save a recovery kit as another way to restore? A kit is ready on this computer. Keep a copy somewhere else.": "Vill du spara ett återställningspaket som ett extra sätt att återställa? Det finns klart på den här datorn. Förvara en kopia på en annan plats.",
+  "This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.": "Den här planen har ingen återställningsfras. Förvara återställningspaketet på en annan plats; du behöver det om datorn försvinner.",
+  "Opening the backup only lists its restore points. No files are restored until you choose a destination and confirm.": "När du öppnar säkerhetskopian visas bara återställningspunkterna. Inga filer återställs förrän du väljer en plats och bekräftar.",
+  "Warning: restored files will be readable in the destination. Choose a private folder.": "Varning: återställda filer kan läsas på målplatsen. Välj en privat mapp.",
+  "Sovrel will check the files from the interrupted restore and continue in this folder.": "Sovrel kontrollerar filerna från den avbrutna återställningen och fortsätter i den här mappen.",
+  "Sovrel writes to a new or empty folder and will not overwrite existing files.": "Sovrel skriver till en ny eller tom mapp och skriver inte över befintliga filer.",
+  "This restore point is partial: %s were omitted during backup and cannot be restored.": "Den här återställningspunkten är ofullständig: %s utelämnades vid säkerhetskopieringen och kan inte återställas.",
+  "How would you like to unlock this backup?": "Hur vill du låsa upp den här säkerhetskopian?",
+  "Choose the original secret phrase or the recovery kit. You only need one.": "Välj den ursprungliga hemliga frasen eller återställningspaketet. Ett av dem räcker."
 }
