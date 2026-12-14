@@ -128,7 +128,7 @@ function Set-InstallAcl([string]$Path) {
     & $icaclsExe $Path /setowner '*S-1-5-32-544' /T | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not assign administrator ownership of $Path" }
 }
-function Assert-TrustedInstallEntry([string]$Entry, [bool]$Root) {
+function Assert-TrustedInstallEntry([string]$Entry) {
     # Do this before icacls /T, and before copying an elevated binary into an
     # existing tree. A preflight scan of a user-writable tree is not enough:
     # another process could add a junction between the scan and icacls.
@@ -138,9 +138,12 @@ function Assert-TrustedInstallEntry([string]$Entry, [bool]$Root) {
     }
     $acl = Get-EntryAcl $Entry
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544') -or
-        ($Root -and -not $acl.AreAccessRulesProtected)) {
-        throw "Refusing an existing user-owned or inherited program entry: $Entry. Remove the old application while preserving backup data, restart Windows, then install again."
+    # Inno can recreate {app} after the preflight when a previous uninstaller
+    # finishes its asynchronous cleanup. The parent was checked above, and
+    # effective allow rules below must grant no untrusted write access. Such
+    # an inherited root is protected immediately by Set-InstallAcl.
+    if ($owner -notin @('S-1-5-18', 'S-1-5-32-544')) {
+        throw "Refusing an existing user-owned program entry: $Entry. Remove the old application while preserving backup data, restart Windows, then install again."
     }
     $writeRights = [Security.AccessControl.FileSystemRights]::WriteData -bor
         [Security.AccessControl.FileSystemRights]::AppendData -bor
@@ -153,19 +156,22 @@ function Assert-TrustedInstallEntry([string]$Entry, [bool]$Root) {
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
         $sid = $rule.IdentityReference.Value
-        if ($sid -in @('S-1-5-18', 'S-1-5-32-544')) { continue }
-        if ($sid -ne 'S-1-5-32-545' -or ($rule.FileSystemRights -band $writeRights) -ne 0) {
+        # Read/execute rights inherited from Program Files cannot replace the
+        # elevated binary. Permit TrustedInstaller's system-managed rights;
+        # every other principal must have no effective write capability.
+        if ($sid -in @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')) { continue }
+        if (($rule.FileSystemRights -band $writeRights) -ne 0) {
             throw "Refusing a user-writable program entry: $Entry. Remove the old application while preserving backup data, restart Windows, then install again."
         }
     }
 }
 function Assert-TrustedInstallTree([string]$Path) {
-    Assert-TrustedInstallEntry $Path $true
+    Assert-TrustedInstallEntry $Path
     $pending = [Collections.Generic.Queue[string]]::new()
     $pending.Enqueue($Path)
     while ($pending.Count -gt 0) {
         foreach ($child in ([IO.DirectoryInfo]::new($pending.Dequeue())).EnumerateFileSystemInfos()) {
-            Assert-TrustedInstallEntry $child.FullName $false
+            Assert-TrustedInstallEntry $child.FullName
             if ($child -is [IO.DirectoryInfo]) { $pending.Enqueue($child.FullName) }
         }
     }
