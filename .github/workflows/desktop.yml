@@ -361,6 +361,15 @@ jobs:
           $removeResult = Invoke-SovrelInstallerPhase -Label 'keep-data uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA')
           if ($removeResult -ne 0) { throw "Keep-data uninstaller failed: $removeResult" }
           if (-not (Test-Path $privateKey)) { throw 'Keep-data uninstall removed the recovery kit' }
+          # Inno's helper removes its own executable after the main uninstaller
+          # returns. Starting setup during that cleanup can make its preflight
+          # observe a directory that disappears mid-scan.
+          for ($attempt = 0; $attempt -lt 40; $attempt++) {
+            if (-not (Test-Path -LiteralPath (Join-Path $installed 'unins000.exe'))) { break }
+            Start-Sleep -Milliseconds 250
+          }
+          if (Test-Path -LiteralPath (Join-Path $installed 'unins000.exe')) { throw 'Keep-data uninstaller cleanup did not finish' }
+          Start-Sleep -Milliseconds 750
           $reinstallLog = Join-Path $env:RUNNER_TEMP 'sovrel-reinstall.log'
           $setupResult = Invoke-SovrelInstallerPhase -Label 'reinstall' -FilePath $setup -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $reinstallLog + '"')) -LogPath $reinstallLog
           if ($setupResult -ne 0) {
