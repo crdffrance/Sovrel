@@ -20,8 +20,9 @@ while :; do
     exit 1
   }
   mode=$(stat -f %Lp "$path")
+  full_mode=$(stat -f %p "$path")
   if [ "$((0$mode & 022))" -ne 0 ] &&
-     { [ "$path" = "$script_dir" ] || [ "$((0$mode & 01000))" -eq 0 ]; }; then
+     { [ "$path" = "$script_dir" ] || [ "$((0$full_mode & 01000))" -eq 0 ]; }; then
     printf 'Sovrel package path is writable by other accounts: %s\n' "$path" >&2
     exit 1
   fi
