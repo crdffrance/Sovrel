@@ -45,21 +45,23 @@ type desktopUI struct {
 	agentTaskActive, windowHidden bool
 	tray                          *backupTray
 
-	planRows       *fyne.Container
-	overview       Overview
-	lastPlans      []app.PlanInfo
-	health         maint.VerificationStatus
-	healthKnown    bool
-	healthError    string
-	healthCancel   context.CancelFunc
-	latest         map[string]model.Snapshot
-	latestObserved map[string]bool
-	refreshID      uint64
+	planRows        *fyne.Container
+	overview        Overview
+	lastPlans       []app.PlanInfo
+	health          maint.VerificationStatus
+	healthKnown     bool
+	healthError     string
+	healthCancel    context.CancelFunc
+	latest          map[string]model.Snapshot
+	lastComplete    map[string]time.Time
+	latestObserved  map[string]bool
+	historyLoadedAt map[string]time.Time
+	refreshID       uint64
 
 	newPlanButton, offlineButton                                   *widget.Button
 	firstPlanButton                                                *widget.Button
 	planTitle, destination, sourceCount                            *widget.Label
-	lastBackup, nextBackup, integrity                              *widget.Label
+	lastBackup, lastCompleteBackup, nextBackup, integrity          *widget.Label
 	protectionDetail                                               *widget.Label
 	backupButton, restorePlanButton, editPlanButton, fixPlanButton *widget.Button
 	quickVerifyButton, fullVerifyButton, startAgentButton          *widget.Button
@@ -99,8 +101,8 @@ type desktopUI struct {
 
 func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
 	ui := &desktopUI{
-		app: a, window: window, service: &Service{}, dispatch: fyne.Do, latest: make(map[string]model.Snapshot),
-		latestObserved: make(map[string]bool),
+		app: a, window: window, service: &Service{}, dispatch: fyne.Do, latest: make(map[string]model.Snapshot), lastComplete: make(map[string]time.Time),
+		latestObserved: make(map[string]bool), historyLoadedAt: make(map[string]time.Time),
 	}
 	ui.service.setNotificationOptions(loadDesktopPreferences(a.Preferences()).notificationOptions())
 	_ = decodeActivity(a.Preferences().String(activityPreference), &ui.results)
@@ -260,11 +262,11 @@ func (u *desktopUI) refresh() {
 			}
 			u.renderOverview(u.overview)
 		})
-		if err == nil && data.LastSuccess.IsZero() {
-			// Legacy or manual runs may have no local activity record. Load
-			// their metadata in the background without delaying the overview.
+		if err == nil {
+			// Local activity does not distinguish the last complete point from
+			// a partial one. Read repository history once for that distinction.
 			u.dispatch(func() {
-				if requestID == u.refreshID && !u.latestObserved[data.Config] && !u.busy {
+				if requestID == u.refreshID && (!u.latestObserved[data.Config] || data.LastSuccess.After(u.historyLoadedAt[data.Config])) && !u.busy {
 					u.lookupLatest(data)
 				}
 			})
@@ -284,8 +286,14 @@ func (u *desktopUI) lookupLatest(data Overview) {
 				delete(u.latestObserved, data.Config)
 				return
 			}
+			u.historyLoadedAt[data.Config] = time.Now()
 			if len(points) != 0 && points[0].Created.After(u.latest[data.Config].Created) {
 				u.latest[data.Config] = points[0]
+			}
+			for _, point := range points {
+				if point.OmittedEntries() == 0 && point.Created.After(u.lastComplete[data.Config]) {
+					u.lastComplete[data.Config] = point.Created
+				}
 			}
 			if data.Config == u.overview.Config {
 				u.renderOverview(u.overview)

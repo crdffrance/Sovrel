@@ -54,7 +54,7 @@ Choose **Edit plan → Schedule** to set backup, verification and cleanup interv
 
 | Where | What you can do |
 | --- | --- |
-| **Plans** | Run a backup, check the last and next runs, and inspect **Integrity**. Use **Quick verification** or **Full verification**, or select a running plan to see its scheduled backup's progress and rate. Right-click a plan and choose **Remove plan…** to stop its future runs and keep its repository and recovery kit. |
+| **Plans** | Run a backup, compare the latest restore point with the last complete point, check the next run and inspect **Integrity**. A partial point remains available but does not count as a complete backup. Use **Quick verification** or **Full verification**, or select a running plan to see its scheduled backup's progress and rate. Right-click a plan and choose **Remove plan…** to stop its future runs and keep its repository and recovery kit. |
 | **Edit plan** | Add or remove folders, configure SQL jobs, set intervals, and test the saved destination. Choose retention and compression under **Maintenance**. |
 | **Restore** | Filter dated restore points and search their file tree. Restore one item or a whole point into a fresh folder. **Omitted files…** explains what a partial backup left out. |
 | **Activity** | Review manual and scheduled operations. **Copy logs** copies the retained operation history and session log as plain text. A running backup or restore shows its phase, progress, rate and estimated time remaining when enough data is available. |

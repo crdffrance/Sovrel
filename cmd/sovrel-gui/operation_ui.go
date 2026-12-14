@@ -310,6 +310,9 @@ func (u *desktopUI) onOperationProgress(progress app.OperationProgress) {
 				u.latest[config] = progress.Snapshot
 				u.latestObserved[config] = true
 			}
+			if progress.Snapshot.OmittedEntries() == 0 && progress.Snapshot.Created.After(u.lastComplete[config]) {
+				u.lastComplete[config] = progress.Snapshot.Created
+			}
 		}
 		if u.cancelRequested {
 			return

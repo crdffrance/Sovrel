@@ -59,8 +59,8 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 
 	u.planTitle, u.destination, u.sourceCount = headline(tr("Backup plans")), readout(), caption("")
 	u.sourceCount.Wrapping = fyne.TextWrapOff
-	u.lastBackup, u.nextBackup, u.integrity = readout(), readout(), readout()
-	for _, value := range []*widget.Label{u.lastBackup, u.nextBackup, u.integrity} {
+	u.lastBackup, u.lastCompleteBackup, u.nextBackup, u.integrity = readout(), readout(), readout(), readout()
+	for _, value := range []*widget.Label{u.lastBackup, u.lastCompleteBackup, u.nextBackup, u.integrity} {
 		value.TextStyle.Bold = true
 		value.SizeName = theme.SizeNameSubHeadingText
 	}
@@ -93,8 +93,9 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 		inset(container.NewHBox(u.backupButton, u.restorePlanButton, u.editPlanButton), 4, 0),
 	), 15, 19), heroSurfaceColor, 16, false), heroTheme{})
 	backupDates := container.NewGridWithColumns(2,
-		card(container.NewVBox(iconTitle(theme.HistoryIcon(), "Last successful backup"), u.lastBackup)),
-		card(container.NewVBox(iconTitle(theme.CalendarIcon(), "Next backup"), u.nextBackup, u.startAgentButton)),
+		card(container.NewVBox(iconTitle(theme.ConfirmIcon(), tr("Last complete point")), u.lastCompleteBackup,
+			caption(tr("Latest restore point")), u.lastBackup)),
+		card(container.NewVBox(iconTitle(theme.CalendarIcon(), tr("Next backup")), u.nextBackup, u.startAgentButton)),
 	)
 	u.planSummary = container.NewVBox(
 		hero,
@@ -215,7 +216,9 @@ func (u *desktopUI) confirmRemovePlan(plan app.PlanInfo) {
 		}, func() {
 			u.lastPlans = slices.DeleteFunc(u.lastPlans, func(current app.PlanInfo) bool { return current.Name == plan.Name })
 			delete(u.latest, u.operationConfig)
+			delete(u.lastComplete, u.operationConfig)
 			delete(u.latestObserved, u.operationConfig)
+			delete(u.historyLoadedAt, u.operationConfig)
 			if u.overview.Plan == plan.Name {
 				u.healthKnown, u.healthError = false, ""
 				u.restore.resetPlan()
@@ -301,6 +304,14 @@ func (u *desktopUI) renderOverview(data Overview) {
 	default:
 		u.lastBackup.SetText(tr("Checking backup history…"))
 	}
+	switch {
+	case !u.lastComplete[data.Config].IsZero():
+		u.lastCompleteBackup.SetText(dateTime(u.lastComplete[data.Config]))
+	case u.latestObserved[data.Config]:
+		u.lastCompleteBackup.SetText(tr("No complete point yet"))
+	default:
+		u.lastCompleteBackup.SetText(tr("Checking backup history…"))
+	}
 	u.renderScheduleAgent()
 	u.fixPlanButton.Hide()
 	u.protectionDetail.SetText("")
@@ -327,13 +338,28 @@ func (u *desktopUI) renderOverview(data Overview) {
 	if data.LegacyAgent {
 		agentNotice = tr(legacyAgentRemediation)
 	}
-	if problem := strings.Join(nonEmpty(agentNotice, data.AgentError, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
+	staleNotice := ""
+	if data.BackupInterval != "off" && !u.lastComplete[data.Config].IsZero() {
+		interval, parseErr := time.ParseDuration(data.BackupInterval)
+		if data.BackupInterval == "daily" {
+			interval, parseErr = 24*time.Hour, nil
+		}
+		if parseErr == nil && interval > 0 && time.Since(u.lastComplete[data.Config]) > 2*interval {
+			staleNotice = tr("No complete backup within the last two scheduled intervals. Check the latest activity and omitted files.")
+		}
+	}
+	if problem := strings.Join(nonEmpty(staleNotice, agentNotice, data.AgentError, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
 		u.protectionDetail.SetText(problem)
 		if u.fixPlanButton.Hidden {
 			u.fixPlanButton.SetText(tr("See activity"))
 			u.fixPlanButton.OnTapped = func() { u.tabs.SelectIndex(activityView) }
 			u.fixPlanButton.Show()
 		}
+	}
+	if skipped > 0 && u.fixPlanButton.Hidden {
+		u.fixPlanButton.SetText(tr("Review omitted files"))
+		u.fixPlanButton.OnTapped = func() { u.tabs.SelectIndex(restoreView) }
+		u.fixPlanButton.Show()
 	}
 	if u.protectionDetail.Text == "" {
 		u.protectionDetail.Hide()
