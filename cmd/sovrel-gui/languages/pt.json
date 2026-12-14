@@ -423,5 +423,16 @@
   "update channel must be stable or preview": "canal de atualização deve ser estável ou visualização",
   "username or DOMAIN\\username": "nome de utilizador ou DOMAIN\\ username",
   "Resume": "Retomar",
-  "Resume interrupted restore?": "Retomar a restauração interrompida?"
+  "Resume interrupted restore?": "Retomar a restauração interrompida?",
+  "2 of 2 · Unlock backup": "2 de 2 · Desbloquear cópia de segurança",
+  "Secret phrase used when this backup was created": "Frase secreta usada para criar esta cópia",
+  "Use the recovery kit instead": "Usar o kit de recuperação",
+  "Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead.": "Introduza a frase secreta original. Para cópias antigas sem recuperação por frase, use o kit de recuperação.",
+  "%s backup found. Continue with your secret phrase or recovery kit.": "Cópia de %s encontrada. Continue com a frase secreta ou o kit de recuperação.",
+  "Enter the original secret phrase (at least 24 characters).": "Introduza a frase secreta original (pelo menos 24 caracteres).",
+  "Unlocking the backup and loading restore points…": "A desbloquear a cópia e a carregar os pontos de restauro…",
+  "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Esta cópia requer o seu kit de recuperação. A recuperação por frase não estava ativa quando foi criada.",
+  "The phrase or recovery kit does not match this backup. Check the original credentials.": "A frase ou o kit não corresponde a esta cópia. Verifique as credenciais originais.",
+  "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "A sua frase permite recuperar esta cópia noutro computador. Guarde o kit opcional separadamente.",
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Guarde os dados de recuperação em segurança. A frase deste plano desbloqueia-o noutro computador; o kit é outra opção. Inicie a primeira cópia quando estiver pronto."
 }

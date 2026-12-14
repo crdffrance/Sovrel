@@ -276,6 +276,11 @@ func InitWithCipher(ctx context.Context, s store.Store, localPath, secretPath, p
 	if !bytes.Equal(header, b.RepoEnvelope) {
 		return nil, errors.New("remote repository does not match local binding")
 	}
+	if passphrase {
+		if err := EnsurePhraseRecovery(ctx, s, localPath, secretPath); err != nil {
+			return nil, fmt.Errorf("enable recovery by phrase: %w", err)
+		}
+	}
 	return v, nil
 }
 

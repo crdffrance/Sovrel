@@ -318,7 +318,7 @@ func maxObjectSizeForKey(key string) int64 {
 		strings.HasPrefix(key, "expired/"), strings.HasPrefix(key, "health/missing-commits/"),
 		key == "replica/ready-v1":
 		return 1 << 10
-	case key == "repo/recovery-v1":
+	case key == "repo/recovery-v1", key == "repo/phrase-recovery-v1":
 		return 64 << 10
 	case key == "control/lock-v1", key == "health/integrity-failure":
 		return 1 << 20

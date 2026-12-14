@@ -198,20 +198,27 @@ Switching profiles preserves deduplication and the ability to read existing snap
 
 ## Recover from another machine
 
-Copy the original offline private identity and fingerprint to the recovery machine. The CLI accepts a minimal configuration containing the original `repository` block, an absolute `cache_dir`, and a separate `host`. Without an explicit `encryption` field, offline recovery takes the cipher from the authenticated repository. An explicit cipher must match.
+For a phrase-based repository, copy only the original destination settings to the recovery machine. The CLI accepts a minimal configuration containing the original `repository` block, an absolute `cache_dir`, and a separate `host`. Put the original phrase in a private file (`0600` or `0400`) and use `--phrase-file`; do not pass it on the command line. Without an explicit `encryption` field, offline recovery takes the cipher from the authenticated repository. An explicit cipher must match.
+
+```sh
+sovrel --config recovery.yaml --phrase-file /private/path/phrase snapshots
+sovrel --config recovery.yaml --phrase-file /private/path/phrase restore FULL_ID --to /tmp/sovrel-restore
+```
+
+The recovery kit remains an alternative. For an older repository not yet enrolled for phrase recovery, copy its original private identity and fingerprint instead:
 
 ```sh
 sovrel --config recovery.yaml --identity recovery-private.json --fingerprint FINGERPRINT snapshots
 sovrel --config recovery.yaml --identity recovery-private.json --fingerprint FINGERPRINT restore FULL_ID --to /tmp/sovrel-restore
 ```
 
-Compare restored files with known originals. You can use the offline kit without the original computer's local vault, secret or cache. The repository location and access remain necessary. Desktop **Open backup…** can also recover from read-only connections. See [restore compatibility](repositories.md#backup-and-restore-compatibility).
+Compare restored files with known originals. Both recovery methods work without the original computer's local vault or cache. The repository location and access remain necessary. To enable phrase recovery for an existing phrase-based repository while its local vault still exists, run `sovrel recovery enable-phrase` once as the backup account. The next backup also attempts enrollment. Until it succeeds, the kit is required for offline recovery. Desktop **Open backup…** can also recover from read-only connections. See [restore compatibility](repositories.md#backup-and-restore-compatibility).
 
 ## Existing installations and local secrets
 
 Test an existing repository as the usual backup account with `sovrel --config /path/to/config.yaml snapshots`. Preserve its keys, prefix, host name and mount markers. The repository format remains readable. `sovrel config simplify` converts grouped legacy `roots` to individual paths while preserving earlier snapshot IDs and their retention rules. The first `backup files --path DIR` or `backup files --all` can also migrate that configuration.
 
-Run `sovrel secret convert` as an authorized backup administrator to convert a 32-byte local secret into a passphrase. Enter a unique phrase of at least 24 characters twice. The command keeps the repository key, fingerprint and snapshots, verifies the destination, then updates the vault, secret and `secret_mode`. If interrupted, rerun it with the same phrase. Leave the old secret file and its mode in place until the command succeeds.
+Run `sovrel secret convert` as an authorized backup administrator to convert a 32-byte local secret into a passphrase. Enter a unique phrase of at least 24 characters twice. The command keeps the repository key, fingerprint and snapshots, verifies the destination, then updates the vault, secret and `secret_mode`, and enrolls offline phrase recovery. If interrupted, rerun it with the same phrase. Leave the old secret file and its mode in place until the command succeeds.
 
 ### Initialize a repository without the assistant
 

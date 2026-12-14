@@ -423,5 +423,16 @@
   "update channel must be stable or preview": "canale di aggiornamento deve essere stabile o anteprima",
   "username or DOMAIN\\username": "nome utente o DOMAIN\\username",
   "Resume": "Riprendi",
-  "Resume interrupted restore?": "Riprendere il ripristino interrotto?"
+  "Resume interrupted restore?": "Riprendere il ripristino interrotto?",
+  "2 of 2 · Unlock backup": "2 di 2 · Sblocca il backup",
+  "Secret phrase used when this backup was created": "Frase segreta usata per creare questo backup",
+  "Use the recovery kit instead": "Usa invece il kit di recupero",
+  "Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead.": "Inserisci la frase segreta originale. Per i backup precedenti senza recupero tramite frase, usa il kit di recupero.",
+  "%s backup found. Continue with your secret phrase or recovery kit.": "Backup %s trovato. Continua con la frase segreta o il kit di recupero.",
+  "Enter the original secret phrase (at least 24 characters).": "Inserisci la frase segreta originale (almeno 24 caratteri).",
+  "Unlocking the backup and loading restore points…": "Sblocco del backup e caricamento dei punti di ripristino…",
+  "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Questo backup richiede il suo kit di recupero. Il recupero tramite frase non era attivo alla creazione.",
+  "The phrase or recovery kit does not match this backup. Check the original credentials.": "La frase o il kit non corrisponde a questo backup. Controlla le credenziali originali.",
+  "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "La tua frase consente di recuperare questo backup su un altro computer. Conserva separatamente il kit facoltativo.",
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Conserva i dati di recupero al sicuro. La frase di questo piano lo sblocca su un altro computer; il kit offre un'altra possibilità. Avvia il primo backup quando vuoi."
 }

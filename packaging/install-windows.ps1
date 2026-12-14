@@ -170,6 +170,40 @@ function Assert-TrustedInstallTree([string]$Path) {
         }
     }
 }
+function Assert-ProtectedIdentityTree([string]$Path) {
+    # A previous keep-data uninstall may leave an identity without a vault.
+    # Accept it only if every preserved entry is still exclusively controlled
+    # by SYSTEM and Administrators. This also rejects planted links and files
+    # before the installer reads or reuses any key material.
+    $pending = [Collections.Generic.Queue[string]]::new()
+    $pending.Enqueue($Path)
+    while ($pending.Count -gt 0) {
+        $entry = $pending.Dequeue()
+        $attributes = [IO.File]::GetAttributes($entry)
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing a linked item in a preserved Sovrel identity: $entry"
+        }
+        $acl = Get-EntryAcl $entry
+        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        # Child entries may safely inherit the protected root's ACL. Inspect
+        # their effective rules as well, including inherited allow entries.
+        if ($owner -notin @('S-1-5-18', 'S-1-5-32-544') -or
+            ($entry -eq $Path -and -not $acl.AreAccessRulesProtected)) {
+            throw "Refusing an unprotected preserved Sovrel identity: $entry"
+        }
+        foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+                $rule.IdentityReference.Value -notin @('S-1-5-18', 'S-1-5-32-544')) {
+                throw "Refusing a desktop-accessible preserved Sovrel identity: $entry"
+            }
+        }
+        if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+            foreach ($child in ([IO.DirectoryInfo]::new($entry)).EnumerateFileSystemInfos()) {
+                $pending.Enqueue($child.FullName)
+            }
+        }
+    }
+}
 function Assert-TrustedProgramFilesParent([string]$Path) {
     $trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
     $attributes = [IO.File]::GetAttributes($Path)
@@ -235,13 +269,32 @@ Assert-TrustedProgramFilesParent $programFiles
 $existingUpdaterTask = Test-TrustedTask 'SovrelUpdater'
 $existingAgentTask = Test-TrustedTask 'SovrelAgent'
 $existingVault = Test-Path -LiteralPath (Join-Path $admin 'vault.json')
-$existingSetup = $existingVault -or (Test-Path -LiteralPath (Join-Path $admin 'config.yaml')) -or
-    (Test-Path -LiteralPath (Join-Path $admin 'config.yaml.removed')) -or (Test-Path -LiteralPath (Join-Path $admin 'plans'))
+# A configuration scaffold without a vault is not an initialized repository.
+# Its protected identity may still be reused after a keep-data uninstall.
+$existingSetup = $existingVault
 $recover = $false
 if (-not $existingVault) {
-    foreach ($directory in @($admin, $kit)) {
-        if (Test-Path -LiteralPath $directory) {
-            throw "Found existing Sovrel identity data without a vault at $directory. Refusing to adopt pre-existing keys or secrets. Remove an abandoned installation through Sovrel uninstall, then reinstall."
+    $adminExists = Test-Path -LiteralPath $admin
+    $kitExists = Test-Path -LiteralPath $kit
+    if ($adminExists -ne $kitExists) {
+        throw 'Found an incomplete Sovrel identity without a vault. Remove the abandoned installation through Sovrel uninstall, then reinstall.'
+    }
+    if ($adminExists) {
+        foreach ($directory in @($admin, $kit)) { Assert-ProtectedIdentityTree $directory }
+        $privateKey = Join-Path $kit 'private.json'
+        $publicKey = Join-Path $kit 'public.json'
+        $installedPublic = Join-Path $admin 'recovery-public.json'
+        $secret = Join-Path $admin 'secret'
+        foreach ($required in @($privateKey, $publicKey, $installedPublic, $secret)) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+                throw "Found an incomplete protected Sovrel identity without a vault: $required"
+            }
+        }
+        if (([IO.FileInfo]::new($publicKey)).Length -gt 65536 -or
+            ([IO.FileInfo]::new($installedPublic)).Length -gt 65536 -or
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($publicKey)) -cne
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($installedPublic))) {
+            throw 'The preserved public recovery keys differ or are invalid; refusing to reuse this identity.'
         }
     }
 }

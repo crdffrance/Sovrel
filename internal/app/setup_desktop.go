@@ -216,7 +216,10 @@ func finishDesktopSetup(ctx context.Context, s store.Store, layout setupLayout, 
 	if err := os.Remove(desktopSetupMarker(layout.vault)); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Repository initialized. Fingerprint: %s. Copy %s off this computer.", v.Fingerprint(), layout.kit), nil
+	if c.SecretMode == "phrase" {
+		return fmt.Sprintf("Repository initialized. Fingerprint: %s. The phrase can recover this backup; keep %s as another method.", v.Fingerprint(), layout.kit), nil
+	}
+	return fmt.Sprintf("Repository initialized. Fingerprint: %s. Copy %s off this computer; this plan has no recovery phrase.", v.Fingerprint(), layout.kit), nil
 }
 
 func prepareLocalIdentity(layout setupLayout) error {

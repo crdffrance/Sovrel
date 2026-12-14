@@ -192,11 +192,11 @@ func (r *restoreViewState) resetPlan() {
 	r.fileFilter.SetText("")
 }
 
-func (r *restoreViewState) openBackup(request app.DesktopSetup, points []model.Snapshot) {
+func (r *restoreViewState) openBackup(request app.DesktopSetup, session app.DesktopHistory, points []model.Snapshot) {
 	r.resetPlan()
+	request.Phrase = ""
 	r.recovery = &request
-	saved := request
-	r.history = app.DesktopHistory{Recovery: &saved}
+	r.history = session
 	r.heading.SetText(tr("Restore from an existing backup"))
 	r.openRecovery.Hide()
 	r.endRecovery.Show()
@@ -251,12 +251,14 @@ func (r *restoreViewState) loadHistory() {
 		return
 	}
 	r.cancelReads()
+	unlocked := r.history.UnlockedVault
 	r.history = app.DesktopHistory{ConfigPath: data.Config}
 	if r.recovery != nil {
 		// A copy gives the asynchronous reader its own credentials while the
 		// UI remains free to close the recovery session.
 		copy := *r.recovery
 		r.history.Recovery = &copy
+		r.history.UnlockedVault = unlocked
 	}
 	history := r.history
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

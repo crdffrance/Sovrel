@@ -231,14 +231,14 @@ func (p setupPrompt) secret(label string) (string, error) {
 }
 
 func (p setupPrompt) passphrase() ([]byte, error) {
-	first, err := p.secret("Local passphrase (24+ characters, hidden)")
+	first, err := p.secret("Repository secret phrase (24+ characters, hidden)")
 	if err != nil {
 		return nil, err
 	}
 	if !utf8.ValidString(first) || utf8.RuneCountInString(first) < 24 {
 		return nil, errors.New("passphrase must contain at least 24 characters")
 	}
-	second, err := p.secret("Confirm local passphrase (hidden)")
+	second, err := p.secret("Confirm repository secret phrase (hidden)")
 	if err != nil {
 		return nil, err
 	}
@@ -896,7 +896,11 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		if err := saveFingerprint(layout, string(output)); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Copy %s and its fingerprint off this machine.\n", layout.kit)
+		if secretMode == "phrase" {
+			fmt.Fprintf(out, "Your phrase can recover this repository on another computer. Copy %s off this machine as an additional recovery method.\n", layout.kit)
+		} else {
+			fmt.Fprintf(out, "Copy %s and its fingerprint off this machine; this plan has no recovery phrase.\n", layout.kit)
+		}
 	}
 	if layout.admin == macSystemAdmin {
 		if _, err := os.Lstat(layout.config + ".agent-disabled"); errors.Is(err, os.ErrNotExist) {

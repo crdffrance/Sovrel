@@ -35,6 +35,12 @@ func TestReplicaPublishesCommitLastAndRetainsDeletedHistory(t *testing.T) {
 	if err := r.PutNew(t.Context(), "repo/recovery-v1", []byte("header")); err != nil {
 		t.Fatal(err)
 	}
+	if err := r.PutNew(t.Context(), "repo/phrase-recovery-v1", []byte("wrapped phrase key")); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := copyStore.Get(t.Context(), "repo/phrase-recovery-v1"); err != nil || string(data) != "wrapped phrase key" {
+		t.Fatalf("phrase recovery was not replicated: %q, %v", data, err)
+	}
 	if _, err := r.Sync(t.Context(), 2); err != nil {
 		t.Fatal(err)
 	}

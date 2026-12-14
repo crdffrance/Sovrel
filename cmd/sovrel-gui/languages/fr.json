@@ -423,5 +423,16 @@
   "update channel must be stable or preview": "le canal de mise à jour doit être stable ou prévisualiser",
   "username or DOMAIN\\username": "utilisateur ou DOMAINE\\utilisateur",
   "Resume": "Reprendre",
-  "Resume interrupted restore?": "Reprendre la restauration interrompue ?"
+  "Resume interrupted restore?": "Reprendre la restauration interrompue ?",
+  "2 of 2 · Unlock backup": "2 sur 2 · Déverrouiller la sauvegarde",
+  "Secret phrase used when this backup was created": "Phrase secrète utilisée lors de la création de cette sauvegarde",
+  "Use the recovery kit instead": "Utiliser plutôt le kit de récupération",
+  "Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead.": "Saisissez la phrase secrète d’origine. Pour les anciennes sauvegardes sans récupération par phrase, utilisez le kit de récupération.",
+  "%s backup found. Continue with your secret phrase or recovery kit.": "Sauvegarde %s trouvée. Continuez avec votre phrase secrète ou votre kit de récupération.",
+  "Enter the original secret phrase (at least 24 characters).": "Saisissez la phrase secrète d’origine (au moins 24 caractères).",
+  "Unlocking the backup and loading restore points…": "Déverrouillage de la sauvegarde et chargement des points de restauration…",
+  "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Cette sauvegarde nécessite son kit de récupération. La récupération par phrase n’était pas activée lors de sa création.",
+  "The phrase or recovery kit does not match this backup. Check the original credentials.": "La phrase ou le kit de récupération ne correspond pas à cette sauvegarde. Vérifiez les identifiants d’origine.",
+  "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Votre phrase permet de récupérer cette sauvegarde sur un autre ordinateur. Conservez le kit de récupération facultatif séparément.",
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Conservez vos informations de récupération en lieu sûr. La phrase saisie pour ce plan permet de l’ouvrir sur un autre ordinateur ; le kit de récupération offre une autre possibilité. Lancez votre première sauvegarde quand vous êtes prêt."
 }

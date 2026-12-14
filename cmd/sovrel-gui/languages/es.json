@@ -423,5 +423,16 @@
   "update channel must be stable or preview": "canal de actualización debe ser estable o previsualización",
   "username or DOMAIN\\username": "nombre de usuario o DOMAIN\\username",
   "Resume": "Reanudar",
-  "Resume interrupted restore?": "¿Reanudar la restauración interrumpida?"
+  "Resume interrupted restore?": "¿Reanudar la restauración interrumpida?",
+  "2 of 2 · Unlock backup": "2 de 2 · Desbloquear copia de seguridad",
+  "Secret phrase used when this backup was created": "Frase secreta utilizada al crear esta copia",
+  "Use the recovery kit instead": "Usar el kit de recuperación",
+  "Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead.": "Introduce la frase secreta original. Para copias antiguas sin recuperación por frase, usa el kit de recuperación.",
+  "%s backup found. Continue with your secret phrase or recovery kit.": "Se encontró la copia de %s. Continúa con tu frase secreta o kit de recuperación.",
+  "Enter the original secret phrase (at least 24 characters).": "Introduce la frase secreta original (al menos 24 caracteres).",
+  "Unlocking the backup and loading restore points…": "Desbloqueando la copia y cargando puntos de restauración…",
+  "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Esta copia necesita su kit de recuperación. La recuperación por frase no estaba activada cuando se creó.",
+  "The phrase or recovery kit does not match this backup. Check the original credentials.": "La frase o el kit no coincide con esta copia. Comprueba las credenciales originales.",
+  "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Tu frase permite recuperar esta copia en otro equipo. Guarda el kit de recuperación opcional por separado.",
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Guarda los datos de recuperación en un lugar seguro. La frase de este plan permite abrirlo en otro equipo; el kit es otra opción. Inicia la primera copia cuando quieras."
 }

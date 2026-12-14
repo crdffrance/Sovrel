@@ -423,5 +423,16 @@
   "update channel must be stable or preview": "оновлення каналу повинно бути стабільним або преглядом",
   "username or DOMAIN\\username": "Ім'я користувача або ім'я користувача DOMAIN",
   "Resume": "Продовжити",
-  "Resume interrupted restore?": "Продовжити перерване відновлення?"
+  "Resume interrupted restore?": "Продовжити перерване відновлення?",
+  "2 of 2 · Unlock backup": "2 з 2 · Розблокування резервної копії",
+  "Secret phrase used when this backup was created": "Секретна фраза, використана під час створення цієї копії",
+  "Use the recovery kit instead": "Скористатися комплектом відновлення",
+  "Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead.": "Введіть початкову секретну фразу. Для старих копій без відновлення за фразою скористайтеся комплектом відновлення.",
+  "%s backup found. Continue with your secret phrase or recovery kit.": "Резервну копію %s знайдено. Продовжте із секретною фразою або комплектом відновлення.",
+  "Enter the original secret phrase (at least 24 characters).": "Введіть початкову секретну фразу (щонайменше 24 символи).",
+  "Unlocking the backup and loading restore points…": "Розблокування копії та завантаження точок відновлення…",
+  "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Для цієї копії потрібен комплект відновлення. Відновлення за фразою не було ввімкнено під час її створення.",
+  "The phrase or recovery kit does not match this backup. Check the original credentials.": "Фраза або комплект не відповідає цій копії. Перевірте початкові облікові дані.",
+  "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Ваша фраза дає змогу відновити цю копію на іншому комп’ютері. Зберігайте необов’язковий комплект окремо.",
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Надійно зберігайте дані відновлення. Фраза цього плану розблокує його на іншому комп’ютері; комплект є додатковим способом. Запустіть перше копіювання, коли будете готові."
 }

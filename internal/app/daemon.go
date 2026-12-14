@@ -694,6 +694,11 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 		if err != nil {
 			return fmt.Errorf("save the agent preference: %w", err)
 		}
+		if err := privatefile.RestrictOpen(f, 0600); err != nil {
+			_ = f.Close()
+			_ = os.Remove(marker)
+			return fmt.Errorf("protect the agent preference: %w", err)
+		}
 		return f.Close()
 	default:
 		return fmt.Errorf("unknown daemon command %q", args[0])

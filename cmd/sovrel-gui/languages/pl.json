@@ -423,5 +423,16 @@
   "update channel must be stable or preview": "kanał aktualizacji musi być stabilny lub podgląd",
   "username or DOMAIN\\username": "nazwa użytkownika lub nazwa użytkownika DOMAINGY",
   "Resume": "Wznów",
-  "Resume interrupted restore?": "Wznowić przerwane przywracanie?"
+  "Resume interrupted restore?": "Wznowić przerwane przywracanie?",
+  "2 of 2 · Unlock backup": "2 z 2 · Odblokuj kopię zapasową",
+  "Secret phrase used when this backup was created": "Tajne hasło użyte do utworzenia tej kopii",
+  "Use the recovery kit instead": "Użyj zestawu odzyskiwania",
+  "Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead.": "Wprowadź oryginalne tajne hasło. W przypadku starszych kopii bez odzyskiwania hasłem użyj zestawu odzyskiwania.",
+  "%s backup found. Continue with your secret phrase or recovery kit.": "Znaleziono kopię %s. Kontynuuj za pomocą tajnego hasła lub zestawu odzyskiwania.",
+  "Enter the original secret phrase (at least 24 characters).": "Wprowadź oryginalne tajne hasło (co najmniej 24 znaki).",
+  "Unlocking the backup and loading restore points…": "Odblokowywanie kopii i wczytywanie punktów przywracania…",
+  "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Ta kopia wymaga zestawu odzyskiwania. Odzyskiwanie hasłem nie było włączone podczas jej tworzenia.",
+  "The phrase or recovery kit does not match this backup. Check the original credentials.": "Hasło lub zestaw nie pasuje do tej kopii. Sprawdź oryginalne dane dostępu.",
+  "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Tajne hasło pozwala odzyskać tę kopię na innym komputerze. Opcjonalny zestaw przechowuj osobno.",
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Przechowuj dane odzyskiwania bezpiecznie. Hasło tego planu odblokuje go na innym komputerze; zestaw to dodatkowa możliwość. Rozpocznij pierwszą kopię, gdy będziesz gotowy."
 }

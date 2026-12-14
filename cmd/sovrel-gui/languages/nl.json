@@ -423,5 +423,16 @@
   "update channel must be stable or preview": "updatekanaal moet stabiel zijn of een voorbeeld ervan",
   "username or DOMAIN\\username": "gebruikersnaam of DOMAIN\\-gebruikersnaam",
   "Resume": "Hervatten",
-  "Resume interrupted restore?": "Onderbroken herstel hervatten?"
+  "Resume interrupted restore?": "Onderbroken herstel hervatten?",
+  "2 of 2 · Unlock backup": "2 van 2 · Back-up ontgrendelen",
+  "Secret phrase used when this backup was created": "Geheime zin waarmee deze back-up is gemaakt",
+  "Use the recovery kit instead": "Herstelkit gebruiken",
+  "Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead.": "Voer de oorspronkelijke geheime zin in. Gebruik voor oudere back-ups zonder herstel via zin de herstelkit.",
+  "%s backup found. Continue with your secret phrase or recovery kit.": "%s-back-up gevonden. Ga verder met uw geheime zin of herstelkit.",
+  "Enter the original secret phrase (at least 24 characters).": "Voer de oorspronkelijke geheime zin in (minstens 24 tekens).",
+  "Unlocking the backup and loading restore points…": "Back-up wordt ontgrendeld en herstelpunten worden geladen…",
+  "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Deze back-up vereist de herstelkit. Herstel via geheime zin was bij het maken niet ingeschakeld.",
+  "The phrase or recovery kit does not match this backup. Check the original credentials.": "De geheime zin of herstelkit past niet bij deze back-up. Controleer de oorspronkelijke gegevens.",
+  "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Met uw geheime zin kunt u deze back-up op een andere computer herstellen. Bewaar de optionele herstelkit apart.",
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Bewaar uw herstelgegevens veilig. De zin voor dit plan ontgrendelt het op een andere computer; de herstelkit is een extra optie. Start uw eerste back-up wanneer u klaar bent."
 }

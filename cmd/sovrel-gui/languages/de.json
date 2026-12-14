@@ -423,5 +423,16 @@
   "update channel must be stable or preview": "Update-Kanal muss stabil oder Vorschau sein",
   "username or DOMAIN\\username": "Benutzername oder DOMAIN\\username",
   "Resume": "Fortsetzen",
-  "Resume interrupted restore?": "Unterbrochene Wiederherstellung fortsetzen?"
+  "Resume interrupted restore?": "Unterbrochene Wiederherstellung fortsetzen?",
+  "2 of 2 · Unlock backup": "2 von 2 · Sicherung entsperren",
+  "Secret phrase used when this backup was created": "Geheime Passphrase, mit der diese Sicherung erstellt wurde",
+  "Use the recovery kit instead": "Stattdessen Wiederherstellungskit verwenden",
+  "Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead.": "Geben Sie die ursprüngliche Passphrase ein. Für ältere Sicherungen ohne Passphrase-Wiederherstellung verwenden Sie das Wiederherstellungskit.",
+  "%s backup found. Continue with your secret phrase or recovery kit.": "%s-Sicherung gefunden. Mit Passphrase oder Wiederherstellungskit fortfahren.",
+  "Enter the original secret phrase (at least 24 characters).": "Geben Sie die ursprüngliche Passphrase ein (mindestens 24 Zeichen).",
+  "Unlocking the backup and loading restore points…": "Sicherung wird entsperrt und Wiederherstellungspunkte werden geladen…",
+  "This backup needs its recovery kit. Phrase recovery was not enabled when it was created.": "Diese Sicherung benötigt ihr Wiederherstellungskit. Die Passphrase-Wiederherstellung war bei der Erstellung nicht aktiviert.",
+  "The phrase or recovery kit does not match this backup. Check the original credentials.": "Passphrase oder Wiederherstellungskit passen nicht zu dieser Sicherung. Prüfen Sie die ursprünglichen Zugangsdaten.",
+  "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Mit Ihrer Passphrase können Sie diese Sicherung auf einem anderen Computer wiederherstellen. Bewahren Sie das optionale Kit getrennt auf.",
+  "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Bewahren Sie Ihre Wiederherstellungsdaten sicher auf. Die Passphrase dieses Plans entsperrt ihn auf einem anderen Computer; das Kit ist eine weitere Möglichkeit. Starten Sie dann Ihre erste Sicherung."
 }

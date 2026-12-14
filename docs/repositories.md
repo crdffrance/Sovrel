@@ -18,7 +18,7 @@ Content-defined chunks have repository-specific HMAC identifiers. After optional
 | --- | --- |
 | `aes-256-gcm` | Default. Authenticated encryption with 256-bit derived keys. |
 | `xchacha20-poly1305` | Authenticated encryption with 256-bit derived keys, a 24-byte random nonce and an authenticated object header. |
-| `off` | Content and metadata are stored in clear form. A keyed tag still authenticates stored objects, and the recovery identity is still needed for offline recovery. |
+| `off` | Content and metadata are stored in clear form. A keyed tag still authenticates stored objects. Desktop plans without a phrase need the recovery kit for offline recovery. |
 
 Encrypted modes use HKDF to derive keys separately from the identification keys. Both encryption choices use 256-bit symmetric keys with substantial resistance to known quantum key-search attacks. The offline recovery record at `repo/recovery-v1` uses an HPKE envelope with ML-KEM-1024, HKDF-SHA-256 and AES-256-GCM. The saved fingerprint binds the offline identity to the original repository. The format is versioned and has an independent read fixture.
 
@@ -26,7 +26,9 @@ Starting with v0.1.53, a new AES or unencrypted repository authenticates its enc
 
 Choose the cipher before initializing a new repository. CLI users can run `sovrel config encryption xchacha20-poly1305` before `init`. The legacy `encryption: on` value means AES-256-GCM. To use a different mode, start another repository in an empty location or S3 prefix. Keep the existing location and recovery kit for the older snapshots.
 
-The local secret opens the vault used for routine operation. With `secret_mode: phrase`, Argon2id derives the unlock key from a phrase of at least 24 characters for new repositories. Existing bindings with shorter phrases remain readable. The offline private key and fingerprint let you recover the original repository independently of that local vault. Keep them separately from the backup computer and test a restore.
+The local secret opens the vault used for routine operation. With `secret_mode: phrase`, Argon2id derives an unlock key from a phrase of at least 24 characters for new repositories. A separate immutable record under `repo/phrase-recovery-v1` wraps the same random repository master key with Argon2id (3 passes, 64 MiB, 4 lanes, a fresh 16-byte salt) and AES-256-GCM. It binds the key to the original repository header and encryption mode. The phrase and destination are enough to recover on another computer; the local vault is not needed. Keep the phrase strong, unique and private: anyone who obtains the repository can try guesses offline. A human-chosen phrase does not automatically provide 256 bits of strength or a post-quantum security guarantee. The offline private key and fingerprint remain an independent recovery option.
+
+Existing phrase-based repositories remain readable. Run `sovrel recovery enable-phrase` once while the original local vault and phrase are available; the next backup also attempts enrollment and reports a warning if it fails. Enrollment does not rewrite snapshots or the original recovery record. Until enrollment succeeds, an older repository still requires its original kit when the local vault is lost. Repositories using a generated binary secret have no user phrase and continue to require their kit for offline recovery.
 
 ## Verification and retention
 

@@ -18,20 +18,20 @@ import (
 )
 
 type recoveryWizard struct {
-	ui                    *desktopUI
-	dialog                *dialog.CustomDialog
-	form                  *destinationForm
-	kit, key, fingerprint *widget.Entry
-	separate              *widget.Check
-	back, next            *widget.Button
-	heading, message      *widget.Label
-	progress              *widget.ProgressBarInfinite
-	pages                 [2]fyne.CanvasObject
-	content               *fyne.Container
-	step                  int
-	checked               bool
-	kitRevision           uint64
-	cancel                context.CancelFunc
+	ui                            *desktopUI
+	dialog                        *dialog.CustomDialog
+	form                          *destinationForm
+	kit, key, fingerprint, phrase *widget.Entry
+	separate, useKit              *widget.Check
+	back, next                    *widget.Button
+	heading, message              *widget.Label
+	progress                      *widget.ProgressBarInfinite
+	pages                         [2]fyne.CanvasObject
+	content                       *fyne.Container
+	step                          int
+	checked                       bool
+	kitRevision                   uint64
+	cancel                        context.CancelFunc
 }
 
 func (u *desktopUI) startOfflineRecovery() {
@@ -50,7 +50,8 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	w.form.test.OnTapped = func() { w.checkSource(false) }
 	w.form.local.SetPlaceHolder(tr("Folder containing the existing %s backup", productName))
 	w.form.prefix.SetPlaceHolder(tr("Optional. Enter the original prefix if one was used."))
-	w.kit, w.key, w.fingerprint = field(""), field(""), field("")
+	w.kit, w.key, w.fingerprint, w.phrase = field(""), field(""), field(""), password()
+	w.phrase.SetPlaceHolder(tr("Secret phrase used when this backup was created"))
 	w.kit.SetPlaceHolder(tr("Folder containing private.json and fingerprint.txt"))
 	w.key.SetPlaceHolder(tr("Path to the original private key file"))
 	w.fingerprint.SetPlaceHolder(tr("64-character repository fingerprint"))
@@ -69,7 +70,7 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 			w.message.SetText("")
 		}
 	}
-	for _, entry := range []*widget.Entry{w.kit, w.key, w.fingerprint} {
+	for _, entry := range []*widget.Entry{w.kit, w.key, w.fingerprint, w.phrase} {
 		entry.OnChanged = func(string) { kitChanged() }
 	}
 	choose := widget.NewButton(tr("Choose folder…"), func() { w.ui.chooseFolder(w.kit.SetText) })
@@ -77,6 +78,8 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	kitForm := widget.NewForm(formItem(tr("Recovery kit"), container.NewBorder(nil, nil, nil, choose, w.kit)))
 	keyForm := widget.NewForm(formItem(tr("Private key"), container.NewBorder(nil, nil, nil, chooseKey, w.key)), formItem(tr("Fingerprint"), w.fingerprint))
 	keyForm.Hide()
+	kitForm.Hide()
+	phraseForm := widget.NewForm(formItem(tr("Secret phrase"), w.phrase))
 	w.separate = widget.NewCheck(tr("Use a separate private key and fingerprint"), func(separate bool) {
 		if separate {
 			kitForm.Hide()
@@ -87,15 +90,33 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 		}
 		kitChanged()
 	})
+	w.separate.Hide()
+	w.useKit = widget.NewCheck(tr("Use the recovery kit instead"), func(useKit bool) {
+		if useKit {
+			phraseForm.Hide()
+			w.separate.Show()
+			if w.separate.Checked {
+				keyForm.Show()
+			} else {
+				kitForm.Show()
+			}
+		} else {
+			kitForm.Hide()
+			keyForm.Hide()
+			w.separate.Hide()
+			phraseForm.Show()
+		}
+		kitChanged()
+	})
 	if prior != nil {
 		w.prefill(*prior)
 	}
 	locationHelp, kitHelp := readout(), readout()
 	locationHelp.SetText(tr("Choose where the backup is stored. %s will open it with read-only access.", productName))
-	kitHelp.SetText(tr("Choose the recovery kit saved with this backup. %s will verify that it matches and load the available restore points.", productName))
+	kitHelp.SetText(tr("Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead."))
 	w.pages = [2]fyne.CanvasObject{
 		container.NewVBox(locationHelp, w.form.object),
-		container.NewVBox(kitHelp, kitForm, w.separate, keyForm),
+		container.NewVBox(kitHelp, phraseForm, w.useKit, kitForm, w.separate, keyForm),
 	}
 	w.content = container.NewStack(w.pages[:]...)
 	w.back = widget.NewButton(tr("Back"), func() { w.showStep(0) })
@@ -119,6 +140,7 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 		w.form.clearSecrets()
 		w.form.access.SetText("")
 		w.fingerprint.SetText("")
+		w.phrase.SetText("")
 		w.ui.recoveryWizard = nil
 	})
 	size := w.ui.window.Canvas().Size()
@@ -131,6 +153,7 @@ func (w *recoveryWizard) prefill(prior app.DesktopSetup) {
 	w.key.SetText(prior.RecoveryPrivateKey)
 	w.fingerprint.SetText(prior.RecoveryFingerprint)
 	w.separate.SetChecked(prior.RecoveryPrivateKey != "")
+	w.useKit.SetChecked(prior.RecoveryKit != "" || prior.RecoveryPrivateKey != "")
 	w.form.prefix.SetText(prior.Prefix)
 	switch prior.RepositoryType {
 	case "s3":
@@ -177,7 +200,7 @@ func (w *recoveryWizard) showStep(step int) {
 		w.back.Disable()
 		w.next.SetText(tr("Continue"))
 	} else {
-		w.heading.SetText(tr("2 of 2 · Recovery kit"))
+		w.heading.SetText(tr("2 of 2 · Unlock backup"))
 		w.back.Enable()
 		w.next.SetText(tr("Open backup"))
 	}
@@ -200,14 +223,20 @@ func (w *recoveryWizard) checkSource(advance bool) {
 		if advance {
 			w.showStep(1)
 		} else {
-			w.message.SetText(tr("%s backup found. Continue with the recovery kit.", productName))
+			w.message.SetText(tr("%s backup found. Continue with your secret phrase or recovery kit.", productName))
 		}
 	})
 }
 
 func (w *recoveryWizard) unlock() {
 	request := w.form.request()
-	if w.separate.Checked {
+	if !w.useKit.Checked {
+		request.Phrase = w.phrase.Text
+		if len([]rune(request.Phrase)) < 24 {
+			w.message.SetText(tr("Enter the original secret phrase (at least 24 characters)."))
+			return
+		}
+	} else if w.separate.Checked {
 		request.RecoveryPrivateKey = w.key.Text
 		request.RecoveryFingerprint = strings.TrimSpace(w.fingerprint.Text)
 		if !filepath.IsAbs(request.RecoveryPrivateKey) {
@@ -221,14 +250,21 @@ func (w *recoveryWizard) unlock() {
 			return
 		}
 	}
-	history := app.DesktopHistory{Recovery: &request}
-	w.run(request, 2*time.Minute, "Verifying the recovery key and loading restore points…", history.Snapshots, func(points []model.Snapshot) {
+	var session app.DesktopHistory
+	w.run(request, 2*time.Minute, "Unlocking the backup and loading restore points…", func(ctx context.Context) ([]model.Snapshot, error) {
+		var points []model.Snapshot
+		var err error
+		session, points, err = app.OpenDesktopRecoverySession(ctx, request)
+		return points, err
+	}, func(points []model.Snapshot) {
 		if len(points) == 0 {
 			w.message.SetText(tr("The backup opened successfully. No restore points are available at this location yet."))
 			return
 		}
+		request.Phrase = ""
+		w.phrase.SetText("")
 		w.dialog.Hide()
-		w.ui.restore.openBackup(request, points)
+		w.ui.restore.openBackup(request, session, points)
 	})
 }
 
@@ -286,6 +322,8 @@ func recoveryHelp(err error, unlocking bool) string {
 		return tr("The backup header is damaged or unsupported. Check that you selected the original backup location.")
 	case errors.Is(err, app.ErrDesktopRecoveryKit):
 		return tr("Could not read fingerprint.txt. Choose the recovery kit folder that contains it.")
+	case errors.Is(err, vault.ErrPhraseRecoveryUnavailable):
+		return tr("This backup needs its recovery kit. Phrase recovery was not enabled when it was created.")
 	case errors.Is(err, vault.ErrRecoveryPrivateKey) && errors.Is(err, os.ErrNotExist):
 		return tr("Could not find the private key. Choose the original private key or the recovery kit folder containing private.json.")
 	case errors.Is(err, vault.ErrRecoveryPrivateKey):
@@ -293,7 +331,7 @@ func recoveryHelp(err error, unlocking bool) string {
 	case errors.Is(err, vault.ErrRecoveryFingerprint):
 		return tr("Use the original fingerprint. It must contain 64 hexadecimal characters.")
 	case errors.Is(err, vault.ErrRecoveryMismatch):
-		return tr("This recovery key and fingerprint do not match the backup. Choose the kit saved for this repository.")
+		return tr("The phrase or recovery kit does not match this backup. Check the original credentials.")
 	case unlocking && errors.Is(err, context.DeadlineExceeded):
 		return tr("Reading the restore points timed out. Check the connection and try again.")
 	case unlocking && errors.Is(err, os.ErrNotExist):
