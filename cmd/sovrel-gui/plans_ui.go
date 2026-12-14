@@ -345,7 +345,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 			interval, parseErr = 24*time.Hour, nil
 		}
 		if parseErr == nil && interval > 0 && time.Since(u.lastComplete[data.Config]) > 2*interval {
-			staleNotice = tr("No complete backup within the last two scheduled intervals. Check the latest activity and omitted files.")
+			staleNotice = tr("No recent complete restore point. Check the latest activity and omitted files.")
 		}
 	}
 	if problem := strings.Join(nonEmpty(staleNotice, agentNotice, data.AgentError, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
