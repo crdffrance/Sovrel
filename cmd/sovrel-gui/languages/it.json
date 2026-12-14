@@ -438,5 +438,12 @@
   "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Impossibile verificare il recupero tramite frase. Usa il kit di recupero e consulta Attività.",
   "Not now": "Non ora",
   "Would you like to save a recovery kit as another way to restore? A kit is ready on this computer. Keep a copy somewhere else.": "Vuoi conservare un kit di recupero come metodo aggiuntivo per il ripristino? È pronto su questo computer. Conservane una copia altrove.",
-  "This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.": "Questo piano non ha una frase di recupero. Conserva il kit di recupero altrove: ti servirà se perdi questo computer."
+  "This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.": "Questo piano non ha una frase di recupero. Conserva il kit di recupero altrove: ti servirà se perdi questo computer.",
+  "Opening the backup only lists its restore points. No files are restored until you choose a destination and confirm.": "L’apertura del backup mostra solo i punti di ripristino. Nessun file verrà ripristinato finché non scegli una destinazione e confermi.",
+  "Warning: restored files will be readable in the destination. Choose a private folder.": "Attenzione: i file ripristinati saranno leggibili nella destinazione. Scegli una cartella privata.",
+  "Sovrel will check the files from the interrupted restore and continue in this folder.": "Sovrel controllerà i file del ripristino interrotto e proseguirà in questa cartella.",
+  "Sovrel writes to a new or empty folder and will not overwrite existing files.": "Sovrel scrive in una cartella nuova o vuota e non sovrascrive i file esistenti.",
+  "This restore point is partial: %s were omitted during backup and cannot be restored.": "Questo punto di ripristino è parziale: %s sono stati omessi durante il backup e non possono essere ripristinati.",
+  "How would you like to unlock this backup?": "Come vuoi sbloccare questo backup?",
+  "Choose the original secret phrase or the recovery kit. You only need one.": "Scegli la frase segreta originale o il kit di recupero. Ne basta uno solo."
 }

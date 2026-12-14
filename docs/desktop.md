@@ -8,7 +8,9 @@ Right-click a plan to see its encryption, compression and retention settings. **
 
 After creating a plan, Sovrel asks whether to open and save a separate copy of the recovery kit. **Not now** leaves the locally generated kit in place. If a plan has no recovery phrase, the assistant explains that the kit is required to recover after losing the computer.
 
-To restore on another computer, open **Restore → Open backup…** and test the original destination. The assistant selects the phrase when the repository supports it and otherwise selects the recovery kit. You can also choose **Use the recovery kit instead**. Once the restore points open, the phrase is removed from the form state; the current read-only session keeps only the derived repository keys. Closing the recovery session drops its reference to those keys.
+To restore on another computer, open **Restore → Open backup…** and test the original destination. The assistant selects the phrase when the repository supports it and otherwise selects the recovery kit. You can also choose **Use the recovery kit instead**. Opening the backup lists its restore points without restoring files. Once the restore points open, the phrase is removed from the form state; the current read-only session keeps only the derived repository keys. Closing the recovery session drops its reference to those keys.
+
+Before writing restored files, Sovrel shows the selected restore point, file or folder, and destination. The confirmation warns that restored files are readable there, explains that a new restore uses a new or empty folder, and identifies omitted entries in a partial restore point. An interrupted restore may resume only in its matching destination.
 
 ## Back up a database
 

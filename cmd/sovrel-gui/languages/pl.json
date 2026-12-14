@@ -438,5 +438,12 @@
   "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Nie można sprawdzić odzyskiwania hasłem. Użyj zestawu odzyskiwania i sprawdź Aktywność.",
   "Not now": "Nie teraz",
   "Would you like to save a recovery kit as another way to restore? A kit is ready on this computer. Keep a copy somewhere else.": "Czy chcesz zachować zestaw odzyskiwania jako dodatkowy sposób przywracania? Jest gotowy na tym komputerze. Zachowaj kopię w innym miejscu.",
-  "This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.": "Ten plan nie ma frazy odzyskiwania. Zachowaj zestaw odzyskiwania w innym miejscu; będzie potrzebny w razie utraty tego komputera."
+  "This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.": "Ten plan nie ma frazy odzyskiwania. Zachowaj zestaw odzyskiwania w innym miejscu; będzie potrzebny w razie utraty tego komputera.",
+  "Opening the backup only lists its restore points. No files are restored until you choose a destination and confirm.": "Otwarcie kopii pokazuje tylko punkty przywracania. Pliki nie zostaną przywrócone, dopóki nie wybierzesz miejsca docelowego i nie potwierdzisz.",
+  "Warning: restored files will be readable in the destination. Choose a private folder.": "Uwaga: przywrócone pliki będzie można odczytać w miejscu docelowym. Wybierz prywatny folder.",
+  "Sovrel will check the files from the interrupted restore and continue in this folder.": "Sovrel sprawdzi pliki z przerwanego przywracania i będzie kontynuować w tym folderze.",
+  "Sovrel writes to a new or empty folder and will not overwrite existing files.": "Sovrel zapisuje do nowego lub pustego folderu i nie nadpisze istniejących plików.",
+  "This restore point is partial: %s were omitted during backup and cannot be restored.": "Ten punkt przywracania jest niepełny: %s pominięto podczas tworzenia kopii i nie można ich przywrócić.",
+  "How would you like to unlock this backup?": "Jak chcesz odblokować tę kopię zapasową?",
+  "Choose the original secret phrase or the recovery kit. You only need one.": "Wybierz pierwotną tajną frazę albo zestaw odzyskiwania. Wystarczy jedna z tych metod."
 }

@@ -438,5 +438,12 @@
   "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Die Passphrase-Wiederherstellung konnte nicht geprüft werden. Verwenden Sie das Wiederherstellungskit und prüfen Sie Aktivitäten.",
   "Not now": "Nicht jetzt",
   "Would you like to save a recovery kit as another way to restore? A kit is ready on this computer. Keep a copy somewhere else.": "Möchten Sie ein Wiederherstellungskit als weitere Möglichkeit zur Wiederherstellung sichern? Es liegt auf diesem Computer bereit. Bewahren Sie eine Kopie an einem anderen Ort auf.",
-  "This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.": "Dieser Plan hat keine Wiederherstellungsphrase. Bewahren Sie das Wiederherstellungskit an einem anderen Ort auf. Sie benötigen es, falls dieser Computer verloren geht."
+  "This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.": "Dieser Plan hat keine Wiederherstellungsphrase. Bewahren Sie das Wiederherstellungskit an einem anderen Ort auf. Sie benötigen es, falls dieser Computer verloren geht.",
+  "Opening the backup only lists its restore points. No files are restored until you choose a destination and confirm.": "Beim Öffnen der Sicherung werden nur die Wiederherstellungspunkte angezeigt. Dateien werden erst wiederhergestellt, wenn Sie ein Ziel wählen und bestätigen.",
+  "Warning: restored files will be readable in the destination. Choose a private folder.": "Achtung: Wiederhergestellte Dateien sind am Zielort lesbar. Wählen Sie einen privaten Ordner.",
+  "Sovrel will check the files from the interrupted restore and continue in this folder.": "Sovrel prüft die Dateien der unterbrochenen Wiederherstellung und fährt in diesem Ordner fort.",
+  "Sovrel writes to a new or empty folder and will not overwrite existing files.": "Sovrel schreibt in einen neuen oder leeren Ordner und überschreibt keine vorhandenen Dateien.",
+  "This restore point is partial: %s were omitted during backup and cannot be restored.": "Dieser Wiederherstellungspunkt ist unvollständig: %s wurden bei der Sicherung ausgelassen und können nicht wiederhergestellt werden.",
+  "How would you like to unlock this backup?": "Wie möchten Sie diese Sicherung entsperren?",
+  "Choose the original secret phrase or the recovery kit. You only need one.": "Wählen Sie die ursprüngliche Geheimphrase oder das Wiederherstellungskit. Eines von beiden genügt."
 }
