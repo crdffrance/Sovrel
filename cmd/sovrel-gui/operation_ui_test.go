@@ -125,6 +125,22 @@ func TestNeedsAttentionUsesRedStatusAndTrayAlert(t *testing.T) {
 	})
 }
 
+func TestStaleCompletePointNeedsAttention(t *testing.T) {
+	u := testDesktop(t)
+	config := "test-plan.yaml"
+	u.lastComplete[config] = time.Now().Add(-3 * time.Hour)
+	u.latestObserved[config] = true
+	u.dispatch(func() {
+		u.renderOverview(Overview{Config: config, Plan: "photos", DesktopPlanState: app.DesktopPlanState{BackupInterval: "1h", AgentRunning: true, Sources: []app.DesktopSource{{Path: "photos"}}}})
+		if got := u.protectionStatus.Text; got != "Needs attention · Open the details below" {
+			t.Fatalf("stale plan status = %q", got)
+		}
+		if got := u.protectionDetail.Text; !strings.Contains(got, "No recent complete restore point") {
+			t.Fatalf("stale plan detail = %q", got)
+		}
+	})
+}
+
 func TestPartialRestoreShowsOmittedFiles(t *testing.T) {
 	u := testDesktop(t)
 	r := u.restore

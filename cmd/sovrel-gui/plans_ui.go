@@ -368,6 +368,8 @@ func (u *desktopUI) renderOverview(data Overview) {
 		u.protectionStatus.SetText(tr("Needs attention · Open the details below"))
 	case skipped > 0:
 		u.protectionStatus.SetText(tr("Partial restore point · Some files were omitted"))
+	case staleNotice != "":
+		u.protectionStatus.SetText(tr("Needs attention · Open the details below"))
 	case data.BackupInterval != "off" && !data.AgentRunning:
 		u.protectionStatus.SetText(tr("Automatic backup agent is stopped"))
 	case !complete.IsZero():

@@ -43,9 +43,9 @@ go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -time
 
 Use disposable credentials, an isolated S3 bucket or SMB share, and test files created for the run.
 
-- **S3 CLI.** Set `SOVREL_TEST_S3_BUCKET` and normal AWS credentials. For an S3-compatible provider, set `SOVREL_TEST_S3_ENDPOINT` and `AWS_REGION`. Run `go test -count=1 -run '^TestS3Recovery$' -v ./internal/app`. It performs backup, restore and repository integrity checks in a random test prefix and cleans up that prefix.
+- **S3 CLI.** Set `SOVREL_TEST_S3_BUCKET` and normal AWS credentials. For an S3-compatible provider, set `SOVREL_TEST_S3_ENDPOINT` and `AWS_REGION`. Run `go test -count=1 -run '^TestS3Recovery$' -v ./internal/app`. It performs backup, restore, repository integrity and same-repository account reconnection checks in a random test prefix, then cleans up that prefix.
 - **S3 desktop.** Set `SOVREL_TEST_GUI_S3_ENDPOINT` to the isolated HTTPS endpoint, `SOVREL_TEST_S3_BUCKET` to the test bucket, and `AWS_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Run `go test -count=1 -run 'TestDesktopDestinationJourney/s3' -v ./cmd/sovrel-gui`.
-- **SMB CLI on Windows or macOS.** Set `SOVREL_TEST_SMB_SHARE`, `SOVREL_TEST_SMB_PORT`, `SOVREL_TEST_SMB_USER` and `SOVREL_TEST_SMB_PASSWORD`. Run `go test -count=1 -run '^TestSMBBackupRestoreIntegration$' -v ./internal/app`.
+- **SMB CLI on Windows or macOS.** Set `SOVREL_TEST_SMB_SHARE`, `SOVREL_TEST_SMB_PORT`, `SOVREL_TEST_SMB_USER` and `SOVREL_TEST_SMB_PASSWORD` for a disposable share. Run `go test -count=1 -run '^TestSMBBackupRestoreIntegration$' -v ./internal/app`. This also tests reconnecting the saved credentials to the same repository.
 - **SMB desktop on Windows or macOS.** Set `SOVREL_TEST_SMB_SHARE`, `SOVREL_TEST_SMB_USER` and `SOVREL_TEST_SMB_PASSWORD`. Run `go test -count=1 -run 'TestDesktopDestinationJourney/smb' -v ./cmd/sovrel-gui`. Set `SOVREL_TEST_SMB_READ_ONLY` as well for `TestDesktopSMBDestinationFeedback` to exercise read-only restore access and rejected write access.
 
 ## SQL integration
