@@ -65,7 +65,11 @@ pkgbuild --analyze --root "$work/root" "$work/components.plist"
     printf 'Unexpected macOS package bundle layout.\n' >&2
     exit 1
   }
-/usr/libexec/PlistBuddy -c 'Add :0:BundleIsRelocatable bool false' "$work/components.plist"
+if /usr/libexec/PlistBuddy -c 'Print :0:BundleIsRelocatable' "$work/components.plist" >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$work/components.plist"
+else
+  /usr/libexec/PlistBuddy -c 'Add :0:BundleIsRelocatable bool false' "$work/components.plist"
+fi
 pkgbuild --root "$work/root" --component-plist "$work/components.plist" \
   --ownership recommended --scripts "$work/scripts" \
   --identifier fr.crdf.sovrel --version "$package_version" --install-location / \
