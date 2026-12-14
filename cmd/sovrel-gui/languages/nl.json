@@ -435,5 +435,8 @@
   "The phrase or recovery kit does not match this backup. Check the original credentials.": "De geheime zin of herstelkit past niet bij deze back-up. Controleer de oorspronkelijke gegevens.",
   "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "Met uw geheime zin kunt u deze back-up op een andere computer herstellen. Bewaar de optionele herstelkit apart.",
   "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Bewaar uw herstelgegevens veilig. De zin voor dit plan ontgrendelt het op een andere computer; de herstelkit is een extra optie. Start uw eerste back-up wanneer u klaar bent.",
-  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Herstel via geheime zin kon niet worden gecontroleerd. Gebruik de herstelkit en bekijk Activiteit."
+  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Herstel via geheime zin kon niet worden gecontroleerd. Gebruik de herstelkit en bekijk Activiteit.",
+  "Not now": "Nu niet",
+  "Would you like to save a recovery kit as another way to restore? A kit is ready on this computer. Keep a copy somewhere else.": "Wil je een herstelkit bewaren als extra manier om te herstellen? De kit staat klaar op deze computer. Bewaar een kopie op een andere plek.",
+  "This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.": "Dit plan heeft geen herstelzin. Bewaar de herstelkit op een andere plek; je hebt hem nodig als deze computer verloren gaat."
 }

@@ -435,5 +435,8 @@
   "The phrase or recovery kit does not match this backup. Check the original credentials.": "La frase o il kit non corrisponde a questo backup. Controlla le credenziali originali.",
   "Your phrase can recover this backup on another computer. Keep the optional recovery kit separately.": "La tua frase consente di recuperare questo backup su un altro computer. Conserva separatamente il kit facoltativo.",
   "Keep your recovery details safe. A phrase entered for this plan can unlock it on another computer; the recovery kit is an additional option. Run your first backup when ready.": "Conserva i dati di recupero al sicuro. La frase di questo piano lo sblocca su un altro computer; il kit offre un'altra possibilità. Avvia il primo backup quando vuoi.",
-  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Impossibile verificare il recupero tramite frase. Usa il kit di recupero e consulta Attività."
+  "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Impossibile verificare il recupero tramite frase. Usa il kit di recupero e consulta Attività.",
+  "Not now": "Non ora",
+  "Would you like to save a recovery kit as another way to restore? A kit is ready on this computer. Keep a copy somewhere else.": "Vuoi conservare un kit di recupero come metodo aggiuntivo per il ripristino? È pronto su questo computer. Conservane una copia altrove.",
+  "This plan has no recovery phrase. Save the recovery kit somewhere else; you will need it if this computer is lost.": "Questo piano non ha una frase di recupero. Conserva il kit di recupero altrove: ti servirà se perdi questo computer."
 }

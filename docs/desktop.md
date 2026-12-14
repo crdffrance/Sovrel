@@ -6,6 +6,8 @@ Install the package for your operating system and open **CRDF Sovrel** from the 
 
 Right-click a plan to see its encryption, compression and retention settings. **Edit plan → Maintenance** shows the encryption mode and lets you adjust compression and retention. The encryption mode comes from the repository's local metadata and is set when the repository is initialized.
 
+After creating a plan, Sovrel asks whether to open and save a separate copy of the recovery kit. **Not now** leaves the locally generated kit in place. If a plan has no recovery phrase, the assistant explains that the kit is required to recover after losing the computer.
+
 To restore on another computer, open **Restore → Open backup…** and test the original destination. The assistant selects the phrase when the repository supports it and otherwise selects the recovery kit. You can also choose **Use the recovery kit instead**. Once the restore points open, the phrase is removed from the form state; the current read-only session keeps only the derived repository keys. Closing the recovery session drops its reference to those keys.
 
 ## Back up a database
