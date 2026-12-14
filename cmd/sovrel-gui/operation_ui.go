@@ -157,6 +157,10 @@ func (u *desktopUI) activityPage() fyne.CanvasObject {
 	detailTitle.SizeName = theme.SizeNameSubHeadingText
 	detailMetadata := accentLabel(detailMeta, mutedTextColor)
 	detailMetadata.Hide()
+	openPlan := widget.NewButton(tr("Open plan"), nil)
+	openPlan.Hide()
+	reviewRestore := widget.NewButton(tr("Review restore points"), nil)
+	reviewRestore.Hide()
 	u.activityList = widget.NewList(func() int { return len(u.results) },
 		func() fyne.CanvasObject { return newSummaryRow() },
 		func(index int, object fyne.CanvasObject) {
@@ -170,8 +174,30 @@ func (u *desktopUI) activityPage() fyne.CanvasObject {
 		detailMeta.SetText(strings.Join(nonEmpty(dateTime(event.When), event.Plan), " · "))
 		detailMetadata.Show()
 		u.activityDetail.SetText(event.Detail)
+		openPlan.Hide()
+		reviewRestore.Hide()
+		if event.PlanID != "" {
+			openPlan.OnTapped = func() {
+				if u.busy {
+					return
+				}
+				u.selectPlan(event.PlanID)
+				u.tabs.SelectIndex(plansView)
+			}
+			openPlan.Show()
+			if event.Outcome == "Partial" {
+				reviewRestore.OnTapped = func() {
+					if u.busy {
+						return
+					}
+					u.selectPlan(event.PlanID)
+					u.tabs.SelectIndex(restoreView)
+				}
+				reviewRestore.Show()
+			}
+		}
 	}
-	details := container.NewVScroll(container.NewVBox(detailTitle.view, detailMetadata, u.activityDetail,
+	details := container.NewVScroll(container.NewVBox(detailTitle.view, detailMetadata, container.NewHBox(openPlan, reviewRestore), u.activityDetail,
 		widget.NewAccordion(widget.NewAccordionItem(tr("Session log"), u.activityLog))))
 	body := container.NewHSplit(card(u.activityList), card(details))
 	body.SetOffset(0.43)
