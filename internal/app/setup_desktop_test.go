@@ -105,6 +105,12 @@ func TestDesktopSetupLocalBackupRestore(t *testing.T) {
 	if err := Run(t.Context(), []string{"--config", layout.config, "--phrase-file", layout.secret, "snapshots"}, &offlineOut, &offlineLog); err != nil || !strings.Contains(offlineOut.String(), points[0].ID) {
 		t.Fatalf("CLI phrase-only recovery: %v, output=%s, log=%s", err, offlineOut.String(), offlineLog.String())
 	}
+	if err := Run(t.Context(), []string{"--config", layout.config, "--phrase-file", layout.secret, "restore", points[0].ID, "--to", filepath.Join(root, "restored-by-phrase")}, &offlineOut, &offlineLog); err != nil {
+		t.Fatalf("restore old snapshot with only the phrase: %v, log=%s", err, offlineLog.String())
+	}
+	if recovered, err := os.ReadFile(filepath.Join(root, "restored-by-phrase", "source", "sample.txt")); err != nil || string(recovered) != "Sovrel desktop backup test\n" {
+		t.Fatalf("phrase-only restored file: %q, %v", recovered, err)
+	}
 	if err := os.Rename(layout.vault+".saved", layout.vault); err != nil {
 		t.Fatal(err)
 	}
