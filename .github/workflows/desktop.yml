@@ -650,7 +650,10 @@ jobs:
           [[ $snapshot =~ ^[0-9a-f]{64}$ ]]
           shasum -a 256 "$config" "${config%/*}/vault.json" "${config%/*}/secret" \
             "$HOME/Sovrel-Recovery-Kit/private.json" > "$legacy/installation.sha256"
-          sudo installer -pkg "$package" -target /
+          if ! sudo installer -pkg "$package" -target /; then
+            sudo grep -E 'sovrel|Sovrel|postinstall|preinstall' /var/log/install.log | tail -100 >&2 || true
+            exit 1
+          fi
           test "$(readlink /Applications/Sovrel.app)" = "$protected/Sovrel.app"
           test "$(readlink /usr/local/bin/sovrel)" = "$cli"
           shasum -a 256 -c "$legacy/installation.sha256"
