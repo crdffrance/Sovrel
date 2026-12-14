@@ -14,7 +14,10 @@ import (
 const scheduleInputDelay = 350 * time.Millisecond
 
 func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
-	saved := app.AgentSchedule{Backup: data.BackupInterval, Verify: data.VerifyInterval, Prune: data.PruneInterval, DailyTime: data.BackupTime}
+	saved := app.AgentSchedule{Backup: data.BackupInterval, Verify: data.VerifyInterval, Prune: data.PruneInterval, DailyTime: data.BackupTime, ProtectionMaxAge: data.ProtectionMaxAge}
+	if saved.ProtectionMaxAge == "" {
+		saved.ProtectionMaxAge = "auto"
+	}
 	if saved.Backup == "" {
 		saved.Backup = "daily"
 	}
@@ -38,13 +41,14 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	clockRow := widget.NewForm(formItem(tr("Daily at (local time)"), clock))
 	verify := scheduleEntry(saved.Verify, "24h", "7d", "30d", "off")
 	prune := scheduleEntry(saved.Prune, "24h", "7d", "30d", "off")
+	age := scheduleEntry(saved.ProtectionMaxAge, "auto", "24h", "7d", "30d", "off")
 	message := readout()
 	message.SetText(tr("Changes are saved automatically."))
 	retry := widget.NewButton(tr("Retry"), nil)
 	retry.Hide()
 
 	draft := func() (app.AgentSchedule, error) {
-		next := app.AgentSchedule{Backup: "off", Verify: strings.TrimSpace(verify.Text), Prune: strings.TrimSpace(prune.Text), DailyTime: saved.DailyTime}
+		next := app.AgentSchedule{Backup: "off", Verify: strings.TrimSpace(verify.Text), Prune: strings.TrimSpace(prune.Text), DailyTime: saved.DailyTime, ProtectionMaxAge: strings.TrimSpace(age.Text)}
 		if automatic.Checked {
 			next.Backup = strings.TrimSpace(cadence.Text)
 			if next.Backup == "" || next.Backup == "off" {
@@ -96,6 +100,9 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 		}
 		if next.Prune != saved.Prune {
 			changes.Prune = next.Prune
+		}
+		if next.ProtectionMaxAge != saved.ProtectionMaxAge {
+			changes.ProtectionMaxAge = next.ProtectionMaxAge
 		}
 		startAgent := saved.Backup == "off" && next.Backup != "off" ||
 			saved.Verify == "off" && next.Verify != "off" || saved.Prune == "off" && next.Prune != "off"
@@ -173,11 +180,12 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	clock.OnChanged = func(string) { request(scheduleInputDelay) }
 	verify.OnChanged = func(string) { request(scheduleInputDelay) }
 	prune.OnChanged = func(string) { request(scheduleInputDelay) }
+	age.OnChanged = func(string) { request(scheduleInputDelay) }
 	retry.OnTapped = func() { request(0) }
 	return container.NewPadded(container.NewVBox(automatic,
 			widget.NewForm(formItem(tr("Frequency"), cadence)), clockRow,
 			container.NewBorder(nil, nil, nil, retry, message),
-			widget.NewAccordion(widget.NewAccordionItem(tr("Integrity and retention schedules"), widget.NewForm(formItem(tr("Verify"), verify), formItem(tr("Clean up"), prune)))),
+			widget.NewAccordion(widget.NewAccordionItem(tr("Integrity and retention schedules"), widget.NewForm(formItem(tr("Verify"), verify), formItem(tr("Clean up"), prune), formItem(tr("Alert if no complete point for"), age)))),
 		)), func() {
 			closed = true
 			if revision != 0 {

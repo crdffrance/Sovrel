@@ -59,12 +59,14 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 
 	u.planTitle, u.destination, u.sourceCount = headline(tr("Backup plans")), readout(), caption("")
 	u.sourceCount.Wrapping = fyne.TextWrapOff
-	u.lastBackup, u.nextBackup, u.integrity = readout(), readout(), readout()
-	for _, value := range []*widget.Label{u.lastBackup, u.nextBackup, u.integrity} {
+	u.lastBackup, u.lastCompleteBackup, u.nextBackup, u.integrity = readout(), readout(), readout(), readout()
+	for _, value := range []*widget.Label{u.lastBackup, u.lastCompleteBackup, u.nextBackup, u.integrity} {
 		value.TextStyle.Bold = true
 		value.SizeName = theme.SizeNameSubHeadingText
 	}
 	u.protectionDetail = readout()
+	u.protectionStatus = caption("")
+	u.latestBackupHeading = caption(tr("Latest restore point"))
 	u.backupButton = widget.NewButtonWithIcon(tr("Back up now"), theme.MediaPlayIcon(), u.backupNow)
 	u.backupButton.Importance = widget.HighImportance
 	u.restorePlanButton = widget.NewButtonWithIcon(tr("Restore files"), theme.HistoryIcon(), func() { u.tabs.SelectIndex(restoreView) })
@@ -89,12 +91,13 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 	metadata := container.NewBorder(nil, nil, widget.NewIcon(theme.StorageIcon()),
 		container.NewHBox(widget.NewIcon(theme.FolderIcon()), u.sourceCount), u.destination)
 	hero := container.NewThemeOverride(surface(inset(container.NewVBox(
-		u.planTitle, metadata,
+		u.planTitle, u.protectionStatus, metadata,
 		inset(container.NewHBox(u.backupButton, u.restorePlanButton, u.editPlanButton), 4, 0),
-	), 15, 19), heroSurfaceColor, 16, false), heroTheme{})
+	), 11, 15), heroSurfaceColor, 16, false), heroTheme{})
 	backupDates := container.NewGridWithColumns(2,
-		card(container.NewVBox(iconTitle(theme.HistoryIcon(), "Last successful backup"), u.lastBackup)),
-		card(container.NewVBox(iconTitle(theme.CalendarIcon(), "Next backup"), u.nextBackup, u.startAgentButton)),
+		card(container.NewVBox(iconTitle(theme.ConfirmIcon(), tr("Last complete point")), u.lastCompleteBackup,
+			u.latestBackupHeading, u.lastBackup)),
+		card(container.NewVBox(iconTitle(theme.CalendarIcon(), tr("Next backup")), u.nextBackup, u.startAgentButton)),
 	)
 	u.planSummary = container.NewVBox(
 		hero,
@@ -215,7 +218,9 @@ func (u *desktopUI) confirmRemovePlan(plan app.PlanInfo) {
 		}, func() {
 			u.lastPlans = slices.DeleteFunc(u.lastPlans, func(current app.PlanInfo) bool { return current.Name == plan.Name })
 			delete(u.latest, u.operationConfig)
+			delete(u.lastComplete, u.operationConfig)
 			delete(u.latestObserved, u.operationConfig)
+			delete(u.historyLoadedAt, u.operationConfig)
 			if u.overview.Plan == plan.Name {
 				u.healthKnown, u.healthError = false, ""
 				u.restore.resetPlan()
@@ -287,6 +292,10 @@ func (u *desktopUI) renderOverview(data Overview) {
 
 	latest := data.LastSuccess
 	skipped := data.SkippedLockedFiles + data.SkippedSourceEntries
+	complete := u.lastComplete[data.Config]
+	if complete.IsZero() && skipped == 0 && !data.LastSuccess.IsZero() {
+		complete = data.LastSuccess
+	}
 	if snapshot := u.latest[data.Config]; snapshot.Created.After(latest) {
 		latest = snapshot.Created
 		skipped = snapshot.OmittedEntries()
@@ -300,6 +309,21 @@ func (u *desktopUI) renderOverview(data Overview) {
 		u.lastBackup.SetText(tr("No restore point yet"))
 	default:
 		u.lastBackup.SetText(tr("Checking backup history…"))
+	}
+	switch {
+	case !complete.IsZero():
+		u.lastCompleteBackup.SetText(dateTime(complete))
+	case u.latestObserved[data.Config]:
+		u.lastCompleteBackup.SetText(tr("No complete point yet"))
+	default:
+		u.lastCompleteBackup.SetText(tr("Checking backup history…"))
+	}
+	if !latest.IsZero() && (latest.After(complete) || skipped > 0) {
+		u.latestBackupHeading.Show()
+		u.lastBackup.Show()
+	} else {
+		u.latestBackupHeading.Hide()
+		u.lastBackup.Hide()
 	}
 	u.renderScheduleAgent()
 	u.fixPlanButton.Hide()
@@ -327,13 +351,36 @@ func (u *desktopUI) renderOverview(data Overview) {
 	if data.LegacyAgent {
 		agentNotice = tr(legacyAgentRemediation)
 	}
-	if problem := strings.Join(nonEmpty(agentNotice, data.AgentError, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
+	staleNotice := ""
+	if limit := app.ProtectionAgeLimit(data.BackupInterval, data.ProtectionMaxAge); limit > 0 && !complete.IsZero() && time.Since(complete) > limit {
+		staleNotice = tr("No recent complete restore point. Check the latest activity and omitted files.")
+	}
+	if problem := strings.Join(nonEmpty(staleNotice, agentNotice, data.AgentError, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
 		u.protectionDetail.SetText(problem)
 		if u.fixPlanButton.Hidden {
 			u.fixPlanButton.SetText(tr("See activity"))
 			u.fixPlanButton.OnTapped = func() { u.tabs.SelectIndex(activityView) }
 			u.fixPlanButton.Show()
 		}
+	}
+	switch {
+	case u.healthError != "" || data.AgentError != "" || data.BackupError != "" || u.healthKnown && u.health.Failed:
+		u.protectionStatus.SetText(tr("Needs attention · Open the details below"))
+	case skipped > 0:
+		u.protectionStatus.SetText(tr("Partial restore point · Some files were omitted"))
+	case staleNotice != "":
+		u.protectionStatus.SetText(tr("Needs attention · Open the details below"))
+	case data.BackupInterval != "off" && !data.AgentRunning:
+		u.protectionStatus.SetText(tr("Automatic backup agent is stopped"))
+	case !complete.IsZero():
+		u.protectionStatus.SetText(tr("A complete restore point is available"))
+	default:
+		u.protectionStatus.SetText(tr("Waiting for a complete restore point"))
+	}
+	if skipped > 0 && u.fixPlanButton.Hidden {
+		u.fixPlanButton.SetText(tr("Review omitted files"))
+		u.fixPlanButton.OnTapped = func() { u.tabs.SelectIndex(restoreView) }
+		u.fixPlanButton.Show()
 	}
 	if u.protectionDetail.Text == "" {
 		u.protectionDetail.Hide()
@@ -669,14 +716,50 @@ func (u *desktopUI) planTools(data Overview, closeEditor func()) fyne.CanvasObje
 		}
 		return tr("Destination access and repository identity verified."), nil
 	})
+	reconnect := widget.NewButton(tr("Reconnect account…"), func() { u.reconnectDestination(data.Config) })
+	if credentials, err := app.ReadDesktopDestinationCredentials(data.Config); err != nil || credentials.Kind == "" {
+		reconnect.Hide()
+	}
 	return container.NewPadded(container.NewVBox(
-		section(tr("Destination"), container.NewVBox(location, container.NewHBox(testDestination))),
+		section(tr("Destination"), container.NewVBox(location, container.NewHBox(testDestination, reconnect))),
 		section(tr("Encryption"), encryption),
 		section(tr("Repository"), container.NewHBox(button(fullVerification, func() (string, error) { return u.service.Verify(true) }), button("Sync replica", u.service.ReplicaSync))),
 		section(tr("Retention"), container.NewVBox(u.retentionSettings(data, closeEditor), container.NewHBox(u.retentionPreview(data, closeEditor), prune))),
 		section(tr("Compression"), u.compressionSettings(data, closeEditor)),
 		container.NewVBox(account, container.NewHBox(stop)),
 	))
+}
+
+func (u *desktopUI) reconnectDestination(config string) {
+	current, err := app.ReadDesktopDestinationCredentials(config)
+	if err != nil {
+		u.message(tr("Reconnect destination"), err)
+		return
+	}
+	account, secret, domain := field(current.Username), password(), field(current.Domain)
+	secret.SetPlaceHolder(tr("New password or secret key"))
+	items := []*widget.FormItem{formItem(tr("Account or access key ID"), account), formItem(tr("New password or secret key"), secret)}
+	if current.Kind == "smb" {
+		items = append(items, formItem(tr("Domain (optional)"), domain))
+	}
+	help := readout()
+	help.SetText(tr("The backup location stays the same. Sovrel tests access and verifies the repository identity before saving these credentials."))
+	box := dialog.NewCustomConfirm(tr("Reconnect destination"), tr("Test and save"), tr("Cancel"), container.NewVBox(help, widget.NewForm(items...)), func(yes bool) {
+		if !yes {
+			return
+		}
+		updated := app.DesktopDestinationCredentials{Kind: current.Kind, Username: strings.TrimSpace(account.Text), Password: secret.Text, Domain: strings.TrimSpace(domain.Text)}
+		u.action(tr("Reconnect destination"), func() (string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := app.ReconnectDesktopDestination(ctx, config, updated); err != nil {
+				return "", err
+			}
+			return tr("Destination credentials saved and repository identity verified."), nil
+		})
+	}, u.window)
+	box.Resize(fyne.NewSize(min(u.window.Canvas().Size().Width-44, 560), 300))
+	box.Show()
 }
 
 func folderLabel(path string) string {

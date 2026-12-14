@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/maint"
@@ -279,6 +282,53 @@ type RestoreEntry struct {
 	Size int64
 }
 
+type RestoreSearchResult struct {
+	Snapshot model.Snapshot
+	Path     string
+	Size     int64
+}
+
+// SearchRestoreFiles reads authenticated manifests once per point while
+// keeping the result set bounded for a desktop search dialog.
+func (h DesktopHistory) SearchRestoreFiles(ctx context.Context, query string, limit int) ([]RestoreSearchResult, error) {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return nil, errors.New("enter a file name to search")
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 250
+	}
+	s, v, _, close, err := h.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer close()
+	points, err := engine.ListSnapshots(ctx, s, v)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]RestoreSearchResult, 0, min(limit, 32))
+	for i := len(points) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		point, err := engine.ReadSnapshot(ctx, s, v, points[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range point.Entries {
+			if entry.Kind != "file" || !strings.Contains(strings.ToLower(entry.Path), query) {
+				continue
+			}
+			result = append(result, RestoreSearchResult{Snapshot: points[i], Path: entry.Path, Size: entry.Size})
+			if len(result) == limit {
+				return result, nil
+			}
+		}
+	}
+	return result, nil
+}
+
 func (h DesktopHistory) Entries(ctx context.Context, id string) ([]RestoreEntry, error) {
 	s, v, _, close, err := h.open(ctx)
 	if err != nil {
@@ -315,9 +365,110 @@ func TestDesktopPlanDestination(ctx context.Context, configPath string) error {
 	return nil
 }
 
+type DesktopDestinationCredentials struct {
+	Kind     string
+	Username string
+	Domain   string
+	Password string
+}
+
+func ReadDesktopDestinationCredentials(configPath string) (DesktopDestinationCredentials, error) {
+	c, err := readConfig(configPath)
+	if err != nil {
+		return DesktopDestinationCredentials{}, err
+	}
+	if c.Repository.SMB != nil {
+		return DesktopDestinationCredentials{Kind: "smb", Username: c.Repository.SMB.Username, Domain: c.Repository.SMB.Domain}, nil
+	}
+	if c.Repository.Bucket != "" {
+		return DesktopDestinationCredentials{Kind: "s3", Username: c.Repository.AccessKeyID}, nil
+	}
+	return DesktopDestinationCredentials{}, errors.New("this destination has no account to reconnect")
+}
+
+// ReconnectDesktopDestination changes credentials only after proving access to
+// the original repository with the local vault. Its location is never edited.
+func ReconnectDesktopDestination(ctx context.Context, configPath string, credentials DesktopDestinationCredentials) error {
+	c, err := readConfig(configPath)
+	if err != nil {
+		return err
+	}
+	if credentials.Username == "" || credentials.Password == "" {
+		return errors.New("enter the account name and new secret")
+	}
+	repository := c.Repository
+	switch {
+	case repository.SMB != nil && credentials.Kind == "smb":
+		smb := *repository.SMB
+		smb.Username, smb.Password, smb.Domain = credentials.Username, credentials.Password, credentials.Domain
+		repository.SMB = &smb
+	case repository.Bucket != "" && credentials.Kind == "s3":
+		repository.AccessKeyID, repository.SecretAccessKey = credentials.Username, credentials.Password
+		repository.SessionToken = ""
+	default:
+		return errors.New("destination type changed; reconnect the existing plan instead")
+	}
+	if err := store.CheckBackupAccess(ctx, repository); err != nil {
+		return err
+	}
+	s, closeStore, err := openDesktopStore(ctx, repository, false)
+	if err != nil {
+		return err
+	}
+	defer closeStore()
+	v, err := vault.Load(c.LocalVault, c.SecretFile)
+	if err != nil {
+		return err
+	}
+	if err := vault.Validate(ctx, s, v); err != nil {
+		return fmt.Errorf("destination does not contain this plan's repository: %w", err)
+	}
+	return editConfigYAML(configPath, func(root *yaml.Node) error {
+		repositoryNode := yamlField(root, "repository")
+		if repositoryNode == nil || repositoryNode.Kind != yaml.MappingNode {
+			return errors.New("repository settings are missing")
+		}
+		var current store.Config
+		if err := repositoryNode.Decode(&current); err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, c.Repository) {
+			return errors.New("destination settings changed during reconnect; retry")
+		}
+		if credentials.Kind == "smb" {
+			smb := yamlField(repositoryNode, "smb")
+			if smb == nil || smb.Kind != yaml.MappingNode {
+				return errors.New("SMB settings are missing")
+			}
+			setConfigScalar(smb, "username", credentials.Username)
+			setConfigScalar(smb, "password", credentials.Password)
+			setConfigScalar(smb, "domain", credentials.Domain)
+		} else {
+			setConfigScalar(repositoryNode, "access_key_id", credentials.Username)
+			setConfigScalar(repositoryNode, "secret_access_key", credentials.Password)
+			removeConfigField(repositoryNode, "session_token")
+		}
+		return nil
+	})
+}
+
 // RestoreOffline recovers without local Sovrel state or writes to the original
 // repository. The restore still verifies every object it reads.
 func (h DesktopHistory) RestoreOffline(ctx context.Context, id, selection, destination string) error {
+	if selection == "" {
+		return h.restoreOffline(ctx, id, nil, destination)
+	}
+	return h.restoreOffline(ctx, id, []string{selection}, destination)
+}
+
+func (h DesktopHistory) RestoreOfflinePaths(ctx context.Context, id string, paths []string, destination string) error {
+	if len(paths) == 0 {
+		return errors.New("select at least one path")
+	}
+	return h.restoreOffline(ctx, id, paths, destination)
+}
+
+func (h DesktopHistory) restoreOffline(ctx context.Context, id string, paths []string, destination string) error {
 	if h.Recovery == nil || !filepath.IsAbs(destination) {
 		return errors.New("choose a recovery kit and an absolute restore destination")
 	}
@@ -335,5 +486,5 @@ func (h DesktopHistory) RestoreOffline(ctx context.Context, id, selection, desti
 		defer transfers.close()
 		s = transfers
 	}
-	return maint.RestoreWithProgress(ctx, s, v, id, selection, destination, "", observeRestore(ctx, nil))
+	return maint.RestorePathsWithProgress(ctx, s, v, id, paths, destination, "", observeRestore(ctx, nil))
 }

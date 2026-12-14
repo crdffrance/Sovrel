@@ -23,29 +23,30 @@ import (
 )
 
 type Config struct {
-	ProtectedPaths  []string              `yaml:"protected_paths"`
-	Host            string                `yaml:"host"`
-	Repository      store.Config          `yaml:"repository"`
-	Replica         *store.Config         `yaml:"replica"`
-	CacheDir        string                `yaml:"cache_dir"`
-	LocalVault      string                `yaml:"local_vault"`
-	SecretFile      string                `yaml:"secret_file"`
-	SecretMode      string                `yaml:"secret_mode"`
-	PublicKey       string                `yaml:"recovery_public_key"`
-	VerifyDays      int                   `yaml:"verify_days"`
-	BackupTime      string                `yaml:"backup_time"`
-	BackupInterval  string                `yaml:"backup_interval"`
-	VerifyInterval  string                `yaml:"verify_interval"`
-	PruneInterval   string                `yaml:"prune_interval"`
-	Encryption      string                `yaml:"encryption"`
-	RetentionDays   int                   `yaml:"retention_days"`
-	Retention       *maint.RetentionTiers `yaml:"retention,omitempty"`
-	PinnedSnapshots []string              `yaml:"pinned_snapshots,omitempty"`
-	LegacyRetention map[string]int        `yaml:"legacy_retention"`
-	Compression     string                `yaml:"compression"`
-	SourceSnapshots string                `yaml:"source_snapshots"`
-	SkipLockedFiles *bool                 `yaml:"skip_locked_files,omitempty"`
-	Jobs            []model.Job           `yaml:"backups"`
+	ProtectedPaths   []string              `yaml:"protected_paths"`
+	Host             string                `yaml:"host"`
+	Repository       store.Config          `yaml:"repository"`
+	Replica          *store.Config         `yaml:"replica"`
+	CacheDir         string                `yaml:"cache_dir"`
+	LocalVault       string                `yaml:"local_vault"`
+	SecretFile       string                `yaml:"secret_file"`
+	SecretMode       string                `yaml:"secret_mode"`
+	PublicKey        string                `yaml:"recovery_public_key"`
+	VerifyDays       int                   `yaml:"verify_days"`
+	BackupTime       string                `yaml:"backup_time"`
+	BackupInterval   string                `yaml:"backup_interval"`
+	ProtectionMaxAge string                `yaml:"protection_max_age,omitempty"`
+	VerifyInterval   string                `yaml:"verify_interval"`
+	PruneInterval    string                `yaml:"prune_interval"`
+	Encryption       string                `yaml:"encryption"`
+	RetentionDays    int                   `yaml:"retention_days"`
+	Retention        *maint.RetentionTiers `yaml:"retention,omitempty"`
+	PinnedSnapshots  []string              `yaml:"pinned_snapshots,omitempty"`
+	LegacyRetention  map[string]int        `yaml:"legacy_retention"`
+	Compression      string                `yaml:"compression"`
+	SourceSnapshots  string                `yaml:"source_snapshots"`
+	SkipLockedFiles  *bool                 `yaml:"skip_locked_files,omitempty"`
+	Jobs             []model.Job           `yaml:"backups"`
 
 	encryptionDefaulted bool
 }
@@ -158,6 +159,11 @@ func readConfig(path string) (Config, error) {
 	}
 	if err := validateBackupInterval(c.BackupInterval); err != nil {
 		return c, err
+	}
+	if c.ProtectionMaxAge != "" && c.ProtectionMaxAge != "auto" && c.ProtectionMaxAge != "off" {
+		if _, err := parseScheduleInterval(c.ProtectionMaxAge); err != nil {
+			return c, fmt.Errorf("protection_max_age: %w", err)
+		}
 	}
 	for _, setting := range []struct{ name, value string }{
 		{"verify_interval", c.VerifyInterval},

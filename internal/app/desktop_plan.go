@@ -61,6 +61,7 @@ type DesktopPlanState struct {
 	Destination          string
 	DestinationLabel     string
 	BackupInterval       string
+	ProtectionMaxAge     string
 	BackupTime           string
 	VerifyInterval       string
 	PruneInterval        string
@@ -104,7 +105,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	}
 	result := DesktopPlanState{
 		DisplayName: desktopPlanLabel(c.LocalVault), Destination: planDestination(c), DestinationLabel: planDestinationLabel(c),
-		BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime,
+		BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime, ProtectionMaxAge: c.ProtectionMaxAge,
 		SkipLockedFiles: c.skipLockedFiles(),
 		RetentionDays:   c.RetentionDays, Retention: c.Retention, Compression: c.Compression,
 		Encryption:     desktopPlanEncryption(c.LocalVault),

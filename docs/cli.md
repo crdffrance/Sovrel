@@ -99,6 +99,7 @@ With the GitHub CLI you can also verify provenance using `gh attestation verify 
 | List committed restore points by date | `sovrel restore list` |
 | Restore the most recent point for a source | `sovrel restore files --name photos --path /tmp/sovrel-restore --latest` |
 | Restore part of a specific point | `sovrel restore FULL_ID --to /tmp/sovrel-restore --path photos/Album` |
+| Restore several paths in one resumable operation | `sovrel restore FULL_ID --to /tmp/sovrel-restore --paths-json '["photos/a.txt","photos/b.txt"]'` |
 | Restore the latest point containing an original absolute file path | `sovrel restore --path /etc/hosts --to /tmp/sovrel-restore` |
 | Run a rolling or full integrity check | `sovrel verify` or `sovrel verify --full` |
 | Keep daily, weekly and monthly points | `sovrel retention set --daily 7 --weekly 4 --monthly 12` |
@@ -129,7 +130,7 @@ sudo journalctl -u sovrel-daemon.service -n 50
 | Pause all scheduled tasks for the plan | `sudo sovrel --plan photos agent schedule --backup off --verify off --prune off` |
 | See the current schedule and recent results | `sudo sovrel --plan photos agent status` |
 
-Each schedule command updates only the options supplied. Intervals range from one minute to 365 days. In YAML, the equivalent keys are `backup_interval`, `backup_time`, `verify_interval` and `prune_interval`. An idle agent picks up changes to an existing plan in about a second. A running operation completes before the agent schedules its next task. The installed agent discovers new plans within a minute.
+Each schedule command updates only the options supplied. Intervals range from one minute to 365 days. In YAML, the equivalent keys are `backup_interval`, `backup_time`, `verify_interval` and `prune_interval`. Use `agent schedule --protection-max-age 7d` to warn when no complete restore point has been made for seven days; `auto` uses twice the backup interval and `off` disables this warning. An idle agent picks up changes to an existing plan in about a second. A running operation completes before the agent schedules its next task. The installed agent discovers new plans within a minute.
 
 The agent runs a plan's first backup when it starts with backups enabled and catches up on missed runs. It retries failed backups after 15 minutes. `agent status` shows the next run as `next_backup` and marks a retry with `next_backup_is_retry=true`. Verification and cleanup start after their first interval. A plan with all three tasks off idles until its schedule changes. Run `sudo sovrel agent disable` to stop the service for all plans. `daemon` is an alias for `agent`.
 

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -341,6 +342,20 @@ func (s *Service) Restore(snapshot, selectedPath, destination string) (string, e
 	return s.run(context.Background(), args...)
 }
 
+func (s *Service) RestorePaths(snapshot string, paths []string, destination string) (string, error) {
+	if !filepath.IsAbs(destination) || len(paths) == 0 {
+		return "", errors.New("choose paths and an absolute restore destination")
+	}
+	encoded, err := json.Marshal(paths)
+	if err != nil {
+		return "", err
+	}
+	if len(encoded) > 16<<10 {
+		return "", errors.New("too many selected paths; choose their parent folder")
+	}
+	return s.run(context.Background(), "restore", snapshot, "--to", filepath.Clean(destination), "--paths-json", string(encoded))
+}
+
 func (s *Service) RestoreOffline(history app.DesktopHistory, snapshot, selection, destination string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -355,6 +370,20 @@ func (s *Service) RestoreOffline(history app.DesktopHistory, snapshot, selection
 	}
 	return "Files restored to " + destination, nil
 }
+
+func (s *Service) RestoreOfflinePaths(history app.DesktopHistory, snapshot string, paths []string, destination string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, finish := s.operationContext(context.Background())
+	defer finish()
+	if s.onProgress != nil {
+		s.onProgress(app.OperationProgress{Phase: app.PhaseConnect})
+	}
+	if err := history.RestoreOfflinePaths(ctx, snapshot, paths, destination); err != nil {
+		return "", err
+	}
+	return "Files restored to " + destination, nil
+}
 func (s *Service) Schedule(backup, verify, prune, clock string) (string, error) {
 	return s.scheduleAt(s.configPath(), app.AgentSchedule{Backup: backup, Verify: verify, Prune: prune, DailyTime: clock})
 }
@@ -362,7 +391,7 @@ func (s *Service) Schedule(backup, verify, prune, clock string) (string, error) 
 func (s *Service) scheduleAt(config string, changes app.AgentSchedule) (string, error) {
 	args := []string{"agent", "schedule"}
 	for _, option := range []struct{ flag, value string }{
-		{"--backup", changes.Backup}, {"--verify", changes.Verify}, {"--prune", changes.Prune}, {"--time", changes.DailyTime},
+		{"--backup", changes.Backup}, {"--verify", changes.Verify}, {"--prune", changes.Prune}, {"--time", changes.DailyTime}, {"--protection-max-age", changes.ProtectionMaxAge},
 	} {
 		if option.value != "" {
 			args = append(args, option.flag, option.value)

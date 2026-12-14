@@ -90,6 +90,42 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 	if err := run("backup", "files", "--all"); err != nil {
 		t.Fatalf("all file backups: %v\n%s", err, log.String())
 	}
+	hits, err := (DesktopHistory{ConfigPath: configFile}).SearchRestoreFiles(context.Background(), specialFile, 2)
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("search file versions: %d results, %v", len(hits), err)
+	}
+	for _, hit := range hits {
+		if !strings.HasSuffix(hit.Path, specialFile) || hit.Snapshot.ID == "" {
+			t.Fatalf("unexpected search result: %+v", hit)
+		}
+	}
+	versionEntries, err := (DesktopHistory{ConfigPath: configFile}).Entries(context.Background(), hits[0].Snapshot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notePath string
+	for _, entry := range versionEntries {
+		if strings.HasSuffix(entry.Path, "/note.txt") {
+			notePath = entry.Path
+			break
+		}
+	}
+	if notePath == "" {
+		t.Fatal("note missing from restore point")
+	}
+	selectedJSON, _ := json.Marshal([]string{notePath, hits[0].Path})
+	multiDestination := filepath.Join(dir, "restore-multiple")
+	if err := run("restore", hits[0].Snapshot.ID, "--to", multiDestination, "--paths-json", string(selectedJSON)); err != nil {
+		t.Fatalf("restore selected files: %v\n%s", err, log.String())
+	}
+	for _, selected := range []string{notePath, hits[0].Path} {
+		if _, err := os.ReadFile(filepath.Join(multiDestination, filepath.FromSlash(selected))); err != nil {
+			t.Fatalf("selected file %q: %v", selected, err)
+		}
+	}
+	if err := run("restore", hits[0].Snapshot.ID, "--to", filepath.Join(dir, "invalid-multiple"), "--paths-json", `["../outside"]`); err == nil {
+		t.Fatal("accepted an unsafe multi-path selection")
+	}
 	if err := run("list", "files"); err != nil || !strings.Contains(out.String(), "BACKUP NAME\tPATH") || !strings.Contains(out.String(), generatedBackupName(first)+"\t"+first) {
 		t.Fatalf("list files: %v, %q", err, out.String())
 	}

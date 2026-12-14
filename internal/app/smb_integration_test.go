@@ -77,6 +77,9 @@ func TestSMBBackupRestoreIntegration(t *testing.T) {
 	if err != nil || !bytes.Equal(restored, want) {
 		t.Fatalf("restored file: %q, %v", restored, err)
 	}
+	if err := ReconnectDesktopDestination(ctx, configPath, DesktopDestinationCredentials{Kind: "smb", Username: config.Repository.SMB.Username, Password: config.Repository.SMB.Password, Domain: config.Repository.SMB.Domain}); err != nil {
+		t.Fatalf("reconnect original SMB repository: %v", err)
+	}
 	checkSMBLockReleaseAfterDisconnect(t, config)
 	checkSMBBackupReconnect(t, config, configPath, source)
 }

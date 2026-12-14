@@ -2,6 +2,7 @@ package maint
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -31,6 +32,12 @@ func RestoreWithCache(ctx context.Context, s store.Store, v *vault.Vault, id, se
 // The callback runs serially and may run on a restore worker.
 func RestoreWithProgress(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, progress func(RestoreProgress), workerLimit ...int) error {
 	return restore(ctx, s, v, id, selection, dest, cacheDir, progress, workerLimit...)
+}
+
+// RestorePathsWithProgress restores several paths as one resumable operation.
+// The same set of paths must be supplied when resuming an interrupted restore.
+func RestorePathsWithProgress(ctx context.Context, s store.Store, v *vault.Vault, id string, paths []string, dest, cacheDir string, progress func(RestoreProgress), workerLimit ...int) error {
+	return restorePaths(ctx, s, v, id, paths, dest, cacheDir, progress, workerLimit...)
 }
 
 func snapshotForSelection(snap model.Snapshot, selection string) (model.Snapshot, error) {
@@ -65,6 +72,13 @@ func snapshotForSelection(snap model.Snapshot, selection string) (model.Snapshot
 }
 
 func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, report func(RestoreProgress), workerLimit ...int) error {
+	if selection == "" || selection == "." {
+		return restorePaths(ctx, s, v, id, nil, dest, cacheDir, report, workerLimit...)
+	}
+	return restorePaths(ctx, s, v, id, []string{selection}, dest, cacheDir, report, workerLimit...)
+}
+
+func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string, selections []string, dest, cacheDir string, report func(RestoreProgress), workerLimit ...int) error {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 && workerLimit[0] > 0 {
 		workers = min(workerLimit[0], parallel.MaxWorkers)
@@ -72,11 +86,31 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	if dest == "" {
 		return errors.New("restore destination is required")
 	}
-	if selection == "." {
-		selection = ""
+	selections = append([]string(nil), selections...)
+	for _, selection := range selections {
+		if !validPath(selection) || selection == "." {
+			return fmt.Errorf("invalid archive selection %q", selection)
+		}
 	}
-	if selection != "" && !validPath(selection) {
-		return fmt.Errorf("invalid archive selection %q", selection)
+	slices.Sort(selections)
+	selections = slices.Compact(selections)
+	selectionKey := ""
+	if len(selections) == 1 {
+		selectionKey = selections[0]
+	} else if len(selections) > 1 {
+		encoded, _ := json.Marshal(selections)
+		selectionKey = "\x00multi:" + string(encoded)
+	}
+	chosen := func(name string) bool {
+		if len(selections) == 0 {
+			return true
+		}
+		for _, selection := range selections {
+			if name == selection || strings.HasPrefix(name, selection+"/") {
+				return true
+			}
+		}
+		return false
 	}
 	snap, err := engine.ReadSnapshot(ctx, s, v, id)
 	if err != nil {
@@ -86,10 +120,20 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	var entries map[string]*model.Entry
 	if cacheDir != "" {
 		selected := snap
-		if selection != "" {
-			selected, err = snapshotForSelection(snap, selection)
-			if err != nil {
-				return err
+		if len(selections) > 0 {
+			selected = snap
+			selected.Entries = append([]model.Entry(nil), snap.Entries...)
+			neededTarget := make(map[string]bool)
+			for _, entry := range snap.Entries {
+				if chosen(entry.Path) && entry.Kind == "hardlink" {
+					neededTarget[entry.Target] = true
+				}
+			}
+			for i := range selected.Entries {
+				entry := &selected.Entries[i]
+				if entry.Kind == "file" && !chosen(entry.Path) && !neededTarget[entry.Path] {
+					entry.Size, entry.Chunks = 0, nil
+				}
 			}
 		}
 		if candidate, hintErr := readSelectedCatalog(ctx, s, v, cacheDir, selected, workers); hintErr == nil {
@@ -108,8 +152,10 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 			return failIntegrity(ctx, s, v, err)
 		}
 	}
-	if selection != "" && entries[selection] == nil {
-		return fmt.Errorf("path %q does not exist in snapshot", selection)
+	for _, selection := range selections {
+		if entries[selection] == nil {
+			return fmt.Errorf("path %q does not exist in snapshot", selection)
+		}
 	}
 	if err := space.Check(dest, 1); err != nil {
 		return err
@@ -121,7 +167,7 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	defer root.Close()
 	names := make([]string, 0, len(entries))
 	for name := range entries {
-		if selection == "" || selection == name || strings.HasPrefix(name, selection+"/") {
+		if chosen(name) {
 			names = append(names, name)
 		}
 	}
@@ -130,7 +176,7 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	if err != nil {
 		return err
 	}
-	state, err := prepareRestore(ctx, root, dest, v, snap, selection, names, outputNames, entries, c, report)
+	state, err := prepareRestore(ctx, root, dest, v, snap, selectionKey, names, outputNames, entries, c, report)
 	if err != nil {
 		return err
 	}
