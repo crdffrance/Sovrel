@@ -3,8 +3,10 @@
 package main
 
 import (
+	"fmt"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -46,11 +48,23 @@ func TestDocumentationScreenshots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if os.Getenv("SOVREL_SCREENSHOT_FR") == "1" {
+		old := desktopMessages
+		desktopMessages, err = loadDesktopMessages("fr")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { desktopMessages = old }()
+	}
 	variant := theme.VariantLight
 	if os.Getenv("SOVREL_SCREENSHOT_DARK") == "1" {
 		variant = theme.VariantDark
 	}
 	u := testDesktopWithTheme(t, screenshotTheme{Theme: sovrelTheme{}, variant: variant})
+	if os.Getenv("SOVREL_SCREENSHOT_FR") == "1" {
+		u.app.Preferences().SetString(prefLanguage, "fr")
+		u.preferences = u.preferencesPage()
+	}
 	u.tabs.OnSelected = nil
 	if os.Getenv("SOVREL_SCREENSHOT_COMPACT") == "1" {
 		u.window.Resize(fyne.NewSize(800, 600))
@@ -126,7 +140,7 @@ func TestDocumentationScreenshots(t *testing.T) {
 	u.tabs.SelectIndex(restoreView)
 	u.restore.selected = model.Snapshot{ID: "docs-v2", Job: "documents", Host: "workstation-01", Created: last}
 	u.restore.setSnapshots([]model.Snapshot{u.restore.selected, {ID: "docs-v1", Job: "documents", Host: "workstation-01", Created: last.AddDate(0, 0, -1)}})
-	u.restore.entries = []app.RestoreEntry{{Path: "Documents", Kind: "dir"}, {Path: "Documents/Reports", Kind: "dir"}, {Path: "Documents/Reports/December.pdf", Kind: "file"}, {Path: "Documents/Notes.txt", Kind: "file"}}
+	u.restore.entries = []app.RestoreEntry{{Path: "Documents", Kind: "dir"}, {Path: "Documents/Reports", Kind: "dir"}, {Path: "Documents/Reports/December.pdf", Kind: "file", Size: 3210200}, {Path: "Documents/Notes.txt", Kind: "file"}}
 	u.restore.entriesReady = true
 	u.restore.filterSnapshots()
 	u.restore.renderTree()
@@ -146,27 +160,75 @@ func TestDocumentationScreenshots(t *testing.T) {
 	u.preferences.SelectIndex(2)
 	u.showPreferences()
 	capture("maintenance.png")
+	u.preferences.SelectIndex(0)
+	capture("motion.png")
 	dismiss()
 	u.showWizard("", false)
 	u.wizard.addFolder("/Users/alex/Documents")
 	u.wizard.addFolder("/Users/alex/Projects")
 	capture("setup.png")
+	u.wizard.render(1)
+	capture("destination.png")
 	u.wizard.dialog.Hide()
+	u.fx.currentAction = "Backup"
 	u.busy = true
 	u.renderOverview(data)
 	u.newPlanButton.Disable()
 	u.operationPanel.Show()
 	u.cancelButton.Enable()
-	u.operationTitle.SetText("Backup · Work documents")
+	u.operationTitle.SetText(tr("Backup") + " · Work documents")
 	sample := time.Now()
 	backup := app.OperationProgress{Phase: app.PhaseBackup, Job: "documents", Total: 18000 << 20, Estimated: true}
 	u.presentProgress(backup, sample)
+	for i := 1; i < 54; i++ {
+		backup.Done += int64(100+(i*29)%110) << 20
+		backup.Stats = model.Stats{Files: int64(i * 15), ProcessedBytes: backup.Done, ReadBytes: int64(i*50) << 20, UploadedBytes: int64(i*2) << 20}
+		u.presentProgress(backup, sample.Add(time.Duration(i)*time.Second))
+	}
 	backup.Done = 8400 << 20
-	backup.Stats = model.Stats{Files: 843, ProcessedBytes: backup.Done, UploadedBytes: 120 << 20}
+	backup.Stats = model.Stats{Files: 843, ProcessedBytes: backup.Done, UploadedBytes: 120 << 20, ReadBytes: 2700 << 20, ReusedBytes: 5700 << 20}
 	u.presentProgress(backup, sample.Add(54*time.Second))
 	capture("backup-progress.png")
+	// Optional real widget frames with a synthetic clock and fixture counters.
+	if os.Getenv("SOVREL_SCREENSHOT_FRAMES") == "1" {
+		u.fx.manual.reset()
+		u.transfer = app.TransferRate{}
+		var done int64
+		const total = 12000 << 20
+		for i := 0; i <= 100; i++ {
+			if i < 90 {
+				done += int64(123+25*math.Sin(float64(i)/4)+17*math.Sin(float64(i)/7)) << 20
+				p := app.OperationProgress{Phase: app.PhaseBackup, Job: "documents", Total: total, Estimated: true, Done: done,
+					Stats: model.Stats{Files: int64(11 * i), ProcessedBytes: done, UploadedBytes: done / 12, ReadBytes: done / 3, ReusedBytes: done * 2 / 3}}
+				u.presentProgress(p, sample.Add(time.Duration(i)*time.Second))
+				if u.progress.loop != nil {
+					u.progress.loop.Tick(float32(i%32) / 32)
+				}
+			} else {
+				u.presentProgress(app.OperationProgress{Phase: app.PhaseCommit, Job: "documents"}, sample.Add(time.Duration(i)*time.Second))
+				if u.indeterminate.loop != nil {
+					u.indeterminate.loop.Tick(float32(i-90) / 14)
+				}
+			}
+			capture(fmt.Sprintf("frame-%03d.png", i))
+		}
+		backup.Done = done
+		backup.Stats = model.Stats{Files: 979, ProcessedBytes: done, ReusedBytes: done * 2 / 3}
+		u.indeterminate.Hide()
+	}
+	u.progress.Hide()
 	u.busy = false
 	u.operationPanel.Hide()
+	u.fx.currentAction = ""
+	u.renderOverview(data)
+	u.fx.started = time.Now().Add(-54 * time.Second)
+	if os.Getenv("SOVREL_SCREENSHOT_FRAMES") == "1" {
+		u.fx.started = time.Now().Add(-100 * time.Second)
+	}
+	u.fx.completeFiles, u.fx.completeBytes, u.fx.reusedBytes = backup.Stats.Files, backup.Done, backup.Stats.ReusedBytes
+	u.showResult(activityResult{Operation: "Backup", Plan: "Work documents", Outcome: "Completed"}, u.resultSummary())
+	capture("success.png")
+	u.fx.notice.hide()
 	u.about()
 	capture("about.png")
 }

@@ -8,6 +8,12 @@ package main
 #import <AppKit/AppKit.h>
 #include <stdbool.h>
 
+static bool sovrelReduceMotion(void) {
+    @autoreleasepool {
+        return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+    }
+}
+
 static bool sovrelSetDockIconVisible(bool visible) {
 	NSApplicationActivationPolicy policy = visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
 	if ([NSThread isMainThread]) {
@@ -23,6 +29,8 @@ static bool sovrelSetDockIconVisible(bool visible) {
 import "C"
 
 import "errors"
+
+func reduceMotion() bool { return bool(C.sovrelReduceMotion()) }
 
 func setDockIconVisible(visible bool) error {
 	if !C.sovrelSetDockIconVisible(C.bool(visible)) {

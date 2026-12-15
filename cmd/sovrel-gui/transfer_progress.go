@@ -21,7 +21,7 @@ func transferSummary(p app.OperationProgress, bytesPerSecond float64) string {
 	default:
 		return ""
 	}
-	text := displayBytes(int64(bytesPerSecond)) + "/s " + unit
+	text := displayBytes(int64(bytesPerSecond)) + "/s " + tr(unit)
 	if total > done {
 		seconds := float64(total-done) / bytesPerSecond
 		text += " · " + transferTimeLeft(seconds)
@@ -31,7 +31,7 @@ func transferSummary(p app.OperationProgress, bytesPerSecond float64) string {
 
 func transferTimeLeft(seconds float64) string {
 	if seconds > (7 * 24 * time.Hour).Seconds() {
-		return "More than 7 days left in this step"
+		return tr("More than 7 days left in this step")
 	}
 	remaining := int(math.Ceil(seconds))
 	switch {

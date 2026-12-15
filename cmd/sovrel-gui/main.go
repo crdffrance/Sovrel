@@ -13,6 +13,7 @@ import (
 	fyneapp "fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/driver/desktop"
 	sovrelapp "sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/model"
 )
 
 func main() {
@@ -85,6 +86,8 @@ func main() {
 	window := a.NewWindow(productName)
 	ui := newDesktopUI(a, window)
 	ui.windowHidden = background
+	ui.fx.systemReduced = reduceMotion()
+	ui.syncMotion()
 	desk, hasTray := a.(desktop.App)
 	hasTray = hasTray && !noTray
 	if runtime.GOOS == "darwin" && hasTray && !smoke {
@@ -104,9 +107,20 @@ func main() {
 		})
 	}
 	window.SetContent(ui.content())
+	a.Lifecycle().SetOnEnteredForeground(func() {
+		go func() {
+			reduced := reduceMotion()
+			ui.dispatch(func() {
+				ui.fx.systemReduced = reduced
+				ui.syncMotion()
+			})
+		}()
+	})
 	window.Resize(fyne.NewSize(1100, 760))
 	window.SetCloseIntercept(func() {
 		ui.windowHidden = true
+		ui.syncMotion()
+		ui.fx.notice.hide()
 		window.Hide()
 	})
 	if hasTray {
@@ -125,6 +139,7 @@ func main() {
 	defer cancel()
 	if !smoke {
 		go ui.service.monitorAgent(ctx)
+		go ui.watchDisplay(ctx)
 		if afterUpdate != "" {
 			a.Preferences().SetString(prefLastUpdateCheck, time.Now().UTC().Format(time.RFC3339))
 			ui.showUpdateOutcome(afterUpdate)
@@ -133,9 +148,33 @@ func main() {
 		ui.refresh()
 	} else {
 		// Keep the smoke test independent of network and user preferences.
-		time.AfterFunc(250*time.Millisecond, func() { fyne.Do(func() { ui.setManualTrayBackup(true) }) })
+		time.AfterFunc(250*time.Millisecond, func() {
+			fyne.Do(func() {
+				ui.setManualTrayBackup(true)
+				ui.operationTitle.SetText(tr("Backup"))
+				ui.operationPanel.Show()
+				ui.presentProgress(sovrelapp.OperationProgress{Phase: sovrelapp.PhasePrepare}, time.Now())
+			})
+		})
+		time.AfterFunc(500*time.Millisecond, func() {
+			fyne.Do(func() {
+				ui.presentProgress(sovrelapp.OperationProgress{Phase: sovrelapp.PhaseBackup, Total: 1024}, time.Now())
+			})
+		})
+		time.AfterFunc(700*time.Millisecond, func() {
+			fyne.Do(func() {
+				ui.presentProgress(sovrelapp.OperationProgress{Phase: sovrelapp.PhaseBackup, Total: 1024, Done: 720, Stats: model.Stats{Files: 2, ProcessedBytes: 720}}, time.Now())
+			})
+		})
 		time.AfterFunc(800*time.Millisecond, func() { fyne.Do(func() { ui.setManualAttention(true) }) })
-		time.AfterFunc(1500*time.Millisecond, func() { fyne.Do(func() { ui.setManualTrayBackup(false) }) })
+		time.AfterFunc(1500*time.Millisecond, func() {
+			fyne.Do(func() {
+				ui.setManualTrayBackup(false)
+				ui.progress.Hide()
+				ui.operationPanel.Hide()
+				ui.updateTaskbar(0, false, false)
+			})
+		})
 		time.AfterFunc(1800*time.Millisecond, func() { fyne.Do(func() { ui.setManualAttention(false) }) })
 		time.AfterFunc(2*time.Second, func() { fyne.Do(a.Quit) })
 	}

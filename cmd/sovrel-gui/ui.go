@@ -26,6 +26,7 @@ const (
 )
 
 type desktopUI struct {
+	fx                            visualState
 	app                           fyne.App
 	window                        fyne.Window
 	service                       *Service
@@ -69,16 +70,16 @@ type desktopUI struct {
 	quickVerifyButton, fullVerifyButton, startAgentButton          *widget.Button
 	scheduledPanel                                                 *fyne.Container
 	scheduledPhase, scheduledSpeed                                 *widget.Label
-	scheduledProgress                                              *widget.ProgressBar
-	scheduledWaiting                                               *widget.ProgressBarInfinite
+	scheduledProgress                                              *motionBar
+	scheduledWaiting                                               *motionBar
 	offline, firstPlan, planSummary                                *fyne.Container
 	wizard                                                         *setupWizard
 	recoveryWizard                                                 *recoveryWizard
 	restore                                                        *restoreViewState
 
 	status                          *outcomeLabel
-	progress                        *widget.ProgressBar
-	indeterminate                   *widget.ProgressBarInfinite
+	progress                        *motionBar
+	indeterminate                   *motionBar
 	progressText                    *outcomeLabel
 	transferText                    *widget.Label
 	transfer                        app.TransferRate
@@ -106,6 +107,8 @@ func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
 		app: a, window: window, service: &Service{}, dispatch: fyne.Do, latest: make(map[string]model.Snapshot), lastComplete: make(map[string]time.Time),
 		latestObserved: make(map[string]bool), historyLoadedAt: make(map[string]time.Time),
 	}
+	ui.fx.choice = motionPreference(a.Preferences())
+	ui.fx.bars = make(map[*motionBar]bool)
 	ui.service.setNotificationOptions(loadDesktopPreferences(a.Preferences()).notificationOptions())
 	_ = decodeActivity(a.Preferences().String(activityPreference), &ui.results)
 	return ui
@@ -158,7 +161,11 @@ func (u *desktopUI) content() fyne.CanvasObject {
 		container.NewTabItemWithIcon(tr("Activity"), theme.ListIcon(), activity),
 	)
 	u.tabs.OnSelected = func(tab *container.TabItem) {
+		if u.fx.notice != nil {
+			u.fx.notice.hide()
+		}
 		u.placeOperationBanner()
+		u.syncMotion()
 		if tab != u.tabs.Items[restoreView] {
 			u.restore.cancelReads()
 		}
@@ -184,7 +191,7 @@ func (u *desktopUI) content() fyne.CanvasObject {
 	header := surface(inset(container.NewBorder(nil, nil, brand, container.NewHBox(u.updateNotice, about, settings)), 5, 12), surfaceColor, 12, true)
 	u.operationHeader = container.NewVBox(header, u.operationBanner())
 	u.shell = container.NewBorder(u.operationHeader, u.status.view, nil, nil, u.tabs)
-	return container.NewPadded(u.shell)
+	return container.NewStack(container.NewPadded(u.shell), u.resultLayer())
 }
 
 func (u *desktopUI) showPreferences() {

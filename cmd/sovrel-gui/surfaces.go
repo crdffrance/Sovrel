@@ -62,6 +62,9 @@ func accentLabel(label *widget.Label, colorName fyne.ThemeColorName) *container.
 }
 
 func outcomeColor(outcome string, normal fyne.ThemeColorName) fyne.ThemeColorName {
+	if outcome == "Partial" {
+		return theme.ColorNameWarning
+	}
 	if outcome == needsAttentionOutcome {
 		return theme.ColorNameError
 	}
@@ -153,4 +156,56 @@ func (r *summaryRow) set(primary, secondary string) {
 func (r *summaryRow) setOutcome(primary, secondary, outcome string) {
 	r.primary.setOutcome(primary, outcome)
 	r.secondary.SetText(secondary)
+}
+
+type timelineRow struct {
+	widget.BaseWidget
+	summary *summaryRow
+	dot     *canvas.Circle
+}
+
+func newTimelineRow() *timelineRow {
+	r := &timelineRow{summary: newSummaryRow(), dot: canvas.NewCircle(theme.Color(theme.ColorNamePrimary))}
+	r.dot.Resize(fyne.NewSize(10, 10))
+	r.ExtendBaseWidget(r)
+	return r
+}
+func (r *timelineRow) CreateRenderer() fyne.WidgetRenderer {
+	line := canvas.NewRectangle(theme.Color(theme.ColorNameSeparator))
+	line.SetMinSize(fyne.NewSize(2, 1))
+	dotBox := canvas.NewRectangle(color.Transparent)
+	dotBox.SetMinSize(fyne.NewSize(10, 10))
+	mark := container.NewStack(container.NewCenter(container.NewStack(dotBox, r.dot)))
+	rail := container.NewStack(container.New(layout.NewCustomPaddedLayout(0, 0, 4, 4), line), mark)
+	return widget.NewSimpleRenderer(container.NewBorder(nil, nil, rail, nil, r.summary))
+}
+func (r *timelineRow) update(date, details string, partial bool) {
+	state := "Completed"
+	tone := theme.ColorNamePrimary
+	if partial {
+		state = "Partial"
+		tone = theme.ColorNameWarning
+	}
+	r.dot.FillColor = theme.Color(tone)
+	r.dot.Refresh()
+	r.summary.setOutcome(date, details, state)
+}
+
+// A translated action group may need a second row. Don't pin the width
+// of a scrollable card to its previous, wider arrangement.
+type rowLayout interface{ fyne.Layout }
+type actionLayout struct{ rowLayout }
+
+func (l actionLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	size := l.rowLayout.MinSize(objects)
+	size.Width = 0
+	for _, o := range objects {
+		if o.Visible() {
+			size.Width = max(size.Width, o.MinSize().Width)
+		}
+	}
+	return size
+}
+func actionRow(buttons ...fyne.CanvasObject) fyne.CanvasObject {
+	return container.New(actionLayout{layout.NewRowWrapLayout()}, buttons...)
 }

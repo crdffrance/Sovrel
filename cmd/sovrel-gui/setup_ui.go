@@ -28,6 +28,7 @@ const (
 )
 
 type destinationForm struct {
+	wait                                                                                      *motionBar
 	object                                                                                    *fyne.Container
 	kind                                                                                      *localizedSelect
 	local, bucket, region, endpoint, access, secret, share, user, smbPassword, domain, prefix *widget.Entry
@@ -45,6 +46,7 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 		share: field(""), user: field(""), smbPassword: password(), domain: field(""), prefix: field(""),
 		recovering: recovering,
 	}
+	form.wait = u.bar(true)
 	form.checkStatus = readout()
 	form.checkStatus.Hide()
 	form.test = widget.NewButton(tr("Test destination"), func() { form.checkAccess(u, form.request(), nil) })
@@ -90,7 +92,20 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 	})
 	smbSection := container.NewVBox(smb, container.NewHBox(discover), discovery)
 	inputs := container.NewVBox(local, s3, smbSection)
+	optionsRow := container.NewGridWithColumns(len(options))
+	buttons := make([]*widget.Button, len(options))
+	for i, option := range options {
+		buttons[i] = widget.NewButtonWithIcon(tr(option), []fyne.Resource{theme.FolderIcon(), theme.UploadIcon(), theme.StorageIcon()}[i], func() { form.kind.SetSelected(option) })
+		optionsRow.Add(buttons[i])
+	}
 	form.kind.setOnChanged(func(value string) {
+		for i, b := range buttons {
+			b.Importance = widget.MediumImportance
+			if options[i] == value {
+				b.Importance = widget.HighImportance
+			}
+			b.Refresh()
+		}
 		form.invalidateCheck()
 		local.Hide()
 		s3.Hide()
@@ -109,12 +124,13 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 		entry.OnChanged = func(string) { form.invalidateCheck() }
 	}
 	form.kind.SetSelected(localDestination)
-	form.object = container.NewVBox(widget.NewForm(formItem(tr("Storage"), form.kind.Select)), inputs)
+	form.object = container.NewVBox(title(tr("Storage")), optionsRow, inputs)
 	if recovering {
 		form.prefix.SetPlaceHolder(tr("Original prefix, if separate from the folder or share"))
 		form.object.Add(widget.NewForm(formItem(tr("Repository prefix"), form.prefix)))
 	}
 	form.object.Add(container.NewHBox(form.test))
+	form.object.Add(progressTrack(form.wait))
 	form.object.Add(form.checkStatus)
 	return form
 }
@@ -159,6 +175,7 @@ func (form *destinationForm) invalidateCheck() {
 }
 
 func (form *destinationForm) stopCheck() {
+	form.wait.Hide()
 	if form.cancelCheck != nil {
 		form.cancelCheck()
 		form.cancelCheck = nil
@@ -174,6 +191,7 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 	form.cancelCheck = cancel
 	form.test.Disable()
 	form.test.SetText(tr("Testing…"))
+	form.wait.Show()
 	form.setCheckStatus("")
 	go func() {
 		defer cancel()
@@ -183,6 +201,7 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 				return // The form was closed while the check was running.
 			}
 			form.cancelCheck = nil
+			form.wait.Hide()
 			form.test.SetText(tr("Test destination"))
 			form.test.Enable()
 			unchanged := revision == form.revision
@@ -208,13 +227,15 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 }
 
 type setupWizard struct {
+	arrival          entrance
+	creating         *motionBar
 	ui               *desktopUI
 	dialog           *dialog.CustomDialog
 	pages            []fyne.CanvasObject
 	content          *fyne.Container
 	heading, message *widget.Label
 	back, next       *widget.Button
-	steps            *widget.ProgressBar
+	steps            *motionBar
 	step             int
 	working          bool
 	replacement      bool
@@ -271,8 +292,10 @@ func (w *setupWizard) build() {
 	w.destination = w.ui.destinationForm(w.replacement)
 	w.destination.test.OnTapped = func() { w.checkDestination(false) }
 	w.heading, w.message, w.summary = title(""), readout(), readout()
-	w.steps = widget.NewProgressBar()
-	w.steps.TextFormatter = func() string { return "" }
+	w.steps = w.ui.bar(false)
+	w.steps.plain = true
+	w.steps.Show()
+	w.creating = w.ui.bar(true)
 	w.folders = container.NewVBox(widget.NewLabel(tr("Add at least one folder.")))
 	sourcePath := field("")
 	sourcePath.SetPlaceHolder(tr("Folder path"))
@@ -299,17 +322,35 @@ func (w *setupWizard) build() {
 	w.phrase.SetPlaceHolder(tr("At least 24 characters"))
 	w.confirm.SetPlaceHolder(tr("Repeat the phrase"))
 	protection := readout()
-	secretItems := []*widget.FormItem{formItem(tr("Secret phrase"), w.phrase), formItem(tr("Confirm phrase"), w.confirm)}
-	if !w.replacement {
-		secretItems = append([]*widget.FormItem{formItem(tr("Encryption"), w.cipher.Select)}, secretItems...)
+	// Keep the form's item list stable while Fyne runs entry validation callbacks.
+	cipherField := widget.NewForm(formItem(tr("Encryption"), w.cipher.Select))
+	if w.replacement {
+		cipherField.Hide()
 	}
-	protectionFields := widget.NewForm(secretItems...)
+	protectionFields := widget.NewForm(formItem(tr("Secret phrase"), w.phrase), formItem(tr("Confirm phrase"), w.confirm))
+	strength := w.ui.bar(false)
+	strength.plain = true
+	strengthLabel := caption("")
+	meter := container.NewVBox(progressTrack(strength), strengthLabel)
+	meter.Hide()
+	w.phrase.OnChanged = func(phrase string) {
+		if phrase == "" {
+			strength.Hide()
+			meter.Hide()
+			return
+		}
+		score, label := phraseFeedback(phrase)
+		meter.Show()
+		strength.Show()
+		strength.SetValue(score)
+		strengthLabel.SetText(tr(label))
+	}
 	w.cipher.OnChanged = func(string) {
 		if w.requiresPhrase() {
-			protectionFields.Items = secretItems
+			protectionFields.Show()
 			protection.SetText(tr("Your phrase can recover this backup on another computer. Keep the optional recovery kit separately."))
 		} else {
-			protectionFields.Items = secretItems[:1]
+			protectionFields.Hide()
 			w.phrase.SetText("")
 			w.confirm.SetText("")
 			protection.SetText(tr("Anyone with access to this destination can read the backup contents and metadata. %s generates a local key to verify integrity.", productName))
@@ -345,7 +386,7 @@ func (w *setupWizard) build() {
 	advanced := widget.NewAccordion(widget.NewAccordionItem(tr("Advanced settings"), advancedFields))
 	w.pages = []fyne.CanvasObject{
 		folders, destination,
-		container.NewVBox(w.summary, protectionFields, protection, widget.NewSeparator(), w.automatic,
+		container.NewVBox(w.summary, cipherField, protectionFields, meter, protection, widget.NewSeparator(), w.automatic,
 			widget.NewForm(formItem(tr("Frequency"), w.cadence.Select), formItem(tr("Daily at"), w.clock)), advanced),
 	}
 	w.content = container.NewStack(w.pages...)
@@ -356,11 +397,13 @@ func (w *setupWizard) build() {
 	if w.replacement {
 		heading = tr("Reconnect existing plan")
 	}
-	w.dialog = dialog.NewCustomWithoutButtons(heading, container.NewBorder(container.NewVBox(w.heading, progressTrack(w.steps)),
-		w.message, nil, nil, container.NewVScroll(inset(w.content, 4, 3))), w.ui.window)
+	w.dialog = dialog.NewCustomWithoutButtons(heading, container.NewBorder(container.NewVBox(w.heading, progressTrack(w.steps, w.creating)),
+		w.message, nil, nil, container.NewVScroll(inset(w.arrival.wrap(w.content), 4, 3))), w.ui.window)
 	w.dialog.SetButtons([]fyne.CanvasObject{widget.NewButton(tr("Cancel"), w.dialog.Hide), w.back, w.next})
 	w.dialog.SetOnClosed(func() {
 		w.destination.stopCheck()
+		w.creating.Hide()
+		w.steps.Hide()
 		if w.ui.wizard == w {
 			w.ui.wizard = nil
 		}
@@ -421,6 +464,7 @@ func (w *setupWizard) render(step int) {
 	}
 	w.content.Refresh()
 	w.heading.SetText([]string{tr("1 of 3 · Folders"), tr("2 of 3 · Destination"), tr("3 of 3 · Protection and schedule")}[step])
+	w.arrival.play(w.ui)
 	w.steps.SetValue(float64(step+1) / float64(len(w.pages)))
 	w.message.SetText("")
 	w.next.SetText(tr("Continue"))
@@ -581,6 +625,8 @@ func (w *setupWizard) submit() {
 	w.working = true
 	w.next.Disable()
 	w.back.Disable()
+	w.steps.Hide()
+	w.creating.Show()
 	w.message.SetText(tr("Creating the backup plan…"))
 	go func() {
 		result, err := w.ui.service.Setup(request)
@@ -599,6 +645,10 @@ func (w *setupWizard) submit() {
 		}
 		w.ui.dispatch(func() {
 			w.working = false
+			w.creating.Hide()
+			if w.ui.wizard == w {
+				w.steps.Show()
+			}
 			if err != nil {
 				if w.ui.wizard == w {
 					w.next.Enable()
@@ -696,5 +746,25 @@ func availablePlanName(label string, plans []app.Plan, defaultConfig string) str
 			return candidate
 		}
 		candidate = fmt.Sprintf("%s-%d", base, n)
+	}
+}
+
+// A local heuristic only. No phrase or derived score is persisted.
+func phraseFeedback(phrase string) (float64, string) {
+	distinct := map[rune]bool{}
+	n := 0
+	for _, ch := range phrase {
+		distinct[ch] = true
+		n++
+	}
+	switch {
+	case n < 24:
+		return .4 * float64(n) / 24, "At least 24 characters"
+	case len(distinct) < 10:
+		return .42, "Avoid repeated characters"
+	case n < 32:
+		return .7, "Try a longer phrase"
+	default:
+		return 1, "Length and variety look good"
 	}
 }

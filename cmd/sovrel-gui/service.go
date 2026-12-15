@@ -28,18 +28,19 @@ type Overview struct {
 }
 
 type Service struct {
-	mu                  sync.Mutex
-	planName            atomic.Pointer[string]
-	operationMu         sync.Mutex
-	operationStop       context.CancelFunc
-	onLine              func(string)
-	onProgress          func(app.OperationProgress)
-	onAgentStatus       func(app.Plan, app.DesktopPlanState)
-	onAgentActivity     func(bool)
-	onAgentAttention    func(bool)
-	onBackupActivity    func([]scheduledBackup)
-	onNotify            func(string, string) error
-	notificationOptions atomic.Pointer[notificationOptions]
+	mu                    sync.Mutex
+	planName              atomic.Pointer[string]
+	operationMu           sync.Mutex
+	operationStop         context.CancelFunc
+	onLine                func(string)
+	onProgress            func(app.OperationProgress)
+	onAgentStatus         func(app.Plan, app.DesktopPlanState)
+	onAgentActivity       func(bool)
+	onMaintenanceActivity func(string)
+	onAgentAttention      func(bool)
+	onBackupActivity      func([]scheduledBackup)
+	onNotify              func(string, string) error
+	notificationOptions   atomic.Pointer[notificationOptions]
 }
 
 func (s *Service) selectedPlan() string {

@@ -48,10 +48,9 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 	u.progressText = newOutcomeLabel(readout(), theme.ColorNameForeground)
 	u.transferText = readout()
 	u.transferText.Hide()
-	u.progress = widget.NewProgressBar()
-	u.progress.TextFormatter = func() string { return "" }
+	u.progress = u.bar(false)
 	u.progress.Hide()
-	u.indeterminate = widget.NewProgressBarInfinite()
+	u.indeterminate = u.bar(true)
 	u.indeterminate.Hide()
 	u.cancelButton = widget.NewButton(tr("Cancel"), u.requestOperationCancel)
 	u.operationDetails = widget.NewButtonWithIcon(tr("Activity"), theme.ListIcon(), func() { u.tabs.SelectIndex(activityView) })
@@ -63,9 +62,12 @@ func (u *desktopUI) operationBanner() fyne.CanvasObject {
 		u.shell.Refresh()
 	})
 	u.dismissOperation.Hide()
+	u.fx.manual = newSpeedChart()
+	u.fx.phaseIcon = widget.NewIcon(theme.MediaPlayIcon())
+	lead := container.NewBorder(nil, nil, u.fx.phaseIcon, u.progress.percentage(), u.operationTitle)
 	u.operationPanel = card(container.NewVBox(
-		container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(u.cancelButton, u.operationDetails, u.dismissOperation)), container.NewVBox(u.operationTitle, u.progressText.view, u.transferText)),
-		progressTrack(u.progress, u.indeterminate),
+		container.NewBorder(nil, nil, nil, container.NewCenter(container.NewHBox(u.cancelButton, u.operationDetails, u.dismissOperation)), container.NewVBox(lead, u.fx.phaseEnter.wrap(u.progressText.view), u.transferText)),
+		progressTrack(u.progress, u.indeterminate), u.fx.manual.view,
 	))
 	u.operationPanel.Hide()
 	return u.operationPanel
@@ -265,7 +267,13 @@ func (u *desktopUI) onAgentStatus(plan app.Plan, data app.DesktopPlanState) {
 			default:
 				continue
 			}
+			if plan.Config == u.overview.Config && u.overview.ActiveTask == task.id && data.ActiveTask != task.id && event.Outcome == "Completed" {
+				u.showResult(event, "")
+			}
 			u.recordActivity(event)
+		}
+		if u.tray != nil && !u.busy && data.ActiveTask == "backup" && data.BackupProgress != nil {
+			u.tray.setDetail(displayPlan(plan.Name, data.DisplayName), data.BackupProgress.Operation(), data.BackupProgress.Speed.At(time.Now()), time.Now())
 		}
 		changedPlan := false
 		problem := agentProblemText(data)
@@ -316,7 +324,21 @@ func (u *desktopUI) log(line string) {
 }
 
 func (u *desktopUI) onOperationLine(line string) {
-	u.dispatch(func() { u.log(cleanOperationLine(line)) })
+	u.dispatch(func() {
+		u.log(cleanOperationLine(line))
+		if u.busy && !u.cancelRequested && strings.Contains(line, "Connection interrupted. Reconnecting and retrying") {
+			u.progressText.setOutcome(tr("Reconnecting…"), "Partial")
+			u.fx.lastStep = ""
+			u.fx.phaseIcon.SetResource(theme.ViewRefreshIcon())
+			u.updateTaskbar(0, false, true)
+			u.showTransfer("")
+			setProgressBar(u.progress, u.indeterminate, 0, false)
+			if u.tray != nil {
+				u.tray.retrying = true
+				u.tray.refresh()
+			}
+		}
+	})
 }
 
 func (u *desktopUI) onOperationProgress(progress app.OperationProgress) {
@@ -331,6 +353,9 @@ func (u *desktopUI) onOperationProgress(progress app.OperationProgress) {
 		}
 		if progress.Snapshot.ID != "" {
 			u.savedPoints++
+			u.fx.completeFiles += progress.Stats.Files
+			u.fx.completeBytes += progress.Stats.ProcessedBytes
+			u.fx.reusedBytes += progress.Stats.ReusedBytes
 			config := u.operationConfig
 			if progress.Snapshot.Created.After(u.latest[config].Created) {
 				u.latest[config] = progress.Snapshot
@@ -348,14 +373,52 @@ func (u *desktopUI) onOperationProgress(progress app.OperationProgress) {
 }
 
 func (u *desktopUI) presentProgress(progress app.OperationProgress, now time.Time) {
+	if u.tray != nil && u.tray.retrying {
+		u.tray.retrying = false
+		u.tray.refresh()
+	}
 	text, fraction, known := progressPresentation(progress)
+	if key := string(progress.Phase) + "\x00" + progress.Job; key != u.fx.lastStep {
+		u.fx.lastStep = key
+		icon := theme.MediaPlayIcon()
+		switch progress.Phase {
+		case app.PhaseConnect:
+			icon = theme.StorageIcon()
+		case app.PhasePrepare:
+			icon = theme.FolderOpenIcon()
+		case app.PhaseRestore:
+			icon = theme.DownloadIcon()
+		case app.PhaseBackup:
+			icon = theme.UploadIcon()
+		case app.PhaseSaved:
+			icon = theme.ConfirmIcon()
+		case app.PhaseCommit:
+			icon = theme.DocumentSaveIcon()
+		case app.PhaseVerify:
+			icon = theme.SearchIcon()
+		case app.PhaseCleanup:
+			icon = theme.DeleteIcon()
+		}
+		u.fx.phaseIcon.SetResource(icon)
+		u.fx.phaseEnter.play(u)
+	}
 	u.progressText.SetText(text)
+	if progress.Phase == app.PhaseRestore {
+		u.fx.completeFiles = progress.Done
+		u.fx.completeBytes = progress.BytesDone
+	}
 	u.transfer.Update(progress, now)
-	u.showTransfer(transferSummary(progress, u.transfer.Speed().At(now)))
+	rate := u.transfer.Speed().At(now)
+	u.showTransfer(transferSummary(progress, rate))
+	u.fx.manual.update(progress, now, rate, true)
+	u.updateTaskbar(fraction, known, true)
+	if u.tray != nil {
+		u.tray.setDetail(u.operationPlan, progress, rate, now)
+	}
 	setProgressBar(u.progress, u.indeterminate, fraction, known)
 }
 
-func setProgressBar(bar *widget.ProgressBar, waiting *widget.ProgressBarInfinite, fraction float64, known bool) {
+func setProgressBar(bar *motionBar, waiting *motionBar, fraction float64, known bool) {
 	if known {
 		waiting.Hide()
 		bar.SetValue(fraction)
@@ -393,7 +456,12 @@ func (u *desktopUI) watchTransfer(finished <-chan struct{}) {
 				case <-finished:
 					return
 				default:
-					if !u.transferText.Hidden && u.transfer.Speed().At(time.Now()) == 0 {
+					now := time.Now()
+					if u.fx.manual.phase != "" && u.transfer.Speed().At(now) == 0 && !u.fx.manual.view.Hidden {
+						u.fx.manual.plot(now, 0)
+						u.fx.manual.details.SetText("")
+					}
+					if !u.transferText.Hidden && u.transfer.Speed().At(now) == 0 {
 						u.showTransfer("")
 					}
 				}
@@ -435,7 +503,7 @@ func progressPresentation(progress app.OperationProgress) (string, float64, bool
 	}
 	// Completing a measurable phase does not imply the operation has succeeded.
 	fraction := min(0.99, max(0, float64(done)/float64(total)))
-	return fmt.Sprintf("%s · %d%%", text, int(fraction*100)), fraction, true
+	return text, fraction, true
 }
 
 func (u *desktopUI) action(label string, operation func() (string, error)) {
@@ -450,8 +518,18 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 	if u.busy || u.wizard != nil || u.recoveryWizard != nil {
 		return
 	}
+	u.fx.notice.hide()
+	u.fx.manual.reset()
+	u.fx.completeFiles, u.fx.completeBytes, u.fx.reusedBytes = 0, 0, 0
+	u.fx.started = time.Now()
+	u.fx.lastStep = ""
+	u.fx.phaseIcon.SetResource(theme.MediaPlayIcon())
+	u.fx.currentAction = label
 	u.busy, u.cancelRequested = true, false
 	u.restoreOperation = label == "Restore"
+	if u.restoreOperation {
+		u.restore.form.Hide()
+	}
 	u.placeOperationBanner()
 	u.savedPoints = 0
 	u.operationPlanID = planID
@@ -466,6 +544,9 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 	if label == "Restore" && u.restore.recovery != nil {
 		u.operationPlan = "Recovery kit"
 		u.operationPlanID, u.operationConfig = "", ""
+	}
+	if u.tray != nil {
+		u.tray.setOperation(label)
 	}
 	u.refreshID++
 	if u.healthCancel != nil {
@@ -513,6 +594,19 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		return
 	}
 	u.busy = false
+	u.restore.form.Show()
+	u.fx.currentAction = ""
+	if u.tray != nil && u.tray.retrying {
+		u.tray.retrying = false
+	}
+	if err != nil {
+		u.fx.phaseIcon.SetResource(theme.WarningIcon())
+	}
+	u.updateTaskbar(0, false, false)
+	if u.tray != nil {
+		u.tray.setOperation("")
+	}
+	u.fx.manual.reset()
 	if label == "Backup" {
 		u.backupCancel = nil
 		u.setManualTrayBackup(false)
@@ -591,6 +685,9 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		entry.Detail = entry.Detail[:1000] + "…"
 	}
 	u.recordActivity(entry)
+	if err == nil && (label == "Backup" || label == "Restore" || label == fullVerification || label == quickVerification || label == "Retention cleanup") {
+		u.showResult(entry, u.resultSummary())
+	}
 	if label == "Backup" || label == "Retention cleanup" {
 		u.restore.loaded = false
 	}

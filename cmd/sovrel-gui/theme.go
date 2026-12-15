@@ -2,6 +2,7 @@ package main
 
 import (
 	"image/color"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/theme"
@@ -14,6 +15,8 @@ const (
 	mutedTextColor       fyne.ThemeColorName = "sovrelMutedText"
 )
 
+var quietControls atomic.Bool
+
 type sovrelTheme struct{}
 
 func rgb(value uint32) color.Color {
@@ -21,6 +24,9 @@ func rgb(value uint32) color.Color {
 }
 
 func (sovrelTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	if name == theme.ColorNamePressed && quietControls.Load() {
+		return color.Transparent
+	}
 	if variant == theme.VariantDark {
 		switch name {
 		case theme.ColorNameBackground:
@@ -124,6 +130,9 @@ func (sovrelTheme) Size(name fyne.ThemeSizeName) float32 {
 type heroTheme struct{ sovrelTheme }
 
 func (heroTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	if name == theme.ColorNamePressed && quietControls.Load() {
+		return color.Transparent
+	}
 	switch name {
 	case theme.ColorNameForeground:
 		return rgb(0xf1faf7)
