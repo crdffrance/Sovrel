@@ -172,6 +172,7 @@ func TestUpdateNotificationsAreDeduplicatedAndOptional(t *testing.T) {
 	a := test.NewApp()
 	defer a.Quit()
 	u := newDesktopUI(a, a.NewWindow(productName))
+	u.policyReader = func() (string, error) { return "", nil }
 	var notices []string
 	u.service.onNotify = func(title, body string) error {
 		notices = append(notices, title+": "+body)
@@ -203,6 +204,7 @@ func TestUpdateNotificationsAreDeduplicatedAndOptional(t *testing.T) {
 
 func TestAvailableUpdateStaysVisibleWhileWorkIsRunning(t *testing.T) {
 	u := testDesktop(t)
+	u.policyReader = func() (string, error) { return "", nil }
 	u.app.Preferences().SetBool(prefUpdateInstall, true)
 	u.busy = true
 	u.presentUpdateCheck(UpdateInfo{Available: true, Tag: "v0.1.39"}, "stable")

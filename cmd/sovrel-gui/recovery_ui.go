@@ -18,6 +18,7 @@ import (
 )
 
 type recoveryWizard struct {
+	arrival                       entrance
 	ui                            *desktopUI
 	dialog                        *dialog.CustomDialog
 	form                          *destinationForm
@@ -25,7 +26,7 @@ type recoveryWizard struct {
 	separate, useKit              *widget.Check
 	back, next                    *widget.Button
 	heading, message, methodHelp  *widget.Label
-	progress                      *widget.ProgressBarInfinite
+	progress                      *motionBar
 	pages                         [2]fyne.CanvasObject
 	content                       *fyne.Container
 	step                          int
@@ -56,7 +57,7 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	w.key.SetPlaceHolder(tr("Path to the original private key file"))
 	w.fingerprint.SetPlaceHolder(tr("64-character repository fingerprint"))
 	w.heading, w.message = title(""), readout()
-	w.progress = widget.NewProgressBarInfinite()
+	w.progress = w.ui.bar(true)
 	w.progress.Hide()
 	w.form.onChange = func() {
 		w.checked = false
@@ -133,7 +134,7 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	w.next.Importance = widget.HighImportance
 	footer := container.NewVBox(w.progress, w.message)
 	w.dialog = dialog.NewCustomWithoutButtons(tr("Restore from an existing backup"),
-		container.NewBorder(w.heading, footer, nil, nil, container.NewVScroll(w.content)), w.ui.window)
+		container.NewBorder(w.heading, footer, nil, nil, container.NewVScroll(w.arrival.wrap(w.content))), w.ui.window)
 	w.dialog.SetButtons([]fyne.CanvasObject{widget.NewButton(tr("Cancel"), w.dialog.Hide), w.back, w.next})
 	w.dialog.SetOnClosed(func() {
 		if w.cancel != nil {
@@ -196,6 +197,7 @@ func (w *recoveryWizard) showStep(step int) {
 	w.step = step
 	w.pages[1-step].Hide()
 	w.pages[step].Show()
+	w.arrival.play(w.ui)
 	w.content.Refresh()
 	w.message.SetText("")
 	if step == 0 {

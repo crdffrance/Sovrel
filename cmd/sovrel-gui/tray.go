@@ -36,24 +36,28 @@ type trayArtwork struct {
 	frames          []fyne.Resource
 	attentionFrames []fyne.Resource
 	attentionIcon   fyne.Resource
+	tasks           map[string][2][]fyne.Resource
 }
 
 // The tray is updated on Fyne's event loop, even when the main window is hidden.
 type backupTray struct {
 	trayArtwork
-	idle             fyne.Resource
-	setIcon          func(fyne.Resource)
-	setText          func(string)
-	refreshMenu      func()
-	animation        *fyne.Animation
-	ready, manual    bool
-	manualAttention  bool
-	agentAttention   bool
-	manualGeneration uint64
-	scheduled        []scheduledBackup
-	cancelling       map[scheduledBackup]bool
-	text             string
-	frame            int
+	idle                         fyne.Resource
+	setIcon                      func(fyne.Resource)
+	setText                      func(string)
+	refreshMenu                  func()
+	animation                    *fyne.Animation
+	ready, manual                bool
+	manualAttention              bool
+	agentAttention               bool
+	manualGeneration             uint64
+	scheduled                    []scheduledBackup
+	cancelling                   map[scheduledBackup]bool
+	text                         string
+	frame                        int
+	operation, maintenance, kind string
+	still, animating, retrying   bool
+	detailAt                     time.Time
 }
 
 func (u *desktopUI) configureTray(desk desktop.App, icon fyne.Resource) {
@@ -65,6 +69,7 @@ func (u *desktopUI) configureTray(desk desktop.App, icon fyne.Resource) {
 	menu := fyne.NewMenu(productName, status, fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem(tr("Open %s", productName), func() {
 			u.windowHidden = false
+			u.syncMotion()
 			u.window.Show()
 			u.window.RequestFocus()
 		}),
@@ -87,6 +92,8 @@ func (u *desktopUI) configureTray(desk desktop.App, icon fyne.Resource) {
 		tray.animation.RepeatCount = fyne.AnimationRepeatForever
 	}
 	u.tray = tray
+	u.syncMotion()
+	u.service.onMaintenanceActivity = func(task string) { u.dispatch(func() { tray.maintenance = task; tray.refresh() }) }
 	*backup = *u.trayBackupAction()
 	u.service.onBackupActivity = func(active []scheduledBackup) {
 		u.dispatch(func() {
@@ -209,6 +216,20 @@ func (t *backupTray) refresh() {
 	case attention:
 		text = trayAttentionText
 	}
+	kind := t.operation
+	if kind == "" && !active {
+		kind = t.maintenance
+	}
+	if t.retrying {
+		kind = "Reconnecting…"
+	}
+	if kind != "" {
+		text = productName + " — " + tr(kind)
+		if attention {
+			text += " · " + tr(needsAttentionOutcome)
+		}
+	}
+	t.kind = kind
 	previous := t.text
 	if text != previous {
 		t.text = text
@@ -220,18 +241,14 @@ func (t *backupTray) refresh() {
 	if text == previous {
 		return
 	}
-	wasActive := previous == trayBackupText || previous == trayBackupAttentionText
+	t.detailAt = time.Time{}
 	t.frame = -1
-	if active && len(t.frames) != 0 {
+	if (active || kind != "") && len(t.frames) != 0 {
 		t.tick(0)
-		if !wasActive && t.animation != nil && fyne.CurrentApp().Settings().ShowAnimations() {
-			t.animation.Start()
-		}
+		t.animate(!t.still)
 		return
 	}
-	if wasActive && t.animation != nil {
-		t.animation.Stop()
-	}
+	t.animate(false)
 	switch {
 	case attention && t.attentionIcon != nil:
 		t.setIcon(t.attentionIcon)
@@ -242,12 +259,19 @@ func (t *backupTray) refresh() {
 
 func (t *backupTray) tick(progress float32) {
 	frames := t.frames
-	switch t.text {
-	case trayBackupAttentionText:
-		frames = t.attentionFrames
-	case trayBackupText:
-	default:
-		return
+	if pair, ok := t.tasks[t.kind]; ok {
+		frames = pair[0]
+		if t.manualAttention || t.agentAttention {
+			frames = pair[1]
+		}
+	} else {
+		switch t.text {
+		case trayBackupAttentionText:
+			frames = t.attentionFrames
+		case trayBackupText:
+		default:
+			return
+		}
 	}
 	if len(frames) == 0 {
 		return
@@ -295,6 +319,30 @@ func buildTrayArtwork(raw []byte) (trayArtwork, error) {
 			return trayArtwork{}, err
 		}
 		art.attentionFrames = append(art.attentionFrames, withAttention)
+	}
+	art.tasks = make(map[string][2][]fyne.Resource)
+	for _, kind := range []string{"Restore", "Verify", installUpdateAction, "Reconnecting…", "Retention cleanup"} {
+		var pair [2][]fyne.Resource
+		for i := range trayFrameCount {
+			copy(icon.Pix, base.Pix)
+			frame := i
+			if kind == "Restore" {
+				frame = trayFrameCount - i
+			}
+			drawTrayProgressBadge(icon, frame)
+			drawTaskGlyph(icon, kind, i)
+			for attention := range 2 {
+				if attention == 1 {
+					drawTrayAttentionBadge(icon)
+				}
+				graphic, err := encodeTrayIcon(fmt.Sprintf("task-%s-%d-%d.png", kind, i, attention), icon)
+				if err != nil {
+					return trayArtwork{}, err
+				}
+				pair[attention] = append(pair[attention], graphic)
+			}
+		}
+		art.tasks[kind] = pair
 	}
 	return art, nil
 }
@@ -350,3 +398,84 @@ func drawTrayAttentionBadge(icon *image.NRGBA) {
 		}
 	}
 }
+
+func (t *backupTray) animate(on bool) {
+	if t.animation == nil || on == t.animating {
+		return
+	}
+	t.animating = on
+	if on {
+		t.animation.Start()
+	} else {
+		t.animation.Stop()
+	}
+}
+func (t *backupTray) setMotion(on bool) {
+	t.still = !on
+	if !t.ready {
+		return
+	}
+	t.animate(on && (t.kind != "" || t.manual || len(t.scheduled) > 0))
+	if !on {
+		t.tick(0)
+	}
+}
+func (t *backupTray) setOperation(label string) {
+	t.operation = ""
+	t.retrying = false
+	switch label {
+	case quickVerification, fullVerification:
+		t.operation = "Verify"
+	case "Restore", installUpdateAction, "Retention cleanup":
+		t.operation = label
+	}
+	t.refresh()
+}
+func (t *backupTray) setDetail(plan string, p app.OperationProgress, speed float64, now time.Time) {
+	if !t.ready || t.setText == nil || t.retrying || now.Sub(t.detailAt) < time.Second {
+		return
+	}
+	if t.kind == "" && !t.manual && len(t.scheduled) == 0 {
+		return
+	}
+	_, f, known := progressPresentation(p)
+	line := plan
+	if known {
+		line += fmt.Sprintf(" · %d%%", int(f*100))
+	}
+	if speed > 0 {
+		line += " · " + transferSummary(p, speed)
+	}
+	tooltip := []rune(tr(t.text) + "\n" + line)
+	if len(tooltip) > 120 {
+		tooltip = append(tooltip[:119], '…')
+	}
+	t.setText(string(tooltip))
+	t.detailAt = now
+}
+
+func drawTaskGlyph(img *image.NRGBA, kind string, frame int) {
+	ink := color.NRGBA{230, 255, 247, 255}
+	for y := -5; y <= 5; y++ {
+		for x := -5; x <= 5; x++ {
+			mark := false
+			switch kind {
+			case "Restore":
+				mark = (x <= 0 && absInt(x+4-absInt(y)) <= 1) || absInt(y) <= 1
+			case "Verify":
+				mark = (x < 0 && absInt(y-x-4) <= 1) || (x >= 0 && absInt(y+x-2) <= 1)
+			case "Reconnecting…":
+				mark = absInt(y) <= 2 && absInt(x) == 3
+				ink = color.NRGBA{255, byte(140 + frame*12), 71, 255}
+			case installUpdateAction:
+				mark = absInt(x) <= 1 || (y >= 0 && absInt(absInt(x)+y-4) <= 1)
+			default:
+				mark = absInt(y) <= 1
+			}
+			if mark {
+				img.SetNRGBA(48+x, 48+y, ink)
+			}
+		}
+	}
+}
+func absInt(v int) int { return max(-v, v) }

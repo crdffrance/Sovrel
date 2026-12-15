@@ -79,9 +79,16 @@ func loadDesktopPreferences(p fyne.Preferences) desktopPreferences {
 	}
 }
 
+func (u *desktopUI) readUpdatePolicy() (string, error) {
+	if u.policyReader != nil {
+		return u.policyReader()
+	}
+	return update.ReadAutomaticPolicy()
+}
+
 func (u *desktopUI) updatePreferences() (desktopPreferences, bool) {
 	prefs := loadDesktopPreferences(u.app.Preferences())
-	policy, err := update.ReadAutomaticPolicy()
+	policy, err := u.readUpdatePolicy()
 	if err != nil || policy == "" {
 		return prefs, false
 	}

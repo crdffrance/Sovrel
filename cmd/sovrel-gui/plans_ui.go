@@ -15,6 +15,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
@@ -42,8 +43,17 @@ func (r *planRow) TappedSecondary(event *fyne.PointEvent) {
 }
 
 type planRowButton struct {
+	ui    *desktopUI
+	enter entrance
 	widget.Button
 	onMenu func(fyne.Position)
+}
+
+func (b *planRowButton) MouseIn(ev *desktop.MouseEvent) {
+	b.Button.MouseIn(ev)
+	if !b.Disabled() {
+		b.enter.play(b.ui)
+	}
 }
 
 func (b *planRowButton) TappedSecondary(event *fyne.PointEvent) {
@@ -71,8 +81,8 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.backupButton.Importance = widget.HighImportance
 	u.restorePlanButton = widget.NewButtonWithIcon(tr("Restore files"), theme.HistoryIcon(), func() { u.tabs.SelectIndex(restoreView) })
 	u.editPlanButton = widget.NewButtonWithIcon(tr("Edit plan"), theme.SettingsIcon(), u.showPlanEditor)
-	u.quickVerifyButton = widget.NewButton(quickVerification, func() { u.verifyPlan(false) })
-	u.fullVerifyButton = widget.NewButton(fullVerification, func() { u.verifyPlan(true) })
+	u.quickVerifyButton = widget.NewButton(tr(quickVerification), func() { u.verifyPlan(false) })
+	u.fullVerifyButton = widget.NewButton(tr(fullVerification), func() { u.verifyPlan(true) })
 	u.startAgentButton = widget.NewButton(tr("Start background agent"), func() {
 		u.startScheduleAgent(u.overview.Config)
 	})
@@ -80,31 +90,33 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.fixPlanButton = widget.NewButton("", nil)
 	u.fixPlanButton.Hide()
 	u.scheduledPhase, u.scheduledSpeed = readout(), readout()
-	u.scheduledProgress = widget.NewProgressBar()
-	u.scheduledProgress.TextFormatter = func() string { return "" }
-	u.scheduledWaiting = widget.NewProgressBarInfinite()
+	u.scheduledProgress = u.bar(false)
+	u.scheduledWaiting = u.bar(true)
 	u.scheduledWaiting.Hide()
-	u.scheduledPanel = card(container.NewVBox(iconTitle(theme.MediaPlayIcon(), "Scheduled backup in progress"), u.scheduledPhase, u.scheduledSpeed,
-		progressTrack(u.scheduledProgress, u.scheduledWaiting)))
+	u.fx.scheduled = newSpeedChart()
+	u.scheduledPanel = card(container.NewVBox(container.NewBorder(nil, nil, nil, u.scheduledProgress.percentage(), iconTitle(theme.MediaPlayIcon(), tr("Scheduled backup in progress"))), u.scheduledPhase, u.scheduledSpeed,
+		progressTrack(u.scheduledProgress, u.scheduledWaiting), u.fx.scheduled.view))
 	u.scheduledPanel.Hide()
 	verificationHelp := accentLabel(caption(tr("Quick checks metadata and data due today. Full verifies all stored backup data.")), mutedTextColor)
 	metadata := container.NewBorder(nil, nil, widget.NewIcon(theme.StorageIcon()),
 		container.NewHBox(widget.NewIcon(theme.FolderIcon()), u.sourceCount), u.destination)
+	u.fx.badge = newHealthBadge()
+	u.fx.countdown = caption("")
 	hero := container.NewThemeOverride(surface(inset(container.NewVBox(
-		u.planTitle, u.protectionStatus, metadata,
-		inset(container.NewHBox(u.backupButton, u.restorePlanButton, u.editPlanButton), 4, 0),
+		container.NewBorder(nil, nil, nil, container.NewCenter(u.fx.badge.icon), container.NewVBox(u.planTitle, u.protectionStatus)), metadata,
+		inset(actionRow(u.backupButton, u.restorePlanButton, u.editPlanButton), 4, 0),
 	), 11, 15), heroSurfaceColor, 16, false), heroTheme{})
 	backupDates := container.NewGridWithColumns(2,
 		card(container.NewVBox(iconTitle(theme.ConfirmIcon(), tr("Last complete point")), u.lastCompleteBackup,
 			u.latestBackupHeading, u.lastBackup)),
-		card(container.NewVBox(iconTitle(theme.CalendarIcon(), tr("Next backup")), u.nextBackup, u.startAgentButton)),
+		card(container.NewVBox(iconTitle(theme.CalendarIcon(), tr("Next backup")), u.nextBackup, accentLabel(u.fx.countdown, mutedTextColor), u.startAgentButton)),
 	)
 	u.planSummary = container.NewVBox(
 		hero,
 		u.scheduledPanel,
 		backupDates,
-		card(container.NewVBox(iconTitle(theme.ConfirmIcon(), "Integrity"), u.integrity,
-			container.NewHBox(u.quickVerifyButton, u.fullVerifyButton, u.fixPlanButton), verificationHelp, u.protectionDetail)),
+		card(container.NewVBox(iconTitle(theme.ConfirmIcon(), tr("Integrity")), u.integrity,
+			actionRow(u.quickVerifyButton, u.fullVerifyButton, u.fixPlanButton), verificationHelp, u.protectionDetail)),
 	)
 	u.planSummary.Hide()
 	u.firstPlanButton = widget.NewButtonWithIcon(tr("Create a backup plan"), theme.ContentAddIcon(), u.startNewPlan)
@@ -115,7 +127,7 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 		container.NewHBox(u.firstPlanButton),
 	))
 	u.offline = container.NewHBox(u.offlineButton)
-	content := container.NewVScroll(inset(container.NewVBox(u.firstPlan, u.planSummary, u.offline), 2, 4))
+	content := container.NewVScroll(inset(container.NewVBox(u.firstPlan, u.fx.planEnter.wrap(u.planSummary), u.offline), 2, 4))
 	width := canvas.NewRectangle(color.Transparent)
 	width.SetMinSize(fyne.NewSize(225, 0))
 	rail := card(container.NewStack(width, sidebar))
@@ -144,7 +156,7 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 			state = "Agent not running"
 		}
 		showMenu := func(position fyne.Position) { u.showPlanMenu(plan, position) }
-		label := &planRowButton{
+		label := &planRowButton{ui: u,
 			Button: widget.Button{Text: displayPlan(plan.Name, plan.DisplayName), OnTapped: func() { u.selectPlan(plan.Name) }},
 			onMenu: showMenu,
 		}
@@ -171,7 +183,7 @@ func (u *desktopUI) renderPlans(plans []app.PlanInfo) {
 			locationStyle.Hide()
 		}
 		row := &planRow{
-			content: surface(container.NewVBox(label, inset(container.NewVBox(locationStyle, accentLabel(detail, outcomeColor(state, mutedTextColor))), 0, 7)), fill, 10, true),
+			content: surface(container.NewVBox(label.enter.wrap(label), inset(container.NewVBox(locationStyle, accentLabel(detail, outcomeColor(state, mutedTextColor))), 0, 7)), fill, 10, true),
 			onMenu:  showMenu,
 		}
 		row.ExtendBaseWidget(row)
@@ -254,7 +266,11 @@ func (u *desktopUI) renderOverview(data Overview) {
 		return
 	}
 	u.firstPlan.Hide()
+	appearing := u.planSummary.Hidden
 	u.planSummary.Show()
+	if appearing {
+		u.fx.planEnter.play(u)
+	}
 	u.planTitle.SetText(displayPlan(data.Plan, data.DisplayName))
 	u.destination.SetText(data.DestinationLabel)
 	var sources []string
@@ -377,6 +393,22 @@ func (u *desktopUI) renderOverview(data Overview) {
 	default:
 		u.protectionStatus.SetText(tr("Waiting for a complete restore point"))
 	}
+	badge := "pending"
+	switch {
+	case u.healthError != "" || data.AgentError != "" || data.BackupError != "" || data.VerifyError != "" || data.PruneError != "" || u.healthKnown && u.health.Failed:
+		badge = "error"
+	case skipped > 0 || staleNotice != "":
+		badge = "partial"
+	case data.ActiveTask != "" || u.busy && u.fx.currentAction != "":
+		badge = "active"
+	case data.BackupInterval == "off":
+		badge = "paused"
+	case !data.AgentRunning:
+		badge = "error"
+	case !complete.IsZero():
+		badge = "ok"
+	}
+	u.fx.badge.set(u, badge)
 	if skipped > 0 && u.fixPlanButton.Hidden {
 		u.fixPlanButton.SetText(tr("Review omitted files"))
 		u.fixPlanButton.OnTapped = func() { u.tabs.SelectIndex(restoreView) }
@@ -390,20 +422,33 @@ func (u *desktopUI) renderOverview(data Overview) {
 }
 
 func (u *desktopUI) renderScheduledBackup(state app.DesktopPlanState) {
+	if u.fx.scheduledID != state.BackupID {
+		u.fx.scheduledID = state.BackupID
+		u.fx.scheduled.reset()
+	}
 	if state.ActiveTask != "backup" || !state.AgentRunning {
 		if !u.scheduledPanel.Hidden {
 			u.scheduledWaiting.Hide()
+			u.scheduledProgress.Hide()
+			u.fx.scheduled.reset()
+			if !u.busy {
+				u.updateTaskbar(0, false, false)
+			}
 			u.scheduledPanel.Hide()
 			u.planSummary.Refresh()
 		}
 		return
 	}
-	text, fraction, known := "Waiting for the agent to report progress…", 0.0, false
+	text, fraction, known := tr("Waiting for the agent to report progress…"), 0.0, false
 	speed := ""
 	if sample := state.BackupProgress; sample != nil {
 		progress := sample.Operation()
 		text, fraction, known = progressPresentation(progress)
-		speed = transferSummary(progress, sample.Speed.At(time.Now()))
+		now := time.Now()
+		speed = transferSummary(progress, sample.Speed.At(now))
+		u.fx.scheduled.update(progress, now, sample.Speed.At(now), false)
+	} else {
+		u.fx.scheduled.reset()
 	}
 	if text != u.scheduledPhase.Text {
 		u.scheduledPhase.SetText(text)
@@ -419,6 +464,9 @@ func (u *desktopUI) renderScheduledBackup(state app.DesktopPlanState) {
 		u.scheduledSpeed.Show()
 	} else {
 		u.scheduledSpeed.Hide()
+	}
+	if !u.busy {
+		u.updateTaskbar(fraction, known, true)
 	}
 	setProgressBar(u.scheduledProgress, u.scheduledWaiting, fraction, known)
 	u.scheduledPanel.Show()
@@ -448,6 +496,7 @@ func nonEmpty(values ...string) []string {
 func (u *desktopUI) renderScheduleAgent() {
 	state := u.overview.DesktopPlanState
 	u.nextBackup.SetText(nextBackupText(state, time.Now()))
+	u.refreshCountdown(time.Now())
 	if state.AgentRunning || state.BackupInterval == "" || state.BackupInterval == "off" {
 		u.startAgentButton.Hide()
 		return

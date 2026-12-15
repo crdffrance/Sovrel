@@ -79,7 +79,7 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 	languageNotice := accentLabel(caption(tr("Quit and reopen Sovrel to apply the selected language.")), mutedTextColor)
 	languageNotice.Hide()
 	language := desktopLanguageSelect(u.app.Preferences(), languageNotice.Show)
-	desktopControls := container.NewVBox(widget.NewForm(formItem(tr("Language"), language)), languageNotice, startup)
+	desktopControls := container.NewVBox(widget.NewForm(formItem(tr("Language"), language), formItem(tr("Animations"), u.motionSelect())), languageNotice, startup)
 	if u.setDockIcon != nil {
 		showDock := widget.NewCheck(tr("Show %s in the Dock", productName), nil)
 		showDock.SetChecked(u.app.Preferences().Bool(prefShowDockIcon))

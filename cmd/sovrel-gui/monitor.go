@@ -19,6 +19,7 @@ func (s *Service) monitorAgent(ctx context.Context) {
 		allInterval = 2 * time.Second
 	}
 	var backups []scheduledBackup
+	var maintenance string
 	var agentActive, agentObserved, needsAttention bool
 	var nextAll time.Time
 	poll := func(plan app.Plan) app.DesktopPlanState {
@@ -40,6 +41,7 @@ func (s *Service) monitorAgent(ctx context.Context) {
 			nextAll = now.Add(allInterval)
 			if plans, err := s.Plans(); err == nil {
 				var activeBackups []scheduledBackup
+				var maintenanceTask string
 				var anyTask, anyProblem bool
 				for _, plan := range plans {
 					data := poll(plan)
@@ -49,7 +51,19 @@ func (s *Service) monitorAgent(ctx context.Context) {
 							config: plan.Config, id: data.BackupID, label: displayPlan(plan.Name, data.DisplayName),
 						})
 					}
+					if data.AgentRunning {
+						switch data.ActiveTask {
+						case "verify":
+							maintenanceTask = "Verify"
+						case "prune":
+							maintenanceTask = "Retention cleanup"
+						}
+					}
 					anyTask = anyTask || data.AgentRunning && data.ActiveTask != ""
+				}
+				if s.onMaintenanceActivity != nil && maintenanceTask != maintenance {
+					maintenance = maintenanceTask
+					s.onMaintenanceActivity(maintenance)
 				}
 				if s.onBackupActivity != nil && !slices.Equal(backups, activeBackups) {
 					backups = activeBackups
