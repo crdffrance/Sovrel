@@ -102,3 +102,30 @@ func TestDesktopRollbackRejectsChangedPreviousExecutable(t *testing.T) {
 		t.Fatalf("accepted a changed previous executable: %v", err)
 	}
 }
+
+func TestDesktopBuildHealth(t *testing.T) {
+	dir := t.TempDir()
+	targets := DesktopTargets{CLI: filepath.Join(dir, "sovrel"), GUI: filepath.Join(dir, "sovrel-gui")}
+	for _, n := range []int{40, 64} {
+		id := "main-" + strings.Repeat("ab", n/2)
+		desktopTestExecutable(t, targets.CLI, id, false)
+		desktopTestExecutable(t, targets.GUI, id, true)
+		if err := checkDesktopPair(t.Context(), targets, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := orderRelease(id); err == nil {
+			t.Fatal("development build entered release ordering")
+		}
+		desktopTestExecutable(t, targets.GUI, "main-"+strings.Repeat("c", n), true)
+		if err := checkDesktopPair(t.Context(), targets, id); err == nil {
+			t.Fatal("accepted different builds")
+		}
+		for _, invalid := range []string{id[:len(id)-1], id + "0", id + "-rc", "main-" + strings.Repeat("g", n), id + "\nother"} {
+			desktopTestExecutable(t, targets.CLI, invalid, false)
+			desktopTestExecutable(t, targets.GUI, invalid, true)
+			if err := checkDesktopPair(t.Context(), targets, invalid); err == nil {
+				t.Fatalf("accepted %q", invalid)
+			}
+		}
+	}
+}
