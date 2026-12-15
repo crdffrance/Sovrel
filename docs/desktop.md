@@ -12,6 +12,16 @@ To restore on another computer, open **Restore → Open backup…** and test the
 
 Before writing restored files, Sovrel shows the selected restore point, file or folder, and destination. The confirmation warns that restored files are readable there, explains that a new restore uses a new or empty folder, and identifies omitted entries in a partial restore point. An interrupted restore may resume only in its matching destination.
 
+## Protection history
+
+**Plans → Overview** reads only local plan state. Choose 7, 30 or 90 calendar days. Bars show bytes uploaded each day, including metadata. Reuse and compression savings are separate counters. The numbers cover backups recorded on this installation since the feature was enabled. They do not measure the current size or invoice of the remote bucket.
+
+- **Automation** pauses the next scheduled operations for 1, 4 or 24 hours. An active task continues. Select **Resume now** to end a pause. You can also enable [drive reconnection, change monitoring and resource limits](cli.md#additional-agent-controls).
+- **Diagnostics** checks whether the desktop account can open each source directory and list its contents, then checks the destination. The agent may use a different account. Use **Start background agent** to request a service repair if the worker has stopped. Confirm system requests only when you started the action.
+- **Test my restore** accepts a secret phrase, recovery kit or local vault. The first two methods open the repository read-only and bypass the local vault and secret. Each configured job needs a complete latest point. The test restores one job at a time to temporary storage and checks the restored files. Keep enough free space for the largest job. Close other maintenance tasks first. Database restores produce SQL files. Use the [isolated SQL drill](cli.md#full-restore-drills) to test an import.
+- **Review changes** shows the affected snapshot ID. Compare it to a known good point before confirming. [Cleanup rules](cli.md#unusual-changes) explain the thresholds and limits.
+- **Settings → Notifications → Quiet hours** suppresses ordinary system notifications during the selected local time window. Activity remains visible. Test notifications can still be sent.
+
 ## Back up a database
 
 Open **Edit plan → Sources → Databases** and enter a backup name, engine, database, host, user and password. Desktop jobs store credentials in a private client file and use `transaction` by default, even on localhost. This mode requires InnoDB tables. The v0.1.52 `best-effort` default applies to new CLI jobs using a local Unix socket. See [SQL setup, consistency modes and restore tests](cli.md#mariadb-and-mysql-databases).
@@ -52,6 +62,13 @@ The plain-text report includes the app version and platform, up to 60 recent ope
 
 ## Find and restore files
 
+Use the calendar beside the date filter to select a day in local time. Under **Explore…**, select an earlier point from the same host and job to compare contents, link targets and modes. The summary counts all differences and lists up to 500. Missing entries in a partial point may represent unreadable files.
+
+Select a file before opening **Explore…** to see its versions or preview UTF-8 text, PNG or JPEG up to 1 MiB. The preview reads verified data into memory. Text is limited to the first 16 KiB and images to four million pixels. After a successful restore of at least 1 MiB, the selection can show a rough duration based on that transfer.
+
+**Resume interrupted restore** reopens the most recent saved selection and folder for this plan. Sovrel validates the destination marker and asks for confirmation. If the shortcut is unavailable, including in an external recovery session, select the same point, paths and folder manually.
+
+
 In **Restore**, use **Find across dates** to search file paths in every restore point. The search reads authenticated backup manifests and shows up to 250 matching file versions. Choose a result to open its restore point. To restore several items together, select each file or folder in the tree and click **Add to restore**; the summary shows the selected file count and size. Choose an empty destination and confirm the restore. If it is interrupted, choose the same point, selection and destination to continue.
 
 If an S3 key or SMB password changes, open **Edit plan → Maintenance → Reconnect account…**. Enter the replacement account and secret. Sovrel checks access and verifies that the location contains the plan's original repository before it saves the new credentials. For SMB, it also checks write access. This control does not move a repository.
@@ -69,6 +86,10 @@ Choose **Language** in the same tab, then quit and reopen Sovrel. The desktop in
 Use **Settings → Notifications** to choose system alerts and **Send test notification** to check delivery. Use **Settings → Updates** to choose the Stable or Preview channel, check for updates, or enable automatic installation of signed updates when the app and agent are idle.
 
 On macOS, the installer keeps the CLI and desktop bundle under `/Library/Application Support/Sovrel-System`, where other accounts cannot replace them. The Finder app in `/Applications` and the optional CLI in `/usr/local/bin` are presentation links. The system agent and automatic updater use only the protected binaries, so they can run even when `/Applications` is group-writable. Plans created in this desktop app run under your signed-in account; the separate root system agent manages plans created with `sudo` and the full protected CLI path. Root cannot bypass macOS privacy controls: grant Full Disk Access to the protected CLI when a plan reads protected folders, then test a backup and restore. An upgrade from an older app location may trigger one new macOS folder-access prompt; repeated prompts during later backups indicate a permissions problem.
+
+Saving a schedule and starting the personal agent are separate steps. If the schedule is saved but the agent is stopped, choose **Start background agent** on the plan and approve the macOS prompt. Sovrel can re-register a known personal service that failed to launch after an upgrade. It checks for a process again before unloading the failed service and waits for launchd to report a running process. Check **Next backup** on the plan to confirm scheduling. If you cancel the prompt, your schedule stays saved and you can retry later.
+
+After an interactive update or rollback, Sovrel asks macOS to reopen the installed app through Launch Services. If an older release repeatedly asks for access under the name **Sovrel.previous**, do not grant the rollback copy extra permissions. Let the current operation finish, or cancel it from Sovrel and wait for cancellation to complete. Choose **Quit CRDF Sovrel** in the menu bar, then reopen **Sovrel** from Applications. Closing the window alone keeps the old session running. Allow only the locations used by your plan and check the latest restore point for skipped files before relying on it.
 
 If the Mac still has a regular `/Applications/Sovrel.app` and a CLI at `/usr/local/bin/sovrel`, its first update needs a one-time migration to this protected layout. **Settings → Install update** downloads the macOS package after verifying the release signature and SHA-256 checksum, then opens Apple's Installer for administrator approval. Complete the installation and reopen Sovrel. Existing plans and repositories are retained. Automatic desktop updates resume after this migration. If you are running an older Sovrel version whose update button reports a missing `/Library/Application Support/Sovrel-System/bin/sovrel`, download the universal macOS package from the [latest release](https://github.com/crdffrance/Sovrel/releases/latest) and run it once.
 

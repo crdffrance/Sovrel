@@ -291,7 +291,15 @@ type RestoreSearchResult struct {
 // SearchRestoreFiles reads authenticated manifests once per point while
 // keeping the result set bounded for a desktop search dialog.
 func (h DesktopHistory) SearchRestoreFiles(ctx context.Context, query string, limit int) ([]RestoreSearchResult, error) {
-	query = strings.ToLower(strings.TrimSpace(query))
+	return h.searchFiles(ctx, query, limit, nil)
+}
+func (h DesktopHistory) FileVersions(ctx context.Context, point model.Snapshot, path string) ([]RestoreSearchResult, error) {
+	return h.searchFiles(ctx, path, 250, &point)
+}
+func (h DesktopHistory) searchFiles(ctx context.Context, query string, limit int, scope *model.Snapshot) ([]RestoreSearchResult, error) {
+	if scope == nil {
+		query = strings.ToLower(strings.TrimSpace(query))
+	}
 	if query == "" {
 		return nil, errors.New("enter a file name to search")
 	}
@@ -312,12 +320,15 @@ func (h DesktopHistory) SearchRestoreFiles(ctx context.Context, query string, li
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if scope != nil && (points[i].Host != scope.Host || points[i].Job != scope.Job) {
+			continue
+		}
 		point, err := engine.ReadSnapshot(ctx, s, v, points[i].ID)
 		if err != nil {
 			return nil, err
 		}
 		for _, entry := range point.Entries {
-			if entry.Kind != "file" || !strings.Contains(strings.ToLower(entry.Path), query) {
+			if (entry.Kind != "file" && entry.Kind != "hardlink") || (scope != nil && entry.Path != query) || (scope == nil && !strings.Contains(strings.ToLower(entry.Path), query)) {
 				continue
 			}
 			result = append(result, RestoreSearchResult{Snapshot: points[i], Path: entry.Path, Size: entry.Size})

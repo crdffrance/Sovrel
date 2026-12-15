@@ -76,7 +76,7 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 			if info.Running {
 				info.NextBackup, _ = scheduledBackupStatus(time.Now(), state, config)
 			}
-			for _, problem := range []string{state.LastError, state.Verify.LastError, state.Prune.LastError} {
+			for _, problem := range []string{pendingAlert(config), state.LastError, state.Verify.LastError, state.Prune.LastError} {
 				if problem != "" {
 					info.LastError = problem
 					break

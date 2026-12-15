@@ -30,6 +30,7 @@ func (t RetentionTiers) Validate() error {
 }
 
 type RetentionPolicy struct {
+	Reviewed   []string
 	Days       map[string]int
 	Tiers      *RetentionTiers
 	TieredJobs map[string]bool

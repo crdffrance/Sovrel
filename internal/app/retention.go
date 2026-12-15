@@ -26,8 +26,8 @@ func validSnapshotID(id string) bool {
 
 func (c Config) retentionPolicy() maint.RetentionPolicy {
 	policy := maint.RetentionPolicy{
-		Days:  make(map[string]int, len(c.Jobs)+len(c.LegacyRetention)),
-		Tiers: c.Retention, Pinned: c.PinnedSnapshots,
+		Days:     make(map[string]int, len(c.Jobs)+len(c.LegacyRetention)),
+		Reviewed: c.ReviewedChanges, Tiers: c.Retention, Pinned: c.PinnedSnapshots,
 		TieredJobs: make(map[string]bool, len(c.Jobs)),
 	}
 	for name, days := range c.LegacyRetention {
@@ -122,13 +122,18 @@ func runRetention(ctx context.Context, path string, args []string, out, log io.W
 		}
 		fmt.Fprintln(out, "Retention saved. Run prune --dry-run to review the planned changes.")
 		return nil
+	case "acknowledge":
+		if len(args) != 2 || !validSnapshotID(args[1]) {
+			return errors.New("supply the full snapshot ID to acknowledge")
+		}
+		return updateSnapshotList(ctx, path, args[1], true, true, out)
 	case "pin", "unpin":
 		if len(args) != 2 || !validSnapshotID(args[1]) {
 			return errors.New("retention pin and unpin require the full snapshot ID")
 		}
 		return updateSnapshotPin(ctx, path, args[1], args[0] == "pin", out)
 	}
-	return errors.New("use retention show, retention set --daily N --weekly N --monthly N, or retention pin|unpin SNAPSHOT")
+	return errors.New("use retention show, retention set --daily N --weekly N --monthly N, or retention pin|unpin|acknowledge SNAPSHOT")
 }
 
 func removeConfigField(root *yaml.Node, name string) {
@@ -140,7 +145,14 @@ func removeConfigField(root *yaml.Node, name string) {
 	}
 }
 
-func updateSnapshotPin(ctx context.Context, path, id string, pin bool, out io.Writer) (err error) {
+func updateSnapshotPin(ctx context.Context, path, id string, pin bool, out io.Writer) error {
+	return updateSnapshotList(ctx, path, id, pin, false, out)
+}
+func updateSnapshotList(ctx context.Context, path, id string, pin, review bool, out io.Writer) (err error) {
+	key := "pinned_snapshots"
+	if review {
+		key = "reviewed_changes"
+	}
 	c, err := readConfig(path)
 	if err != nil {
 		return err
@@ -172,18 +184,21 @@ func updateSnapshotPin(ctx context.Context, path, id string, pin bool, out io.Wr
 		if err != nil {
 			return err
 		}
+		if review && snap.ChangeAlert == "" {
+			return errors.New("no change alert for this point")
+		}
 		if snap.Host != c.Host {
 			return fmt.Errorf("snapshot %s belongs to host %s", id, snap.Host)
 		}
 	}
 	if err := editConfigYAML(path, func(root *yaml.Node) error {
-		pins := yamlField(root, "pinned_snapshots")
+		pins := yamlField(root, key)
 		if pins == nil {
 			if !pin {
 				return nil
 			}
 			pins = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-			root.Content = append(root.Content, yamlScalar("pinned_snapshots"), pins)
+			root.Content = append(root.Content, yamlScalar(key), pins)
 		}
 		if pins.Kind != yaml.SequenceNode {
 			return errors.New("pinned_snapshots must be a YAML list")
@@ -199,7 +214,9 @@ func updateSnapshotPin(ctx context.Context, path, id string, pin bool, out io.Wr
 	}); err != nil {
 		return err
 	}
-	if pin {
+	if review {
+		fmt.Fprintf(out, "Changes acknowledged for %s. No files were deleted.\n", id)
+	} else if pin {
 		fmt.Fprintf(out, "Snapshot pinned: %s\n", id)
 	} else {
 		fmt.Fprintf(out, "Snapshot unpinned: %s\n", id)

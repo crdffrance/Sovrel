@@ -110,9 +110,32 @@ func readSelectedCatalog(ctx context.Context, s store.Store, v *vault.Vault, cac
 			chunks = append(chunks, entry.Chunks...)
 		}
 	}
-	hints, err := engine.CachedChunkPacks(ctx, cacheDir, v, chunks)
-	if err != nil {
-		return nil, err
+	hints := make(map[string]string)
+	if len(snap.Packs) > 0 {
+		for _, entry := range snap.Entries {
+			for i, id := range entry.Chunks {
+				if i >= len(entry.PackRefs) || uint64(entry.PackRefs[i]) >= uint64(len(snap.Packs)) {
+					return nil, errors.New("invalid pack hint")
+				}
+				pack := snap.Packs[entry.PackRefs[i]]
+				if len(pack) != 64 {
+					return nil, errors.New("invalid hinted pack")
+				}
+				if _, err := hex.DecodeString(pack); err != nil {
+					return nil, err
+				}
+				hints[id] = pack
+			}
+		}
+	} else {
+		if cacheDir == "" {
+			return nil, errors.New("no local pack hints")
+		}
+		var err error
+		hints, err = engine.CachedChunkPacks(ctx, cacheDir, v, chunks)
+		if err != nil {
+			return nil, err
+		}
 	}
 	packs := make(map[string]bool)
 	for _, pack := range hints {

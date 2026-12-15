@@ -28,7 +28,7 @@ func (s *Service) monitorAgent(ctx context.Context) {
 		}
 		data, err := app.ReadDesktopPlan(plan.Config)
 		if err != nil && data.AgentError == "" {
-			return app.DesktopPlanState{}
+			data.AgentError = "Cannot read background agent status."
 		}
 		s.handleAgentStatus(plan.Name, data, last)
 		if s.onAgentStatus != nil {
@@ -110,10 +110,14 @@ func agentProblemText(state app.DesktopPlanState) string {
 		partial = "The latest backup omitted files. Review its restore point."
 	}
 	stale := ""
-	if limit := app.ProtectionAgeLimit(state.BackupInterval, state.ProtectionMaxAge); limit > 0 && !state.LastSuccess.IsZero() && time.Since(state.LastSuccess) > limit {
+	complete := state.LastComplete
+	if complete.IsZero() && partial == "" {
+		complete = state.LastSuccess
+	}
+	if !state.PauseUntil.After(time.Now()) && app.ProtectionOverdue(time.Now(), state.BackupInterval, state.ProtectionMaxAge, complete, state.ProtectionSince) {
 		stale = "No recent complete restore point. Review the backup schedule and latest activity."
 	}
-	return strings.Join(nonEmpty(missingAgent, partial, stale, state.AgentError, state.BackupError, state.VerifyError, state.PruneError), "\n")
+	return strings.Join(nonEmpty(state.ChangeAlert, missingAgent, partial, stale, state.AgentError, state.BackupError, state.VerifyError, state.PruneError), "\n")
 }
 
 func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, last map[string]*agentNoticeState) {
@@ -132,6 +136,9 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 		state.lastLogged = problems
 	}
 	backupError := status.BackupError
+	if backupError == "" && (status.AgentError != "" || status.BackupInterval != "" && status.BackupInterval != "off" && !status.AgentRunning || !status.PauseUntil.After(time.Now()) && app.ProtectionOverdue(time.Now(), status.BackupInterval, status.ProtectionMaxAge, status.LastComplete, status.ProtectionSince)) {
+		backupError = problems
+	}
 	if backupError == "" {
 		state.backupNotice = ""
 	} else if backupError != state.backupNotice && opts.Enabled && opts.BackupFailures {
@@ -139,11 +146,15 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 			state.backupNotice = backupError
 		}
 	}
-	maintenanceError := status.VerifyError + "\n" + status.PruneError
+	maintenanceError := status.ChangeAlert + status.VerifyError + "\n" + status.PruneError
 	if strings.TrimSpace(maintenanceError) == "" {
 		state.maintenanceNotice = ""
 	} else if maintenanceError != state.maintenanceNotice && opts.Enabled && opts.MaintenanceFailures {
-		if s.notify("Maintenance failed", planLabel+" · "+tr("See Activity for details.")) == nil {
+		label := "Maintenance failed"
+		if status.ChangeAlert != "" {
+			label = "Unusual changes · Cleanup paused"
+		}
+		if s.notify(label, planLabel+" · "+tr("See Activity for details.")) == nil {
 			state.maintenanceNotice = maintenanceError
 		}
 	}
@@ -198,7 +209,21 @@ func (s *Service) notifyFor(kind, title, body string) error {
 	return s.notify(title, body)
 }
 
+func quietNow(period string, h int) bool {
+	switch period {
+	case "20–08":
+		return h >= 20 || h < 8
+	case "22–07":
+		return h >= 22 || h < 7
+	case "23–06":
+		return h >= 23 || h < 6
+	}
+	return false
+}
 func (s *Service) notify(title, body string) error {
+	if title != "Test notification" && quietNow(s.currentNotificationOptions().QuietHours, time.Now().Hour()) {
+		return nil
+	}
 	if s.onNotify == nil {
 		return fmt.Errorf("system notifications are unavailable")
 	}

@@ -23,6 +23,14 @@ import (
 )
 
 type Config struct {
+	PauseUntil       time.Time             `yaml:"pause_until,omitempty"`
+	OnReconnect      bool                  `yaml:"backup_on_reconnect,omitempty"`
+	WatchChanges     bool                  `yaml:"watch_changes,omitempty"`
+	Adaptive         bool                  `yaml:"adaptive_workers,omitempty"`
+	RateMiB          int                   `yaml:"transfer_mib_per_second,omitempty"`
+	ReviewedChanges  []string              `yaml:"reviewed_changes,omitempty"`
+	ExtendedMetadata bool                  `yaml:"extended_metadata,omitempty"`
+	RestoreDrill     string                `yaml:"restore_drill,omitempty"`
 	ProtectedPaths   []string              `yaml:"protected_paths"`
 	Host             string                `yaml:"host"`
 	Repository       store.Config          `yaml:"repository"`
@@ -112,6 +120,15 @@ func readConfig(path string) (Config, error) {
 			return c, errors.New("SMB share, username and password are required")
 		}
 	}
+	if c.Repository.ObjectLockMode != "" || c.Repository.ObjectLockDays != 0 {
+		return c, errors.New("Object Lock is supported only on the replica")
+	}
+	if c.Replica != nil && (c.Replica.ObjectLockMode != "" || c.Replica.ObjectLockDays != 0) {
+		r := c.Replica
+		if r.LocalPath != "" || r.SMB != nil || r.Bucket == "" || r.ObjectLockDays < 1 || r.ObjectLockDays > 36500 || (r.ObjectLockMode != "governance" && r.ObjectLockMode != "compliance") {
+			return c, errors.New("S3 replica needs object_lock_mode governance or compliance and object_lock_days 1–36500")
+		}
+	}
 	if c.Replica != nil {
 		if (c.Replica.AccessKeyID == "") != (c.Replica.SecretAccessKey == "") ||
 			(c.Replica.SessionToken != "" && c.Replica.AccessKeyID == "") {
@@ -156,6 +173,9 @@ func readConfig(path string) (Config, error) {
 	}
 	if _, err := time.Parse("15:04", c.BackupTime); err != nil {
 		return c, errors.New("backup_time must be HH:MM in the server's local time zone")
+	}
+	if c.RateMiB < 0 || c.RateMiB > 10000 {
+		return c, errors.New("transfer_mib_per_second must be between 0 and 10000")
 	}
 	if err := validateBackupInterval(c.BackupInterval); err != nil {
 		return c, err
@@ -210,11 +230,19 @@ func readConfig(path string) (Config, error) {
 	if err := validateCompression(c.Compression); err != nil {
 		return c, err
 	}
+	if c.RestoreDrill == "" {
+		c.RestoreDrill = "sample"
+	}
+	switch c.RestoreDrill {
+	case "sample", "full", "sql":
+	default:
+		return c, errors.New("restore_drill must be sample, full or sql")
+	}
 	if c.SourceSnapshots == "" {
 		c.SourceSnapshots = "off"
 	}
-	if c.SourceSnapshots != "auto" && c.SourceSnapshots != "required" && c.SourceSnapshots != "off" {
-		return c, errors.New("source_snapshots must be auto, required or off")
+	if c.SourceSnapshots != "auto" && c.SourceSnapshots != "required" && c.SourceSnapshots != "off" && c.SourceSnapshots != "vss" && c.SourceSnapshots != "vss-required" {
+		return c, errors.New("source_snapshots must be off, vss, vss-required, auto or required")
 	}
 	if c.SecretMode == "" {
 		c.SecretMode = "file"
@@ -346,5 +374,5 @@ func (c Config) options(configPath string) model.Options {
 			paths = append(paths, abs)
 		}
 	}
-	return model.Options{Host: c.Host, CacheDir: c.CacheDir, Compression: c.Compression, SourceSnapshots: c.SourceSnapshots, StrictLockedFiles: !c.skipLockedFiles(), ExcludePaths: paths}
+	return model.Options{ExtendedMetadata: c.ExtendedMetadata, StreamManifest: true, Host: c.Host, CacheDir: c.CacheDir, Compression: c.Compression, SourceSnapshots: c.SourceSnapshots, StrictLockedFiles: !c.skipLockedFiles(), ExcludePaths: paths}
 }

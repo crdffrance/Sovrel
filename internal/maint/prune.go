@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"sovrel.local/sovrel/internal/engine"
@@ -46,9 +47,14 @@ func PruneWithPolicy(ctx context.Context, s store.Store, v *vault.Vault, host st
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
+	var hold string
 	commits := make(map[string]bool)
 	live := make(map[string]bool)
+	livePages := make(map[string]bool)
 	markLive := func(snap model.Snapshot) {
+		for _, id := range snap.Pages {
+			livePages[id] = true
+		}
 		for _, entry := range snap.Entries {
 			for _, id := range entry.Chunks {
 				live[id] = true
@@ -56,6 +62,9 @@ func PruneWithPolicy(ctx context.Context, s store.Store, v *vault.Vault, host st
 		}
 	}
 	err = scanSnapshots(ctx, s, v, c, workers, func(snap model.Snapshot) error {
+		if snap.Host == host && snap.ChangeAlert != "" && !slices.Contains(policy.Reviewed, snap.ID) {
+			hold = snap.ID
+		}
 		commits[snap.ID] = true
 		if selection.observe(host, snap) {
 			markLive(snap)
@@ -64,6 +73,14 @@ func PruneWithPolicy(ctx context.Context, s store.Store, v *vault.Vault, host st
 	})
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
+	}
+	if hold != "" {
+		msg := fmt.Sprintf("Cleanup paused for unusual changes in snapshot %s. Inspect the changes before running sovrel retention acknowledge %s", hold, hold)
+		if apply {
+			return errors.New(msg)
+		}
+		_, err := fmt.Fprintln(w, msg)
+		return err
 	}
 	retained, expires, err := selection.decide(w, apply)
 	if err != nil {
@@ -82,6 +99,9 @@ func PruneWithPolicy(ctx context.Context, s store.Store, v *vault.Vault, host st
 	// Detached manifests with no durable expiration intent may belong to a lost
 	// commit. Protect their blocks even when no cached history is available.
 	pending, retiring, err := detached(ctx, s, v, c, commits, workers, func(snap model.Snapshot) {
+		for _, id := range snap.Pages {
+			livePages[id] = true
+		}
 		for _, entry := range snap.Entries {
 			for _, id := range entry.Chunks {
 				live[id] = true
@@ -230,6 +250,19 @@ func PruneWithPolicy(ctx context.Context, s store.Store, v *vault.Vault, host st
 		}
 		if err := s.Delete(ctx, "retiring/"+id); err != nil {
 			return err
+		}
+	}
+	// Only after expired headers are gone can we reclaim pages, including
+	// unpublished ones left by interrupted backups.
+	pages, err := objectIDs(ctx, s, "pages/")
+	if err != nil {
+		return err
+	}
+	for _, id := range pages {
+		if !livePages[id] {
+			if err := s.Delete(ctx, "pages/"+id); err != nil {
+				return err
+			}
 		}
 	}
 	ids := sortedKeys(retire)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sovrel.local/sovrel/internal/store"
@@ -17,6 +18,9 @@ var errTransferAborted = errors.New("transfer session could not be revalidated")
 // Retry immutable reads and conditional creates, never lease mutations.
 // Concurrent workers that lose the same session share one reconnect.
 type transferStore struct {
+	recoveryGate chan struct{}
+	reducedUntil atomic.Int64
+	pace         transferPacer
 	mu           sync.RWMutex
 	current      store.Store
 	generation   int
@@ -28,7 +32,10 @@ type transferStore struct {
 }
 
 func newTransferStore(s store.Store, c Config, lock *repositoryLock, v *vault.Vault, journal *runLog) *transferStore {
-	t := &transferStore{current: s, delay: time.Second, journal: journal}
+	t := &transferStore{pace: transferPacer{rate: int64(c.RateMiB) << 20}, current: s, delay: time.Second, journal: journal}
+	if c.Adaptive {
+		t.recoveryGate = make(chan struct{}, 2)
+	}
 	t.reconnect = func(ctx context.Context) (store.Store, func(), error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -106,6 +113,14 @@ func (t *transferStore) refresh(ctx context.Context, generation int) error {
 }
 
 func (t *transferStore) retry(ctx context.Context, action func(store.Store) error) error {
+	if t.recoveryGate != nil && time.Now().Unix() < t.reducedUntil.Load() {
+		select {
+		case t.recoveryGate <- struct{}{}:
+			defer func() { <-t.recoveryGate }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	t.mu.RLock()
 	generation := t.generation
 	if t.aborted != nil {
@@ -117,6 +132,9 @@ func (t *transferStore) retry(ctx context.Context, action func(store.Store) erro
 	for attempt := 0; attempt < 6 && store.Transient(err); attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if t.recoveryGate != nil {
+			t.reducedUntil.Store(time.Now().Add(time.Minute).Unix())
 		}
 		delay := t.delay << attempt
 		if t.journal != nil {
@@ -150,6 +168,9 @@ func (t *transferStore) Get(ctx context.Context, key string) (data []byte, err e
 		data, e = s.Get(ctx, key)
 		return e
 	})
+	if err == nil {
+		err = t.pace.wait(ctx, len(data))
+	}
 	return
 }
 func (t *transferStore) List(ctx context.Context, prefix string) (keys []string, err error) {
@@ -161,7 +182,12 @@ func (t *transferStore) List(ctx context.Context, prefix string) (keys []string,
 	return
 }
 func (t *transferStore) PutNew(ctx context.Context, key string, data []byte) error {
-	return t.retry(ctx, func(s store.Store) error { return s.PutNew(ctx, key, data) })
+	return t.retry(ctx, func(s store.Store) error {
+		if err := t.pace.wait(ctx, len(data)); err != nil {
+			return err
+		}
+		return s.PutNew(ctx, key, data)
+	})
 }
 func (t *transferStore) Ensure(ctx context.Context, key string) error {
 	return t.retry(ctx, func(s store.Store) error {

@@ -26,6 +26,7 @@ const (
 )
 
 type desktopPreferences struct {
+	QuietHours                string
 	CheckAtStartup            bool
 	CheckInterval             time.Duration
 	Channel                   string
@@ -38,6 +39,7 @@ type desktopPreferences struct {
 }
 
 type notificationOptions struct {
+	QuietHours          string
 	Enabled             bool
 	BackupFailures      bool
 	MaintenanceFailures bool
@@ -47,7 +49,7 @@ type notificationOptions struct {
 
 func (p desktopPreferences) notificationOptions() notificationOptions {
 	return notificationOptions{
-		Enabled: p.Notifications, BackupFailures: p.NotifyBackupFailures,
+		QuietHours: p.QuietHours, Enabled: p.Notifications, BackupFailures: p.NotifyBackupFailures,
 		MaintenanceFailures: p.NotifyMaintenanceFailures, BackupSuccess: p.NotifyBackupSuccess,
 		Updates: p.NotifyUpdates,
 	}
@@ -67,7 +69,7 @@ func loadDesktopPreferences(p fyne.Preferences) desktopPreferences {
 		channel = "stable"
 	}
 	return desktopPreferences{
-		CheckAtStartup:            p.BoolWithFallback(prefUpdateStartup, true),
+		QuietHours: p.String("desktop.quietHours"), CheckAtStartup: p.BoolWithFallback(prefUpdateStartup, true),
 		CheckInterval:             duration,
 		Channel:                   channel,
 		AutoInstall:               p.BoolWithFallback(prefUpdateInstall, true),

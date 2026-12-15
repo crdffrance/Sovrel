@@ -40,7 +40,7 @@ chmod 600 "$work/config.yaml"
 "$binary" --config "$work/config.yaml" backup --all >/dev/null
 first_snapshot=$("$binary" --config "$work/config.yaml" snapshots | awk 'NR == 1 {print $1}')
 test -n "$first_snapshot"
-"$binary" --config "$work/config.yaml" verify --full >/dev/null
+"$binary" --config "$work/config.yaml" verify --full --restore-drill >/dev/null
 "$binary" --config "$work/config.yaml" restore "$first_snapshot" --to "$work/first-restore" >/dev/null
 cmp "$work/source/sample.txt" "$work/first-restore/source/sample.txt"
 

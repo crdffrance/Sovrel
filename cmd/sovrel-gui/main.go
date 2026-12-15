@@ -48,7 +48,7 @@ func main() {
 	}
 	background := len(os.Args) == 2 && os.Args[1] == "--background"
 	var afterUpdate string
-	if len(os.Args) >= 3 && os.Args[1] == "--after-update" {
+	if len(os.Args) >= 3 && (os.Args[1] == "--after-update" || (runtime.GOOS == "darwin" && os.Args[1] == "--mac-update-result")) {
 		afterUpdate = os.Args[2]
 		background = len(os.Args) == 4 && os.Args[3] == "--background"
 	}

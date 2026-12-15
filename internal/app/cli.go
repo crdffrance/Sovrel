@@ -103,8 +103,10 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore or resume in DIR
   restore SNAPSHOT --to DIR --paths-json '["a","b"]' restore selected paths together
   restore list                          list available snapshots
-  verify [--full] [--restore-test]       verify packs and optionally test recovery
+  restore ID --to DIR --restore-metadata  apply captured access rules and extended attributes
+  verify [--full] [--restore-test | --restore-drill | --restore-drill-sql]  verify packs and test recovery
   retention show | set | pin | unpin    manage restore-point retention
+  retention acknowledge SNAPSHOT        release an inspected change alert
   prune [--dry-run | --apply]            preview or apply retention
   config compression auto|balanced|off  choose the compression profile
   replica sync [--workers N]             verify and copy history to a second store
@@ -461,6 +463,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var all, dry, full, apply, latest, configure, estimate bool
 	var skipLockedFiles, resumeSQL, restoreTest bool
+	var drill, sqlDrill, restoreMetadata bool
 	workers := parallel.DefaultWorkers
 	var dest, selection, pathsJSON, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
@@ -490,10 +493,13 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "restore":
 		flags.StringVar(&dest, "to", "", "destination")
 		flags.StringVar(&selection, "path", "", "path or directory in the snapshot")
+		flags.BoolVar(&restoreMetadata, "restore-metadata", false, "apply archived access rules and extended attributes")
 		flags.StringVar(&pathsJSON, "paths-json", "", "JSON array of paths to restore together")
 		flags.StringVar(&restoreJob, "job", "", "backup name for latest snapshot selection")
 		flags.BoolVar(&latest, "latest", false, "restore the latest matching snapshot")
 	case "verify":
+		flags.BoolVar(&drill, "restore-drill", false, "restore and reread the latest point of every configured job")
+		flags.BoolVar(&sqlDrill, "restore-drill-sql", false, "also import SQL into disposable offline containers")
 		flags.BoolVar(&restoreTest, "restore-test", false, "test a temporary restore for each latest backup")
 		flags.BoolVar(&full, "full", false, "read all repository objects")
 	case "prune":
@@ -626,13 +632,20 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	journal.debugf("Command %s; loaded configuration %q", cmd, *file)
 	journal.debugf("Configuration ready: host=%q, jobs=%d", c.Host, len(c.Jobs))
 	opt := c.options(*file)
+	autoWorkers := c.Adaptive && os.Getenv("SOVREL_WORKERS") == ""
 	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "workers" || f.Name == "concurrent" {
+			autoWorkers = false
+		}
 		if f.Name == "skip-locked-files" {
 			opt.StrictLockedFiles = !skipLockedFiles
 		}
 	})
 	opt.Warning = func(message string) { journal.warn("%s", message) }
 	if parallelCommand {
+		if autoWorkers {
+			workers = adaptiveWorkers(ctx, c, workers)
+		}
 		opt.Workers = workers
 		journal.debugf("Using %d repository workers", workers)
 	}
@@ -682,7 +695,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	reportOperation(ctx, OperationProgress{Phase: PhaseConnect})
 	journal.debugf("Connecting to repository...")
-	s, err := store.New(ctx, c.Repository)
+	openStore := store.New
+	if cmd != "init" && c.Repository.LocalPath != "" {
+		openStore = store.OpenExisting
+	}
+	s, err := openStore(ctx, c.Repository)
 	if err != nil {
 		return err
 	}
@@ -764,7 +781,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			journal.warn("Could not enable recovery by phrase: %v. This backup will continue; keep the recovery kit safe.", e)
 		}
 	}
-	if (cmd == "backup" || cmd == "restore") && (c.Repository.LocalPath == "" || replica != nil) {
+	if (cmd == "backup" || cmd == "restore") && (c.Repository.LocalPath == "" || replica != nil || c.RateMiB > 0) {
 		transfers := newTransferStore(s, c, lock, v, journal)
 		defer transfers.close()
 		s = transfers
@@ -780,8 +797,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		} else {
 			journal.debugf("Repository lock released.")
 		}
-		if recordCompleteBackup && err == nil {
-			if e := saveManualBackup(c.CacheDir, time.Now()); e != nil {
+		if recordCompleteBackup {
+			var e error
+			if partial, ok := err.(PartialBackupError); ok {
+				e = saveManualPartial(c.CacheDir, time.Now(), partial)
+			} else if err == nil {
+				e = saveManualBackup(c.CacheDir, time.Now())
+			}
+			if e != nil {
 				journal.warn("Could not save manual backup status: %v", e)
 			}
 		}
@@ -805,12 +828,36 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			if result.Partial {
 				kind = "sampled chunk"
 			}
+			if !offlineRecovery {
+				recordDrill(c, result.Snapshot, result.Job, kind, 0)
+			}
 			journal.success("Restore test passed for %q (%s, %d bytes, snapshot %s).", result.Job, kind, result.Bytes, result.Snapshot)
 		}, workers)
 	}
 	if cmd == "verify" {
 		reportOperation(ctx, OperationProgress{Phase: PhaseVerify})
-		return verifyRepository(s, "Verify")
+		if isScheduledTask(ctx) {
+			drill = c.RestoreDrill == "full"
+			sqlDrill = c.RestoreDrill == "sql"
+		}
+		if err := verifyRepository(s, "Verify"); err != nil || !(drill || sqlDrill) {
+			return err
+		}
+		var importer maint.SQLDrill
+		if sqlDrill {
+			importer = importDrillSQL
+		}
+		journal.info("Starting isolated full restore drill...")
+		return maint.RestoreDrill(ctx, s, v, cache, c.Host, c.Jobs, workers, importer, func(job, id string, elapsed time.Duration) {
+			if !offlineRecovery {
+				kind := "Full restore"
+				if sqlDrill {
+					kind = "Full restore + SQL drill"
+				}
+				recordDrill(c, id, job, kind, elapsed)
+			}
+			journal.success("Restore drill passed for %q in %s (snapshot %s).", job, elapsed.Round(time.Millisecond), id)
+		})
 	}
 	if cmd == "restore" {
 		var selectedPaths []string
@@ -857,12 +904,30 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				return fmt.Errorf("snapshot %s belongs to backup %s, not %s", pos, chosen.Job, restoreJob)
 			}
 		}
+		if restoreMetadata {
+			ctx = maint.WithExtendedMetadata(ctx)
+		}
 		journal.info("Restoring into %s...", dest)
 		reportOperation(ctx, OperationProgress{Phase: PhaseRestore})
-		if len(selectedPaths) > 0 {
-			return maint.RestorePathsWithProgress(ctx, s, v, pos, selectedPaths, dest, cache, observeRestore(ctx, journal), workers)
+		start := time.Now()
+		observe := observeRestore(ctx, journal)
+		var bytesDone int64
+		report := func(p maint.RestoreProgress) { observe(p); bytesDone = max(bytesDone, p.BytesDone) }
+		if !offlineRecovery {
+			plan := RestoreTicket{Snapshot: pos, Destination: dest, Path: selection, Paths: selectedPaths}
+			if e := saveTicket(c, v, plan); e != nil {
+				journal.warn("Could not save restore shortcut: %v", e)
+			}
+			defer func() {
+				if err == nil {
+					finishTicket(c, v, bytesDone, time.Since(start))
+				}
+			}()
 		}
-		return maint.RestoreWithProgress(ctx, s, v, pos, selection, dest, cache, observeRestore(ctx, journal), workers)
+		if len(selectedPaths) > 0 {
+			return maint.RestorePathsWithProgress(ctx, s, v, pos, selectedPaths, dest, cache, report, workers)
+		}
+		return maint.RestoreWithProgress(ctx, s, v, pos, selection, dest, cache, report, workers)
 	}
 	if cmd == "status" {
 		return maint.Status(ctx, s, v, cache, out, workers)
@@ -982,6 +1047,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 			continue
 		}
+		if e := recordBackup(c, snap, stats); e != nil {
+			journal.warn("Could not save local protection history: %v", e)
+		}
 		if e := saveProgressEstimate(cache, j.Name, stats.Files, stats.ProcessedBytes); e != nil {
 			journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
 		}
@@ -994,7 +1062,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			partial.SkippedSourceEntries += snap.SkippedSourceEntries
 			journal.warn("Snapshot %s is partial. Omitted source entries: %d.", snap.ID, snap.OmittedEntries())
 		}
-		snap.Entries = nil
+		snap.Entries, snap.Pages, snap.Packs = nil, nil, nil
 		reportOperation(ctx, OperationProgress{Phase: PhaseSaved, Job: j.Name, Stats: stats, Snapshot: snap})
 		if e = json.NewEncoder(out).Encode(struct {
 			Job, Snapshot string

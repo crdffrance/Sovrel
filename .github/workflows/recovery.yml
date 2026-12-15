@@ -1,0 +1,94 @@
+name: Recovery and upgrades
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 2 * * 2,5'
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
+        if: runner.os == 'Windows'
+        id: msys2
+        with:
+          msystem: UCRT64
+          cache: false
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils
+      - name: Configure Windows GUI compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:MSYS_ROOT 'ucrt64/bin') -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value 'CC=gcc' -Encoding utf8
+      - name: Build candidate pair
+        shell: bash
+        run: |
+          mkdir -p candidate
+          version=v0.999.0
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="$GITHUB_REF_NAME"; fi
+          flags="-X sovrel.local/sovrel/internal/app.Version=$version"
+          CGO_ENABLED=0 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel
+          CGO_ENABLED=1 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel-gui
+      - name: Upgrade and restore from the two latest signed stable releases
+        env:
+          SOVREL_TEST_UPGRADE_DIR: ${{ github.workspace }}/candidate
+        run: go test -mod=readonly -count=1 -timeout=15m -v -run '^TestRecentDesktopUpgrades$' ./internal/update
+      - name: Real SMB server, interrupted connections and recovery
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test-windows-smb.ps1
+      - name: Native Windows locked file backup and DACL recovery
+        if: runner.os == 'Windows'
+        env:
+          SOVREL_TEST_VSS: '1'
+        run: go test -mod=readonly -count=1 -v -run '^TestNativeVSSRoundTrip$' ./internal/maint
+      - name: Disposable S3, interrupted transfer, recovery and offline SQL import
+        if: runner.os == 'Linux'
+        env:
+          SOVREL_TEST_S3_BUCKET: sovreltest
+          SOVREL_TEST_S3_ENDPOINT: http://127.0.0.1:19843
+          SOVREL_TEST_S3_DISCONNECT: '1'
+          SOVREL_TEST_DOCKER_SQL: '1'
+          AWS_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: sovrelfixture
+          AWS_SECRET_ACCESS_KEY: disposableFixture001
+        run: |
+          docker pull mariadb:11.8.9
+          docker run --rm -d --name sovrel-ci -p 127.0.0.1:19843:9000 \
+            -e RUSTFS_ACCESS_KEY="$AWS_ACCESS_KEY_ID" -e RUSTFS_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" \
+            -e RUSTFS_VOLUMES=/data rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          trap 'docker stop sovrel-ci' EXIT
+          curl --retry-all-errors --retry 8 --retry-connrefused --retry-delay 2 --aws-sigv4 aws:amz:us-east-1:s3 \
+            -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -fsS -X PUT "$SOVREL_TEST_S3_ENDPOINT/$SOVREL_TEST_S3_BUCKET"
+          curl --aws-sigv4 aws:amz:us-east-1:s3 -H 'x-amz-bucket-object-lock-enabled: true' \
+            -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -fsS -X PUT "$SOVREL_TEST_S3_ENDPOINT/sovreltestlocked"
+          SOVREL_TEST_LOCKED_S3=1 go test -mod=readonly -count=1 -v -run '^TestLocalS3ObjectLock$' ./internal/store
+          go test -mod=readonly -count=1 -v -run '^(TestS3Recovery|TestOfflineSQLDrill)$' ./internal/app

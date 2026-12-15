@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"io"
 	"net"
 	"net/http"
@@ -35,6 +38,8 @@ func randomName() (string, error) {
 }
 
 type s3Store struct {
+	mode           types.ObjectLockMode
+	days           int
 	client         *s3.Client
 	bucket, prefix string
 }
@@ -181,7 +186,7 @@ func newS3WithPrivilege(ctx context.Context, c Config, privileged bool) (Store, 
 	if prefix != "" {
 		prefix += "/"
 	}
-	return &s3Store{client, c.Bucket, prefix}, nil
+	return &s3Store{client: client, bucket: c.Bucket, prefix: prefix, days: c.ObjectLockDays, mode: types.ObjectLockMode(strings.ToUpper(c.ObjectLockMode))}, nil
 }
 
 // ObjectVersion describes the revision observed by one S3 response.
@@ -218,8 +223,29 @@ func (s *s3Store) PutNew(ctx context.Context, key string, value []byte) error {
 	if err := validate(key); err != nil {
 		return err
 	}
-	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key), Body: bytes.NewReader(value), IfNoneMatch: aws.String("*")})
-	return translate(err)
+	input := &s3.PutObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key), Body: bytes.NewReader(value), IfNoneMatch: aws.String("*")}
+	if s.mode != "" {
+		sum := sha256.Sum256(value)
+		input.ChecksumAlgorithm = types.ChecksumAlgorithmSha256
+		input.ChecksumSHA256 = aws.String(base64.StdEncoding.EncodeToString(sum[:]))
+		input.ObjectLockMode = s.mode
+		input.ObjectLockRetainUntilDate = aws.Time(time.Now().UTC().Truncate(time.Second).AddDate(0, 0, s.days))
+	}
+	_, err := s.client.PutObject(ctx, input)
+	err = translate(err)
+	if s.mode != "" && (err == nil || errors.Is(err, ErrExists)) {
+		// A compatible endpoint may ignore retention headers. Fail closed even
+		// when the write was retried after losing the first response.
+		h, e := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: input.Key})
+		if e != nil {
+			return fmt.Errorf("confirm S3 Object Lock: %w", e)
+		}
+		until := aws.ToTime(h.ObjectLockRetainUntilDate)
+		if h.ObjectLockMode != s.mode || !until.After(time.Now()) || err == nil && until.Before(*input.ObjectLockRetainUntilDate) || aws.ToString(h.VersionId) == "" || aws.ToString(h.VersionId) == "null" {
+			return errors.New("S3 replica did not confirm the requested Object Lock retention")
+		}
+	}
+	return err
 }
 func (s *s3Store) Delete(ctx context.Context, key string) error {
 	if err := validate(key); err != nil {

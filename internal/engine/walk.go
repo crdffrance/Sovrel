@@ -151,6 +151,7 @@ type sourceItem struct {
 	Cloud    bool
 }
 type walker struct {
+	prefetch        func(string, []fs.DirEntry) error
 	protected       protectedPaths
 	emit            func(sourceItem) error
 	note            func(name, reason string) error
@@ -161,15 +162,36 @@ type walker struct {
 
 // WalkDir reports directory listing failures after it visits the directory.
 // Retry a share or file lock there just as we do when opening file contents.
+type batchEntry struct {
+	fs.DirEntry
+	batch []fs.DirEntry
+}
 type sourceDirectoryFS struct {
+	batch bool
 	fs.FS
 	ctx context.Context
 }
 
 func (s sourceDirectoryFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	return retrySourceLock(s.ctx, func() ([]fs.DirEntry, error) {
+	entries, err := retrySourceLock(s.ctx, func() ([]fs.DirEntry, error) {
 		return fs.ReadDir(s.FS, name)
 	})
+	if s.batch && err == nil {
+		for i := 0; i < len(entries); {
+			if !entries[i].Type().IsRegular() {
+				i++
+				continue
+			}
+			start := i
+			for i < len(entries) && i-start < 128 && entries[i].Type().IsRegular() {
+				i++
+			}
+			if i-start >= 8 {
+				entries[start] = batchEntry{entries[start], entries[start:i]}
+			}
+		}
+	}
+	return entries, err
 }
 
 // unavailableRoot is reported when the contents of a source cannot be listed.
@@ -229,12 +251,17 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 	}
 	w.dirs = nil
-	e = fs.WalkDir(sourceDirectoryFS{FS: root.FS(), ctx: ctx}, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+	e = fs.WalkDir(sourceDirectoryFS{FS: root.FS(), ctx: ctx, batch: w.prefetch != nil && !r.Cautious}, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		name := path.Join(r.Name, rel)
 		abs := filepath.Join(logical, filepath.FromSlash(rel))
+		if batch, ok := d.(batchEntry); ok && walkErr == nil {
+			if err := w.prefetch(filepath.Dir(abs), batch.batch); err != nil {
+				return err
+			}
+		}
 		for len(w.dirs) > 0 && !strings.HasPrefix(name, w.dirs[len(w.dirs)-1].Entry.Path+"/") {
 			w.dirs = w.dirs[:len(w.dirs)-1]
 		}

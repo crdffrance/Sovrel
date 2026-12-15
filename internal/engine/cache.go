@@ -23,6 +23,7 @@ import (
 // All cache writes for a backup are batched in one transaction. Losing them
 // after a crash only costs a rescan of the repository's authenticated indexes.
 type cache struct {
+	prefetched               map[string][]byte
 	db                       *sql.DB
 	tx                       *sql.Tx
 	known, lookup, save, add *sql.Stmt
@@ -64,6 +65,10 @@ func CachedChunkPacks(ctx context.Context, cacheDir string, v *vault.Vault, chun
 		return nil, err
 	}
 	defer tx.Rollback()
+	return chunkPacks(ctx, tx, chunks, result)
+}
+
+func chunkPacks(ctx context.Context, tx *sql.Tx, chunks []string, result map[string]string) (map[string]string, error) {
 	for batch := range slices.Chunk(chunks, 256) {
 		args := make([]any, 0, len(batch))
 		for _, id := range batch {
@@ -128,6 +133,7 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 	c := &cache{db: db}
 	if _, e = db.ExecContext(ctx, `
  PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS change_index(id TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS packs(id TEXT PRIMARY KEY) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS chunks(id TEXT NOT NULL, pack TEXT NOT NULL, PRIMARY KEY(id,pack)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS chunk_pack ON chunks(pack);
@@ -405,8 +411,11 @@ func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileS
 	if c.cold {
 		return nil, false, nil
 	}
-	var cipher []byte
-	e := c.lookup.QueryRowContext(ctx, id).Scan(&cipher)
+	cipher, hit := c.prefetched[id]
+	var e error
+	if !hit {
+		e = c.lookup.QueryRowContext(ctx, id).Scan(&cipher)
+	}
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -462,6 +471,7 @@ func (c *cache) saveFile(ctx context.Context, v *vault.Vault, id string, st file
 	if e != nil {
 		return e
 	}
+	delete(c.prefetched, id)
 	_, e = c.save.ExecContext(ctx, id, cipher)
 	return e
 }

@@ -26,6 +26,8 @@ var (
 )
 
 type Config struct {
+	ObjectLockDays  int        `yaml:"object_lock_days,omitempty"`
+	ObjectLockMode  string     `yaml:"object_lock_mode,omitempty"`
 	Endpoint        string     `yaml:"endpoint"`
 	Region          string     `yaml:"region"`
 	Bucket          string     `yaml:"bucket"`

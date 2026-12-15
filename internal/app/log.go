@@ -30,6 +30,8 @@ func newRunLog(out io.Writer) *runLog {
 }
 
 func (l *runLog) protect(c Config) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.secrets = []string{c.Repository.AccessKeyID, c.Repository.SecretAccessKey, c.Repository.SessionToken}
 	if c.Repository.SMB != nil {
 		l.secrets = append(l.secrets, c.Repository.SMB.Password)

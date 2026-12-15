@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
 	"sovrel.local/sovrel/internal/engine"
+	"sovrel.local/sovrel/internal/filemeta"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/space"
@@ -92,15 +94,7 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 			return fmt.Errorf("invalid archive selection %q", selection)
 		}
 	}
-	slices.Sort(selections)
-	selections = slices.Compact(selections)
-	selectionKey := ""
-	if len(selections) == 1 {
-		selectionKey = selections[0]
-	} else if len(selections) > 1 {
-		encoded, _ := json.Marshal(selections)
-		selectionKey = "\x00multi:" + string(encoded)
-	}
+	selectionKey := RestoreSelectionKey(selections)
 	chosen := func(name string) bool {
 		if len(selections) == 0 {
 			return true
@@ -118,7 +112,7 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	}
 	var c *catalog
 	var entries map[string]*model.Entry
-	if cacheDir != "" {
+	if cacheDir != "" || len(snap.Packs) > 0 {
 		selected := snap
 		if len(selections) > 0 {
 			selected = snap
@@ -157,6 +151,42 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 			return fmt.Errorf("path %q does not exist in snapshot", selection)
 		}
 	}
+	return restoreEntries(ctx, s, v, snap, selectionKey, dest, chosen, entries, c, report, workers, nil)
+}
+
+type metadataKey struct{}
+
+func WithExtendedMetadata(ctx context.Context) context.Context {
+	return context.WithValue(ctx, metadataKey{}, true)
+}
+
+// Apply access rules after all contents have been safely published.
+func applyAttributes(root *os.Root, name string, e *model.Entry) error {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if e.Kind == "file" && !info.Mode().IsRegular() || e.Kind == "dir" && !info.IsDir() {
+		return errors.New("unexpected restore file type")
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	now, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, now) {
+		return errors.New("restored file changed")
+	}
+	return filemeta.Apply(f, e.Attributes)
+}
+
+type restoredCheck func(*os.Root, map[string]string) error
+
+func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap model.Snapshot, selectionKey, dest string, chosen func(string) bool, entries map[string]*model.Entry, c *catalog, report func(RestoreProgress), workers int, check restoredCheck) error {
 	if err := space.Check(dest, 1); err != nil {
 		return err
 	}
@@ -191,5 +221,61 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 		}
 		return err
 	}
+	if ctx.Value(metadataKey{}) == true {
+		var missed int
+		seen := map[string]bool{}
+		for i := len(names) - 1; i >= 0; i-- {
+			original := names[i]
+			e := entries[original]
+			if e.Kind == "hardlink" {
+				e = entries[e.Target]
+			}
+			if len(e.Attributes) == 0 || seen[e.Path] || e.Kind != "file" && e.Kind != "dir" {
+				continue
+			}
+			seen[e.Path] = true
+			if err := applyAttributes(root, outputNames[original], e); err != nil {
+				missed++
+				restoreNotice(report, fmt.Sprintf("Could not restore metadata for %q: %v", original, err))
+			}
+		}
+		if missed > 0 {
+			if err := state.finish(); err != nil {
+				return err
+			}
+			return PartialRestoreError{OmittedMetadata: missed}
+		}
+	}
+	if check != nil {
+		// Reopen the marker and all outputs using the same authenticated
+		// readback used when resuming an interrupted restoration.
+		state.close()
+		verified, err := prepareRestore(ctx, root, dest, v, snap, selectionKey, names, outputNames, entries, c, nil)
+		if err != nil {
+			return err
+		}
+		defer verified.close()
+		if !verified.resuming || len(verified.existing) != len(names) {
+			return errors.New("incomplete restore drill")
+		}
+		if err := check(root, outputNames); err != nil {
+			return err
+		}
+		return verified.finish()
+	}
 	return state.finish()
+}
+
+func RestoreSelectionKey(paths []string) string {
+	selections := slices.Clone(paths)
+	slices.Sort(selections)
+	selections = slices.Compact(selections)
+	selectionKey := ""
+	if len(selections) == 1 {
+		selectionKey = selections[0]
+	} else if len(selections) > 1 {
+		encoded, _ := json.Marshal(selections)
+		selectionKey = "\x00multi:" + string(encoded)
+	}
+	return selectionKey
 }

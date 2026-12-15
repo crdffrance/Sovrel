@@ -239,23 +239,24 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if bytes.Equal(existing, data) {
-		if launchctl(ctx, "print", r.service()) == nil {
-			fmt.Fprintln(out, "Sovrel agent is already enabled.")
-			return nil
+	job, err := r.inspect(ctx)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(existing, data) && job != macSpawnFailed {
+		if job == macAbsent {
+			if err := bootstrapMacAgent(ctx, r.plist()); err != nil {
+				return err
+			}
 		}
-		if err := bootstrapMacAgent(ctx, r.plist()); err != nil {
+		if err := r.waitRunning(ctx); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "Sovrel agent started with launchd.")
+		fmt.Fprintln(out, "Sovrel agent is running with launchd.")
 		return nil
 	}
-	// launchctl bootout terminates the current process immediately, even when
-	// it is saving a restore point. An installer or a second Enable request
-	// must not replace a loaded job with different arguments. The old agent
-	// can drain after its executable changes; refresh this plist once stopped.
-	if launchctl(ctx, "print", r.service()) == nil {
-		return errors.New("the macOS agent is running with an older service definition; finish the active operation and stop the agent before enabling the updated service")
+	if job != macAbsent && !r.canReload(existing, data, job) {
+		return errors.New("the previous macOS agent may still be active. Wait for operations to finish before restarting the agent")
 	}
 	file, err := os.CreateTemp(filepath.Dir(r.plist()), ".sovrel-agent-*.plist")
 	if err != nil {
@@ -277,10 +278,26 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if err := file.Close(); err != nil {
 		return err
 	}
+	if job == macSpawnFailed {
+		// KeepAlive can retry while the new plist is being staged.
+		current, err := r.inspect(ctx)
+		if err != nil {
+			return err
+		}
+		if !r.canReload(existing, data, current) {
+			return errors.New("macOS agent state changed during repair. Try again after the current operation finishes")
+		}
+		if err := launchctl(ctx, "bootout", r.service()); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(file.Name(), r.plist()); err != nil {
 		return err
 	}
 	if err := bootstrapMacAgent(ctx, r.plist()); err != nil {
+		return err
+	}
+	if err := r.waitRunning(ctx); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Sovrel agent enabled and started as %s with launchd.\n", r.account)

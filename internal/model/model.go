@@ -48,6 +48,9 @@ type Job struct {
 	KeepForever bool     `yaml:"keep_forever"`
 }
 type Options struct {
+	SQLChunks         *[]int
+	ExtendedMetadata  bool
+	StreamManifest    bool // publish bounded pages and return just the header for large jobs
 	Host              string
 	CacheDir          string
 	ExcludePaths      []string
@@ -78,6 +81,9 @@ type Stats struct {
 	UploadTime time.Duration `json:"-"`
 }
 type Snapshot struct {
+	ChangeAlert          string    `json:"change_alert,omitempty"`
+	Pages                []string  `json:"pages,omitempty"`
+	Packs                []string  `json:"pack_hints,omitempty"`
 	Version              int       `json:"version"`
 	ID                   string    `json:"id,omitempty"`
 	Host                 string    `json:"host"`
@@ -94,13 +100,15 @@ type Snapshot struct {
 func (s Snapshot) OmittedEntries() int64 { return s.SkippedLockedFiles + s.SkippedSourceEntries }
 
 type Entry struct {
-	Path   string    `json:"path"`
-	Kind   string    `json:"kind"` // dir, file, symlink, hardlink
-	Mode   uint32    `json:"mode"` // os.FileMode
-	UID    int       `json:"uid"`
-	GID    int       `json:"gid"`
-	Mtime  time.Time `json:"mtime"`
-	Size   int64     `json:"size,omitempty"`
-	Target string    `json:"target,omitempty"` // link target, or canonical archive path for a hard link
-	Chunks []string  `json:"chunks,omitempty"`
+	Attributes map[string][]byte `json:"attributes,omitempty"`
+	PackRefs   []uint32          `json:"pack_refs,omitempty"`
+	Path       string            `json:"path"`
+	Kind       string            `json:"kind"` // dir, file, symlink, hardlink
+	Mode       uint32            `json:"mode"` // os.FileMode
+	UID        int               `json:"uid"`
+	GID        int               `json:"gid"`
+	Mtime      time.Time         `json:"mtime"`
+	Size       int64             `json:"size,omitempty"`
+	Target     string            `json:"target,omitempty"` // link target, or canonical archive path for a hard link
+	Chunks     []string          `json:"chunks,omitempty"`
 }

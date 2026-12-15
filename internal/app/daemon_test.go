@@ -195,6 +195,11 @@ func TestDaemonRunsBackupAndStopsCleanly(t *testing.T) {
 	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
+	for _, p := range []string{configFile, secret} {
+		if err := privatefile.Restrict(p, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := func(ctx context.Context, args ...string) error {
 		return Run(ctx, append([]string{"--config", configFile}, args...), io.Discard, io.Discard)
 	}
@@ -599,7 +604,7 @@ func TestAgentRunsScheduledVerifyAndPrune(t *testing.T) {
 	if err := vault.Keygen(path("private"), path("public")); err != nil {
 		t.Fatal(err)
 	}
-	config := fmt.Sprintf("host: agent-test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackup_interval: off\nverify_interval: 1m\nprune_interval: 1m\nbackups:\n  - path: %q\n", path("repo"), path("cache"), path("vault"), path("secret"), path("public"), path("source"))
+	config := fmt.Sprintf("host: agent-test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackup_interval: off\nverify_interval: 1m\nprune_interval: 1m\nrestore_drill: full\nbackups:\n  - path: %q\n", path("repo"), path("cache"), path("vault"), path("secret"), path("public"), path("source"))
 	if err := os.WriteFile(path("config.yaml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +638,7 @@ func TestAgentRunsScheduledVerifyAndPrune(t *testing.T) {
 			if err != nil {
 				t.Errorf("agent shutdown: %v", err)
 			}
-			if !strings.Contains(log.String(), "Restore test passed") {
+			if !strings.Contains(log.String(), "Restore test passed") || !strings.Contains(log.String(), "Restore drill passed") {
 				t.Errorf("scheduled restore test was not reported: %s", log.String())
 			}
 		case <-time.After(5 * time.Second):

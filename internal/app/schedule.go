@@ -70,6 +70,15 @@ func ProtectionAgeLimit(backupInterval, configured string) time.Duration {
 	return 2 * interval
 }
 
+func ProtectionOverdue(now time.Time, interval, configured string, complete, enabled time.Time) bool {
+
+	if complete.IsZero() {
+		complete = enabled
+	}
+	limit := ProtectionAgeLimit(interval, configured)
+	return limit > 0 && !complete.IsZero() && now.Sub(complete) > limit
+}
+
 func maintenanceScheduleLabel(value string) string {
 	if value == "" {
 		return "off"
@@ -79,7 +88,7 @@ func maintenanceScheduleLabel(value string) string {
 
 // AgentSchedule contains schedule changes. Empty fields leave the setting as-is.
 type AgentSchedule struct {
-	Backup, Verify, Prune, DailyTime, ProtectionMaxAge string
+	Backup, Verify, Prune, DailyTime, ProtectionMaxAge, RestoreDrill, SourceSnapshots string
 }
 
 func (s AgentSchedule) Validate() error {
@@ -90,6 +99,16 @@ func (s AgentSchedule) Validate() error {
 		if _, err := parseScheduleInterval(setting.value); err != nil {
 			return fmt.Errorf("%s: %w", setting.label, err)
 		}
+	}
+	switch s.RestoreDrill {
+	case "", "sample", "full", "sql":
+	default:
+		return errors.New("invalid restore drill mode")
+	}
+	switch s.SourceSnapshots {
+	case "", "off", "vss", "vss-required", "auto", "required":
+	default:
+		return errors.New("invalid snapshot mode")
 	}
 	if s.ProtectionMaxAge != "" && s.ProtectionMaxAge != "auto" && s.ProtectionMaxAge != "off" {
 		if _, err := parseScheduleInterval(s.ProtectionMaxAge); err != nil {
@@ -107,19 +126,44 @@ func (s AgentSchedule) Validate() error {
 func runDaemonSchedule(configPath string, args []string, out, log io.Writer) error {
 	flags := flag.NewFlagSet("agent schedule", flag.ContinueOnError)
 	flags.SetOutput(log)
+	pause := flags.Duration("pause", 0, "pause the agent for up to one year, or 0 to resume")
+	reconnect := flags.Bool("on-reconnect", false, "back up when the local destination returns")
+	changesWatch := flags.Bool("watch-changes", false, "watch folders between scheduled scans")
+	adaptive := flags.Bool("adaptive", false, "adapt workers to available resources")
+	rate := flags.Int("limit-mib", 0, "combined transfer target in MiB/s (0 = unlimited)")
 	backup := flags.String("backup", "", "backup cadence: daily, off, 6h, 24h or 7d")
 	verify := flags.String("verify", "", "verification cadence: off, 24h or 7d")
 	prune := flags.String("prune", "", "retention cadence: off, 24h or 7d")
 	clock := flags.String("time", "", "local HH:MM for daily backups")
+	drill := flags.String("restore-drill", "", "scheduled verification recovery exercise: sample, full, sql")
+	freeze := flags.String("source-snapshots", "", "Windows: off, vss, vss-required")
 	age := flags.String("protection-max-age", "", "alert after this long without a complete point: auto, off or duration")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("agent schedule accepts only --backup, --verify, --prune, --time and --protection-max-age")
+		return errors.New("agent schedule accepts named options only, see agent schedule --help")
 	}
-	changes := AgentSchedule{Backup: *backup, Verify: *verify, Prune: *prune, DailyTime: *clock, ProtectionMaxAge: *age}
-	if changes == (AgentSchedule{}) {
+	changes := AgentSchedule{RestoreDrill: *drill, SourceSnapshots: *freeze, Backup: *backup, Verify: *verify, Prune: *prune, DailyTime: *clock, ProtectionMaxAge: *age}
+	if *pause < 0 || *pause > 365*24*time.Hour {
+		return errors.New("use a pause from 0 to 8760h")
+	}
+	var until time.Time
+	if *pause != 0 {
+		until = time.Now().UTC().Add(*pause)
+	}
+	controls := map[string]struct {
+		key string
+		val any
+	}{
+		"pause": {"pause_until", until}, "on-reconnect": {"backup_on_reconnect", *reconnect}, "watch-changes": {"watch_changes", *changesWatch}, "adaptive": {"adaptive_workers", *adaptive}, "limit-mib": {"transfer_mib_per_second", *rate}}
+	var fields []string
+	flags.Visit(func(f *flag.Flag) {
+		if _, ok := controls[f.Name]; ok {
+			fields = append(fields, f.Name)
+		}
+	})
+	if changes == (AgentSchedule{}) && len(fields) == 0 {
 		return errors.New("set at least one schedule option")
 	}
 	if err := changes.Validate(); err != nil {
@@ -129,12 +173,18 @@ func runDaemonSchedule(configPath string, args []string, out, log io.Writer) err
 		return err
 	}
 	if err := editConfigYAML(configPath, func(root *yaml.Node) error {
+		for _, key := range fields {
+			field := controls[key]
+			if err := setControl(root, field.key, field.val); err != nil {
+				return err
+			}
+		}
 		for _, setting := range []struct{ name, value string }{
 			{"backup_interval", *backup},
 			{"verify_interval", *verify},
 			{"prune_interval", *prune},
 			{"backup_time", *clock},
-			{"protection_max_age", *age},
+			{"protection_max_age", *age}, {"restore_drill", *drill}, {"source_snapshots", *freeze},
 		} {
 			if setting.value != "" {
 				setConfigScalar(root, setting.name, setting.value)
@@ -149,5 +199,7 @@ func runDaemonSchedule(configPath string, args []string, out, log io.Writer) err
 		return err
 	}
 	fmt.Fprintf(out, "backup=%s verify=%s prune=%s daily_time=%s protection_max_age=%s\n", backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval), c.BackupTime, c.ProtectionMaxAge)
+	printControls(c, out)
+	fmt.Fprintf(out, "restore_drill=%s source_snapshots=%s\n", c.RestoreDrill, c.SourceSnapshots)
 	return nil
 }

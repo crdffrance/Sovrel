@@ -150,7 +150,27 @@ After a longer outage, the agent retries a failed backup after 15 minutes. Rerun
 
 To resume a restore, repeat the same command or choose the same snapshot, selection and destination in the desktop app. The `latest` selector stays pinned to the original snapshot when a matching restore is pending. Keep the destination private. It contains restored data, an authenticated `.sovrel-restore-v1` marker and potentially hidden partial plaintext files. A controlled interruption saves whole chunks from a multi-chunk file. Sovrel validates previous files and copies verified chunks into new temporary output before fetching missing data. Altered content stops the restore. Use another empty folder if the original files have been edited. An abrupt process kill can lose the current file's progress and leave a temporary file. The original snapshot must still exist.
 
-Scheduled verification and scheduled cleanup test recovery before reporting success or deleting history. Desktop full verification does the same. Run `sovrel verify --restore-test` or `sovrel verify --full --restore-test` from the CLI. For the latest snapshot of each host and job, Sovrel rotates the sample daily, writes one nonempty file up to 16 MiB and 4,096 chunks into a private temporary directory under the cache, syncs and rereads it, checks the authenticated chunk IDs and removes the sample. When all files exceed either limit, it tests one chunk up to 2 MiB. The log distinguishes a file, a chunk and an empty snapshot. This exercises file recovery. Keep separate recovery drills for full systems, metadata and importing SQL into an isolated database.
+Scheduled verification and scheduled cleanup test recovery before reporting success or deleting history. Desktop full verification does the same. Run `sovrel verify --restore-test` or `sovrel verify --full --restore-test` from the CLI. For the latest snapshot of each host and job, Sovrel rotates the sample daily, writes one nonempty file up to 16 MiB and 4,096 chunks into a private temporary directory under the cache, syncs and rereads it, checks the authenticated chunk IDs and removes the sample. When all files exceed either limit, it tests one chunk up to 2 MiB. The log distinguishes a file, a chunk and an empty snapshot. This exercises file recovery. Use a full drill to exercise all files in the latest point of each configured job.
+
+### Full restore drills
+
+```sh
+sovrel verify --restore-drill
+sovrel verify --full --restore-drill-sql
+sovrel agent schedule --verify 7d --restore-drill full
+```
+
+Under **Edit plan → Schedule → Integrity and retention schedules**, **Restore during verification** controls the same `restore_drill` setting. Use `sample` (default), `full` or `sql`. The plan needs an active verification schedule. Cleanup still tests a sample. A successful cleanup cannot substitute for a scheduled full drill.
+
+A full drill restores one job at a time under the private cache and rereads the output against the authenticated snapshot. It checks contents, links, modification times and Unix permission bits. A missing or partial latest point for a configured job on this host fails the drill. The log shows elapsed time and snapshot ID for each successful job. Sovrel removes the temporary tree and reports cleanup failures. Allow space for the largest job in uncompressed form and account for download costs. The repository lock stays held during the drill. The separate `--full` flag verifies all stored packs, including older data.
+
+The `sql` option additionally imports each configured SQL dump into a disposable local Docker container and runs the database table checker. Preload `mariadb:11.8.9` or `mysql:8.4` as appropriate. Allow extra space for the imported database. The agent needs access to a trusted local Docker engine. The container has no network or host directory mounts. The dump enters through standard input. A successful import cannot guarantee transactional consistency of a best-effort dump. Rehearse recovery on a replacement machine separately, including credentials, permissions and application checks.
+
+### Reading protection status
+
+`sovrel agent status` reports `last_complete`, `last_complete_age_seconds` and `last_partial` when available. `last_success` refers to the last complete backup. A manual `backup --all` covering the entire plan also contributes. The deadline for a first complete backup starts when the agent observes the enabled schedule. Monitor `protection_overdue` together with `daemon` and the configured intervals. Desktop alerts require an open desktop app with notifications enabled. An external monitor should check the host if it can be offline.
+
+One supervisor shares a single execution slot across scheduled plans, rechecks pending changes before starting and keeps parallel workers within each operation. Manual commands and separate system and personal supervisors remain independent.
 
 Backup, restore, verification and retention check for at least 1 MiB free in the local cache. Backup checks the same minimum on local destinations and on SMB servers reporting capacity. Large local repository writes and SQL staging blocks recheck space as they go. Restore estimates remaining file sizes rounded to 4 KiB, counting hard links once and allowing for a fresh copy of each partial file. These checks do not reserve space. Filesystem overhead, competing writes, compression, deduplication and remote quotas can affect the actual space needed. S3 has no portable free-space query.
 
@@ -175,6 +195,41 @@ See the complete [Debian](../examples/debian.yaml) and [DSM](../examples/dsm.yam
 An empty `include` selects the whole source. Patterns are source-relative; `exclude` takes precedence. Examples are `"**/@eaDir"` and `"**/#recycle"`. `protected_paths` adds absolute exclusions to every job. Sovrel also excludes its configuration, secrets and cache. For a mounted source whose metadata can hide changes, use `cautious: true` and put the configured `marker` file inside the mount so an empty mount point is detected.
 
 Daily `verify` runs spread checks over `verify_days`, which defaults to 30. On S3, quick verification lists the current repository objects and reuses authenticated metadata only when the listing matches the cached ETag, size and modification time. The cache re-fetches metadata after at most seven days on the next quick check. Providers that omit revision metadata use direct reads. `verify --full` always downloads metadata and packs to check their contents.
+
+## Additional agent controls
+
+These options are opt-in. The agent reads changes between tasks. Keep a scheduled backup enabled for extra runs triggered by events.
+
+```sh
+sovrel agent schedule --pause 4h
+sovrel agent schedule --pause 0
+sovrel agent schedule --on-reconnect --watch-changes --adaptive --limit-mib 20
+sovrel agent schedule --on-reconnect=false --watch-changes=false --adaptive=false --limit-mib 0
+sovrel agent status
+```
+
+| YAML field | Behavior |
+| --- | --- |
+| `pause_until` | RFC 3339 timestamp. Defers scheduled backup, verification and cleanup. Manual actions remain available. |
+| `backup_on_reconnect` | Watch for a missing local repository header to reappear. The agent checks about every ten seconds while idle. It authenticates the repository before backup. |
+| `watch_changes` | Use filesystem notifications to trigger an additional whole-plan run. Changes are grouped for a minute and extra runs are spaced at least 15 minutes apart. The agent can watch up to 4,096 directories, subject to OS limits. |
+| `adaptive_workers` | Reduce default concurrency when on battery or under load. Explicit worker counts take precedence. After a transient error, limit new concurrent requests for one minute. |
+| `transfer_mib_per_second` | Average combined transfer target for backup and restore, from 1 to 10,000 MiB/s. Zero disables pacing. Individual object transfers can burst above the target. |
+
+A triggered backup also runs database jobs in that plan. Separate file and SQL plans when they need different frequencies. Change notifications are best effort and may require folder permissions. They never qualify a file for reuse. Every scheduled scan still checks sources. If monitoring is incomplete, a warning is recorded and scheduled scans continue. The event stream is local and is not replayed after an agent restart.
+
+## Unusual changes
+
+A complete file backup establishes a local baseline per host and job. With at least 100 files in the baseline, cleanup pauses if 30% disappear, 60% change content, or at least 10% disappear while a single extension grows by at least 10% of the previous count. The backup continues. The authenticated snapshot records the warning. A partial backup never replaces the complete baseline. Loss of the cache removes the comparison baseline. The next complete backup builds a new one.
+
+```sh
+sovrel prune --dry-run
+sovrel retention pin KNOWN_GOOD_SNAPSHOT_ID
+sovrel retention acknowledge REVIEWED_SNAPSHOT_ID
+sovrel prune --dry-run
+```
+
+Review the original files and compare points before acknowledging. Each alert blocks cleanup for the affected host until reviewed. Acknowledgment records a decision in the plan configuration and deletes nothing. The next scheduled cleanup may resume after all alerts are reviewed. Keep an independent offline or immutable copy. This heuristic can miss gradual or small changes, and earlier clients do not enforce it.
 
 ## Retention and compression
 

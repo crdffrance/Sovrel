@@ -27,10 +27,14 @@ jobs:
     with:
       version: main-${{ github.sha }}
 
+  recovery:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/recovery.yml
+
   publish-main:
     name: Publish main prerelease
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [build, desktop]
+    needs: [build, desktop, recovery]
     permissions:
       contents: write
       attestations: write

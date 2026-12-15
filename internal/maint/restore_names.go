@@ -265,8 +265,11 @@ func openRestoreRootWithCreate(dest string, create bool) (*os.Root, error) {
 }
 
 // PartialRestoreError reports a completed file restore with unavailable links.
-type PartialRestoreError struct{ OmittedLinks int }
+type PartialRestoreError struct{ OmittedLinks, OmittedMetadata int }
 
 func (e PartialRestoreError) Error() string {
+	if e.OmittedMetadata > 0 {
+		return fmt.Sprintf("Files restored. Extended metadata omitted for %d entries.", e.OmittedMetadata)
+	}
 	return fmt.Sprintf("Files restored. Symbolic links omitted: %d.", e.OmittedLinks)
 }

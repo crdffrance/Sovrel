@@ -19,6 +19,7 @@ import (
 // Progress reports the dump client's activity. Table may run concurrently with
 // the reader of the SQL stream. Exported is called only after a successful dump.
 type Progress struct {
+	Prepare  func(io.Reader)
 	Started  func()
 	Table    func(string)
 	Exported func(time.Duration)
@@ -142,6 +143,13 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 		defer cancel()
 		err := stage.capture(ctx, start, func(output io.Writer) error {
 			cmd := exec.CommandContext(dumpCtx, toolExecutable, args...)
+			if bestEffort && progress.Prepare != nil {
+				reader, writer := io.Pipe()
+				done := make(chan struct{})
+				go func() { defer close(done); defer reader.Close(); progress.Prepare(reader) }()
+				defer func() { writer.Close(); <-done }()
+				output = io.MultiWriter(output, writer)
+			}
 			cmd.Stdout, cmd.Stderr = output, stderr
 			if err := cmd.Run(); err != nil {
 				if ctx.Err() != nil {

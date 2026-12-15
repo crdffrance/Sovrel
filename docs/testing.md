@@ -57,3 +57,11 @@ The [SQL integration script](../tests/sql-integration.sh) dumps and imports a da
 On a test machine, open CRDF Sovrel in the signed-in desktop session. Create a local plan and turn on its agent. Change the frequency under **Edit plan → Schedule** and confirm **Next backup** refreshes. Observe the tray icon during a backup, restore an earlier point into a fresh directory, and compare the restored bytes. Confirm the same snapshots appear in the CLI. Use **Activity → Copy logs** and paste the report into a text editor. For Parallels, the [Windows input helper](../tests/gui-windows-input.ps1) can send input to the installed window from the interactive guest session. Take a screenshot with `prlctl capture <vm> --file <image>` before selecting coordinates relative to the window's client area.
 
 The [screenshot gallery](screenshots/README.md) describes the documentation renderer and its sample data. The renderer runs without a display server. Native installation, notification delivery and tray behavior should be checked in a real desktop session.
+
+## Recovery release checks
+
+The [recovery workflow](../.github/workflows/recovery.yml) runs twice a week, on demand and before main prereleases and tagged releases. On Linux, macOS and Windows it verifies signed archives for the two most recent stable versions, creates temporary backups, replaces the CLI and desktop pair, verifies and restores the data, compares the bytes and rolls back both executables. This checks the update mechanism separately from the native installers.
+
+The Windows job exercises an interrupted SMB connection and a VSS backup of a locked file with DACL restoration. The Linux job uses disposable RustFS buckets for a dropped S3 upload and governance retention, then imports valid and invalid MariaDB dumps without networking. Run these tests only on isolated fixtures. A passing MariaDB test does not certify every MySQL variant or application schema.
+
+The Go suite covers manifest pagination, missing pages blocking retention, stale pack hints after compaction, partial snapshots, read-only directory cleanup, scheduled drills and protection deadlines. Run `go test -race ./...` on a supported build host.

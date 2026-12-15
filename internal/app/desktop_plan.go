@@ -57,43 +57,47 @@ type DesktopDatabaseSource struct {
 }
 
 type DesktopPlanState struct {
-	DisplayName          string
-	Destination          string
-	DestinationLabel     string
-	BackupInterval       string
-	ProtectionMaxAge     string
-	BackupTime           string
-	VerifyInterval       string
-	PruneInterval        string
-	RetentionDays        int
-	Retention            *maint.RetentionTiers
-	Compression          string
-	Encryption           string
-	AgentRunning         bool
-	AgentAccount         string
-	AgentError           string
-	LegacyAgent          bool
-	ActiveTask           string
-	BackupID             string
-	BackupProgress       *AgentBackupProgress
-	NextBackup           time.Time
-	NextBackupIsRetry    bool
-	LastSuccess          time.Time
-	LastScheduledSuccess time.Time
-	LastAttempt          time.Time
-	LastVerify           time.Time
-	LastPrune            time.Time
-	VerifySuccess        time.Time
-	PruneSuccess         time.Time
-	BackupError          string
-	BackupDeferred       string
-	SkipLockedFiles      bool
-	SkippedLockedFiles   int64
-	SkippedSourceEntries int64
-	VerifyError          string
-	PruneError           string
-	Sources              []DesktopSource
-	Databases            []DesktopDatabaseSource
+	ChangeAlert                                string
+	PauseUntil                                 time.Time
+	RestoreDrill, SourceSnapshots              string
+	DisplayName                                string
+	Destination                                string
+	DestinationLabel                           string
+	BackupInterval                             string
+	ProtectionMaxAge                           string
+	BackupTime                                 string
+	VerifyInterval                             string
+	PruneInterval                              string
+	RetentionDays                              int
+	Retention                                  *maint.RetentionTiers
+	Compression                                string
+	Encryption                                 string
+	AgentRunning                               bool
+	AgentAccount                               string
+	AgentError                                 string
+	LegacyAgent                                bool
+	ActiveTask                                 string
+	BackupID                                   string
+	BackupProgress                             *AgentBackupProgress
+	NextBackup                                 time.Time
+	NextBackupIsRetry                          bool
+	LastSuccess                                time.Time
+	LastComplete, LastPartial, ProtectionSince time.Time
+	LastScheduledSuccess                       time.Time
+	LastAttempt                                time.Time
+	LastVerify                                 time.Time
+	LastPrune                                  time.Time
+	VerifySuccess                              time.Time
+	PruneSuccess                               time.Time
+	BackupError                                string
+	BackupDeferred                             string
+	SkipLockedFiles                            bool
+	SkippedLockedFiles                         int64
+	SkippedSourceEntries                       int64
+	VerifyError                                string
+	PruneError                                 string
+	Sources                                    []DesktopSource
+	Databases                                  []DesktopDatabaseSource
 }
 
 // ReadDesktopPlan returns local state. A slow or unreachable repository cannot
@@ -103,7 +107,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	if err != nil {
 		return DesktopPlanState{}, err
 	}
-	result := DesktopPlanState{
+	result := DesktopPlanState{PauseUntil: c.PauseUntil, ChangeAlert: pendingAlert(c), RestoreDrill: c.RestoreDrill, SourceSnapshots: c.SourceSnapshots,
 		DisplayName: desktopPlanLabel(c.LocalVault), Destination: planDestination(c), DestinationLabel: planDestinationLabel(c),
 		BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime, ProtectionMaxAge: c.ProtectionMaxAge,
 		SkipLockedFiles: c.skipLockedFiles(),
@@ -122,6 +126,9 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	state, err := readDaemonState(c.CacheDir)
 	if err != nil {
 		result.AgentError = readWindowsAgentFailure(config, time.Time{})
+		if result.AgentError == "" {
+			result.AgentError = "Cannot read background agent status."
+		}
 		return result, err
 	}
 	result.LastScheduledSuccess = state.LastSuccess
@@ -143,6 +150,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 			result.BackupID, result.BackupProgress = state.BackupID, state.BackupProgress
 		}
 	}
+	result.LastComplete, result.LastPartial, result.ProtectionSince = state.LastComplete, state.LastPartial, state.ProtectionSince
 	result.LastSuccess, result.BackupError = state.LastSuccess, state.LastError
 	result.SkippedLockedFiles = state.SkippedLockedFiles
 	result.SkippedSourceEntries = state.SkippedSourceEntries
