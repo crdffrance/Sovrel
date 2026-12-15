@@ -37,6 +37,9 @@ func agentIdentity() string {
 }
 
 type daemonState struct {
+	// A manual partial point updates the displayed result only. Preserve the
+	// previous agent cadence, including any retry already due.
+	beforeManualPartial  *time.Time
 	ProtectionSince      time.Time            `json:"protection_since"`
 	LastComplete         time.Time            `json:"last_complete"`
 	LastPartial          time.Time            `json:"last_partial"`
@@ -173,6 +176,8 @@ func (s daemonState) withManualBackup(cacheDir string) daemonState {
 	if data, err := readDaemonStateFile(filepath.Join(cacheDir, "last-manual-partial")); err == nil && json.Unmarshal(data, &p) == nil && p.When.After(s.LastPartial) {
 		s.LastPartial = p.When
 		if p.When.After(s.LastSuccess) {
+			previous := s.LastSuccess
+			s.beforeManualPartial = &previous
 			s.LastSuccess = p.When
 			s.SkippedLockedFiles, s.SkippedSourceEntries = p.SkippedLockedFiles, p.SkippedSourceEntries
 			if p.When.After(s.LastAttempt) {
@@ -259,10 +264,17 @@ func sameDay(a, b time.Time) bool {
 }
 
 func (s daemonState) lastHandledBackup() time.Time {
-	if s.LastCancelled.After(s.LastSuccess) {
+	last := s.LastSuccess
+	if s.beforeManualPartial != nil {
+		last = *s.beforeManualPartial
+		if s.LastComplete.After(last) {
+			last = s.LastComplete
+		}
+	}
+	if s.LastCancelled.After(last) {
 		return s.LastCancelled
 	}
-	return s.LastSuccess
+	return last
 }
 
 func nextDaemonBackup(now time.Time, state daemonState, backupTime string) time.Time {

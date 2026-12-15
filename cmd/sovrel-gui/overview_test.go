@@ -16,6 +16,7 @@ func TestOverviewPeriodAndQuietHours(t *testing.T) {
 	}
 	a := test.NewApp()
 	defer a.Quit()
+	a.Settings().SetTheme(sovrelTheme{})
 	w := a.NewWindow(productName)
 	u := newDesktopUI(a, w)
 	w.SetContent(u.content())

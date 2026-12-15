@@ -14,6 +14,7 @@ import (
 
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
 
@@ -37,6 +38,8 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 	file := path("config.yaml")
 	cfg := fmt.Sprintf("host: test\nrepository: {local_path: %q}\nlocal_vault: %q\nsecret_mode: phrase\nsecret_file: %q\nrecovery_public_key: %q\ncache_dir: %q\nbackup_interval: 6h\nbackups:\n  - name: test\n    roots: [{name: docs, path: %q}]\n", path("repo"), path("vault"), path("secret"), path("public"), path("cache"), path("docs"))
 	must(os.WriteFile(file, []byte(cfg), 0600))
+	must(privatefile.Restrict(file, 0600))
+	must(privatefile.Restrict(path("secret"), 0600))
 	var output bytes.Buffer
 	run := func(args ...string) error {
 		output.Reset()
@@ -48,6 +51,7 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 	v, e := vault.Load(c.LocalVault, c.SecretFile)
 	must(e)
 	must(os.WriteFile(path("fingerprint.txt"), []byte(v.Fingerprint()+"\n"), 0600))
+	must(privatefile.Restrict(path("fingerprint.txt"), 0600))
 	opts := PlanControls{time.Now().UTC().Truncate(time.Second).Add(time.Hour), true, true, true, 22}
 	must(SetPlanControls(file, opts))
 	history, e := ReadInsights(file)

@@ -86,7 +86,7 @@ jobs:
             -e RUSTFS_ACCESS_KEY="$AWS_ACCESS_KEY_ID" -e RUSTFS_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" \
             -e RUSTFS_VOLUMES=/data rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
           trap 'docker stop sovrel-ci' EXIT
-          curl --retry 8 --retry-connrefused --retry-delay 2 --aws-sigv4 aws:amz:us-east-1:s3 \
+          curl --retry-all-errors --retry 8 --retry-connrefused --retry-delay 2 --aws-sigv4 aws:amz:us-east-1:s3 \
             -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -fsS -X PUT "$SOVREL_TEST_S3_ENDPOINT/$SOVREL_TEST_S3_BUCKET"
           curl --aws-sigv4 aws:amz:us-east-1:s3 -H 'x-amz-bucket-object-lock-enabled: true' \
             -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -fsS -X PUT "$SOVREL_TEST_S3_ENDPOINT/sovreltestlocked"

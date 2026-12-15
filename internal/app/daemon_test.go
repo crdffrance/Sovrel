@@ -195,6 +195,11 @@ func TestDaemonRunsBackupAndStopsCleanly(t *testing.T) {
 	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
+	for _, p := range []string{configFile, secret} {
+		if err := privatefile.Restrict(p, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := func(ctx context.Context, args ...string) error {
 		return Run(ctx, append([]string{"--config", configFile}, args...), io.Discard, io.Discard)
 	}

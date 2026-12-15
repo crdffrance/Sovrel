@@ -45,7 +45,7 @@ CREATE PROCEDURE count_rows() SELECT COUNT(*) FROM example;
 CREATE EVENT future_task ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 YEAR DO SELECT 1;
 SQL
 head -c 32 /dev/urandom > secret
-"$sovrel" keygen --private identity --public recipient
+"$sovrel" keygen --private "$work/identity" --public "$work/recipient"
 db_spec="database: {engine: $engine, name: $src}"
 if [ "$mode" = defaults ]; then
   db_spec="database: {engine: $engine, name: $src, defaults_file: $work/sql.cnf}"
