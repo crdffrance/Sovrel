@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -44,6 +45,11 @@ func InstalledDesktopTargets() (DesktopTargets, error) {
 	}
 }
 
+// CI publishes development pairs as main-<commit>. Accept full Git object
+// IDs only for the local health check. checkDesktopPair still requires an
+// exact match, and neither update channel can select these unordered builds.
+var desktopBuildID = regexp.MustCompile(`^main-[0-9a-f]{40}([0-9a-f]{24})?$`)
+
 func desktopVersion(ctx context.Context, path string) (string, error) {
 	command := exec.CommandContext(ctx, path, "--version")
 	if runtime.GOOS == "linux" {
@@ -55,7 +61,7 @@ func desktopVersion(ctx context.Context, path string) (string, error) {
 		return "", fmt.Errorf("check desktop executable: %w", err)
 	}
 	version := strings.TrimSpace(string(output))
-	if _, _, err := parseInstalledVersion(version); err != nil || strings.ContainsAny(version, "\r\n") {
+	if _, _, err := parseInstalledVersion(version); err != nil && !desktopBuildID.MatchString(version) {
 		return "", errors.New("desktop executable returned an invalid version")
 	}
 	return version, nil
