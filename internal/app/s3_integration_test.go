@@ -7,9 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"sovrel.local/sovrel/internal/model"
@@ -31,6 +36,35 @@ func TestS3Recovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := store.Config{Bucket: bucket, Region: os.Getenv("AWS_REGION"), Endpoint: os.Getenv("SOVREL_TEST_S3_ENDPOINT"), Prefix: "sovrel-integration/" + hex.EncodeToString(nonce[:]), PathStyle: true}
+	// Exercise a lost network connection in front of the real, disposable
+	// server. Keep the signed Host unchanged when forwarding requests.
+	if os.Getenv("SOVREL_TEST_S3_DISCONNECT") == "1" {
+		target, err := url.Parse(remote.Endpoint)
+		if err != nil || target.Hostname() != "127.0.0.1" {
+			t.Fatal("disconnect fixture requires local S3")
+		}
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		var cut atomic.Bool
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "PUT" && strings.Contains(r.URL.Path, "/packs/") && cut.CompareAndSwap(false, true) {
+				conn, _, e := w.(http.Hijacker).Hijack()
+				if e != nil {
+					t.Error(e)
+					return
+				}
+				conn.Close()
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		}))
+		t.Cleanup(func() {
+			server.Close()
+			if !cut.Load() {
+				t.Error("S3 disconnect was not exercised")
+			}
+		})
+		remote.Endpoint = server.URL
+	}
 	s, err := store.New(ctx, remote)
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +171,7 @@ func TestS3Recovery(t *testing.T) {
 		t.Fatal("changed content did not create an uploaded generation")
 	}
 	mustRun("--config", file, "verify", "--restore-test")
+	mustRun("--config", file, "verify", "--restore-drill")
 	verifyCache := filepath.Join(tmp, "cache", fp)
 	metadataFiles, err := filepath.Glob(filepath.Join(verifyCache, "s3-metadata-*.bin"))
 	if err != nil || len(metadataFiles) != 1 {

@@ -207,7 +207,19 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 	if managed {
 		autoUpdateHint = "The system checks for signed %s updates at startup and daily. Changing this policy requires administrator approval."
 	}
-	alerts := container.NewVBox(notifications, backupFailures, maintenanceFailures, backupSuccess, updateAlerts,
+	quiet := widget.NewSelect([]string{tr("Off"), "20–08", "22–07", "23–06"}, nil)
+	quiet.SetSelected(tr("Off"))
+	if prefs.QuietHours != "" {
+		quiet.SetSelected(prefs.QuietHours)
+	}
+	quiet.OnChanged = func(v string) {
+		if v == tr("Off") {
+			v = ""
+		}
+		u.app.Preferences().SetString("desktop.quietHours", v)
+		u.service.setNotificationOptions(loadDesktopPreferences(u.app.Preferences()).notificationOptions())
+	}
+	alerts := container.NewVBox(notifications, backupFailures, maintenanceFailures, backupSuccess, updateAlerts, widget.NewForm(formItem(tr("Quiet hours"), quiet)),
 		container.NewHBox(notificationTest))
 	updates := container.NewVBox(
 		widget.NewForm(formItem(tr("Release channel"), channel.Select), formItem(tr("Check regularly"), interval.Select)),

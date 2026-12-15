@@ -58,7 +58,7 @@ func frame(data []byte, profile string) ([]byte, int, error) {
 	}
 	codec := byte(0)
 	body := data
-	if profile != "off" && len(data) > 32 {
+	if profile != "off" && len(data) > 32 && !(profile == "auto" && highEntropy(data)) {
 		encoder := fastEncoder
 		if profile == "balanced" {
 			balancedOnce.Do(func() {
@@ -347,6 +347,9 @@ func publish(ctx context.Context, s store.Store, v *vault.Vault, snap *model.Sna
 }
 
 func ReadSnapshot(ctx context.Context, s store.Store, v *vault.Vault, id string) (model.Snapshot, error) {
+	return readSnapshot(ctx, s, v, id, true)
+}
+func readSnapshot(ctx context.Context, s store.Store, v *vault.Vault, id string, expand bool) (model.Snapshot, error) {
 	var snap model.Snapshot
 	if !validID(id) {
 		return snap, errors.New("invalid snapshot id")
@@ -361,7 +364,7 @@ func ReadSnapshot(ctx context.Context, s store.Store, v *vault.Vault, id string)
 	}
 	manifest := make(chan manifestResult, 1)
 	go func() {
-		loaded, err := ReadManifest(readCtx, s, v, id)
+		loaded, err := readManifest(readCtx, s, v, id, expand)
 		manifest <- manifestResult{snapshot: loaded, err: err}
 	}()
 	marker, _, e := getObject(readCtx, s, v, "commits/"+id)
@@ -382,6 +385,9 @@ func ReadSnapshot(ctx context.Context, s store.Store, v *vault.Vault, id string)
 // ReadManifest verifies an immutable manifest independently of its commit
 // pointer. Use ReadSnapshot for normal restore and snapshot enumeration.
 func ReadManifest(ctx context.Context, s store.Store, v *vault.Vault, id string) (model.Snapshot, error) {
+	return readManifest(ctx, s, v, id, true)
+}
+func readManifest(ctx context.Context, s store.Store, v *vault.Vault, id string, expand bool) (model.Snapshot, error) {
 	var snap model.Snapshot
 	if !validID(id) {
 		return snap, errors.New("invalid snapshot id")
@@ -400,9 +406,14 @@ func ReadManifest(ctx context.Context, s store.Store, v *vault.Vault, id string)
 	if e = json.Unmarshal(data, &snap); e != nil {
 		return snap, e
 	}
-	if snap.Version != 1 || snap.ID != "" || snap.Job == "" || snap.Host == "" || snap.Created.IsZero() ||
+	if !(snap.Version == 1 && len(snap.Pages) == 0 || snap.Version == 2 && len(snap.Pages) > 0 && len(snap.Entries) == 0) || snap.ID != "" || snap.Job == "" || snap.Host == "" || snap.Created.IsZero() ||
 		snap.SkippedLockedFiles < int64(len(snap.SkippedLockedPaths)) || snap.SkippedSourceEntries < int64(len(snap.SkippedSourcePaths)) || snap.OmittedEntries() < 0 {
 		return snap, errors.New("invalid manifest header")
+	}
+	if expand {
+		if err := loadPages(ctx, s, v, &snap); err != nil {
+			return model.Snapshot{}, err
+		}
 	}
 	snap.ID = id
 	return snap, nil
@@ -420,9 +431,9 @@ func ListSnapshots(ctx context.Context, s store.Store, v *vault.Vault, workerLim
 	}
 	out := make([]model.Snapshot, 0, len(keys))
 	e = parallel.Each(ctx, min(workers, 2), len(keys), func(ctx context.Context, i int) (model.Snapshot, error) {
-		return ReadSnapshot(ctx, s, v, strings.TrimPrefix(keys[i], "commits/"))
+		return readSnapshot(ctx, s, v, strings.TrimPrefix(keys[i], "commits/"), false)
 	}, func(_ int, snap model.Snapshot) error {
-		snap.Entries = nil
+		snap.Entries, snap.Packs, snap.Pages = nil, nil, nil
 		out = append(out, snap)
 		return nil
 	})

@@ -65,7 +65,7 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.newPlanButton = widget.NewButtonWithIcon(tr("New plan"), theme.ContentAddIcon(), u.startNewPlan)
 	u.offlineButton = widget.NewButtonWithIcon(tr("Restore from an existing backup"), theme.FolderOpenIcon(), u.startOfflineRecovery)
 	u.offlineButton.Importance = widget.LowImportance
-	sidebar := container.NewBorder(container.NewVBox(title(tr("Backup plans")), u.newPlanButton), nil, nil, nil, container.NewVScroll(u.planRows))
+	sidebar := container.NewBorder(container.NewVBox(title(tr("Backup plans")), u.newPlanButton), widget.NewButtonWithIcon(tr("Overview"), theme.ViewFullScreenIcon(), u.showOverview), nil, nil, container.NewVScroll(u.planRows))
 
 	u.planTitle, u.destination, u.sourceCount = headline(tr("Backup plans")), readout(), caption("")
 	u.sourceCount.Wrapping = fyne.TextWrapOff
@@ -309,6 +309,9 @@ func (u *desktopUI) renderOverview(data Overview) {
 	latest := data.LastSuccess
 	skipped := data.SkippedLockedFiles + data.SkippedSourceEntries
 	complete := u.lastComplete[data.Config]
+	if data.LastComplete.After(complete) && !u.latestObserved[data.Config] {
+		complete = data.LastComplete
+	}
 	if complete.IsZero() && skipped == 0 && !data.LastSuccess.IsZero() {
 		complete = data.LastSuccess
 	}
@@ -368,10 +371,10 @@ func (u *desktopUI) renderOverview(data Overview) {
 		agentNotice = tr(legacyAgentRemediation)
 	}
 	staleNotice := ""
-	if limit := app.ProtectionAgeLimit(data.BackupInterval, data.ProtectionMaxAge); limit > 0 && !complete.IsZero() && time.Since(complete) > limit {
+	if !data.PauseUntil.After(time.Now()) && app.ProtectionOverdue(time.Now(), data.BackupInterval, data.ProtectionMaxAge, complete, data.ProtectionSince) {
 		staleNotice = tr("No recent complete restore point. Check the latest activity and omitted files.")
 	}
-	if problem := strings.Join(nonEmpty(staleNotice, agentNotice, data.AgentError, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
+	if problem := strings.Join(nonEmpty(tr(data.ChangeAlert), staleNotice, agentNotice, data.AgentError, data.Error, data.BackupDeferred, data.BackupError, data.VerifyError, data.PruneError), "\n"); problem != "" {
 		u.protectionDetail.SetText(problem)
 		if u.fixPlanButton.Hidden {
 			u.fixPlanButton.SetText(tr("See activity"))
@@ -380,6 +383,11 @@ func (u *desktopUI) renderOverview(data Overview) {
 		}
 	}
 	switch {
+	case data.ChangeAlert != "":
+		u.protectionStatus.SetText(tr(data.ChangeAlert))
+		u.fixPlanButton.SetText(tr("Review changes"))
+		u.fixPlanButton.OnTapped = u.showOverview
+		u.fixPlanButton.Show()
 	case u.healthError != "" || data.AgentError != "" || data.BackupError != "" || u.healthKnown && u.health.Failed:
 		u.protectionStatus.SetText(tr("Needs attention · Open the details below"))
 	case skipped > 0:
@@ -395,13 +403,13 @@ func (u *desktopUI) renderOverview(data Overview) {
 	}
 	badge := "pending"
 	switch {
-	case u.healthError != "" || data.AgentError != "" || data.BackupError != "" || data.VerifyError != "" || data.PruneError != "" || u.healthKnown && u.health.Failed:
+	case data.ChangeAlert != "" || u.healthError != "" || data.AgentError != "" || data.BackupError != "" || data.VerifyError != "" || data.PruneError != "" || u.healthKnown && u.health.Failed:
 		badge = "error"
 	case skipped > 0 || staleNotice != "":
 		badge = "partial"
 	case data.ActiveTask != "" || u.busy && u.fx.currentAction != "":
 		badge = "active"
-	case data.BackupInterval == "off":
+	case data.PauseUntil.After(time.Now()) || data.BackupInterval == "off":
 		badge = "paused"
 	case !data.AgentRunning:
 		badge = "error"
@@ -513,6 +521,9 @@ func (u *desktopUI) renderScheduleAgent() {
 }
 
 func nextBackupText(state app.DesktopPlanState, now time.Time) string {
+	if state.PauseUntil.After(now) {
+		return tr("Paused until") + " " + dateTime(state.PauseUntil)
+	}
 	switch {
 	case state.BackupInterval == "off":
 		return tr("Automatic backups are paused for this plan")

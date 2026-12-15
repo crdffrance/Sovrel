@@ -13,6 +13,7 @@ import (
 
 	"github.com/restic/chunker"
 
+	"sovrel.local/sovrel/internal/filemeta"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
@@ -26,6 +27,9 @@ const minChunk = 256 << 10
 const splitPolynomial chunker.Pol = 0x3DA3358B4DC173
 
 type writer struct {
+	changes      *changeIndex
+	packNumbers  map[string]uint32
+	pageBytes    int
 	ctx          context.Context
 	s            store.Store
 	v            *vault.Vault
@@ -244,6 +248,9 @@ func (b *writer) chunk(data []byte, owned bool) (string, error) {
 	return id, nil
 }
 
+func newSplitter(r io.Reader) *chunker.Chunker {
+	return chunker.New(r, splitPolynomial, chunker.WithBoundaries(minChunk, maxChunk), chunker.WithAverageBits(19))
+}
 func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err error) {
 	if size >= 0 && size <= minChunk {
 		data := make([]byte, size+1)
@@ -261,7 +268,10 @@ func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err e
 		id, e := b.chunk(data, true)
 		return []string{id}, int64(len(data)), e
 	}
-	splitter := chunker.New(r, splitPolynomial, chunker.WithBoundaries(minChunk, maxChunk), chunker.WithAverageBits(19))
+	if size < 0 && b.opt.SQLChunks != nil && len(*b.opt.SQLChunks) > 0 {
+		return b.readPreparedSQL(r, *b.opt.SQLChunks)
+	}
+	splitter := newSplitter(r)
 	var scratch []byte
 	for {
 		c, e := splitter.Next(scratch)
@@ -394,6 +404,27 @@ func (b *writer) reuseCachedFile(entry *model.Entry, id string, stat fileStamp, 
 	return true, nil
 }
 
+func readAttributes(i sourceItem, entry *model.Entry) error {
+	f, err := openSource(i.Root, i.Rel)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	attrs, err := filemeta.Read(f)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, i.Info) || stamp(info) != stamp(i.Info) {
+		return errSourceChanged
+	}
+	entry.Attributes = attrs
+	return nil
+}
+
 func (b *writer) entry(i sourceItem) error {
 	entry := i.Entry
 	if entry.Kind == "file" {
@@ -410,7 +441,33 @@ func (b *writer) entry(i sourceItem) error {
 		}
 		b.stats.Files++
 	}
+	if b.opt.ExtendedMetadata && (entry.Kind == "file" || entry.Kind == "dir") {
+		err := readAttributes(i, &entry)
+		if err != nil {
+			if b.opt.Warning != nil {
+				b.opt.Warning(fmt.Sprintf("Kept %q without extended metadata: %v", entry.Path, err))
+			}
+			b.stats.SkippedSourceEntries++
+			if len(b.snap.SkippedSourcePaths) < 50 {
+				b.snap.SkippedSourcePaths = append(b.snap.SkippedSourcePaths, entry.Path+" (metadata)")
+			}
+		}
+		for k, v := range entry.Attributes {
+			b.pageBytes += len(k) + 2*len(v)
+		}
+	}
+	if b.changes != nil {
+		b.changes.add(entry)
+	}
 	b.snap.Entries = append(b.snap.Entries, entry)
+	if b.opt.StreamManifest {
+		b.pageBytes += 256 + len(entry.Path) + len(entry.Target) + 80*len(entry.Chunks)
+		if len(b.snap.Entries) >= entriesPerPage || b.pageBytes >= 8<<20 {
+			if err := b.writePage(); err != nil {
+				return err
+			}
+		}
+	}
 	b.report(false)
 	return nil
 }
@@ -456,14 +513,39 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	if opt.Workers < 0 || opt.Workers > 16 {
 		return model.Snapshot{}, b.stats, errors.New("workers must be between 1 and 16")
 	}
+	var verifySource func(context.Context) error
 	if job.Database == nil {
+		b.snap.SourceConsistency = "live"
+		if opt.SourceSnapshots == "vss" || opt.SourceSnapshots == "vss-required" {
+			frozen, verify, release, err := snapshotSources(ctx, job.Roots)
+			if err != nil {
+				if ctx.Err() != nil {
+					return model.Snapshot{}, b.stats, ctx.Err()
+				}
+				if opt.SourceSnapshots == "vss-required" {
+					return model.Snapshot{}, b.stats, err
+				}
+				if opt.Warning != nil {
+					opt.Warning(fmt.Sprintf("VSS unavailable (%v); backing up live files.", err))
+				}
+			} else {
+				defer func() {
+					if err := release(); err != nil && opt.Warning != nil {
+						opt.Warning(fmt.Sprintf("Release VSS snapshot: %v", err))
+					}
+				}()
+				job.Roots = frozen
+				verifySource = verify
+				b.snap.SourceConsistency = "vss"
+				b.snap.Created = time.Now().UTC()
+			}
+		}
 		if opt.SourceSnapshots == "required" {
 			return model.Snapshot{}, b.stats, errors.New("automatic source snapshots are unavailable; set source_snapshots: off to allow live reads")
 		}
 		if opt.SourceSnapshots == "auto" && opt.Warning != nil {
 			opt.Warning("Automatic source snapshots are unavailable; backing up live files.")
 		}
-		b.snap.SourceConsistency = "live"
 	}
 	b.debugf("Opening local deduplication cache...")
 	c, e := openCache(ctx, s, v, opt, &b.stats)
@@ -472,6 +554,17 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	defer c.close()
 	b.cache = c
+	if job.Database == nil {
+		if err := b.beginChanges(ctx); err != nil {
+			b.snap.ChangeAlert = "Change baseline unavailable. Cleanup paused pending review."
+			if opt.Warning != nil {
+				opt.Warning(err.Error())
+			}
+			x := &changeIndex{key: v.ID("change-index", []byte(opt.Host+"\x00"+job.Name))}
+			x.load(nil)
+			b.changes = x
+		}
+	}
 	var uploads *uploadTiming
 	if job.Database != nil {
 		uploads = &uploadTiming{Store: s}
@@ -487,6 +580,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		p, e = protect(append(append([]string{}, opt.ExcludePaths...), opt.CacheDir))
 		if e == nil {
 			w := walker{protected: p, emit: b.entry}
+			if !c.cold {
+				w.prefetch = b.prefetchFiles
+			}
 			w.skipUnavailable = func(name string, reason error) {
 				b.stats.SkippedSourceEntries++
 				if len(b.snap.SkippedSourcePaths) < 50 {
@@ -551,6 +647,16 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	for e == nil && b.inflight > 0 {
 		e = b.collectPack()
 	}
+	if e == nil && verifySource != nil {
+		e = verifySource(ctx)
+	}
+	if e == nil && opt.StreamManifest && len(b.snap.Entries) > 0 {
+		if len(b.snap.Pages) > 0 || len(b.snap.Entries[0].Chunks) > 100000 {
+			e = b.writePage()
+		} else {
+			e = b.indexPage()
+		}
+	}
 	if e == nil {
 		b.debugf("Committing local cache index...")
 		e = c.tx.Commit()
@@ -561,11 +667,20 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		}
 		b.snap.SkippedLockedFiles = b.stats.SkippedLockedFiles
 		b.snap.SkippedSourceEntries = b.stats.SkippedSourceEntries
+		if b.changes != nil && b.snap.ChangeAlert == "" {
+			b.snap.ChangeAlert = b.changes.warning()
+		}
 		b.debugf("Publishing snapshot manifest...")
 		e = publish(ctx, b.s, v, &b.snap, &b.stats, opt.Compression)
 		if e == nil {
 			if uploads != nil {
 				b.stats.UploadTime = uploads.elapsed
+			}
+			if err := b.saveChanges(); err != nil && opt.Warning != nil {
+				opt.Warning("Could not save change baseline: " + err.Error())
+			}
+			if b.snap.ChangeAlert != "" && opt.Warning != nil {
+				opt.Warning(b.snap.ChangeAlert)
 			}
 			b.debugf("Snapshot manifest published as %s", b.snap.ID)
 		}

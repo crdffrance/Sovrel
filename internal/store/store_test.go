@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -387,8 +388,63 @@ func TestS3Protocol(t *testing.T) {
 	})
 	cfg := aws.Config{Region: "test-1", Credentials: credentials.NewStaticCredentialsProvider("access", "secret", ""), HTTPClient: transport, RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired, ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired}
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true; o.BaseEndpoint = aws.String("https://s3.test") })
-	testStore(t, &s3Store{client, "bucket", "repo/"})
+	testStore(t, &s3Store{client: client, bucket: "bucket", prefix: "repo/"})
 	if !sawPagination {
 		t.Fatal("did not consume final S3 page")
+	}
+}
+
+func TestReplicaObjectLockRequiresConfirmation(t *testing.T) {
+	for _, confirm := range []bool{false, true} {
+		var until string
+		var mu sync.Mutex
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.Method {
+			case "PUT":
+				until = r.Header.Get("X-Amz-Object-Lock-Retain-Until-Date")
+				if until == "" || r.Header.Get("X-Amz-Object-Lock-Mode") != "GOVERNANCE" || r.Header.Get("X-Amz-Checksum-Sha256") == "" || r.Header.Get("If-None-Match") != "*" {
+					t.Error("missing lock, checksum or immutable write precondition")
+				}
+			case "HEAD":
+				if confirm {
+					w.Header().Set("X-Amz-Object-Lock-Retain-Until-Date", until)
+					w.Header().Set("X-Amz-Object-Lock-Mode", "GOVERNANCE")
+					w.Header().Set("X-Amz-Version-Id", "fixture-1")
+				}
+			default:
+				t.Error(r.Method)
+			}
+		}))
+		t.Cleanup(server.Close)
+		remote, err := newS3WithPrivilege(t.Context(), Config{Endpoint: server.URL, PathStyle: true, Bucket: "test", AccessKeyID: "fixture", SecretAccessKey: "fixture", ObjectLockMode: "governance", ObjectLockDays: 30}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = remote.PutNew(t.Context(), "packs/test", []byte("fixture"))
+		if (err == nil) != confirm {
+			t.Fatal("lock confirmation", confirm, err)
+		}
+	}
+}
+
+func TestLocalS3ObjectLock(t *testing.T) {
+	if os.Getenv("SOVREL_TEST_LOCKED_S3") != "1" {
+		t.Skip("requires disposable local S3 bucket with Object Lock")
+	}
+	remote, err := newS3WithPrivilege(t.Context(), Config{
+		Endpoint: "http://127.0.0.1:19843", Bucket: "sovreltestlocked", Region: "us-east-1", PathStyle: true,
+		AccessKeyID: os.Getenv("AWS_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		ObjectLockMode: "governance", ObjectLockDays: 1,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "packs/" + rand.Text()
+	for range 2 {
+		if err := copyExact(t.Context(), remote, key, []byte("fixture")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

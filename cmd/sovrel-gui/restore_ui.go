@@ -43,6 +43,7 @@ type restoreViewState struct {
 	selectedPath             string
 	selectedPaths            map[string]bool
 	entriesReady             bool
+	restoreRate              int64
 
 	footer, historyIndicator                                                                            *fyne.Container
 	historyWait                                                                                         *motionBar
@@ -150,11 +151,11 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	r.historyWait.Hide()
 	r.historyIndicator = container.NewVBox(caption(tr("Loading restore points…")), progressTrack(r.historyWait))
 	r.historyIndicator.Hide()
-	points := container.NewBorder(container.NewVBox(iconTitle(theme.HistoryIcon(), tr("Restore points")), r.dateFilter, r.historyIndicator), nil, nil, nil, r.timeline)
+	points := container.NewBorder(container.NewVBox(iconTitle(theme.HistoryIcon(), tr("Restore points")), container.NewBorder(nil, nil, nil, widget.NewButtonWithIcon("", theme.CalendarIcon(), r.calendar), r.dateFilter), r.historyIndicator), nil, nil, nil, r.timeline)
 	fileHeading := container.NewBorder(nil, nil, title(tr("Files in this backup")), r.omittedFiles)
 	r.reading = u.bar(true)
 	files := container.NewBorder(container.NewVBox(fileHeading, r.fileFilter, r.contents, progressTrack(r.reading)),
-		actionRow(r.addSelection, r.clearSelection), nil, nil, r.treeArrival.wrap(r.tree))
+		actionRow(r.addSelection, r.clearSelection, widget.NewButton(tr("Explore…"), r.explore)), nil, nil, r.treeArrival.wrap(r.tree))
 	panels := container.NewHSplit(card(points), card(files))
 	panels.SetOffset(0.36)
 	r.form = card(container.NewVBox(
@@ -166,7 +167,8 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	return container.NewPadded(container.NewBorder(container.NewVBox(heading, r.message), r.footer, nil, nil, panels))
 }
 
-func (r *restoreViewState) searchAcrossDates() {
+func (r *restoreViewState) searchAcrossDates() { r.searchVersions(false) }
+func (r *restoreViewState) searchVersions(exact bool) {
 	if !r.loaded || r.loading {
 		r.setMessage(tr("Load restore points before searching files."))
 		return
@@ -201,6 +203,7 @@ func (r *restoreViewState) searchAcrossDates() {
 			}
 		}
 	}
+	scope := r.selected
 	search := widget.NewButton(tr("Search"), nil)
 	search.OnTapped = func() {
 		if strings.TrimSpace(query.Text) == "" {
@@ -215,7 +218,13 @@ func (r *restoreViewState) searchAcrossDates() {
 		stopSearch = cancel
 		go func() {
 			defer cancel()
-			found, err := history.SearchRestoreFiles(ctx, needle, 250)
+			var found []app.RestoreSearchResult
+			var err error
+			if exact {
+				found, err = history.FileVersions(ctx, scope, needle)
+			} else {
+				found, err = history.SearchRestoreFiles(ctx, needle, 250)
+			}
 			r.ui.dispatch(func() {
 				wait.Hide()
 				search.Enable()
@@ -239,6 +248,11 @@ func (r *restoreViewState) searchAcrossDates() {
 	})
 	box.Resize(fyne.NewSize(min(r.ui.window.Canvas().Size().Width-44, 800), min(r.ui.window.Canvas().Size().Height-50, 580)))
 	box.Show()
+	if exact {
+		query.SetText(r.selectedPath)
+		query.Disable()
+		search.OnTapped()
+	}
 }
 
 func (r *restoreViewState) setMessage(message string) {
@@ -403,6 +417,9 @@ func (r *restoreViewState) showSelection() {
 		r.selection.SetText(path.Base(r.selectedPath) + " · " + displayBytes(size))
 	default:
 		r.selection.SetText(tr("%d selected files · %s", count, displayBytes(size)))
+	}
+	if r.restoreRate > 0 && size >= r.restoreRate {
+		r.selection.SetText(r.selection.Text + " · ≈ " + (time.Duration(size/r.restoreRate) * time.Second).String())
 	}
 }
 
@@ -584,6 +601,7 @@ func (r *restoreViewState) loadEntries() {
 	go func() {
 		defer cancel()
 		entries, err := history.Entries(ctx, id)
+		rate := history.RestoreRate()
 		var totals map[string]selectionSize
 		if err == nil && ctx.Err() == nil {
 			totals = indexSizes(entries)
@@ -598,6 +616,7 @@ func (r *restoreViewState) loadEntries() {
 				r.describe(tr("Could not read the backup. Refresh to try again.\n%s", r.errorText(err)))
 				return
 			}
+			r.restoreRate = rate
 			r.totals = totals
 			r.entries, r.entriesReady = entries, true
 			r.showSelection()

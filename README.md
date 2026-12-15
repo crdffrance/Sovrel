@@ -52,6 +52,11 @@ Choose **Edit plan → Schedule** to set backup, verification and cleanup interv
 
 ## Desktop controls
 
+Open **Plans → Overview** to review local protection history, diagnose access and test recovery using just your phrase or kit. **Restore → Explore…** compares points, shows file versions and previews small files. [Desktop walkthrough](docs/desktop.md#protection-history)
+
+Unusual changes can suspend cleanup while backups continue. [Review the affected point](docs/cli.md#unusual-changes) before allowing expiration again. Upgrade every client sharing a repository before creating [paged snapshots](docs/repositories.md).
+
+
 | Where | What you can do |
 | --- | --- |
 | **Plans** | Run a backup, compare the latest restore point with the last complete point, check the next run and inspect **Integrity**. A partial point remains available but does not count as a complete backup. Set a freshness warning under **Edit plan → Schedule**. Use **Quick verification** or **Full verification**, or select a running plan to see its scheduled backup's progress and rate. Right-click a plan and choose **Remove plan…** to stop its future runs and keep its repository and recovery kit. |
@@ -103,7 +108,11 @@ sovrel restore files --name photos --path /tmp/sovrel-restore --latest
 
 - **Restore on a new computer.** In **Restore**, choose **Open backup…**. Test the original destination, then enter the phrase used when creating the backup. You can choose the recovery kit instead. The app authenticates the repository before showing its restore points and does not keep the entered phrase in the open restore session. Older phrase-based repositories need one enrollment with `sovrel recovery enable-phrase` on the original machine; until then, use their kit. The desktop recovery session uses read-only repository access. Use [CLI recovery](docs/cli.md#recover-from-another-machine) for a headless machine.
 - **Resume an interrupted transfer.** Backup and restore retry temporary S3 and SMB failures. To resume an interrupted restore later, select the same restore point, paths and folder. Sovrel authenticates the recovery state and checks existing contents before continuing.
-- **Test recovery automatically.** Scheduled verification, scheduled cleanup and desktop full verification restore a private sample, reread it, then remove it. Run `sovrel verify --restore-test` for an on-demand check. [Scope and disk requirements](docs/cli.md#interrupted-transfers-and-restore-tests).
+- **Test recovery automatically.** Under **Edit plan → Schedule → Integrity and retention schedules**, keep the small daily rotating sample or opt into a full temporary restore during each scheduled verification. SQL import testing also needs a local Docker engine. [Space requirements and setup](docs/cli.md#full-restore-drills).
+- **Monitor protection.** The agent tracks complete and partial backups separately. The desktop can warn about a missing first backup, an overdue complete backup or a stopped agent. Each supervisor runs one scheduled operation at a time across its plans.
+- **Capture open Windows files.** Choose native VSS for local drives with live fallback or require VSS. Direct reads remain the default. See [platform limits and extended metadata](docs/repositories.md).
+- **Protect a second copy.** An S3 replica can require confirmed Object Lock retention for new object versions. [Replica setup and limits](docs/repositories.md#append-only-replica).
+- **Upgrade all readers first.** Large backups use paged manifests. The new reader opens earlier snapshots. Older releases cannot read paged snapshots.
 - **Check stored data.** Quick verification checks metadata and backup data due for its rolling check. On S3, unchanged metadata can be reused between quick checks. Full verification rereads and authenticates all stored backup data and metadata. The CLI equivalents are `sovrel verify` and `sovrel verify --full`. Verification and retention are separate from an ordinary backup.
 - **Keep daily, weekly and monthly restore points.** Choose a retention policy in **Edit plan → Maintenance**. **Retention preview** shows the points that would be kept or expired. Use the CLI to pin an important snapshot. Existing plans keep their age-based policy until changed. [Retention and compression settings](docs/cli.md#retention-and-compression).
 - **Review partial backups.** A locked or unreadable file can be omitted while the rest of the backup is saved. The snapshot is marked **Partial** and records omitted paths. Retention keeps the last complete point until a newer complete one exists. On Windows, **Edit plan → Sources → Files in use** controls whether a persistent source lock stops the run.

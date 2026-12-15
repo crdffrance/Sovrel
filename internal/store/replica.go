@@ -29,7 +29,7 @@ func replicatedKey(key string) bool {
 	if key == "repo/recovery-v1" || key == "repo/phrase-recovery-v1" {
 		return true
 	}
-	for _, prefix := range []string{"packs/", "indexes/", "snapshots/", "commits/", "expired/", "retiring/"} {
+	for _, prefix := range []string{"packs/", "indexes/", "pages/", "snapshots/", "commits/", "expired/", "retiring/"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}
@@ -112,6 +112,13 @@ func (r *Replica) Ensure(ctx context.Context, key string) error {
 	return copyExact(ctx, r.copy, key, data)
 }
 
+func (r *Replica) readyKey() string {
+	if s, ok := r.copy.(*s3Store); ok && s.mode != "" {
+		return fmt.Sprintf("replica/ready-v1-%s-%d", s.mode, s.days)
+	}
+	return replicaReadyKey
+}
+
 func (r *Replica) Ready(ctx context.Context) error {
 	header, err := r.primary.Get(ctx, "repo/recovery-v1")
 	if err != nil {
@@ -122,7 +129,7 @@ func (r *Replica) Ready(ctx context.Context) error {
 		return errors.New("replica header differs from primary; run sovrel replica sync")
 	}
 	want := sha256.Sum256(header)
-	marker, err := r.copy.Get(ctx, replicaReadyKey)
+	marker, err := r.copy.Get(ctx, r.readyKey())
 	if err != nil || !bytes.Equal(marker, want[:]) {
 		return errors.New("replica has not been synchronized; run sovrel replica sync")
 	}
@@ -134,7 +141,7 @@ func (r *Replica) Ready(ctx context.Context) error {
 // primary mutation must be excluded by the caller's repository lock.
 func (r *Replica) Sync(ctx context.Context, workers int) (int, error) {
 	count := 0
-	for _, prefix := range []string{"repo/", "packs/", "indexes/", "snapshots/", "expired/", "retiring/", "commits/"} {
+	for _, prefix := range []string{"repo/", "packs/", "indexes/", "pages/", "snapshots/", "expired/", "retiring/", "commits/"} {
 		keys, err := r.primary.List(ctx, prefix)
 		if err != nil {
 			return count, err
@@ -147,7 +154,7 @@ func (r *Replica) Sync(ctx context.Context, workers int) (int, error) {
 			}
 		}
 		limit := workers
-		if prefix == "snapshots/" {
+		if prefix == "snapshots/" || prefix == "pages/" {
 			limit = 1 // a v1 manifest can be hundreds of MiB
 		}
 		err = parallel.Each(ctx, limit, len(keys), func(ctx context.Context, i int) (string, error) {
@@ -173,7 +180,7 @@ func (r *Replica) Sync(ctx context.Context, workers int) (int, error) {
 		return count, err
 	}
 	ready := sha256.Sum256(header)
-	if err := copyExact(ctx, r.copy, replicaReadyKey, ready[:]); err != nil {
+	if err := copyExact(ctx, r.copy, r.readyKey(), ready[:]); err != nil {
 		return count, err
 	}
 	return count, nil

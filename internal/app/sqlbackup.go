@@ -40,6 +40,10 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 			}
 		}
 	}
+	var chunks []int
+	if !resume && job.Database.Consistency == model.SQLBestEffort && opt.Workers > 1 {
+		opt.SQLChunks = &chunks
+	}
 	opt.Dump = func(ctx context.Context, job model.Job, consume func(io.Reader, time.Time) error) error {
 		if resume {
 			return stage.Read(ctx, func(r io.Reader, captured time.Time) error {
@@ -62,6 +66,9 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 			Exported: func(elapsed time.Duration) {
 				journal.success("Database export complete for %s in %s.", job.Name, elapsed.Round(time.Millisecond))
 			},
+		}
+		if opt.SQLChunks != nil {
+			progress.Prepare = func(r io.Reader) { chunks = engine.PrepareSQL(r) }
 		}
 		return sqlbackup.Dump(ctx, stage, job, progress, consume)
 	}

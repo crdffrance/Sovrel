@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +17,18 @@ const scheduleInputDelay = 350 * time.Millisecond
 
 func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	saved := app.AgentSchedule{Backup: data.BackupInterval, Verify: data.VerifyInterval, Prune: data.PruneInterval, DailyTime: data.BackupTime, ProtectionMaxAge: data.ProtectionMaxAge}
+	saved.RestoreDrill, saved.SourceSnapshots = data.RestoreDrill, data.SourceSnapshots
+	drillKeys := []string{"sample", "full", "sql"}
+	drill := widget.NewSelect([]string{tr("Sample file"), tr("Full restore"), tr("Full restore + SQL (Docker)")}, nil)
+	drill.SetSelectedIndex(max(0, slices.Index(drillKeys, saved.RestoreDrill)))
+	saved.RestoreDrill = drillKeys[drill.SelectedIndex()]
+	freezeKeys := []string{"off", "vss", "vss-required", "auto", "required"}
+	freeze := widget.NewSelect([]string{tr("Live files"), tr("VSS with live fallback"), tr("Require VSS")}, nil)
+	if i := slices.Index(freezeKeys, saved.SourceSnapshots); i >= 3 {
+		freeze.Options = append(freeze.Options, "auto (legacy)", "required (legacy)")
+	}
+	freeze.SetSelectedIndex(max(0, slices.Index(freezeKeys, saved.SourceSnapshots)))
+	saved.SourceSnapshots = freezeKeys[freeze.SelectedIndex()]
 	if saved.ProtectionMaxAge == "" {
 		saved.ProtectionMaxAge = "auto"
 	}
@@ -49,6 +63,8 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 
 	draft := func() (app.AgentSchedule, error) {
 		next := app.AgentSchedule{Backup: "off", Verify: strings.TrimSpace(verify.Text), Prune: strings.TrimSpace(prune.Text), DailyTime: saved.DailyTime, ProtectionMaxAge: strings.TrimSpace(age.Text)}
+		next.RestoreDrill = drillKeys[drill.SelectedIndex()]
+		next.SourceSnapshots = freezeKeys[freeze.SelectedIndex()]
 		if automatic.Checked {
 			next.Backup = strings.TrimSpace(cadence.Text)
 			if next.Backup == "" || next.Backup == "off" {
@@ -89,6 +105,12 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 			return
 		}
 		var changes app.AgentSchedule
+		if next.RestoreDrill != saved.RestoreDrill {
+			changes.RestoreDrill = next.RestoreDrill
+		}
+		if next.SourceSnapshots != saved.SourceSnapshots {
+			changes.SourceSnapshots = next.SourceSnapshots
+		}
 		if next.Backup != saved.Backup {
 			changes.Backup = next.Backup
 		}
@@ -181,11 +203,17 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	verify.OnChanged = func(string) { request(scheduleInputDelay) }
 	prune.OnChanged = func(string) { request(scheduleInputDelay) }
 	age.OnChanged = func(string) { request(scheduleInputDelay) }
+	drill.OnChanged = func(string) { request(0) }
+	freeze.OnChanged = func(string) { request(0) }
+	maintenance := widget.NewForm(formItem(tr("Verify"), verify), formItem(tr("Clean up"), prune), formItem(tr("Alert if no complete point for"), age), formItem(tr("Restore during verification"), drill))
+	if runtime.GOOS == "windows" {
+		maintenance.Append(tr("Source consistency"), freeze)
+	}
 	retry.OnTapped = func() { request(0) }
 	return container.NewPadded(container.NewVBox(automatic,
 			widget.NewForm(formItem(tr("Frequency"), cadence)), clockRow,
 			container.NewBorder(nil, nil, nil, retry, message),
-			widget.NewAccordion(widget.NewAccordionItem(tr("Integrity and retention schedules"), widget.NewForm(formItem(tr("Verify"), verify), formItem(tr("Clean up"), prune), formItem(tr("Alert if no complete point for"), age)))),
+			widget.NewAccordion(widget.NewAccordionItem(tr("Integrity and retention schedules"), maintenance)),
 		)), func() {
 			closed = true
 			if revision != 0 {

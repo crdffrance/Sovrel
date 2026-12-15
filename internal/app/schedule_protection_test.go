@@ -45,3 +45,33 @@ func TestProtectionAgeScheduleIsSaved(t *testing.T) {
 		t.Fatalf("schedule: %q, %v", c.ProtectionMaxAge, err)
 	}
 }
+
+func TestProtectionHistorySurvivesPartialBackup(t *testing.T) {
+	cache := t.TempDir()
+	now := time.Now()
+	old := now.Add(-15 * time.Hour)
+	if err := saveDaemonState(cache, daemonState{LastComplete: old, LastSuccess: now, SkippedLockedFiles: 1}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := readDaemonState(cache)
+	if err != nil || !s.LastComplete.Equal(old) || !s.LastPartial.Equal(now) {
+		t.Fatal(s, err)
+	}
+	if !ProtectionOverdue(now, "6h", "auto", s.LastComplete, now) || !ProtectionOverdue(now, "6h", "auto", time.Time{}, old) {
+		t.Fatal("partial or missing first backup hid overdue protection")
+	}
+	if err := saveManualBackup(cache, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	s = s.withManualBackup(cache)
+	if !s.LastComplete.Equal(now.Add(-time.Hour)) || s.SkippedLockedFiles != 1 {
+		t.Fatal("manual history was lost", s)
+	}
+	if err := saveManualPartial(cache, now, PartialBackupError{SkippedSourceEntries: 2}); err != nil {
+		t.Fatal(err)
+	}
+	s = daemonState{}.withManualBackup(cache)
+	if !s.LastComplete.Equal(now.Add(-time.Hour)) || !s.LastPartial.Equal(now) || s.SkippedSourceEntries != 2 {
+		t.Fatal(s)
+	}
+}

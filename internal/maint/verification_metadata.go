@@ -87,7 +87,7 @@ func newVerificationStore(s store.Store, v *vault.Vault, dir string, days int, n
 	}
 	return &verificationStore{
 		Store: s, remote: remote,
-		listings: map[string]*listedMetadata{"commits/": {}, "indexes/": {}, "snapshots/": {}},
+		listings: map[string]*listedMetadata{"commits/": {}, "indexes/": {}, "snapshots/": {}, "pages/": {}},
 		cached:   loadVerificationMetadata(dir, v), checked: make(map[string]cachedMetadata),
 		now: now, readSince: now.AddDate(0, 0, -min(days, 7)),
 	}, true

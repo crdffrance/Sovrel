@@ -165,7 +165,7 @@ func checkSMBBackupReconnect(t *testing.T, config Config, configPath, source str
 	if !dropped || !strings.Contains(log.String(), "Reconnecting and retrying") {
 		t.Fatalf("SMB loss did not exercise the retry: %s", log.String())
 	}
-	for _, args := range [][]string{{"verify", "--full"}, {"restore", "latest", "--to", filepath.Join(filepath.Dir(source), "reconnected")}} {
+	for _, args := range [][]string{{"verify", "--full", "--restore-drill"}, {"restore", "latest", "--to", filepath.Join(filepath.Dir(source), "reconnected")}} {
 		if err := Run(ctx, append([]string{"--config", configPath}, args...), io.Discard, io.Discard); err != nil {
 			t.Fatalf("%v after SMB reconnect: %v", args, err)
 		}

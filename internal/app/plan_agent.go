@@ -131,6 +131,7 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 			windowsInstalled = strings.EqualFold(filepath.Clean(executable), targets.CLI)
 		}
 	}
+	slots := make(chan struct{}, 1) // One scheduled operation per supervisor, with parallel I/O inside each operation.
 	drain := make(chan struct{})
 	restarting := false
 	defer func() {
@@ -182,7 +183,7 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 			journal.info("Starting plan %s.", plan.Name)
 			go func(plan Plan) {
 				defer cancel()
-				err := runDaemonUntilRestart(workerCtx, drain, plan.Config, out, log)
+				err := runDaemonUntilRestart(workerCtx, drain, slots, plan.Config, out, log)
 				if err != nil && workerCtx.Err() == nil {
 					recordWindowsAgentFailure(plan.Config, err)
 					journal.warn("Plan %s stopped: %s", plan.Name, DesktopErrorMessage(plan.Config, err))

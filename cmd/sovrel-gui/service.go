@@ -392,7 +392,7 @@ func (s *Service) Schedule(backup, verify, prune, clock string) (string, error) 
 func (s *Service) scheduleAt(config string, changes app.AgentSchedule) (string, error) {
 	args := []string{"agent", "schedule"}
 	for _, option := range []struct{ flag, value string }{
-		{"--backup", changes.Backup}, {"--verify", changes.Verify}, {"--prune", changes.Prune}, {"--time", changes.DailyTime}, {"--protection-max-age", changes.ProtectionMaxAge},
+		{"--backup", changes.Backup}, {"--verify", changes.Verify}, {"--prune", changes.Prune}, {"--time", changes.DailyTime}, {"--protection-max-age", changes.ProtectionMaxAge}, {"--restore-drill", changes.RestoreDrill}, {"--source-snapshots", changes.SourceSnapshots},
 	} {
 		if option.value != "" {
 			args = append(args, option.flag, option.value)
