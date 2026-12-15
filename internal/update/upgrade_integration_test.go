@@ -23,10 +23,18 @@ func TestRecentDesktopUpgrades(t *testing.T) {
 	}
 	ctx := t.Context()
 	client := NewClient()
-	if cache := os.Getenv("SOVREL_TEST_UPGRADE_CACHE"); cache != "" {
-		server := httptest.NewServer(http.FileServer(http.Dir(cache)))
+	cache := os.Getenv("SOVREL_TEST_UPGRADE_CACHE")
+	metadata := os.Getenv("SOVREL_TEST_UPGRADE_METADATA")
+	if cache != "" {
+		metadata = cache
+	}
+	if metadata != "" {
+		server := httptest.NewServer(http.FileServer(http.Dir(metadata)))
 		defer server.Close()
-		client.PreviewURL, client.LatestURL, client.ReleaseURL = server.URL+"/releases.json", server.URL+"/latest", server.URL
+		client.PreviewURL, client.LatestURL = server.URL+"/releases.json", server.URL+"/latest"
+		if cache != "" {
+			client.ReleaseURL = server.URL
+		}
 	}
 	byTag := strings.TrimSuffix(client.LatestURL, "latest") + "tags/"
 	data, err := client.fetch(ctx, client.PreviewURL, 8<<20)

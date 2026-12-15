@@ -58,8 +58,30 @@ jobs:
           flags="-X sovrel.local/sovrel/internal/app.Version=$version"
           CGO_ENABLED=0 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel
           CGO_ENABLED=1 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel-gui
+      # Keep the read-only token out of the test process and the old binaries.
+      # Use the runner token for API metadata only. The updater still downloads
+      # the archives, checksums and signatures from the public release URLs.
+      - name: Fetch release metadata with the workflow identity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p candidate/metadata/tags
+          fields='{tag_name, draft, prerelease}'
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq "[.[] | $fields]" > candidate/metadata/releases.json
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '
+            map(select(.draft == false and .prerelease == false and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))))
+            | sort_by(.tag_name | ltrimstr("v") | split(".") | map(tonumber)) | reverse | .[:2][] | .tag_name
+          ' > candidate/stable-tags
+          while IFS= read -r tag; do
+            tag=${tag%$'\r'}
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq "$fields" > "candidate/metadata/tags/$tag"
+          done < candidate/stable-tags
       - name: Upgrade and restore from the two latest signed stable releases
         env:
+          SOVREL_TEST_UPGRADE_METADATA: ${{ github.workspace }}/candidate/metadata
           SOVREL_TEST_UPGRADE_DIR: ${{ github.workspace }}/candidate
         run: go test -mod=readonly -count=1 -timeout=15m -v -run '^TestRecentDesktopUpgrades$' ./internal/update
       - name: Real SMB server, interrupted connections and recovery
