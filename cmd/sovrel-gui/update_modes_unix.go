@@ -40,6 +40,9 @@ func launchUnixDesktopUpdate(cli string, rollback bool, pid int, channel string,
 }
 
 func runDesktopUpdateMode(args []string) (bool, error) {
+	if len(args) > 0 && args[0] == "--after-update" {
+		return handleUpdateArrival(args)
+	}
 	if len(args) == 0 || args[0] != "--desktop-update-reopen" {
 		return false, nil
 	}
@@ -67,7 +70,7 @@ func runDesktopUpdateMode(args []string) (bool, error) {
 	if background {
 		reopen = append(reopen, "--background")
 	}
-	return true, startUnixDesktop(targets.GUI, reopen...)
+	return true, reopenUnixDesktop(targets.GUI, reopen)
 }
 
 // Reopen after either outcome once the original app has exited. A failed stage

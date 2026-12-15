@@ -64,3 +64,9 @@ func trustedLinuxInstalledCLI(cli string) error {
 	}
 	return nil
 }
+
+func handleUpdateArrival([]string) (bool, error) { return false, nil }
+
+func reopenUnixDesktop(gui string, args []string) error {
+	return startUnixDesktop(gui, args...)
+}
