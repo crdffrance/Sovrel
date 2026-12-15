@@ -145,6 +145,28 @@ func (c *Client) DownloadVerified(ctx context.Context, candidate *Candidate, dir
 	return c.download(ctx, candidate, dir)
 }
 
+// DownloadVerifiedMacInstaller downloads the official migration package using
+// the same signed manifest and checksum as the desktop update archives.
+func (c *Client) DownloadVerifiedMacInstaller(ctx context.Context, candidate *Candidate, dir string) (string, error) {
+	if candidate == nil {
+		return "", errors.New("missing update candidate")
+	}
+	if err := VerifySignature(candidate.checksums, candidate.signature); err != nil {
+		return "", errors.New("unverified update candidate")
+	}
+	if _, err := orderRelease(candidate.Tag); err != nil {
+		return "", err
+	}
+	name := "sovrel-" + candidate.Tag + "-setup-macos-universal.pkg"
+	digest, err := checksumFor(candidate.checksums, name)
+	if err != nil {
+		return "", fmt.Errorf("signed release has no macOS installer: %w", err)
+	}
+	installer := *candidate
+	installer.Archive, installer.SHA256 = name, digest
+	return c.DownloadVerified(ctx, &installer, dir)
+}
+
 func extractBinary(archive, target, packageName string) (result string, err error) {
 	file, err := os.Open(archive)
 	if err != nil {

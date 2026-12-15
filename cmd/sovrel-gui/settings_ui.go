@@ -28,7 +28,11 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 			u.installDesktopUpdate(false, channel, false)
 			return
 		}
-		showConfirmation(tr("Install update?"), tr("%s will verify the downloaded update and reopen when it is installed. Your system may ask for administrator approval.", productName), func(yes bool) {
+		message := tr("%s will verify the downloaded update and reopen when it is installed. Your system may ask for administrator approval.", productName)
+		if installerMigrationNeeded() {
+			message = tr("%s will open a verified macOS installer for this one-time migration. Complete the installation, then reopen the app. Your backup plans will be kept.", productName)
+		}
+		showConfirmation(tr("Install update?"), message, func(yes bool) {
 			if yes {
 				u.installDesktopUpdate(false, channel, false)
 			}
@@ -282,6 +286,10 @@ func (u *desktopUI) maybeInstallUpdate() {
 	if !info.Available || !prefs.AutoInstall || prefs.Channel != u.updateChannel {
 		return
 	}
+	if installerMigrationNeeded() {
+		u.updateText.SetText(tr("A one-time macOS installer is required. Select Install update and approve it in Installer; automatic updates resume afterward."))
+		return
+	}
 	key := u.updateChannel + ":" + info.Tag
 	if key == u.app.Preferences().String(prefLastAutoUpdateAttempt) {
 		return
@@ -301,15 +309,25 @@ func (u *desktopUI) installDesktopUpdate(rollback bool, channel string, backgrou
 		return
 	}
 	label, message := installUpdateAction, "Preparing the signed update…"
+	installerMigration := installerMigrationNeeded() && !rollback
+	if installerMigration {
+		label, message = "Open macOS installer", "Downloading the verified macOS installer…"
+	}
 	if rollback {
 		label, message = rollbackUpdateAction, "Checking the previous version…"
 	} else if u.availableUpdate.Available && channel == u.updateChannel && loadDesktopPreferences(u.app.Preferences()).AutoInstall {
 		u.app.Preferences().SetString(prefLastAutoUpdateAttempt, channel+":"+u.availableUpdate.Tag)
 	}
 	u.updateText.SetText(tr(message))
+	onSuccess := u.app.Quit
+	if installerMigration {
+		onSuccess = func() {
+			u.updateText.SetText(tr("Complete the installation in macOS Installer, then quit and reopen %s.", productName))
+		}
+	}
 	u.actionWithCompletion(label, func() (string, error) {
 		return u.service.InstallUpdate(rollback, channel, background)
-	}, u.app.Quit)
+	}, onSuccess)
 }
 
 func (u *desktopUI) notifyAvailableUpdate(info UpdateInfo, channel string) {

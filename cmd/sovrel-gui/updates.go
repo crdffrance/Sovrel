@@ -46,6 +46,9 @@ func (s *Service) CheckUpdate(channel string) (UpdateInfo, error) {
 }
 
 func changeAutomaticUpdatePolicy(policy string) error {
+	if installerMigrationNeeded() {
+		return errors.New("install the current macOS package once to enable automatic updates")
+	}
 	targets, err := update.InstalledDesktopTargets()
 	if err != nil {
 		return err
@@ -56,6 +59,12 @@ func changeAutomaticUpdatePolicy(policy string) error {
 func (s *Service) InstallUpdate(rollback bool, channel string, background bool) (string, error) {
 	if channel != "stable" && channel != "preview" {
 		return "", errors.New(tr("update channel must be stable or preview"))
+	}
+	if installerMigrationNeeded() {
+		if rollback {
+			return "", errors.New("a previous version is unavailable until the macOS installation is migrated")
+		}
+		return prepareInstallerMigration(channel)
 	}
 	targets, err := update.InstalledDesktopTargets()
 	if err != nil {

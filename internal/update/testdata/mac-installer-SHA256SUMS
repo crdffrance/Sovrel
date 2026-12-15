@@ -1,0 +1,11 @@
+4eec87de3ab9b453fad91e7ebafafd1fb54004a71a08d80be91baa70605be158  sovrel-v0.1.55-linux-amd64.tar.gz
+b461b43377742853381c7278a8d08a6fcfc08af3a74140d185ee20c52a0cbdf7  sovrel-v0.1.55-linux-arm64.tar.gz
+1d497dc3c777ba05f64e6aa47120fcbbe820a47157aa2f07bdb197e6d590c0eb  sovrel-v0.1.55-dsm-amd64.tar.gz
+65b0b555029c125dc6c84ab142e47d60f23757e3bc31e35fc6128aa04fbac31c  sovrel-v0.1.55-dsm-arm64.tar.gz
+d29d46f9be8379fc06adbb9592182928ea1e611b0c5048bf4ab0f873286478a8  sovrel-v0.1.55-desktop-windows-amd64.zip
+b79cdf5ca3b0bc5b1ac42cea5922406ac252473a15dffd00e9689834ed6fe25d  sovrel-v0.1.55-setup-windows-amd64.exe
+08caf1b975a7406cbff77578fbabfb8672c00e631e140a6a7ad8a4ef8fa56c10  sovrel-v0.1.55-desktop-macos-amd64.tar.gz
+ffa5a1a9e9590ae865915a470d62831519dd103d644a7c5bf9c0e9cfb7b3490c  sovrel-v0.1.55-desktop-macos-arm64.tar.gz
+339b4adc1474f6ae8013849034798cc9ad57fe877cbfed2f2cdab2e6629bafec  sovrel-v0.1.55-setup-macos-universal.pkg
+65dbc6a2d1f15288ca2dc41ac8154c35c4a115b725077f93f09f62e0e1aa8af1  sovrel-v0.1.55.sbom.cdx.json
+0fe05e80a8c20b3f8674fa3b340fd94ee183400d89043b6477c0b4d5d71afcae  install-debian.sh

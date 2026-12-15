@@ -3,14 +3,20 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
+
+	"sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/update"
 )
 
 const (
@@ -18,9 +24,60 @@ const (
 	macProtectedCLI    = macProtectedRoot + "/bin/sovrel"
 	macProtectedBundle = macProtectedRoot + "/Sovrel.app"
 	macProtectedGUI    = macProtectedBundle + "/Contents/MacOS/Sovrel"
+	macLegacyGUI       = "/Applications/Sovrel.app/Contents/MacOS/Sovrel"
 )
 
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+
+func installerMigrationNeeded() bool {
+	executable, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return installerMigrationForPaths(executable, macLegacyGUI, macProtectedCLI)
+}
+
+func installerMigrationForPaths(executable, legacyGUI, protectedCLI string) bool {
+	if filepath.Clean(executable) != filepath.Clean(legacyGUI) {
+		return false
+	}
+	_, err := os.Lstat(protectedCLI)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func prepareInstallerMigration(channel string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	client := update.NewClient()
+	candidate, err := client.CheckForPlatformChannel(ctx, app.Version, "darwin", runtime.GOARCH, channel)
+	if err != nil {
+		return "", err
+	}
+	if candidate == nil {
+		return "", errors.New("the installed version is already current")
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(cache, "sovrel-installer-")
+	if err != nil {
+		return "", err
+	}
+	packagePath, err := client.DownloadVerifiedMacInstaller(ctx, candidate, dir)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	if err := exec.Command("/usr/bin/open", "-a", "Installer", packagePath).Run(); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("open verified macOS installer: %w", err)
+	}
+	return tr("Complete the installation in macOS Installer, then quit and reopen %s.", productName), nil
+}
 
 func launchElevatedDesktopUpdate(cli string, rollback bool, pid int, channel string, background bool) error {
 	if err := trustedMacDesktopBundle(); err != nil {
