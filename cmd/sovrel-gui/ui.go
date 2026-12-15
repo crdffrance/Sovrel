@@ -26,6 +26,7 @@ const (
 )
 
 type desktopUI struct {
+	policyReader                  func() (string, error)
 	fx                            visualState
 	app                           fyne.App
 	window                        fyne.Window
