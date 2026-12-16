@@ -26,6 +26,95 @@ func (s interruptedRead) Get(ctx context.Context, key string) ([]byte, error) {
 	return s.Store.Get(ctx, key)
 }
 
+// Model the on-disk states left by a process that did not run its defers.
+// Use independent packs to prove completed chunks are not fetched again.
+func TestRestoreAfterCrash(t *testing.T) {
+	r := setup(t)
+	first := r.chunks(t, "prefix")
+	last := r.chunks(t, "suffix")
+	e := r.file("report", "prefix")
+	e.Chunks = append(e.Chunks, r.v.ID("chunk", []byte("suffix")))
+	e.Size += 6
+	id := r.snapshot(t, "nas", "docs", 1, []model.Entry{e})
+	for _, tc := range []struct {
+		name, a, b        string
+		reject, published bool
+	}{
+		{name: "between writes", a: "prefix"},
+		{name: "torn write", a: "prefixsu"},
+		{name: "second interruption", a: "prefix", b: "prefixsu"},
+		{name: "second interruption reversed", a: "prefixsu", b: "prefix"},
+		{name: "full file before publication", b: "prefixsuffix"},
+		{name: "full file after publication", a: "prefixsuffix", published: true},
+		{name: "changed tail", a: "prefixx", reject: true},
+		{name: "changed shorter copy", a: "broken", b: "prefixsu", reject: true},
+		{name: "changed longer copy", a: "prefix", b: "prefixx", reject: true},
+		{name: "appended data", a: "prefixsuffix!", reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := t.TempDir()
+			tag, err := markerTag(dest, r.v, id, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts := (&restoreState{tag: tag}).partialNames(r.v, e.Path)
+			write := func(name, value string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dest, name), []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(restoreMarker, tag)
+			write(".sovrel-part-unrelated", "keep")
+			if tc.a != "" {
+				write(parts[0], tc.a)
+			}
+			if tc.b != "" {
+				write(parts[1], tc.b)
+			}
+			target := filepath.Join(dest, e.Path)
+			if tc.published {
+				if err := os.Link(filepath.Join(dest, parts[0]), target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			counts := countingPackStore{r.s, map[string]int{}}
+			err = Restore(t.Context(), counts, r.v, id, "", dest, 1)
+			if b, err := os.ReadFile(filepath.Join(dest, ".sovrel-part-unrelated")); err != nil || string(b) != "keep" {
+				t.Fatal("unrelated file touched")
+			}
+			if tc.reject {
+				if err == nil || !HasRestoreMarker(dest) {
+					t.Fatal("accepted changed data")
+				}
+				if _, err := os.Lstat(target); !os.IsNotExist(err) {
+					t.Fatal("file published")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if counts.reads[first] != 0 {
+				t.Fatal("downloaded verified prefix")
+			}
+			if tc.b == "prefixsuffix" || tc.published {
+				if counts.reads[last] != 0 {
+					t.Fatal("downloaded verified suffix")
+				}
+			} else if counts.reads[last] != 1 {
+				t.Fatal(counts.reads)
+			}
+			if b, err := os.ReadFile(target); err != nil || string(b) != "prefixsuffix" {
+				t.Fatal("wrong restored bytes")
+			}
+			if files, err := os.ReadDir(dest); err != nil || len(files) != 2 || HasRestoreMarker(dest) {
+				t.Fatal("temporary files remain", files, err)
+			}
+		})
+	}
+}
+
 func TestInterruptedRestore(t *testing.T) {
 	r := setup(t)
 	first := r.chunks(t, "complete")

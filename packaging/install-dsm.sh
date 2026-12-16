@@ -72,9 +72,10 @@ vault_dest=$admin/vault.json
 binary_dest=$admin/bin/sovrel
 for target in "$admin" "$admin/bin" "$admin/cache" "$config_dest" "$public_dest" \
   "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" \
-  "$admin/uninstall.sh" "$admin/backup-task.sh" "$admin/daemon-task.sh" "$admin/update-task.sh"; do
+  "$binary_dest.update-policy" "$admin/uninstall.sh" "$admin/backup-task.sh" "$admin/daemon-task.sh" "$admin/update-task.sh"; do
   no_link "$target"
 done
+if [ -e "$binary_dest.update-policy" ]; then regular "$binary_dest.update-policy"; fi
 # Never elevate task scripts or a vault inherited from another account.
 if [ -e "$admin" ]; then
   unsafe=$(find "$admin" -xdev \( ! -user root -o -type l -o -perm -0020 -o -perm -0002 \) -print -quit) ||

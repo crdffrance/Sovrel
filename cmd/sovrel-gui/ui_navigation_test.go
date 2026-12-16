@@ -210,10 +210,10 @@ func TestPlanScheduleSavesAutomatically(t *testing.T) {
 	}
 	u.dispatch(func() {
 		cadence.SetText("12h")
-		cadence.SetText("7d")
+		cadence.SetText(tr("Every 7 days"))
 	})
 	waitDesktop(t, u, func() bool { return u.overview.BackupInterval == "7d" })
-	u.dispatch(func() { cadence.SetText("daily") })
+	u.dispatch(func() { cadence.SetText(tr("Daily")) })
 	waitDesktop(t, u, func() bool { return u.overview.BackupInterval == "daily" })
 	u.dispatch(func() {
 		if canvas.Overlays().Top() != editor || !clockForm.Visible() {
@@ -238,7 +238,7 @@ func TestPlanScheduleSavesAutomatically(t *testing.T) {
 		}).(*widget.Accordion)
 		maintenance.Open(0)
 		verify := maintenance.Items[0].Detail.(*widget.Form).Items[0].Widget.(*widget.SelectEntry)
-		verify.SetText("7d")
+		verify.SetText(tr("Every 7 days"))
 		test.Tap(journeyDialogButton(canvas, "Done"))
 	})
 	waitDesktop(t, u, func() bool { return u.overview.BackupTime == "03:45" && u.overview.VerifyInterval == "7d" })
@@ -497,6 +497,52 @@ func TestPlanSelectionStaysOnRunningPlan(t *testing.T) {
 	u.selectPlan("photos")
 	if u.service.selectedPlan() != "default" {
 		t.Fatal("plan changed during an operation")
+	}
+}
+
+func TestSetupPhraseValidationAndSchedulePosition(t *testing.T) {
+	u := testDesktop(t)
+	u.showWizard("", false)
+	w := u.wizard
+	defer w.dialog.Hide()
+	w.render(2)
+	y := w.automatic.Position().Y
+	if y <= 0 {
+		t.Fatal("automatic backup checkbox was not laid out")
+	}
+	for _, value := range []string{"é", strings.Repeat("界", 23), strings.Repeat("Aé", 20), ""} {
+		w.phrase.SetText(value)
+		w.confirm.SetText(value)
+		if got := w.automatic.Position().Y; got != y {
+			t.Fatalf("automatic checkbox moved from %.0f to %.0f", y, got)
+		}
+	}
+	short := strings.Repeat("é", 12)
+	w.phrase.SetText(short)
+	w.confirm.SetText(short)
+	w.submit()
+	if w.working || !strings.Contains(w.message.Text, "24 characters") {
+		t.Fatal("counted UTF-8 bytes as secret phrase characters")
+	}
+}
+
+func TestAgentFailureKeepsRecoveryAndFirstBackup(t *testing.T) {
+	t.Setenv("SOVREL_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	u := testDesktop(t)
+	u.showFirstBackup("default", false, desktopSessionError{})
+	c := u.window.Canvas()
+	for _, button := range []string{"Open recovery kit", "Back up now", "Not now"} {
+		if b := journeyDialogButton(c, button); b == nil || b.Disabled() {
+			t.Fatalf("missing first backup action %q", button)
+		}
+	}
+	for _, fragment := range []string{"Linux user service", "save a recovery kit"} {
+		if journeyDialogObject(c, func(obj fyne.CanvasObject) bool {
+			label, ok := obj.(*widget.Label)
+			return ok && strings.Contains(label.Text, fragment)
+		}) == nil {
+			t.Fatalf("setup feedback missing %q", fragment)
+		}
 	}
 }
 

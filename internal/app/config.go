@@ -15,6 +15,7 @@ import (
 
 	ds "github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/capture"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
@@ -24,42 +25,46 @@ import (
 )
 
 type Config struct {
-	Alerts           *AlertSettings        `yaml:"alerts,omitempty"`
-	CleanupPaused    bool                  `yaml:"cleanup_paused,omitempty"`
-	PauseOnBattery   bool                  `yaml:"pause_on_battery,omitempty"`
-	RateHours        string                `yaml:"transfer_hours,omitempty"`
-	PauseUntil       time.Time             `yaml:"pause_until,omitempty"`
-	OnReconnect      bool                  `yaml:"backup_on_reconnect,omitempty"`
-	WatchChanges     bool                  `yaml:"watch_changes,omitempty"`
-	Adaptive         bool                  `yaml:"adaptive_workers,omitempty"`
-	RateMiB          int                   `yaml:"transfer_mib_per_second,omitempty"`
-	ReviewedChanges  []string              `yaml:"reviewed_changes,omitempty"`
-	ExtendedMetadata bool                  `yaml:"extended_metadata,omitempty"`
-	RestoreDrill     string                `yaml:"restore_drill,omitempty"`
-	ProtectedPaths   []string              `yaml:"protected_paths"`
-	Host             string                `yaml:"host"`
-	Repository       store.Config          `yaml:"repository"`
-	Replica          *store.Config         `yaml:"replica"`
-	CacheDir         string                `yaml:"cache_dir"`
-	LocalVault       string                `yaml:"local_vault"`
-	SecretFile       string                `yaml:"secret_file"`
-	SecretMode       string                `yaml:"secret_mode"`
-	PublicKey        string                `yaml:"recovery_public_key"`
-	VerifyDays       int                   `yaml:"verify_days"`
-	BackupTime       string                `yaml:"backup_time"`
-	BackupInterval   string                `yaml:"backup_interval"`
-	ProtectionMaxAge string                `yaml:"protection_max_age,omitempty"`
-	VerifyInterval   string                `yaml:"verify_interval"`
-	PruneInterval    string                `yaml:"prune_interval"`
-	Encryption       string                `yaml:"encryption"`
-	RetentionDays    int                   `yaml:"retention_days"`
-	Retention        *maint.RetentionTiers `yaml:"retention,omitempty"`
-	PinnedSnapshots  []string              `yaml:"pinned_snapshots,omitempty"`
-	LegacyRetention  map[string]int        `yaml:"legacy_retention"`
-	Compression      string                `yaml:"compression"`
-	SourceSnapshots  string                `yaml:"source_snapshots"`
-	SkipLockedFiles  *bool                 `yaml:"skip_locked_files,omitempty"`
-	Jobs             []model.Job           `yaml:"backups"`
+	AutoRepair          bool                  `yaml:"auto_repair,omitempty"`
+	CheckRecoveryPhrase bool                  `yaml:"check_recovery_phrase,omitempty"`
+	Alerts              *AlertSettings        `yaml:"alerts,omitempty"`
+	CleanupPaused       bool                  `yaml:"cleanup_paused,omitempty"`
+	PauseOnBattery      bool                  `yaml:"pause_on_battery,omitempty"`
+	RateHours           string                `yaml:"transfer_hours,omitempty"`
+	PauseUntil          time.Time             `yaml:"pause_until,omitempty"`
+	OnReconnect         bool                  `yaml:"backup_on_reconnect,omitempty"`
+	WatchPaths          []string              `yaml:"watch_paths,omitempty"`
+	WatchChanges        bool                  `yaml:"watch_changes,omitempty"`
+	QuietBackup         bool                  `yaml:"quiet_backup,omitempty"`
+	Adaptive            bool                  `yaml:"adaptive_workers,omitempty"`
+	RateMiB             int                   `yaml:"transfer_mib_per_second,omitempty"`
+	ReviewedChanges     []string              `yaml:"reviewed_changes,omitempty"`
+	ExtendedMetadata    bool                  `yaml:"extended_metadata,omitempty"`
+	RestoreDrill        string                `yaml:"restore_drill,omitempty"`
+	ProtectedPaths      []string              `yaml:"protected_paths"`
+	Host                string                `yaml:"host"`
+	Repository          store.Config          `yaml:"repository"`
+	Replica             *store.Config         `yaml:"replica"`
+	CacheDir            string                `yaml:"cache_dir"`
+	LocalVault          string                `yaml:"local_vault"`
+	SecretFile          string                `yaml:"secret_file"`
+	SecretMode          string                `yaml:"secret_mode"`
+	PublicKey           string                `yaml:"recovery_public_key"`
+	VerifyDays          int                   `yaml:"verify_days"`
+	BackupTime          string                `yaml:"backup_time"`
+	BackupInterval      string                `yaml:"backup_interval"`
+	ProtectionMaxAge    string                `yaml:"protection_max_age,omitempty"`
+	VerifyInterval      string                `yaml:"verify_interval"`
+	PruneInterval       string                `yaml:"prune_interval"`
+	Encryption          string                `yaml:"encryption"`
+	RetentionDays       int                   `yaml:"retention_days"`
+	Retention           *maint.RetentionTiers `yaml:"retention,omitempty"`
+	PinnedSnapshots     []string              `yaml:"pinned_snapshots,omitempty"`
+	LegacyRetention     map[string]int        `yaml:"legacy_retention"`
+	Compression         string                `yaml:"compression"`
+	SourceSnapshots     string                `yaml:"source_snapshots"`
+	SkipLockedFiles     *bool                 `yaml:"skip_locked_files,omitempty"`
+	Jobs                []model.Job           `yaml:"backups"`
 
 	encryptionDefaulted bool
 }
@@ -127,6 +132,12 @@ func readConfig(path string) (Config, error) {
 	}
 	if c.Repository.Remote != nil {
 		return c, errors.New("remote profiles are supported only on the replica")
+	}
+	if c.AutoRepair && c.Replica == nil {
+		return c, errors.New("auto_repair requires a second copy")
+	}
+	if c.CheckRecoveryPhrase && c.SecretMode != "phrase" {
+		return c, errors.New("check_recovery_phrase requires phrase mode")
 	}
 	if c.Replica != nil && c.Replica.Remote != nil {
 		if err := store.ValidateRemote(*c.Replica); err != nil {
@@ -323,7 +334,14 @@ func readConfig(path string) (Config, error) {
 			return c, fmt.Errorf("invalid or duplicate backup name %q", j.Name)
 		}
 		seen[j.Name] = true
-		if (len(j.Roots) == 0) == (j.Database == nil) {
+		if j.Capture != nil {
+			if len(j.Roots) > 0 || j.Database != nil {
+				return c, errors.New("capture jobs must be separate from folders and databases")
+			}
+			if err := capture.Validate(*j.Capture); err != nil {
+				return c, fmt.Errorf("%s: %w", j.Name, err)
+			}
+		} else if (len(j.Roots) == 0) == (j.Database == nil) {
 			return c, fmt.Errorf("%s: specify either roots or database", j.Name)
 		}
 		if j.RetentionDays < 0 || j.RetentionDays > 36500 {

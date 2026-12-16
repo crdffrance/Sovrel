@@ -15,6 +15,52 @@ import (
 
 const scheduleInputDelay = 350 * time.Millisecond
 
+// Only display labels are localized. Preserve custom intervals and keep
+// the daily wall clock distinct from an elapsed 24-hour interval.
+var schedulePresets = []struct{ value, label, duration string }{
+	{"daily", "Daily", ""},
+	{"6h", "Every 6 hours", ""},
+	{"12h", "Every 12 hours", ""},
+	{"24h", "Every 24 hours", "24 hours"},
+	{"7d", "Every 7 days", "7 days"},
+	{"30d", "Every 30 days", "30 days"},
+	{"off", "Off", ""},
+	{"auto", "Automatic", ""},
+}
+
+func scheduleLabel(value string, age bool) string {
+	for _, p := range schedulePresets {
+		if p.value == value {
+			if age && p.duration != "" {
+				return tr(p.duration)
+			}
+			return tr(p.label)
+		}
+	}
+	return value
+}
+
+func scheduleValue(text string) string {
+	text = strings.TrimSpace(text)
+	for _, p := range schedulePresets {
+		if text == tr(p.label) || p.duration != "" && text == tr(p.duration) {
+			return p.value
+		}
+	}
+	return text
+}
+
+func scheduleEntry(value string, choices ...string) *widget.SelectEntry {
+	age := slices.Contains(choices, "auto")
+	labels := make([]string, len(choices))
+	for i, choice := range choices {
+		labels[i] = scheduleLabel(choice, age)
+	}
+	entry := widget.NewSelectEntry(labels)
+	entry.SetText(scheduleLabel(value, age))
+	return entry
+}
+
 func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	saved := app.AgentSchedule{Backup: data.BackupInterval, Verify: data.VerifyInterval, Prune: data.PruneInterval, DailyTime: data.BackupTime, ProtectionMaxAge: data.ProtectionMaxAge}
 	saved.RestoreDrill, saved.SourceSnapshots = data.RestoreDrill, data.SourceSnapshots
@@ -62,11 +108,11 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 	retry.Hide()
 
 	draft := func() (app.AgentSchedule, error) {
-		next := app.AgentSchedule{Backup: "off", Verify: strings.TrimSpace(verify.Text), Prune: strings.TrimSpace(prune.Text), DailyTime: saved.DailyTime, ProtectionMaxAge: strings.TrimSpace(age.Text)}
+		next := app.AgentSchedule{Backup: "off", Verify: scheduleValue(verify.Text), Prune: scheduleValue(prune.Text), DailyTime: saved.DailyTime, ProtectionMaxAge: scheduleValue(age.Text)}
 		next.RestoreDrill = drillKeys[drill.SelectedIndex()]
 		next.SourceSnapshots = freezeKeys[freeze.SelectedIndex()]
 		if automatic.Checked {
-			next.Backup = strings.TrimSpace(cadence.Text)
+			next.Backup = scheduleValue(cadence.Text)
 			if next.Backup == "" || next.Backup == "off" {
 				return next, errors.New(tr("enter a backup frequency such as daily or 6h"))
 			}
@@ -80,7 +126,13 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 		if next.Verify == "" || next.Prune == "" {
 			return next, errors.New(tr("enter a verification and cleanup interval or choose off"))
 		}
-		return next, next.Validate()
+		if _, err := time.Parse("15:04", next.DailyTime); len(next.DailyTime) != 5 || err != nil {
+			return next, errors.New(tr("daily time must be HH:MM"))
+		}
+		if err := next.Validate(); err != nil {
+			return next, errors.New(tr("Enter an interval from 1m to 365d, for example 6h or 7d."))
+		}
+		return next, nil
 	}
 
 	var timer *time.Timer
@@ -190,7 +242,7 @@ func (u *desktopUI) editSchedule(data Overview) (fyne.CanvasObject, func()) {
 		} else {
 			cadence.Disable()
 		}
-		if automatic.Checked && strings.TrimSpace(cadence.Text) == "daily" {
+		if automatic.Checked && scheduleValue(cadence.Text) == "daily" {
 			clockRow.Show()
 		} else {
 			clockRow.Hide()

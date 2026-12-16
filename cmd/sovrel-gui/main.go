@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -15,6 +16,19 @@ import (
 	sovrelapp "sovrel.local/sovrel/internal/app"
 	"sovrel.local/sovrel/internal/model"
 )
+
+// Fyne creates its own subdirectories, but expects the XDG cache root to
+// exist already. Minimal Linux profiles can start without even ~/.cache.
+func prepareDesktopCache() error {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("desktop cache path must be absolute")
+	}
+	return os.MkdirAll(dir, 0700)
+}
 
 func main() {
 	if handled, err := runDesktopUpdateMode(os.Args[1:]); handled {
@@ -74,6 +88,11 @@ func main() {
 			appID = "fr.crdf.sovrel.smoke"
 		}
 	}
+	if runtime.GOOS == "linux" {
+		if err := prepareDesktopCache(); err != nil {
+			fyne.LogError("Could not prepare the desktop cache", err)
+		}
+	}
 	a := fyneapp.NewWithID(appID)
 	var languageErr error
 	desktopMessages, languageErr = loadDesktopMessages(selectedDesktopLanguage(a.Preferences()).code)
@@ -120,12 +139,15 @@ func main() {
 		}()
 	})
 	window.Resize(fyne.NewSize(1100, 760))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	window.SetCloseIntercept(func() {
 		ui.windowHidden = true
 		ui.syncMotion()
 		ui.fx.notice.hide()
 		window.Hide()
 		ui.lockDesktop()
+		ui.guardHiddenWindow(ctx, true)
 	})
 	if hasTray {
 		ui.configureTray(desk, icon)
@@ -139,10 +161,13 @@ func main() {
 			fyne.LogError("Could not apply the Dock icon setting", err)
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	defer ui.service.shutdown()
 	if !smoke {
+		installFileService(ui)
+		if len(os.Args) == 3 && os.Args[1] == "--restore-file" {
+			path := os.Args[2]
+			fyne.Do(func() { ui.fileRequest(path) })
+		}
 		go ui.service.monitorAgent(ctx)
 		go ui.watchDisplay(ctx)
 		if afterUpdate != "" {
@@ -185,6 +210,7 @@ func main() {
 	}
 	if background {
 		window.Hide()
+		ui.guardHiddenWindow(ctx, false)
 	} else {
 		window.Show()
 	}

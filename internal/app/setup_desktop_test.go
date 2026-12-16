@@ -12,6 +12,21 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
+func TestDesktopShortUnicodeSecretDoesNotWriteProfile(t *testing.T) {
+	root := t.TempDir()
+	layout := setupLayout{admin: root, config: filepath.Join(root, "config.yaml"), vault: filepath.Join(root, "vault.json"), secret: filepath.Join(root, "secret")}
+	req := DesktopSetup{Host: "test", Source: t.TempDir(), RepositoryType: "local", LocalPath: filepath.Join(root, "repo"), Phrase: strings.Repeat("é", 12)}
+	if _, err := setupDesktopWithLayout(t.Context(), req, layout); err == nil || !strings.Contains(err.Error(), "24 characters") {
+		t.Fatalf("wrong setup validation: %v", err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("invalid input wrote local state: %v, %v", entries, err)
+	}
+	if err := vault.ValidatePassphrase([]byte(strings.Repeat("界", 24))); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDesktopSetupLocalBackupRestore(t *testing.T) {
 	root := t.TempDir()
 	admin := filepath.Join(root, "admin")

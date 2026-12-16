@@ -48,6 +48,40 @@ func initCodecs() error {
 	return codecErr
 }
 
+// Skip another compression pass for recognized media only if the
+// interior also looks compressed. A magic prefix alone is a poor predictor.
+func compressedMedia(data []byte) bool {
+	if len(data) < 16<<10 {
+		return false
+	}
+	switch string(data[:4]) {
+	case "\x28\xb5\x2f\xfd", "PK\x03\x04", "\x89PNG", "\xfd7zX":
+	default:
+		if !bytes.HasPrefix(data, []byte{0x1f, 0x8b, 8}) && !bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}) {
+			return false
+		}
+	}
+	for _, start := range []int{len(data) / 4, len(data) / 2, len(data) - 4096} {
+		var counts [256]int
+		for _, b := range data[start : start+4096] {
+			counts[b]++
+		}
+		distinct := 0
+		for _, count := range counts {
+			if count > 192 {
+				return false
+			}
+			if count > 0 {
+				distinct++
+			}
+		}
+		if distinct < 240 {
+			return false
+		}
+	}
+	return true
+}
+
 // frame encodes the clear length and codec before wrapping the object in AEAD.
 func frame(data []byte, profile string) ([]byte, int, error) {
 	if len(data) > maxManifest {
@@ -56,9 +90,9 @@ func frame(data []byte, profile string) ([]byte, int, error) {
 	if err := initCodecs(); err != nil {
 		return nil, 0, err
 	}
-	codec := byte(0)
-	body := data
-	if profile != "off" && len(data) > 32 && !(profile == "auto" && highEntropy(data)) {
+	const headerSize = 5
+	var encoded []byte
+	if profile != "off" && len(data) > 32 && !(profile == "auto" && (compressedMedia(data) || highEntropy(data))) {
 		encoder := fastEncoder
 		if profile == "balanced" {
 			balancedOnce.Do(func() {
@@ -69,15 +103,23 @@ func frame(data []byte, profile string) ([]byte, int, error) {
 			}
 			encoder = balancedEncoder
 		}
-		b := encoder.EncodeAll(data, nil)
-		if len(b) < len(body) {
-			codec = 1
-			body = b
+		// Reserve the framing bytes in the compressor's destination. Avoid
+		// allocating an input-sized output and copying the compressed result.
+		capacity := min(len(data)+32, min(512<<10, max(512, len(data)/4)))
+		encoded = encoder.EncodeAll(data, make([]byte, headerSize, headerSize+capacity))
+		if len(encoded)-headerSize < len(data) {
+			encoded[0] = 1
+			binary.BigEndian.PutUint32(encoded[1:headerSize], uint32(len(data)))
+			return encoded, len(data) + headerSize - len(encoded), nil
 		}
 	}
-	header := [5]byte{codec}
+	var header [headerSize]byte
 	binary.BigEndian.PutUint32(header[1:], uint32(len(data)))
-	return append(header[:], body...), len(data) - len(body), nil
+	if cap(encoded) >= len(data)+headerSize {
+		copy(encoded, header[:])
+		return append(encoded[:headerSize], data...), 0, nil
+	}
+	return append(header[:], data...), 0, nil
 }
 
 func unframe(b []byte, limit int) ([]byte, error) {

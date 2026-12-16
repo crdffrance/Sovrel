@@ -20,7 +20,7 @@ func simplifyConfig(configPath string, out io.Writer) error {
 	}
 	legacy := 0
 	for _, job := range c.Jobs {
-		if job.Database == nil && job.Path == "" {
+		if job.Database == nil && job.Capture == nil && job.Path == "" {
 			legacy++
 		}
 	}
@@ -35,12 +35,12 @@ func simplifyConfig(configPath string, out io.Writer) error {
 			seenPaths[job.Path] = true
 			seenNames[job.Name] = true
 		}
-		if job.Database != nil {
+		if job.Database != nil || job.Capture != nil {
 			seenNames[job.Name] = true
 		}
 	}
 	for _, job := range c.Jobs {
-		if job.Path != "" || job.Database != nil {
+		if job.Path != "" || job.Database != nil || job.Capture != nil {
 			continue
 		}
 		for _, root := range job.Roots {

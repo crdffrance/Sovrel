@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -96,6 +98,44 @@ func watchRoots(c Config) []string {
 	return roots
 }
 
+func watchContains(dir, name string) bool {
+	rel, err := filepath.Rel(dir, name)
+	return err == nil && filepath.IsLocal(rel)
+}
+func validateWatchPaths(c Config, paths []string) error {
+	if len(paths) > 256 {
+		return errors.New("choose up to 256 watch paths")
+	}
+	roots := watchRoots(c)
+	for _, p := range paths {
+		found := false
+		for _, r := range roots {
+			if filepath.IsAbs(p) && !strings.ContainsAny(p, "\x00\r\n") && watchContains(r, p) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errors.New("choose files or folders within this plan's sources")
+		}
+	}
+	return nil
+}
+
+// Ancestors must remain watched. Editors often publish by replacing a file
+// or moving a whole directory. A trigger always requests a normal full scan.
+func watchMatches(paths []string, p string) bool {
+	if len(paths) == 0 {
+		return true
+	}
+	for _, candidate := range paths {
+		if watchContains(p, candidate) || watchContains(candidate, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func watchScope(roots []string) string {
 	h := sha256.New()
 	for _, root := range roots {
@@ -121,6 +161,25 @@ func watchWithRecovery(ctx context.Context, c Config, path string, out chan stru
 	if len(roots) == 0 {
 		return
 	}
+	paths := c.WatchPaths
+	if validateWatchPaths(c, paths) != nil {
+		log.warn("Watched paths no longer match the source folders. Monitoring all configured folders.")
+		paths = nil
+	}
+	if runtime.GOOS == "darwin" && len(paths) > 0 {
+		// FSEvents can report /private/var for a root configured as /var.
+		aliases := append([]string(nil), paths...)
+		for _, root := range roots {
+			if real, e := filepath.EvalSymlinks(root); e == nil && real != root {
+				for _, item := range paths {
+					if rel, e := filepath.Rel(root, item); e == nil && filepath.IsLocal(rel) {
+						aliases = append(aliases, filepath.Join(real, rel))
+					}
+				}
+			}
+		}
+		paths = aliases
+	}
 	exclude := c.options(path).ExcludePaths
 	skip := func(p string) bool {
 		for _, d := range exclude {
@@ -128,7 +187,7 @@ func watchWithRecovery(ctx context.Context, c Config, path string, out chan stru
 				return true
 			}
 		}
-		return false
+		return !watchMatches(paths, p)
 	}
 	delay := time.Minute
 	gap := false

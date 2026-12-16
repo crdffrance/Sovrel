@@ -13,8 +13,8 @@ func privilegedAgent(action string) (string, error) {
 	if action != "enable" && action != "disable" {
 		return "", errors.New("invalid agent action")
 	}
-	if output, err := exec.Command("systemctl", "--user", "show-environment").CombinedOutput(); err != nil {
-		return "", fmt.Errorf("a running systemd user manager is required: %s: %w", strings.TrimSpace(string(output)), err)
+	if err := exec.Command("systemctl", "--user", "show-environment").Run(); err != nil {
+		return "", desktopSessionError{}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

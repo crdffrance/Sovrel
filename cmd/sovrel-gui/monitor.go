@@ -97,27 +97,61 @@ type agentNoticeState struct {
 	lastSuccess       time.Time
 	lastLogged        string
 	backupNotice      string
+	agentMissingSince time.Time
 	maintenanceNotice string
 }
 
+func missingScheduledAgent(state app.DesktopPlanState, now time.Time) bool {
+	return !state.AgentRunning && state.BackupInterval != "off" && state.BackupInterval != "" && !state.PauseUntil.After(now)
+}
+
+func overduePlan(state app.DesktopPlanState, now time.Time) bool {
+	complete := state.LastComplete
+	if complete.IsZero() && state.SkippedLockedFiles+state.SkippedSourceEntries == 0 {
+		complete = state.LastSuccess
+	}
+	return !state.PauseUntil.After(now) && app.ProtectionOverdue(now, state.BackupInterval, state.ProtectionMaxAge, complete, state.ProtectionSince)
+}
+
 func agentProblemText(state app.DesktopPlanState) string {
+	now := time.Now()
 	missingAgent := ""
-	if state.BackupInterval != "off" && state.BackupInterval != "" && !state.AgentRunning {
-		missingAgent = "Automatic backups are enabled, but the background agent is not running."
+	if missingScheduledAgent(state, now) {
+		missingAgent = tr("Automatic backups are enabled, but the background agent is not running.")
 	}
 	partial := ""
 	if state.SkippedLockedFiles+state.SkippedSourceEntries > 0 {
 		partial = "The latest backup omitted files. Review its restore point."
 	}
 	stale := ""
-	complete := state.LastComplete
-	if complete.IsZero() && partial == "" {
-		complete = state.LastSuccess
-	}
-	if !state.PauseUntil.After(time.Now()) && app.ProtectionOverdue(time.Now(), state.BackupInterval, state.ProtectionMaxAge, complete, state.ProtectionSince) {
-		stale = "No recent complete restore point. Review the backup schedule and latest activity."
+	if overduePlan(state, now) {
+		stale = tr("No recent complete restore point. Check the latest activity and omitted files.")
 	}
 	return strings.Join(nonEmpty(state.ChangeAlert, missingAgent, partial, stale, state.AgentError, state.BackupError, state.VerifyError, state.PruneError), "\n")
+}
+
+// The supervisor starts asynchronously and polls for new plans. Keep the
+// in-app status immediate, but don't send a desktop failure during startup.
+func (n *agentNoticeState) backupProblem(s app.DesktopPlanState, now time.Time) (title, detail string) {
+	missing := missingScheduledAgent(s, now)
+	if !missing {
+		n.agentMissingSince = time.Time{}
+	} else if n.agentMissingSince.IsZero() {
+		n.agentMissingSince = now
+	}
+	switch {
+	case s.BackupError != "":
+		return "Backup failed", s.BackupError
+	case s.AgentError != "":
+		return "Background agent needs attention", s.AgentError
+	case missing:
+		if now.Sub(n.agentMissingSince) >= 20*time.Second {
+			return "Automatic backup agent is stopped", ""
+		}
+	case overduePlan(s, now):
+		return "Complete backup overdue", ""
+	}
+	return "", ""
 }
 
 func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, last map[string]*agentNoticeState) {
@@ -135,15 +169,13 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 		}
 		state.lastLogged = problems
 	}
-	backupError := status.BackupError
-	if backupError == "" && (status.AgentError != "" || status.BackupInterval != "" && status.BackupInterval != "off" && !status.AgentRunning || !status.PauseUntil.After(time.Now()) && app.ProtectionOverdue(time.Now(), status.BackupInterval, status.ProtectionMaxAge, status.LastComplete, status.ProtectionSince)) {
-		backupError = problems
-	}
-	if backupError == "" {
+	now := time.Now()
+	title, detail := state.backupProblem(status, now)
+	if title == "" {
 		state.backupNotice = ""
-	} else if backupError != state.backupNotice && opts.Enabled && opts.BackupFailures {
-		if s.notify("Backup failed", planLabel+" · "+tr("See Activity for details.")) == nil {
-			state.backupNotice = backupError
+	} else if key := title + "\n" + detail; key != state.backupNotice && opts.Enabled && opts.BackupFailures && !quietNow(opts.QuietHours, now.Hour()) {
+		if s.notify(title, planLabel+" · "+tr("See Activity for details.")) == nil {
+			state.backupNotice = key
 		}
 	}
 	maintenanceError := status.ChangeAlert + status.VerifyError + "\n" + status.PruneError

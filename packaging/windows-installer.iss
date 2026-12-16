@@ -76,6 +76,12 @@ Name: "{app}"; Flags: uninsalwaysuninstall
 [Icons]
 Name: "{commonprograms}\CRDF Sovrel"; Filename: "{app}\Sovrel-GUI.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Sovrel.ico"; Comment: "CRDF Sovrel backups"
 
+[Registry]
+Root: HKLM; Subkey: "Software\Classes\*\shell\CRDFSovrel"; ValueType: string; ValueData: "Restore with CRDF Sovrel..."; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Classes\*\shell\CRDFSovrel"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\Sovrel.ico"
+Root: HKLM; Subkey: "Software\Classes\*\shell\CRDFSovrel"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"
+Root: HKLM; Subkey: "Software\Classes\*\shell\CRDFSovrel\command"; ValueType: string; ValueData: """{app}\Sovrel-GUI.exe"" --restore-file ""%1"""
+
 [InstallDelete]
 Type: files; Name: "{commonprograms}\Sovrel.lnk"
 
@@ -164,3 +170,7 @@ end;
 
 [UninstallDelete]
 Type: files; Name: "{app}\sovrel.exe.update-policy"
+Type: files; Name: "{app}\sovrel.exe.update-status.json"
+Type: files; Name: "{app}\sovrel.exe.update.log"
+Type: files; Name: "{app}\sovrel.exe.update.lock"
+Type: files; Name: "{app}\.sovrel-desktop-update-*.exe"

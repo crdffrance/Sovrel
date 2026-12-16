@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"fmt"
@@ -13,6 +14,26 @@ import (
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
+
+func TestSetupPreservesCredentialBytes(t *testing.T) {
+	for _, ending := range []string{"\n", "\r\n"} {
+		for _, value := range []string{"  " + strings.Repeat("界", 24) + " ", strings.Repeat("é", 2048)} {
+			p := setupPrompt{in: bufio.NewReader(strings.NewReader("yes" + ending + strings.Repeat(value+ending, 2))), out: io.Discard}
+			if got, err := p.ask("label", ""); err != nil || got != "yes" {
+				t.Fatalf("unexpected answer %q, %v", got, err)
+			}
+			if got, err := p.passphrase(); err != nil || string(got) != value {
+				t.Fatalf("secret changed during input, %v", err)
+			}
+		}
+	}
+	for _, value := range []string{strings.Repeat("é", 2049), "embedded\rcarriage return", "invalid\x00answer"} {
+		p := setupPrompt{in: bufio.NewReader(strings.NewReader(value + "\r\n")), out: io.Discard}
+		if _, err := p.secret("password"); err == nil {
+			t.Fatal("invalid secret accepted")
+		}
+	}
+}
 
 func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	dir := t.TempDir()

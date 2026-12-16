@@ -11,6 +11,12 @@ import (
 	"syscall"
 )
 
+// MakeRestoreTestDir chooses a workspace for temporary restores. The caller
+// must restrict the new directory before materializing any backup data.
+func MakeRestoreTestDir(cache, pattern string) (string, error) {
+	return os.MkdirTemp(cache, pattern)
+}
+
 func Check(path string, info os.FileInfo) error {
 	if info.Mode().Perm()&0077 != 0 {
 		return fmt.Errorf("permissions on %s must be 0600 or stricter", path)
@@ -39,6 +45,8 @@ func CheckDirectory(path string, info os.FileInfo) error {
 func CheckKeyDirectory(path string, info os.FileInfo) error { return CheckDirectory(path, info) }
 
 func Restrict(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
+
+func RestrictRepositoryOpen(file *os.File) error { return RestrictOpen(file, 0700) }
 
 func RestrictOpen(file *os.File, mode os.FileMode) error { return file.Chmod(mode) }
 

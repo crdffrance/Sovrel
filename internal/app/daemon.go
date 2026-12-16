@@ -714,10 +714,45 @@ func printControls(c Config, out io.Writer) {
 	if c.RateHours != "" {
 		fmt.Fprintf(out, "transfer_hours=%s\n", c.RateHours)
 	}
-	fmt.Fprintf(out, "backup_on_reconnect=%t watch_changes=%t adaptive_workers=%t transfer_mib_per_second=%d\n", c.OnReconnect, c.WatchChanges, c.Adaptive, c.RateMiB)
+	fmt.Fprintf(out, "backup_on_reconnect=%t watch_changes=%t adaptive_workers=%t transfer_mib_per_second=%d quiet_backup=%t watch_paths=%d\n", c.OnReconnect, c.WatchChanges, c.Adaptive, c.RateMiB, c.QuietBackup, len(c.WatchPaths))
 }
+
+// The installed supervisor can be up before its first backup plan exists.
+// Only classify the known installation path. A missing custom YAML file,
+// damaged profile or broken symlink must still fail explicitly.
+func missingPlanStatus(layout setupLayout, configPath string, out io.Writer, cause error) error {
+	if filepath.Clean(configPath) != filepath.Clean(layout.config) {
+		return cause
+	}
+	if _, err := os.Lstat(configPath); !errors.Is(err, os.ErrNotExist) {
+		return cause
+	}
+	removed := PlanRemoved(configPath)
+	if _, err := os.Lstat(layout.vault); !errors.Is(err, os.ErrNotExist) && !removed {
+		return fmt.Errorf("the installed configuration is missing and the existing vault may need recovery. Restore the original configuration before starting a new plan: %w", cause)
+	}
+	plans, err := ListPlans(configPath)
+	if err != nil {
+		return err
+	}
+	if removed || len(plans) > 0 {
+		fmt.Fprintf(out, "daemon=no_default_plan\nplans=%d\nRun sovrel plan list to check the remaining plans.\n", len(plans))
+		return nil
+	}
+	if err := checkRegular(layout.public); err != nil {
+		return cause
+	}
+	fmt.Fprintln(out, "daemon=unconfigured\nplans=0\nNo plan yet. Open CRDF Sovrel or run sovrel setup to configure backups.")
+	return nil
+}
+
 func daemonStatus(configPath string, out io.Writer) error {
 	c, err := readConfig(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		if layout, e := installedSetupLayout(); e == nil {
+			return missingPlanStatus(layout, configPath, out, err)
+		}
+	}
 	if err != nil {
 		return err
 	}

@@ -83,7 +83,7 @@ func testRestoreSamples(ctx context.Context, s store.Store, v *vault.Vault, cach
 	if err = os.MkdirAll(cache, 0700); err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp(cache, ".restore-test-*")
+	dir, err := privatefile.MakeRestoreTestDir(cache, ".restore-test-*")
 	if err != nil {
 		return err
 	}
@@ -129,6 +129,6 @@ func exerciseFile(ctx context.Context, r *blockReader, dir string, e model.Entry
 	if err != nil {
 		return err
 	}
-	_, err = checkFile(ctx, f, e, r.v, r.c, scratch, nil, nil)
+	_, err = checkFile(ctx, f, e, r.v, r.c, scratch, nil)
 	return errors.Join(err, f.Close(), os.Remove(name))
 }

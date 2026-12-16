@@ -72,8 +72,20 @@ func TestDrillAndColdRestore(t *testing.T) {
 		t.Fatal("fallback after compaction", err)
 	}
 	r.commitSnapshot(t, model.Snapshot{Host: "host", Job: "db", Version: 1, Created: time.Now().Add(time.Hour), SkippedLockedFiles: 1})
-	if err := RestoreDrill(ctx, store, r.v, t.TempDir(), "host", []model.Job{job}, 1, nil, nil); err == nil {
-		t.Fatal("partial point accepted")
+	for _, tc := range []struct {
+		jobs             []model.Job
+		missing, partial bool
+	}{
+		{[]model.Job{job}, false, true},
+		{[]model.Job{{Name: "absent"}}, true, false},
+		{[]model.Job{job, {Name: "absent"}}, true, true},
+	} {
+		err := RestoreDrill(ctx, store, r.v, t.TempDir(), "host", tc.jobs, 1, nil, func(string, string, time.Duration) {
+			t.Error("fell back to a previous complete point")
+		})
+		if errors.Is(err, ErrDrillPartial) != tc.partial || errors.Is(err, ErrDrillMissing) != tc.missing {
+			t.Fatalf("unexpected result for %v: %v", tc.jobs, err)
+		}
 	}
 }
 

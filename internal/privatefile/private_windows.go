@@ -11,6 +11,36 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// MakeRestoreTestDir chooses a workspace for temporary restores. The caller
+// must restrict the new directory before materializing any backup data.
+func MakeRestoreTestDir(cache, pattern string) (string, error) {
+	parent, err := restoreTestParent(cache, windows.GetCurrentProcessToken().IsElevated())
+	if err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(parent, pattern)
+}
+
+func restoreTestParent(cache string, elevated bool) (string, error) {
+	// Legacy installs can have a user-readable profile under ProgramData.
+	// Keep scratch data out of the system profile for desktop users.
+	if elevated || !installedSystemProfilePath(cache) {
+		return cache, nil
+	}
+	local, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(local)
+	if err != nil {
+		return "", err
+	}
+	if err := CheckKeyDirectory(local, info); err != nil {
+		return "", fmt.Errorf("private restore test folder: %w", err)
+	}
+	return local, nil
+}
+
 // Windows mode bits do not describe an NTFS ACL. Check the DACL explicitly.
 func Check(path string, info os.FileInfo) error {
 	if !info.Mode().IsRegular() {
@@ -232,6 +262,21 @@ func Restrict(path string, mode os.FileMode) error {
 // before changing its ACL through the handle. This prevents a concurrent path
 // replacement from redirecting the ACL operation to another Windows file.
 func RestrictOpen(file *os.File, mode os.FileMode) error {
+	return restrictOpen(file, mode, false)
+}
+
+// RestrictRepositoryOpen gives a newly created repository the same protection
+// required when the installed CLI and the SYSTEM agent reopen it. Outside
+// ProgramData, a personal write grant would fail CheckRootPathForWrite.
+func RestrictRepositoryOpen(file *os.File) error {
+	system, err := elevatedInstallation()
+	if err != nil {
+		return err
+	}
+	return restrictOpen(file, 0700, system)
+}
+
+func restrictOpen(file *os.File, mode os.FileMode, systemRepository bool) error {
 	if file == nil {
 		return errors.New("missing private file handle")
 	}
@@ -247,7 +292,7 @@ func RestrictOpen(file *os.File, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	installed := installedSystemProfilePath(file.Name()) || installedProgramPath(file.Name())
+	installed := systemRepository || installedSystemProfilePath(file.Name()) || installedProgramPath(file.Name())
 	if installed && !current.IsElevated() {
 		return errors.New("editing the installed Sovrel profile requires administrator approval")
 	}
@@ -350,24 +395,29 @@ func installedProgramPath(path string) bool {
 	return strings.EqualFold(candidate, root) || strings.HasPrefix(strings.ToLower(candidate), strings.ToLower(root)+string(filepath.Separator))
 }
 
+func elevatedInstallation() (bool, error) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return false, nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "sovrel.exe")) ||
+		strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "Sovrel-GUI.exe")), nil
+}
+
 // CheckRootPathForWrite prevents the installed elevated CLI from creating a
 // repository or setup file below a directory controlled by another account.
 // Test binaries and ordinary desktop profiles keep their existing behavior.
 func CheckRootPathForWrite(path string) error {
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		return nil
-	}
-	self, err := os.Executable()
-	if err != nil {
+	installed, err := elevatedInstallation()
+	if err != nil || !installed {
 		return err
-	}
-	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, windows.KF_FLAG_DEFAULT)
-	if err != nil {
-		return err
-	}
-	if !strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "sovrel.exe")) &&
-		!strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "Sovrel-GUI.exe")) {
-		return nil
 	}
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("elevated destination must be absolute: %s", path)
@@ -388,7 +438,15 @@ func CheckRootPathForWrite(path string) error {
 			break
 		}
 	}
-	if err := checkWindowsWriteParent(start); err != nil {
+	return checkWindowsDestinationFrom(start, path)
+}
+
+func checkWindowsDestinationFrom(start, path string) error {
+	// A standard system volume lets users create a new top-level folder.
+	// Only traverse that volume to a pre-existing, independently protected
+	// directory. Never create a directory across a user-writable boundary.
+	volumeAncestor := filepath.Dir(start) == start && !strings.EqualFold(start, path)
+	if err := checkWindowsWriteParent(start, volumeAncestor); err != nil {
 		return err
 	}
 	relative, err := filepath.Rel(start, path)
@@ -396,12 +454,18 @@ func CheckRootPathForWrite(path string) error {
 		return err
 	}
 	current := start
-	for _, part := range strings.Split(relative, string(filepath.Separator)) {
+	for i, part := range strings.Split(relative, string(filepath.Separator)) {
 		if part == "." {
 			continue
 		}
 		current = filepath.Join(current, part)
-		if err := checkWindowsWriteParent(current); errors.Is(err, os.ErrNotExist) {
+		if err := checkWindowsWriteParent(current, false); errors.Is(err, os.ErrNotExist) {
+			if i == 0 && volumeAncestor {
+				// A privately managed volume can safely create its own first child.
+				if err := checkWindowsWriteParent(start, false); err != nil {
+					return fmt.Errorf("create an administrator-only folder on %s before choosing it as a backup destination", start)
+				}
+			}
 			return nil
 		} else if err != nil {
 			return err
@@ -415,7 +479,7 @@ func windowsWithin(root, path string) bool {
 	return strings.EqualFold(root, path) || strings.HasPrefix(strings.ToLower(path), strings.ToLower(root)+string(filepath.Separator))
 }
 
-func checkWindowsWriteParent(path string) error {
+func checkWindowsWriteParent(path string, volumeAncestor bool) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -435,9 +499,18 @@ func checkWindowsWriteParent(path string) error {
 	if err != nil {
 		return err
 	}
+	return checkDestinationACL(sd, path, volumeAncestor)
+}
+
+const trustedInstallerSID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+
+func checkDestinationACL(sd *windows.SECURITY_DESCRIPTOR, path string, volumeAncestor bool) error {
+	trusted := func(sid string) bool {
+		return sid == "S-1-5-18" || sid == "S-1-5-32-544" || volumeAncestor && sid == trustedInstallerSID
+	}
 	owner, _, err := sd.Owner()
-	if err != nil || owner == nil || owner.String() != "S-1-5-18" && owner.String() != "S-1-5-32-544" {
-		return fmt.Errorf("elevated destination has an untrusted owner: %s", path)
+	if err != nil || owner == nil || !trusted(owner.String()) {
+		return fmt.Errorf("elevated destination has an untrusted owner: %s. Choose an existing folder protected for Administrators and SYSTEM", path)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil || dacl == nil {
@@ -458,8 +531,17 @@ func checkWindowsWriteParent(path string) error {
 			return fmt.Errorf("elevated destination has an unsupported ACL: %s", path)
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
-		if sid != "S-1-5-18" && sid != "S-1-5-32-544" && uint32(ace.Mask)&writeRights != 0 {
-			return fmt.Errorf("elevated destination is writable by %s: %s", sid, path)
+		rights := uint32(writeRights)
+		if volumeAncestor {
+			// Inherit-only entries do not apply to the root. All child
+			// directories are checked separately with the strict policy.
+			if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+				continue
+			}
+			rights &^= windows.FILE_APPEND_DATA // FILE_ADD_SUBDIRECTORY on a directory
+		}
+		if !trusted(sid) && uint32(ace.Mask)&rights != 0 {
+			return fmt.Errorf("elevated destination is writable by %s: %s. Choose an existing folder protected for Administrators and SYSTEM", sid, path)
 		}
 	}
 	return nil

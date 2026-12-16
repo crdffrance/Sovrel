@@ -158,6 +158,13 @@ func TestIndependentPlansBackupVerifyRestore(t *testing.T) {
 			t.Fatalf("cross-plan restore included %s: %v", other, err)
 		}
 	}
+	exact, e := VersionsForSource(t.Context(), base.config, filepath.Join(secondSource, "two.txt"))
+	if e != nil || len(exact) != 1 || exact[0].Plan != "Documents" {
+		t.Fatal("file manager lookup", exact, e)
+	}
+	if unrelated, e := VersionsForSource(t.Context(), base.config, filepath.Join(root, "two.txt")); e != nil || len(unrelated) != 0 {
+		t.Fatal("incorrect source match", unrelated, e)
+	}
 	hits, err := SearchAllPlans(t.Context(), base.config, ".txt")
 	if err != nil || len(hits) != 2 || hits[0].Plan == hits[1].Plan || hits[0].Plan == "" || hits[1].Plan == "" {
 		t.Fatalf("cross-plan search: %v %v", hits, err)

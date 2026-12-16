@@ -61,7 +61,7 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 		info.RetentionDays, info.Retention = config.RetentionDays, config.Retention
 		info.NeedsSetup = config.LocalVault != "" && checkRegular(desktopSetupMarker(config.LocalVault)) == nil
 		for _, job := range config.Jobs {
-			if job.Database != nil {
+			if job.Database != nil || job.Capture != nil {
 				info.Sources++
 			} else {
 				info.Sources += len(job.Roots)

@@ -12,4 +12,10 @@
 <key>LSHasLocalizedDisplayName</key><true/>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSServices</key><array><dict>
+<key>NSMenuItem</key><dict><key>default</key><string>Restore with CRDF Sovrel…</string></dict>
+<key>NSMessage</key><string>sovrelRestore</string>
+<key>NSPortName</key><string>Sovrel</string>
+<key>NSSendTypes</key><array><string>public.file-url</string></array>
+</dict></array>
 </dict></plist>

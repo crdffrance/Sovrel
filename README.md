@@ -14,6 +14,32 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 
 ![CRDF Sovrel Plans view showing independent backup plans, the next run and integrity controls](docs/screenshots/overview.png)
 
+## Can I restore my files?
+
+| What you want to know | Where to look |
+| --- | --- |
+| Did every source finish? | In **Plans**, check **Last complete point** and open **Activity** for omissions. A partial point contains only the items Sovrel could read. |
+| Will my recovery method work? | In **Plans**, select [Test my restore](docs/desktop.md#test-a-restore). Use your phrase or kit to simulate losing this computer. The local vault checks recovery on this computer. Check free space first. |
+| I lost my computer. Where do I start? | Choose **Restore → Open backup…** on the replacement computer. For a disconnected local copy, Sovrel also offers [`sovrel rescue`](docs/cli.md#guided-local-recovery) without a configuration file. |
+| Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
+| Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
+
+## What’s new in 0.2.0
+
+**Restore** makes failed recovery checks easier to diagnose. If a drive disappears, the Restore view clears the old selection and explains how to reconnect. If the latest point is incomplete, **Test my restore** tells you to review the omissions. An older complete backup stays available for manual recovery. [See the two warnings](docs/screenshots/README.md#recovery-warnings) or [read the test results](docs/beta-validation.md#beta-6-working-build).
+
+The desktop app offers ten languages in **Settings**. Recovery now distinguishes a missing destination from an unlock failure. You can also use `sovrel rescue` on a disconnected local copy without writing to the repository.
+
+| Before you need a restore | When something goes wrong |
+| --- | --- |
+| Estimate the selection, review the backup calendar and [watch important files](docs/automation-and-recovery.md#automation). | [Find an older version or move to a new computer](docs/desktop.md#plan-status-and-recovery). |
+| Run a recovery drill with the original computer offline. | [Preview repairs from a second copy](docs/cli.md#recovery-without-this-computer) and verify the result. |
+| [Save a software inventory, schedule or offline disk image](docs/system-recovery.md). | Use `sovrel rescue` to choose a dated point or [test a recovery image in a VM](docs/system-recovery.md#offline-rescue-media). |
+
+**Upgrading an older Windows installation?** You can test recovery with a readable legacy profile before migrating it. Open **Test my restore → Local vault**. This checks local recovery. To simulate losing the computer, choose your secret phrase or recovery kit instead. [Review the plan before enabling the system agent](docs/cli.md#system-and-personal-plans).
+
+The [validation report](docs/beta-validation.md) distinguishes tested workflows from experimental integrations. **Keep an independent backup** until you have restored your own files and confirmed you can open them.
+
 ## Download
 
 Open the **[latest stable release](https://github.com/crdffrance/Sovrel/releases/latest)** and choose the matching asset.
@@ -27,7 +53,7 @@ Open the **[latest stable release](https://github.com/crdffrance/Sovrel/releases
 
 **Local folders and S3-compatible buckets** are supported on all four platforms. **Direct SMB** is available on Windows and macOS.
 
-**New in v0.1.59.** [Automation and recovery options](docs/automation-and-recovery.md) include PostgreSQL, single-table jobs, MySQL and MariaDB log replay, [remote copies](docs/repositories.md#sftp-webdav-and-cloud-copies), direct recovery from a second copy, emergency cleanup holds, notifications and conflict-safe file recovery. You can also browse a restore point as a read-only volume, lock the desktop window and choose which folders to exclude.
+**Available since v0.1.59.** [Automation and recovery options](docs/automation-and-recovery.md) include PostgreSQL, single-table jobs, MySQL and MariaDB log replay, [remote copies](docs/repositories.md#sftp-webdav-and-cloud-copies), direct recovery from a second copy, emergency cleanup holds, notifications and conflict-safe file recovery. You can also browse a restore point as a read-only volume, lock the desktop window and choose which folders to exclude.
 
 **MariaDB and MySQL.** In v0.1.52, new CLI jobs using a local Unix socket default to `best-effort`. This allows mixed InnoDB, MyISAM and MEMORY backups without a global read lock. Concurrent writes can leave nontransactional tables from different instants. Existing jobs keep their settings. [Set up a job](docs/cli.md#back-up-a-local-database) · [Change an existing job](docs/cli.md#existing-jobs-and-upgrades) · [Test a SQL restore](docs/cli.md#test-a-sql-restore)
 
@@ -41,7 +67,7 @@ Run this in an interactive terminal to download the latest stable version and op
 curl -fsSLo install-sovrel.sh https://raw.githubusercontent.com/crdffrance/Sovrel/main/install-sovrel.sh && sudo bash install-sovrel.sh
 ```
 
-Run `sudo sovrel setup` to resume an unfinished setup. On a minimal Debian or Ubuntu desktop, run `sudo ./install.sh --desktop` from the extracted Linux archive to install the GUI libraries. Open CRDF Sovrel from the application menu or run `sovrel-gui` from a graphical session.
+Run `sudo sovrel setup` to resume an unfinished setup. On a minimal Debian or Ubuntu desktop, run `sudo ./install.sh --desktop` from the extracted Linux archive. The desktop installer adds graphics libraries, D-Bus and user session support. Sign out and back in if these dependencies were missing. Open CRDF Sovrel from the application menu or run `sovrel-gui` in your desktop session. [Check the Linux desktop agent](docs/desktop.md#linux-desktop-agent).
 
 ## First backup and restore
 
@@ -51,6 +77,12 @@ Run `sudo sovrel setup` to resume an unfinished setup. On a minimal Debian or Ub
 4. Click **Back up now**. Open **Restore**, select the point by date, choose a file and restore it into a new folder. Review the destination and warnings before confirming; restored files are readable there, and a partial restore point cannot contain omitted files. Open the restored copy before relying on the schedule.
 
 Choose **Edit plan → Schedule** to set backup, verification and cleanup intervals for a plan. Valid changes save automatically and **Next backup** refreshes when the schedule is saved. It labels retries after a failed backup. The background agent continues scheduled work with the app window closed. [Schedules, pauses and retries](docs/desktop.md#schedule-a-plan)
+
+### Recover one file
+
+For a file still on disk, the desktop installers add **Restore with CRDF Sovrel…** to Windows Explorer and Finder Services. Windows asks for administrator approval to open protected system plans. See the [upgrade and restore checks](docs/testing.md#installed-windows-desktop). To recover a deleted file, open **Restore → Find across dates**. The search recognizes equivalent spellings of accented letters. Check the plan, date and file path before saving a copy.
+
+For several files, use **Add to restore** on each. Review the paths in the confirmation window. A folder includes its entire contents, even if a filter hides some entries. [How selections and filters work](docs/desktop.md#file-selection-and-filters)
 
 ## Desktop controls
 
@@ -80,18 +112,22 @@ Hover over the CRDF Sovrel icon or open its menu to see the current status. Duri
 
 The tray status covers the desktop app and its agent. Commands launched directly in a terminal report their status there.
 
+On Linux without a working tray icon, closing the window during a backup or restore brings it back so you can follow progress. Minimize it to keep working. [See a Linux restore in progress](docs/screenshots/restore-linux.png).
+
 ### Screenshots
 
 | Backup progress | Restore by date |
 | --- | --- |
 | ![Active backup with progress, throughput and estimated time](docs/screenshots/backup-progress.png) | ![Dated restore points and a searchable file tree](docs/screenshots/restore.png) |
 
+| Backup calendar | Detailed plan |
+| --- | --- |
+| ![Daily restore points, partial backups, failures and alerts](docs/screenshots/calendar.png) | ![Plan with encryption, compression and retention details](docs/screenshots/advanced.png) |
+
 The screenshots are rendered from the desktop interface using sample data. [See the setup, settings, schedule and dark-mode gallery](docs/screenshots/README.md).
 
 
-New plans default to daily backups. New Linux and macOS installations start a protected system agent as `root`. Windows uses `LocalSystem`. On Synology DSM, schedule the installed task as `root`. **On macOS, plans created in the desktop app run under the signed-in desktop account, not the root system agent.** Use `sudo sovrel setup` on Linux or `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' setup` on macOS to create a separate system plan. Personal plans keep their own credentials, permissions and recovery kits. macOS protected folders may require Full Disk Access for the protected Sovrel CLI used by the relevant agent; root alone does not bypass macOS privacy controls. [Check which account runs your backups](docs/cli.md#system-and-personal-plans).
-
-When upgrading an older Windows profile, an administrator must review and secure its plans before the new LocalSystem agent can run them. Finish any backup already in progress before migrating, then restart Windows. [Windows migration steps](docs/cli.md#system-and-personal-plans).
+New plans default to daily backups. New Linux and macOS installations start a protected system agent as `root`. Windows uses `LocalSystem`. On Synology DSM, schedule the installed task as `root`. **On macOS, plans created in the desktop app run under the signed-in desktop account.** Use `sudo sovrel setup` on Linux or `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' setup` on macOS to create a separate system plan. Personal plans keep their own credentials, permissions and recovery kits. macOS protected folders may require Full Disk Access for the protected Sovrel CLI used by the relevant agent; root alone does not bypass macOS privacy controls. [Check which account runs your backups](docs/cli.md#system-and-personal-plans).
 
 ## Command line
 
@@ -108,8 +144,8 @@ sovrel restore files --name photos --path /tmp/sovrel-restore --latest
 
 ## Recovery and integrity
 
-- **Restore on a new computer.** In **Restore**, choose **Open backup…**. Test the original destination, then enter the phrase used when creating the backup. You can choose the recovery kit instead. The app authenticates the repository before showing its restore points and does not keep the entered phrase in the open restore session. Older phrase-based repositories need one enrollment with `sovrel recovery enable-phrase` on the original machine; until then, use their kit. The desktop recovery session uses read-only repository access. Use [CLI recovery](docs/cli.md#recover-from-another-machine) for a headless machine.
-- **Resume an interrupted transfer.** Backup and restore retry temporary S3 and SMB failures. To resume an interrupted restore later, select the same restore point, paths and folder. Sovrel authenticates the recovery state and checks existing contents before continuing.
+- **Restore on a new computer.** In **Restore**, choose **Open backup…**. Select the original local destination and leave the prefix empty to find standard backup folders. If several appear, choose the one you need. Test the destination, then enter the phrase used when creating the backup. You can choose the recovery kit instead. The app authenticates the repository before showing its restore points and does not keep the entered phrase in the open restore session. Older phrase-based repositories need one enrollment with `sovrel recovery enable-phrase` on the original machine; until then, use their kit. The desktop recovery session uses read-only repository access. Use [CLI recovery](docs/cli.md#recover-from-another-machine) for a headless machine.
+- **Resume an interrupted transfer.** Backup and restore retry temporary S3 and SMB failures. To resume an interrupted restore later, select the same restore point, paths and folder. You can also [resume after the app stops unexpectedly](docs/cli.md#interrupted-transfers-and-restore-tests). It checks the destination, reuses verified chunks and keeps the original point even if a newer backup exists.
 - **Test recovery automatically.** Under **Edit plan → Schedule → Integrity and retention schedules**, keep the small daily rotating sample or opt into a full temporary restore during each scheduled verification. SQL import testing also needs a local Docker engine. [Space requirements and setup](docs/cli.md#full-restore-drills).
 - **Monitor protection.** The agent tracks complete and partial backups separately. The desktop can warn about a missing first backup, an overdue complete backup or a stopped agent. Each supervisor runs one scheduled operation at a time across its plans.
 - **Capture open Windows files.** Choose native VSS for local drives with live fallback or require VSS. Direct reads remain the default. See [platform limits and extended metadata](docs/repositories.md).
@@ -122,9 +158,11 @@ sovrel restore files --name photos --path /tmp/sovrel-restore --latest
 
 ## Update or uninstall
 
+**Upgrading an older Windows installation.** Keep the recovery kit offline. Wait for any running backup to finish. If the installer reports a desktop-writable profile, follow the [Windows migration steps](docs/cli.md#system-and-personal-plans) and restart Windows before re-enabling the agent. Confirm that you can restore both a pre-upgrade file and a newly scheduled version.
+
 On the desktop, use **Settings → Updates**. On a server, use `sovrel update --check` or `sovrel update` with the permissions needed to replace the installed binary. The updater verifies signed checksums and retains the previous installation for rollback. Existing plans and repositories stay in place during an update.
 
-On Windows, uninstall from **Settings → Apps → Installed apps**. On macOS, run `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' uninstall`; on installed Debian systems, run `sudo sovrel uninstall`. Standard uninstall removes local configuration, keys and the standard local repository. Copy the recovery kit off the computer before removing it if you still need to restore remote backups. The CLI's `--keep-data` option preserves local state for a later reinstall. See [installation and removal](docs/cli.md#uninstall) for DSM and platform details.
+On Windows, uninstall from **Settings → Apps → Installed apps**. On macOS, run `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' uninstall`; on installed Debian systems, run `sudo sovrel uninstall`. Standard uninstall removes local configuration, keys and the standard local repository. Copy the recovery kit off the computer before removing it if you still need to restore remote backups. The CLI's `--keep-data` option preserves local state for a later reinstall. In 0.2.0, a reinstall with retained data also preserves the automatic update policy on Windows, macOS, Debian and DSM. See [installation and removal](docs/cli.md#uninstall) for DSM and platform details.
 
 ## Further reading
 

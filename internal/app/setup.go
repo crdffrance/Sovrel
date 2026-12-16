@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 	"sovrel.local/sovrel/internal/durable"
@@ -165,6 +164,15 @@ type setupPrompt struct {
 
 var errInputExhausted = errors.New("setup needs an interactive terminal or complete input")
 
+// Remove the terminal's line ending only. Spaces can be part of a phrase
+// or a share password and must match what the desktop wizard stores.
+func setupInputLine(line string) string {
+	if strings.HasSuffix(line, "\n") {
+		return strings.TrimSuffix(line[:len(line)-1], "\r")
+	}
+	return line
+}
+
 func (p setupPrompt) ask(label, defaultValue string) (string, error) {
 	if defaultValue == "" {
 		fmt.Fprintf(p.out, "%s: ", label)
@@ -178,6 +186,7 @@ func (p setupPrompt) ask(label, defaultValue string) (string, error) {
 	if errors.Is(err, io.EOF) && line == "" {
 		return "", errInputExhausted
 	}
+	line = setupInputLine(line)
 	if len(line) > 4096 || strings.ContainsAny(line, "\x00\r") {
 		return "", errors.New("setup answer is too long or contains control characters")
 	}
@@ -206,7 +215,6 @@ func (p setupPrompt) yes(label string) (bool, error) {
 }
 
 func (p setupPrompt) secret(label string) (string, error) {
-	fmt.Fprintf(p.out, "%s: ", label)
 	if p.hideSecrets {
 		restore, err := hideEcho()
 		if err != nil {
@@ -214,6 +222,7 @@ func (p setupPrompt) secret(label string) (string, error) {
 		}
 		defer restore()
 	}
+	fmt.Fprintf(p.out, "%s: ", label)
 	line, err := p.in.ReadString('\n')
 	if p.hideSecrets {
 		fmt.Fprintln(p.out)
@@ -224,10 +233,11 @@ func (p setupPrompt) secret(label string) (string, error) {
 	if errors.Is(err, io.EOF) && line == "" {
 		return "", errInputExhausted
 	}
+	line = setupInputLine(line)
 	if len(line) > 4096 || strings.ContainsAny(line, "\x00\r") {
 		return "", errors.New("credential is too long or contains control characters")
 	}
-	return strings.TrimSpace(line), nil
+	return line, nil
 }
 
 func (p setupPrompt) passphrase() ([]byte, error) {
@@ -235,8 +245,8 @@ func (p setupPrompt) passphrase() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !utf8.ValidString(first) || utf8.RuneCountInString(first) < 24 {
-		return nil, errors.New("passphrase must contain at least 24 characters")
+	if err := vault.ValidatePassphrase([]byte(first)); err != nil {
+		return nil, err
 	}
 	second, err := p.secret("Confirm repository secret phrase (hidden)")
 	if err != nil {

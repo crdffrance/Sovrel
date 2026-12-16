@@ -155,6 +155,16 @@ jobs:
             fi
           else
             cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## Recovery and backup reliability
+
+          - Restore a previous version from Windows Explorer or macOS Finder Services. Check a plan with **Test my restore** and review missing files before relying on a partial backup.
+          - Open a disconnected local copy with \`sovrel rescue\`. Recovery keeps the repository read-only across retries and reports an unlock failure for invalid credentials.
+          - On Windows, new local repositories created by the installed elevated app now keep administrator-only permissions when the SYSTEM agent reopens them. Existing folders retain their permissions.
+          - Estimate the backup size, watch selected paths and set quiet hours. Review backup activity and recovery guidance in ten desktop languages.
+          - See the [validation report]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/docs/beta-validation.md) for tested configurations and limits. Physical DSM, real Proxmox recovery and booting the rescue image on physical hardware still need validation.
+
+          ## Before upgrading
+
           **Upgrade all readers and agents sharing a repository before creating large backups.** Version 1 snapshots remain readable. Large new snapshots use authenticated pages starting at 8,192 entries or roughly 8 MiB of manifest data. Older clients cannot restore paged snapshots. [Compatibility guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/docs/repositories.md)
 
           Open **Plans → Overview** to review protection history and test recovery using a phrase or kit. A partial manual backup no longer postpones scheduled protection. Compare points and preview files in **Restore → Explore**. Schedule temporary restores or isolated database imports during verification. [Restore drills]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/docs/cli.md#full-restore-drills)

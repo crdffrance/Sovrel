@@ -140,9 +140,6 @@ func ensureDesktopElevation(args []string) (bool, error) {
 			return false, nil // A personal profile stays in its unprivileged process.
 		}
 	}
-	if windows.GetCurrentProcessToken().IsElevated() || !sovrelapp.WindowsInstalledProfileProtected() {
-		return false, nil
-	}
 	installed, err := installedDesktopPath()
 	if err != nil {
 		return false, err
@@ -154,14 +151,36 @@ func ensureDesktopElevation(args []string) (bool, error) {
 	if !strings.EqualFold(filepath.Clean(current), filepath.Clean(installed)) {
 		return false, nil
 	}
+	prompt, err := desktopApproval(windows.GetCurrentProcessToken().IsElevated(), sovrelapp.ValidateWindowsDesktopProfile())
+	if err != nil {
+		showDesktopAccessError("Cannot open the system backup profile.\n\n" + err.Error())
+		return false, err
+	}
+	if !prompt {
+		return false, nil
+	}
 	process, err := startElevatedProgram(installed, args, windows.SW_SHOWNORMAL)
 	if err != nil {
 		message := "Administrator approval is required to manage CRDF Sovrel system backups.\n\n" + err.Error()
-		body, _ := windows.UTF16PtrFromString(message)
-		title, _ := windows.UTF16PtrFromString("CRDF Sovrel")
-		_, _ = windows.MessageBox(0, body, title, windows.MB_OK|windows.MB_ICONWARNING)
+		showDesktopAccessError(message)
 		return false, fmt.Errorf("administrator approval is required to manage system backups: %w", err)
 	}
 	defer windows.CloseHandle(process)
 	return true, nil
+}
+
+// Access denied is a reason to ask Windows for approval, never proof that a
+// profile is safe. Recheck the entire profile after UAC, before creating a UI.
+func desktopApproval(elevated bool, validation error) (bool, error) {
+	if elevated {
+		return false, validation
+	}
+	// Legacy, user-managed plans stay in the unprivileged process.
+	return validation == nil || errors.Is(validation, os.ErrPermission), nil
+}
+
+func showDesktopAccessError(message string) {
+	body, _ := windows.UTF16PtrFromString(message)
+	title, _ := windows.UTF16PtrFromString("CRDF Sovrel")
+	_, _ = windows.MessageBox(0, body, title, windows.MB_OK|windows.MB_ICONWARNING)
 }

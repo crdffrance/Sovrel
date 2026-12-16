@@ -8,7 +8,7 @@ For a dedicated MySQL or MariaDB server, see [binary log archiving and offline r
 
 ## Install on Debian
 
-Use the [signed installer and setup assistant](../README.md#quick-start-on-debian) for a new server. Setup creates the local vault and uses one protected `config.yaml` for the destination, S3 credentials, sources and schedules. The local unlock secret is stored separately. Choose `phrase` in setup to use a private phrase saved in `/etc/sovrel/secret`.
+Use the [signed installer and setup assistant](../README.md#quick-start-on-debian) for a new server. Setup creates the local vault and uses one protected `config.yaml` for the destination, S3 credentials, sources and schedules. The local unlock secret is stored separately. Choose `phrase` in setup to use a private phrase saved in `/etc/sovrel/secret`. Use at least 24 characters and at most 4,096 UTF-8 bytes, without line breaks. Leading and trailing spaces in a new phrase are significant. Older CLI setup versions trimmed surrounding spaces, so use the exact phrase stored by the original installation for recovery.
 
 Use the matching Linux archive for manual installation. Save a private configuration next to the extracted installer, based on the archive's `config.example.yaml`. Check that it uses the standard paths and an empty bucket prefix before initializing a new repository.
 
@@ -43,9 +43,24 @@ sudo '/Library/Application Support/Sovrel-System/bin/sovrel' setup
 sudo '/Library/Application Support/Sovrel-System/bin/sovrel' agent status
 ```
 
+Before the first plan is created, a fresh desktop profile can report `daemon=unconfigured`. Open the app or run `sovrel setup`. If a local vault already exists and the configuration has disappeared, recover the original profile first. A retired default plan can report `daemon=no_default_plan`. Use `sovrel plan list` and `sovrel --plan NAME agent status` for named plans.
+
 Look for `daemon=running` and `agent_account=root`. Check `last_success` after the first scheduled run and test a restore. On Windows, `sovrel agent status` reports `agent_account=LocalSystem`. The **Maintenance** tab shows the account running the selected desktop plan.
 
-An older Windows profile may still grant its desktop user write access to `%ProgramData%\Sovrel`. A LocalSystem agent cannot safely load those plans. For an upgrade from v0.1.52 or earlier, first wait for the current backup to finish. In an elevated terminal, run the **currently installed** `sovrel agent disable`, then install the new version. The installer refuses to replace the application while the old agent task can still run against a writable profile. After installation, run the **new** `sovrel agent secure` as administrator and review the printed plan sources, destinations and config hashes. Restart Windows to close old file handles, then run `sovrel agent enable --user root` and check `sovrel agent status` for `daemon=running`. Verify that the previous restore points still appear and restore a file. The migration changes local access to the profile, not the repository format or restore points. Keep the recovery kit safe before making changes.
+**Upgrading a desktop-writable Windows profile.** Check access to `%ProgramData%\Sovrel` even if the application has already been updated. A profile inherited from a previous installation can still grant a desktop user write access. In this case the LocalSystem agent cannot use it safely.
+
+1. Store the recovery kit offline and wait for the backup to finish. Use an elevated terminal to run `sovrel agent disable` with the currently installed CLI. If an older CLI reports that the task cannot be found, confirm in Task Scheduler that `SovrelAgent` is absent before proceeding. Sovrel accepts repeated disable requests after confirming that the task is absent.
+2. Install the new version and run `sovrel agent secure` as administrator. Review **each** source, destination and configuration hash before enabling the agent. Restart Windows to close any handles left open under the old permissions.
+3. Run `sovrel agent enable --user root` and `sovrel agent status`. Check for `daemon=running` and `agent_account=LocalSystem`. If a previous attempt failed, check `next_backup` for the retry time.
+4. Restore a file from an earlier point into a new private folder. After a scheduled backup, check `last_success` and restore a file from that new point too.
+
+If an uninstall names a directory containing `.pre-system-agent-`, it found a cache archived during an earlier migration. Use the updated CLI and repeat the migration steps above. It preserves those cache contents and protects the directories. It refuses to follow links. Complete the administrator review and re-enable the agent after restarting Windows to clear the migration marker. If your goal is removal, wait for any active job to finish, disable the agent and follow the [uninstall instructions](#uninstall).
+
+**Local destinations on Windows.** Use an existing directory owned by Administrators or SYSTEM that ordinary accounts cannot change or replace. A protected folder directly under a standard NTFS volume is supported. Never change permissions on the whole drive. A public folder or a directory junction is unsuitable for a privileged repository. Use the SMB destination type for network storage.
+
+A file copy can lose the original repository's private access rules. If Sovrel reports `private file DACL must be protected from inheritance`, keep the original intact and have an administrator check the copy's ownership and permissions. Preserve the private ACLs when transferring a repository. Verify the copy and restore a file before switching plans. `agent secure` does not change a repository outside the installed profile.
+
+For recovery from a disconnected local copy, use `sovrel rescue` or pass `--read-only` together with offline credentials before `snapshots` or `restore`. This avoids creating a repository lock. Keep the copy offline and use a separate destination.
 
 Personal desktop plans on Linux and macOS run under their owner's account. On macOS, **a plan created or edited in the desktop app is a personal plan**; the separate root system agent does not run it. Use `sovrel agent status` without sudo for these plans. Stopping the personal agent leaves the system agent running. Sovrel keeps the system vault, cache and keys separate so that editing a desktop plan cannot direct the root service to read arbitrary files. A system plan needs its own recovery kit and must be created with the protected CLI and `sudo`, as shown above. Save `/private/var/root/Sovrel-Recovery-Kit` offline. For protected macOS folders, grant Full Disk Access to the protected Sovrel CLI for the agent that reads them; root privileges alone do not bypass macOS privacy controls. The root agent and updater execute `/Library/Application Support/Sovrel-System/bin/sovrel` from an administrator-owned directory. `/usr/local/bin/sovrel` is a convenience link for personal CLI use; use the protected path for commands run with `sudo`.
 
@@ -150,9 +165,49 @@ Once connected, backup and restore retry transient S3 and SMB transfers up to si
 
 After a longer outage, the agent retries a failed backup after 15 minutes. Rerun a manual file backup to rescan current sources and reuse uploaded packs. An unfinished run has no guaranteed restore point. Keep the same cache and configuration for staged SQL exports.
 
-To resume a restore, repeat the same command or choose the same snapshot, selection and destination in the desktop app. The `latest` selector stays pinned to the original snapshot when a matching restore is pending. Keep the destination private. It contains restored data, an authenticated `.sovrel-restore-v1` marker and potentially hidden partial plaintext files. A controlled interruption saves whole chunks from a multi-chunk file. Sovrel validates previous files and copies verified chunks into new temporary output before fetching missing data. Altered content stops the restore. Use another empty folder if the original files have been edited. An abrupt process kill can lose the current file's progress and leave a temporary file. The original snapshot must still exist.
+To resume a restore, repeat the same command or choose the same snapshot, selection and destination in the desktop app. The `latest` selector stays pinned to the original snapshot when a matching restore is pending. Keep the destination private. It contains restored data, an authenticated `.sovrel-restore-v1` marker and potentially hidden partial plaintext files. A folder restore can also resume after an abrupt process exit. The original snapshot must still exist.
 
-Scheduled verification and scheduled cleanup test recovery before reporting success or deleting history. Desktop full verification does the same. Run `sovrel verify --restore-test` or `sovrel verify --full --restore-test` from the CLI. For the latest snapshot of each host and job, Sovrel rotates the sample daily, writes one nonempty file up to 16 MiB and 4,096 chunks into a private temporary directory under the cache, syncs and rereads it, checks the authenticated chunk IDs and removes the sample. When all files exceed either limit, it tests one chunk up to 2 MiB. The log distinguishes a file, a chunk and an empty snapshot. This exercises file recovery. Use a full drill to exercise all files in the latest point of each configured job.
+**Checking restore destination** reports how many entries have been inspected. Sovrel authenticates previous files and copies verified chunks into fresh private output. A write interrupted inside a chunk requires fetching that chunk again and checking its surviving bytes. Changed contents stop the restore. Choose another empty folder if you edited a file. Leave enough free space for a second copy of the largest partial file.
+
+Sovrel removes its own temporary names after successful recovery. Files left by an older build with random temporary names are not automatically deleted. Keep those directories private. Single-file `--save-as` operations do not support resume. If an interrupted operation held a repository lock, confirm that its owner has stopped before releasing that specific lock.
+
+Scheduled verification and scheduled cleanup test recovery before reporting success or deleting history. Desktop full verification does the same. Run `sovrel verify --restore-test` or `sovrel verify --full --restore-test` from the CLI. For the latest snapshot of each host and job, Sovrel rotates the sample daily, writes one nonempty file up to 16 MiB and 4,096 chunks into a private temporary directory, syncs and rereads it, checks the authenticated chunk IDs and removes the sample. When all files exceed either limit, it tests one chunk up to 2 MiB. The log distinguishes a file, a chunk and an empty snapshot. This exercises file recovery. Use a full drill to exercise all files in the latest point of each configured job.
+
+### System backups
+
+Use `sovrel capture list` to see configured system jobs. See [system recovery](system-recovery.md) for software inventories, Docker, offline disk images, Proxmox and read-only recovery.
+
+### Recovery without this computer
+
+These commands require v0.2.0 or later. Keep a protected copy of the plan configuration, destination credentials and a recovery method away from the original computer. Check the original host and job names. Use a private, trusted test machine with free temporary space for the largest job.
+
+```sh
+sovrel backup --all --estimate --dry-run
+sovrel --phrase-file /private/phrase verify --disaster-drill
+sovrel --identity /private/private.json --fingerprint FINGERPRINT verify --disaster-drill --second-copy
+```
+
+The first command estimates file sources. The other commands perform real, read-only recovery from the chosen store. Each job needs a complete latest point. The drill restores to a private temporary directory and removes it afterwards. Restored data can be readable on disk while the test runs. A SQL dump still requires an import test. The second-copy drill requires the configured replica and can work with an inaccessible primary. Without explicit recovery arguments, phrase-mode plans use the configured phrase file. Never paste the phrase into a command.
+
+### Repair from a second copy
+
+Check that the primary is reachable, keep the second copy protected and pause competing maintenance. Review the preview before applying repairs.
+
+```sh
+sovrel verify --repair-preview
+sovrel verify --repair
+```
+
+Preview takes a repository lock and reports `repairable_objects` without replacing backup data. Both commands can read the entire backup. Apply scans again, authenticates the proposed data, conditionally replaces damaged objects on the primary, rereads replacements and runs full verification. The secondary stays read-only. This requires a matching repository, a usable local vault, conditional writes and enough surviving evidence of the primary history. It cannot reconstruct missing recovery credentials or restore intentionally expired history. An interruption can leave some repairs in place. Resolve the cause and preview again. Never delete the only remaining good copy.
+
+Two optional top-level settings apply to scheduled verification. Both default to false.
+
+```yaml
+check_recovery_phrase: true
+auto_repair: true
+```
+
+Enable the first only for a phrase-enabled repository. It checks the stored phrase against the repository and local vault. Test a separately stored copy of your phrase yourself. The second requires a replica. It attempts repair after a non-transient verification failure. Reads, writes and full verification can incur storage and transfer charges.
 
 ### Full restore drills
 
@@ -164,7 +219,9 @@ sovrel agent schedule --verify 7d --restore-drill full
 
 Under **Edit plan → Schedule → Integrity and retention schedules**, **Restore during verification** controls the same `restore_drill` setting. Use `sample` (default), `full` or `sql`. The plan needs an active verification schedule. Cleanup still tests a sample. A successful cleanup cannot substitute for a scheduled full drill.
 
-A full drill restores one job at a time under the private cache and rereads the output against the authenticated snapshot. It checks contents, links, modification times and Unix permission bits. A missing or partial latest point for a configured job on this host fails the drill. The log shows elapsed time and snapshot ID for each successful job. Sovrel removes the temporary tree and reports cleanup failures. Allow space for the largest job in uncompressed form and account for download costs. The repository lock stays held during the drill. The separate `--full` flag verifies all stored packs, including older data.
+Both the rotating sample and the full drill normally use a temporary directory in the private cache. On Windows, a standard user with a readable legacy profile and a cache in the installed system profile uses a private temporary directory under `%LOCALAPPDATA%` instead. Check free space on that volume. The directory receives a private access list before any restored content is written. Protected profiles still require administrator approval.
+
+A full drill restores one job at a time and rereads the output against the authenticated snapshot. It checks contents, links, modification times and Unix permission bits. A missing or partial latest point for a configured job on this host fails the drill. The log shows elapsed time and snapshot ID for each successful job. Sovrel removes the temporary tree and reports cleanup failures. Allow space for the largest job in uncompressed form and account for download costs. The repository lock stays held during the drill. The separate `--full` flag verifies all stored packs, including older data.
 
 The `sql` option additionally imports each configured SQL dump into a disposable local Docker container and runs the database table checker. Preload the matching image from `mariadb:11.8.9`, `mysql:8.4` or `postgres:17-alpine`. Allow extra space for the imported database. The agent needs access to a trusted local Docker engine. The container has no network or host directory mounts. The dump enters through standard input. A successful import cannot guarantee transactional consistency of a best-effort dump. Rehearse recovery on a replacement machine separately, including credentials, permissions and application checks.
 
@@ -254,6 +311,23 @@ Set compression for subsequent backups using `sovrel config compression auto|bal
 
 Switching profiles preserves deduplication and the ability to read existing snapshots. Test the encoding trade-off on deterministic sample data with `go test ./internal/engine -run '^$' -bench BenchmarkCompressionProfiles`.
 
+## Guided local recovery
+
+Run `sovrel rescue` from an interactive terminal on a trusted computer. You need a disconnected local copy and its original phrase or kit. The assistant opens the repository read-only and skips the lock. Stop all writers on this copy before proceeding. No installed plan, local vault, YAML file or administrator account is required if the account can read the repository and write to the destination.
+
+```sh
+sovrel rescue
+# Or supply only the paths
+sovrel rescue --from "/mnt/offline/My backups" --to "/mnt/output/recovered"
+```
+
+1. Choose the original local destination. The assistant recognizes the exact repository and standard folders under `sovrel`. If several are present, enter the folder number. For custom layouts, choose the folder containing `repo/recovery-v1`.
+2. Enter the phrase at the hidden prompt or choose `kit` and provide a trusted folder containing `private.json` and `fingerprint.txt`. If phrase recovery was never enabled, the assistant asks for the kit. Use a protected local copy of the kit with restrictive permissions.
+3. Review the computer, job and date in **UTC**. Enter the number on the current page. Use `n` and `p` for other pages or `q` to cancel. A partial point cannot recover omitted entries. Investigate change alerts before choosing a point.
+4. Choose a **new folder** outside the repository. Its parent must already exist. Check the full point ID and output path, then answer `y`. Pressing Enter cancels. The assistant restores a whole point and verifies the objects it reads. Check the recovered files before using them.
+
+The assistant leaves existing folders untouched. To resume an interrupted restore, use the same point ID, selection and destination with the regular restore command. See [offline read-only recovery](system-recovery.md#recover-from-a-disconnected-local-repository) for the corresponding flags. For S3, SMB, scripted operations or a partial selection, use the CLI options below.
+
 ## Recover from another machine
 
 For a phrase-based repository, copy only the original destination settings to the recovery machine. The CLI accepts a minimal configuration containing the original `repository` block, an absolute `cache_dir`, and a separate `host`. Put the original phrase in a private file (`0600` or `0400`) and use `--phrase-file`; do not pass it on the command line. Without an explicit `encryption` field, offline recovery takes the cipher from the authenticated repository. An explicit cipher must match.
@@ -321,9 +395,11 @@ The scheduler runs the installed CLI and verifies the signed release. A desktop 
 
 ## Uninstall
 
+With the v0.2.0 uninstaller, `--keep-data` retains the automatic update policy beside the protected system binaries. On Windows the uninstaller temporarily names the preference `sovrel.saved-update-policy`. Reinstalling restores the policy, including an explicit opt-out. A full uninstall removes that preference. Older uninstallers can lose it, so check the setting after upgrading.
+
 - **Windows.** Uninstall from Settings or run `sovrel uninstall` in an elevated PowerShell terminal. Use `--keep-data` to preserve local state. Purging an older desktop-writable profile requires `agent secure` and a Windows restart first; the uninstaller refuses linked directories and unsafe permissions rather than deleting outside Sovrel's folders.
 - **macOS.** From the desktop account that owns CRDF Sovrel's files, run `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' uninstall`. The optional `--keep-data` flag preserves local state.
-- **Debian.** Run `sudo sovrel uninstall`. This stops the daemon and timers and removes standard paths under `/etc/sovrel`, `/var/lib/sovrel` and `/root/sovrel-recovery-kit`. It also removes the invoking desktop account's managed personal data. Other users can run `sovrel-gui --remove-personal-data` from their own accounts before removing the application. Use `--keep-data` to retain local state.
+- **Debian.** Run `sudo sovrel uninstall`. This stops the daemon and timers and removes standard paths under `/etc/sovrel`, `/var/lib/sovrel` and `/root/sovrel-recovery-kit`. It also removes the invoking desktop account's managed personal data. Other users can run `sovrel-gui --remove-personal-data` from their own accounts before removing the application. Use `--keep-data` to retain local state and the automatic update policy, including an explicit opt-out, across reinstalls.
 - **DSM.** Remove the boot-up, backup and update tasks you registered first. Run `/volume1/sovrel-admin/bin/sovrel uninstall`. This removes the administration directory and the standard local repository at `/volume1/sovrel-repository`. Use `--keep-data` to retain local state.
 
 Store a copy of the offline kit elsewhere before uninstalling if you need to restore later. Remote S3 and SMB repositories remain available. When starting fresh, use an empty repository directory or S3 prefix.

@@ -236,6 +236,42 @@ func waitForWindowsAgent(parent context.Context, configPath, cacheDir string, re
 	}
 }
 
+// A failed /Query /TN is ambiguous on localized versions of Windows.
+// Require both the absence of the task file and a successful enumeration
+// before treating a repeated disable as a no-op.
+func windowsAgentAbsent(ctx context.Context) (bool, error) {
+	file, err := windowsAgentTaskFile()
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	list, err := runSchtasks(ctx, "/Query", "/FO", "CSV", "/NH")
+	if err != nil {
+		return false, err
+	}
+	return agentAbsentFromList(list)
+}
+
+func agentAbsentFromList(list string) (bool, error) {
+	seenTask := false
+	for _, line := range strings.Split(list, "\n") {
+		name, _, ok := strings.Cut(strings.TrimSpace(line), `",`)
+		if !ok || !strings.HasPrefix(name, `"\`) {
+			continue
+		}
+		seenTask = true
+		if strings.EqualFold(name[1:], windowsAgentTask) {
+			return false, nil
+		}
+	}
+	if !seenTask {
+		return false, errors.New("could not confirm Windows Task Scheduler state")
+	}
+	return true, nil
+}
+
 func disableDaemon(ctx context.Context, configPath string, out io.Writer) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("disable the Windows agent from an elevated terminal")
@@ -262,6 +298,12 @@ func disableDaemon(ctx context.Context, configPath string, out io.Writer) error 
 				return fmt.Errorf("plan %s is %s; wait until it finishes before disabling the agent", plan.Name, state.Running)
 			}
 		}
+	}
+	if absent, err := windowsAgentAbsent(ctx); err != nil {
+		return err
+	} else if absent {
+		fmt.Fprintln(out, "Sovrel agent is already disabled.")
+		return nil
 	}
 	// An idle or queued task cannot be ended, but still needs to be removed.
 	_ = schtasks(ctx, "/End", "/TN", windowsAgentTask)

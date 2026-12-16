@@ -14,6 +14,7 @@ require (
 	github.com/aws/smithy-go v1.28.11
 	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/fsnotify/fsnotify v1.9.0
+	github.com/godbus/dbus/v5 v5.2.2
 	github.com/hirochachacha/go-smb2/v2 v2.0.0-20261011164520-7f69f6587832
 	github.com/klauspost/compress v1.20.5
 	github.com/mattn/go-isatty v0.0.24
@@ -57,7 +58,6 @@ require (
 	github.com/go-krb5/x v0.3.3 // indirect
 	github.com/go-text/render v0.2.1 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
-	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/hack-pad/go-indexeddb v0.3.2 // indirect
 	github.com/hack-pad/safejs v0.1.0 // indirect

@@ -29,6 +29,7 @@ type recoveryWizard struct {
 	kit, key, fingerprint, phrase *widget.Entry
 	separate, useKit              *widget.Check
 	back, next                    *widget.Button
+	locations                     *widget.Select
 	heading, message, methodHelp  *widget.Label
 	progress                      *motionBar
 	pages                         [2]fyne.CanvasObject
@@ -63,7 +64,15 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	w.heading, w.message = title(""), readout()
 	w.progress = w.ui.bar(true)
 	w.progress.Hide()
+	w.locations = widget.NewSelect(nil, func(prefix string) {
+		if prefix != "" {
+			w.form.prefix.SetText(prefix)
+		}
+	})
+	w.locations.PlaceHolder = tr("Choose a backup folder")
+	w.locations.Hide()
 	w.form.onChange = func() {
+		w.locations.Hide()
 		w.checked = false
 		w.recoveryID = ""
 		if w.remember != nil {
@@ -128,7 +137,7 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	openWarning.SetText(tr("Opening the backup only lists its restore points. No files are restored until you choose a destination and confirm."))
 	w.methodHelp = kitHelp
 	w.pages = [2]fyne.CanvasObject{
-		container.NewVBox(locationHelp, w.form.object),
+		container.NewVBox(locationHelp, w.locations, w.form.object),
 		container.NewVBox(title(tr("How would you like to unlock this backup?")), kitHelp, phraseForm, w.useKit, kitForm, w.separate, keyForm, widget.NewSeparator(), openWarning),
 	}
 	w.content = container.NewStack(w.pages[:]...)
@@ -241,13 +250,28 @@ func (w *recoveryWizard) checkSource(advance bool) {
 	request := w.form.request()
 	var id string
 	var phraseCheckError error
-	w.run(request, 20*time.Second, "Checking the backup location…", func(ctx context.Context) ([]model.Snapshot, error) {
-		if err := app.TestDesktopRecoverySource(ctx, request); err != nil {
+	var prefixes []string
+	w.run(request, 20*time.Second, tr("Checking the backup location…"), func(ctx context.Context) ([]model.Snapshot, error) {
+		var err error
+		prefixes, err = app.RecoveryPrefixes(ctx, request)
+		if err != nil || len(prefixes) != 1 {
 			return nil, err
 		}
-		id, phraseCheckError = app.DesktopPhraseRecoveryID(ctx, request)
+		resolved := request
+		resolved.Prefix = prefixes[0]
+		id, phraseCheckError = app.DesktopPhraseRecoveryID(ctx, resolved)
 		return nil, nil
 	}, func([]model.Snapshot) {
+		if len(prefixes) > 1 {
+			w.locations.ClearSelected()
+			w.locations.SetOptions(prefixes)
+			w.locations.Show()
+			w.message.SetText(tr("Several backups found. Choose a folder to continue."))
+			return
+		}
+		if request.Prefix != prefixes[0] {
+			w.form.prefix.SetText(prefixes[0])
+		}
 		w.checked = true
 		w.recoveryID = id
 		phraseAvailable := id != ""
@@ -289,7 +313,7 @@ func (w *recoveryWizard) unlockWithSaved(saved bool) {
 	request := w.form.request()
 	if !w.useKit.Checked {
 		request.Phrase = w.phrase.Text
-		if !saved && len([]rune(request.Phrase)) < 24 {
+		if !saved && vault.ValidatePassphrase([]byte(request.Phrase)) != nil {
 			w.message.SetText(tr("Enter the original secret phrase (at least 24 characters)."))
 			return
 		}
@@ -309,7 +333,7 @@ func (w *recoveryWizard) unlockWithSaved(saved bool) {
 	}
 	var session app.DesktopHistory
 	var storeFailed bool
-	w.run(request, 2*time.Minute, "Unlocking the backup and loading restore points…", func(ctx context.Context) ([]model.Snapshot, error) {
+	w.run(request, 2*time.Minute, tr("Unlocking the backup and loading restore points…"), func(ctx context.Context) ([]model.Snapshot, error) {
 		var points []model.Snapshot
 		var err error
 		candidate := request
@@ -390,6 +414,8 @@ func (w *recoveryWizard) run(request app.DesktopSetup, timeout time.Duration, me
 
 func recoveryHelp(err error, unlocking bool) string {
 	switch {
+	case errors.Is(err, app.ErrTooManyRecoveryFolders):
+		return tr("Too many folders. Choose the exact backup folder.")
 	case errors.Is(err, app.ErrDesktopRecoveryNotFound):
 		return tr("No %s backup was found here. Check the folder, share, bucket or original prefix.", productName)
 	case errors.Is(err, vault.ErrRecoveryEnvelope):

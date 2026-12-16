@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
 )
 
@@ -41,6 +42,31 @@ func (p *transferPacer) wait(ctx context.Context, n int) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Limit local chunk processing as well as repository concurrency. Sampling
+// at job start avoids changing the worker pool in the middle of a backup.
+// Batch tiny files so one timer is not needed for every small source.
+func quietBackup(ctx context.Context, c Config, cmd string, now time.Time, opt *model.Options) bool {
+	if !c.QuietBackup || cmd != "backup" || !isScheduledTask(ctx) {
+		return false
+	}
+	hours, err := parseRateHours(c.RateHours)
+	if err != nil || !hours.active(now) {
+		return false
+	}
+	pace := &transferPacer{rate: 16 << 20}
+	pending := 0
+	opt.PaceSource = func(ctx context.Context, n int) error {
+		pending += n
+		if pending < 128<<10 {
+			return ctx.Err()
+		}
+		size := pending
+		pending = 0
+		return pace.wait(ctx, size)
+	}
+	return true
 }
 
 func adaptiveWorkers(ctx context.Context, c Config, limit int) int {

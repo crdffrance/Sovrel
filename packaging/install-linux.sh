@@ -18,7 +18,7 @@ Existing configuration and secrets are kept. Without a supplied public key,
 a root-only recovery kit is created at /root/sovrel-recovery-kit. Copy it
 off this server. --init initializes the repository; --enable-daemon starts
 automatic backups. --enable-timer keeps the older systemd timer available.
---desktop installs the graphics libraries on Debian and Ubuntu.
+--desktop installs graphics and user session dependencies on Debian and Ubuntu.
 EOF
 }
 regular() { [ -f "$1" ] && [ ! -L "$1" ] || fail "Expected a regular file: $1"; }
@@ -93,9 +93,12 @@ gui_dest=/usr/local/bin/sovrel-gui
 desktop_seal_dest=$binary_dest.previous-seal.json
 uninstall_dest=/usr/local/sbin/sovrel-uninstall
 for target in /etc/sovrel /var/lib/sovrel "$config_dest" "$public_dest" \
-  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" "$gui_dest" "$desktop_seal_dest" "$uninstall_dest"; do
+  "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" "$binary_dest.update-policy" "$gui_dest" "$desktop_seal_dest" "$uninstall_dest"; do
   no_link "$target"
 done
+if [ -e "$binary_dest.update-policy" ]; then
+  regular "$binary_dest.update-policy"
+fi
 if [ -e "$vault_dest" ]; then
   regular "$vault_dest"
   if [ ! -e "$config_dest" ] || [ ! -e "$secret_dest" ]; then
@@ -166,7 +169,8 @@ check_match "$credentials_source" "$credentials_dest"
 if [ "$install_desktop_deps" -eq 1 ]; then
   command -v apt-get >/dev/null 2>&1 || fail "--desktop requires apt-get. Install the OpenGL and Wayland runtime libraries for your distribution."
   apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libgl1 libgl1-mesa-dri libwayland-client0
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libgl1 libgl1-mesa-dri libwayland-client0 libxkbcommon0 libxrandr2 libxinerama1 libxcursor1 libxi6 libxxf86vm1 \
+    dbus-user-session libpam-systemd xdg-utils
 fi
 
 if ! getent passwd sovrel >/dev/null; then

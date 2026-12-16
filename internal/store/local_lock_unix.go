@@ -33,3 +33,7 @@ func (l *localStore) lockDir(ctx context.Context, dir string) (*os.File, error) 
 		}
 	}
 }
+
+func (l *localStore) replaceFile(ctx context.Context, src, dst string) error {
+	return l.root.Rename(src, dst)
+}

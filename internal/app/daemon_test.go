@@ -18,6 +18,46 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
+func TestMissingPlanStatus(t *testing.T) {
+	dir := t.TempDir()
+	layout := setupLayout{config: filepath.Join(dir, "config.yaml"), vault: filepath.Join(dir, "vault.json"), public: filepath.Join(dir, "recovery-public.json")}
+	var out bytes.Buffer
+	check := func(config, want string) {
+		t.Helper()
+		out.Reset()
+		err := missingPlanStatus(layout, config, &out, os.ErrNotExist)
+		if want == "" {
+			if !errors.Is(err, os.ErrNotExist) || out.Len() != 0 {
+				t.Fatalf("lost missing-file error: %v / %q", err, out.String())
+			}
+		} else if err != nil || !strings.Contains(out.String(), want) {
+			t.Fatalf("expected %q, got %v / %q", want, err, out.String())
+		}
+	}
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(layout.config, "")
+	write(layout.public)
+	check(filepath.Join(dir, "other.yaml"), "")
+	check(layout.config, "daemon=unconfigured\nplans=0")
+	write(layout.vault)
+	check(layout.config, "")
+	write(layout.config + ".removed")
+	check(layout.config, "daemon=no_default_plan\nplans=0")
+	other := filepath.Join(plansRoot(layout.config), "music")
+	if err := os.MkdirAll(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(other, "config.yaml"))
+	check(layout.config, "daemon=no_default_plan\nplans=1")
+	write(layout.config)
+	check(layout.config, "")
+}
+
 func TestDaemonStatusReadableAcrossPrivilegeBoundary(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix file permissions are tested here; Windows uses directory ACLs")

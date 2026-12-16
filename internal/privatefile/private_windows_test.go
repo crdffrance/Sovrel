@@ -11,6 +11,51 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestRecoveryTestWorkspace(t *testing.T) {
+	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(programData, "Sovrel", "cache")
+	custom := t.TempDir()
+	for _, tc := range []struct {
+		path  string
+		admin bool
+	}{{cache, true}, {custom, false}, {custom, true}} {
+		if got, err := restoreTestParent(tc.path, tc.admin); err != nil || got != tc.path {
+			t.Fatalf("unexpected workspace %q, %v", got, err)
+		}
+	}
+	local, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := restoreTestParent(cache, false); err != nil || got != local {
+		t.Fatalf("legacy profile workspace %q, %v", got, err)
+	}
+	if windows.GetCurrentProcessToken().IsElevated() {
+		return
+	}
+	dir, err := MakeRestoreTestDir(cache, ".restore-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(dir)
+	if filepath.Dir(dir) != local {
+		t.Fatal(dir)
+	}
+	if err := Restrict(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckDirectory(dir, info); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPrivateACL(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(name, []byte("test"), 0600); err != nil {
@@ -161,5 +206,53 @@ func TestRestrictOpenInstalledFixture(t *testing.T) {
 	}
 	if acl := sd.String(); !strings.HasPrefix(acl, "O:BAD:P") || !strings.Contains(acl, ";;;SY)") || !strings.Contains(acl, ";;;BA)") || strings.Contains(acl, ";;;BU)") || strings.Contains(acl, ";;;AU)") {
 		t.Fatalf("installed private file has unsafe ACL: %s", sd.String())
+	}
+}
+
+func TestPrivateACLElevatedRepositoryReopensOutsideProfile(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("requires an elevated Windows account")
+	}
+	dir := t.TempDir()
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := restrictOpen(f, 0700, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWindowsWriteParent(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkACL(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWindowsVolumeTraversalACL(t *testing.T) {
+	for _, tt := range []struct {
+		name, sddl   string
+		ancestor, ok bool
+	}{
+		{"default volume", "O:" + trustedInstallerSID + "D:P(A;;LC;;;AU)(A;OICIIO;SDGXGWGR;;;AU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", true, true},
+		{"root is destination", "O:" + trustedInstallerSID + "D:P(A;;LC;;;AU)", false, false},
+		{"protected first child", "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)", false, true},
+		{"inherited write below root", "O:BAD:P(A;OICIIO;GW;;;AU)", false, false},
+		{"delete child", "O:SYD:P(A;;0x40;;;AU)", true, false},
+		{"write owner", "O:SYD:P(A;;WO;;;AU)", true, false},
+		{"write dacl", "O:SYD:P(A;;WD;;;AU)", true, false},
+		{"user-owned volume", "O:BUD:P(A;;FA;;;SY)", true, false},
+		{"public directory", "O:SYD:P(A;;0x1200af;;;IU)", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sd, err := windows.SecurityDescriptorFromString(tt.sddl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e := checkDestinationACL(sd, "test", tt.ancestor); (e == nil) != tt.ok {
+				t.Fatalf("allowed=%t, err=%v", tt.ok, e)
+			}
+		})
 	}
 }

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Do not inherit a permissive runner mask for the local repository or keys.
+umask 077
 
 binary=${1:?usage: cli-platform-e2e.sh SOVREL_BINARY}
 work=$(mktemp -d "${TMPDIR:-/tmp}/sovrel-cli-e2e.XXXXXX")

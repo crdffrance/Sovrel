@@ -263,7 +263,7 @@ func scanSnapshotIDs(ctx context.Context, s store.Store, v *vault.Vault, c *cata
 const healthKey = "health/integrity-failure"
 
 func failIntegrity(ctx context.Context, s store.Store, v *vault.Vault, cause error) error {
-	if ctx.Err() != nil || store.Transient(cause) {
+	if ctx.Err() != nil || store.Transient(cause) || store.IsReadOnly(s) {
 		return cause
 	}
 	b, err := v.Seal(healthKey, []byte(cause.Error()))

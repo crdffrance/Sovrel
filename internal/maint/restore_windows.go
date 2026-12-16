@@ -4,8 +4,6 @@ package maint
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -51,19 +49,23 @@ func ensureParent(root *os.Root, name string) error {
 	return nil
 }
 
-func (r *blockReader) file(ctx context.Context, root *os.Root, name string, e model.Entry, progress *restoreProgress, state *restoreState, output string) error {
-	var suffix [16]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
+func (r *blockReader) file(ctx context.Context, root *os.Root, name string, e model.Entry, progress *restoreProgress, state *restoreState, output string) (result error) {
+	stage, err := state.stage(ctx, r, output, e)
+	if err != nil {
 		return err
 	}
-	temp := path.Join(path.Dir(name), ".sovrel-restore-"+hex.EncodeToString(suffix[:]))
+	temp := stage.name
 	out, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	defer root.Remove(temp)
+	defer func() {
+		if !stage.keep {
+			result = errors.Join(result, root.Remove(temp))
+		}
+	}()
 	defer out.Close()
-	if err := state.write(ctx, r, out, temp, output, e, progress); err != nil {
+	if err := state.write(ctx, r, out, stage, output, e, progress); err != nil {
 		return err
 	}
 	if err := out.Chmod(os.FileMode(e.Mode).Perm()); err != nil {

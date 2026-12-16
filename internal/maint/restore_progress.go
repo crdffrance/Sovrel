@@ -8,6 +8,10 @@ import (
 // RestoreProgress counts authenticated bytes written to the destination and
 // files published there. Hard links share one file write and one byte count.
 type RestoreProgress struct {
+	// Checking reports destination entries inspected before resuming.
+	// These are separate from newly published files and written bytes.
+	Checking              bool
+	Checked, ToCheck      int
 	FilesDone, FilesTotal int
 	BytesDone, BytesTotal int64
 	Notice                string

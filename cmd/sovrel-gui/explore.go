@@ -8,7 +8,6 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -41,7 +40,7 @@ func (r *restoreViewState) calendar() {
 	render := func() {
 		label.SetText(month.Format("2006 · 01"))
 		grid.RemoveAll()
-		for _, day := range strings.Split(tr("Mo Tu We Th Fr Sa Su"), " ") {
+		for _, day := range weekdayNames() {
 			grid.Add(container.NewCenter(caption(day)))
 		}
 		for i := 0; i < (int(month.Weekday())+6)%7; i++ {
@@ -132,14 +131,41 @@ func (r *restoreViewState) explore() {
 		run(func(ctx context.Context) (any, error) { return h.Compare(ctx, points[idx].ID, point.ID) }, func(v any) {
 			d := v.(app.Differences)
 			summary := tr("+ %d added   ~ %d changed   − %d missing", d.Added, d.Modified, d.Missing)
+			if d.Moved > 0 {
+				summary += "    " + tr("→ %d possible moves", d.Moved)
+			}
 			if d.Partial {
 				summary += "\n" + tr("Partial point. Missing entries may have been skipped.")
 			}
-			if len(d.Samples) < d.Added+d.Modified+d.Missing {
+			if len(d.Samples) < d.Added+d.Modified+d.Missing+d.Moved {
 				summary += "\n" + tr("Showing the first 500 changes.")
 			}
-			lines := widget.NewList(func() int { return len(d.Samples) }, func() fyne.CanvasObject { return widget.NewLabel("") }, func(i int, o fyne.CanvasObject) { o.(*widget.Label).SetText(d.Samples[i]) })
-			show(container.NewBorder(caption(summary), nil, nil, nil, lines))
+			if len(d.Samples) == 0 {
+				show(caption(summary))
+				return
+			}
+			lines := widget.NewList(func() int { return len(d.Samples) }, func() fyne.CanvasObject {
+				l := widget.NewLabel("")
+				l.Truncation = fyne.TextTruncateEllipsis
+				return l
+			}, func(i int, o fyne.CanvasObject) {
+				l := o.(*widget.Label)
+				line := d.Samples[i]
+				l.Importance = widget.MediumImportance
+				switch {
+				case strings.HasPrefix(line, "+"):
+					l.Importance = widget.SuccessImportance
+				case strings.HasPrefix(line, "−"):
+					l.Importance = widget.WarningImportance
+				case strings.HasPrefix(line, "→"):
+					l.Importance = widget.HighImportance
+				}
+				l.SetText(line)
+			})
+			detail := caption("")
+			detail.Hide()
+			lines.OnSelected = func(index int) { detail.SetText(d.Samples[index]); detail.Show() }
+			show(container.NewBorder(caption(summary), detail, nil, nil, lines))
 		})
 	})
 	if len(options) == 0 {
@@ -153,25 +179,7 @@ func (r *restoreViewState) explore() {
 	})
 	save := widget.NewButton(tr("Save a copy…"), func() {
 		box.Hide()
-		r.ui.chooseFolder(func(dir string) {
-			input := field(path.Base(name))
-			warning := readout()
-			warning.SetText(tr("Existing files are kept. A number is added if the name is taken. Only file contents are restored."))
-			dialog.NewCustomConfirm(tr("Save a copy…"), tr("Save"), tr("Cancel"), container.NewVBox(caption(dir), input, warning), func(ok bool) {
-				if !ok {
-					return
-				}
-				target, err := singleRestorePath(dir, input.Text)
-				if err != nil {
-					r.setMessage(err.Error())
-					return
-				}
-				r.openResult.Hide()
-				r.ui.actionWithCompletion("Restore", func() (string, error) {
-					return r.ui.service.runAt(context.Background(), h.ConfigPath, "restore", point.ID, "--path", name, "--save-as", target, "--keep-both")
-				}, func() { r.openResult.OnTapped = func() { r.ui.openFolder(dir) }; r.openResult.Show() })
-			}, r.ui.window).Show()
-		})
+		r.ui.saveFileCopy(app.RestoreSearchResult{Plan: r.ui.service.selectedPlan(), Snapshot: point, Path: name}, h.ConfigPath)
 	})
 	if h.Recovery != nil || h.FromReplica {
 		save.Hide()

@@ -40,7 +40,7 @@ for path in /Library '/Library/Application Support' "$protected" "$protected/bin
   check_destination dir "$path"
 done
 for path in "$protected/bin/sovrel" "$protected/bin/sovrel-publish" "$protected/bin/sovrel-install" \
-  "$protected/bin/sovrel-uninstall" \
+  "$protected/bin/sovrel-uninstall" "$protected/bin/sovrel.update-policy" \
   "$protected/Sovrel.app/Contents/MacOS/Sovrel" \
   "$protected/Sovrel.app/Contents/Info.plist" \
   "$protected/Sovrel.app/Contents/Resources/Sovrel.icns" \

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Manual mounts only. Keep the two mount points distinct even in a bind mount.
+set -eu
+fail() { echo "$1" >&2; exit 1; }
+[ "$#" -le 1 ] || fail 'Usage: rescue-files [repository-subfolder]'
+volume() {
+    awk -v path="$1" -v mode="$2" '
+        $5 == path {
+            count++
+            if (index("," $6 ",", "," mode ",")) device=$3
+        }
+        END {if (count != 1 || !device) exit 1; print device}
+    ' /proc/self/mountinfo
+}
+source=$(volume /mnt/repo ro) || fail 'Mount the offline source read-only at /mnt/repo first.'
+target=$(volume /mnt/output rw) || fail 'Mount a separate writable disk at /mnt/output first.'
+[ "$source" != "$target" ] || fail 'Use different filesystems for source and output.'
+root=$(realpath "/mnt/repo/${1:-backup}") || fail 'Check the backup folder name.'
+case "$root" in
+    /mnt/repo|/mnt/repo/*) ;;
+    *) fail 'Choose a repository under /mnt/repo.' ;;
+esac
+[ -d "$root" ] && [ "$(stat -c %d "$root")" = "$(stat -c %d /mnt/repo)" ] || fail 'The repository folder must be on the read-only disk.'
+exec sovrel rescue --from "$root" --to /mnt/output/recovered

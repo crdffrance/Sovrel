@@ -83,3 +83,22 @@ func BenchmarkCompressionProfiles(b *testing.B) {
 		})
 	}
 }
+
+func TestMediaProbeChecksContent(t *testing.T) {
+	samples := compressionSamples()
+	if !compressedMedia(samples["gzip"]) {
+		t.Fatal("gzip fixture unnecessarily recompressed")
+	}
+	plain := append([]byte{0x1f, 0x8b, 8, 0}, samples["logs"]...)
+	if compressedMedia(plain) {
+		t.Fatal("misleading prefix")
+	}
+	data, saved, err := frame(plain, "auto")
+	if err != nil || saved <= 0 {
+		t.Fatal(err, saved)
+	}
+	got, err := unframe(data, len(plain))
+	if err != nil || !bytes.Equal(plain, got) {
+		t.Fatal("changed content", err)
+	}
+}

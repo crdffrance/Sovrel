@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"gopkg.in/yaml.v3"
@@ -23,6 +25,118 @@ import (
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
+
+func TestAgentAbsentFromList(t *testing.T) {
+	for _, test := range []struct {
+		list            string
+		absent, invalid bool
+	}{
+		{`"\SovrelUpdater","N/A","Ready"`, true, false},
+		{`"\Vendor\SovrelAgent","N/A","Ready"`, true, false},
+		{`"\SovrelUpdater","N/A","Prêt"` + "\r\n" + `"\sovrelAGENT","N/A","En attente"`, false, false},
+		{"", false, true},
+		{"Accès refusé", false, true},
+	} {
+		got, err := agentAbsentFromList(test.list)
+		if got != test.absent || (err != nil) != test.invalid {
+			t.Fatalf("list %q returned %v, %v", test.list, got, err)
+		}
+	}
+}
+
+// Use a real volume ancestor outside ProgramData. Only the new, private
+// child is created and removed. The drive ACL must stay untouched.
+func TestInstalledWindowsAgentVolume(t *testing.T) {
+	if os.Getenv("SOVREL_AGENT_TEST_ACCOUNT") != "LocalSystem" || os.Getenv("SOVREL_AGENT_TEST_CONFIG") == "" || os.Getenv("SOVREL_AGENT_TEST_CLI") == "" {
+		t.Skip("requires the installed agent on a disposable Windows machine")
+	}
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(filepath.VolumeName(system)+`\`, "Sovrel-test-"+rand.Text())
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	if err := windows.CreateDirectory(name, sa); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	runInstalledAgentBackupRestore(t, dir)
+}
+
+func TestWindowsCacheMigration(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache")
+	old := cache + ".pre-system-agent-20261216-091040.275102200"
+	other := cache + ".pre-system-agent-20261301-000000.000000000"
+	for _, dir := range []string{old, cache} {
+		if err := os.MkdirAll(filepath.Join(dir, "nested"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "nested", "data"), []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(other, []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if windows.GetCurrentProcessToken().IsElevated() {
+		if err := replaceUntrustedWindowsCache(cache); err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := os.ReadDir(cache); err != nil || len(entries) != 0 {
+			t.Fatalf("new cache is not empty: %v", err)
+		}
+	} else {
+		// A normal account may protect its own test archives but cannot
+		// provision a new LocalSystem cache.
+		if err := os.Rename(cache, cache+".pre-system-agent-20261216-091137.389353800"); err != nil {
+			t.Fatal(err)
+		}
+		if err := protectPreviousWindowsCaches(cache); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archives, err := filepath.Glob(cache + ".pre-system-agent-*")
+	if err != nil || len(archives) != 3 {
+		t.Fatalf("unexpected archived caches: %v, %v", archives, err)
+	}
+	for _, dir := range archives {
+		if dir == other {
+			continue
+		}
+		sub := filepath.Join(dir, "nested")
+		for _, path := range []string{dir, sub} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := privatefile.CheckDirectory(path, info); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if data, err := os.ReadFile(filepath.Join(sub, "data")); err != nil || string(data) != "keep" {
+			t.Fatalf("lost archived content: %v", err)
+		}
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(old, "redirect")); err != nil {
+		t.Logf("directory link unavailable: %v", err)
+	} else if err := protectPreviousWindowsCaches(cache); err == nil {
+		t.Fatal("accepted a link in an archived cache")
+	}
+}
 
 func TestWindowsAgentReportsStartupFailure(t *testing.T) {
 	if user, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && user.User.Sid.String() == windowsSystemSID {

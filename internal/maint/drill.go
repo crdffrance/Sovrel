@@ -18,6 +18,11 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
+var (
+	ErrDrillMissing = errors.New("no restore point for this source")
+	ErrDrillPartial = errors.New("latest restore point is partial")
+)
+
 // SQLDrill is called only for explicitly configured SQL jobs on this host.
 type SQLDrill func(context.Context, string, io.Reader) error
 
@@ -45,8 +50,12 @@ func RestoreDrill(ctx context.Context, s store.Store, v *vault.Vault, cache, hos
 			return ctx.Err()
 		}
 		p := latest[job.Name]
-		if p.ID == "" || p.OmittedEntries() != 0 {
-			failures = append(failures, fmt.Errorf("%s: latest restore point is missing or partial", job.Name))
+		if p.ID == "" {
+			failures = append(failures, fmt.Errorf("%s: %w", job.Name, ErrDrillMissing))
+			continue
+		}
+		if omitted := p.OmittedEntries(); omitted != 0 {
+			failures = append(failures, fmt.Errorf("%s (%s): %w (%d omitted)", job.Name, p.ID, ErrDrillPartial, omitted))
 			continue
 		}
 		start := time.Now()
@@ -77,7 +86,7 @@ func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id stri
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp(cache, ".restore-drill-")
+	dir, err := privatefile.MakeRestoreTestDir(cache, ".restore-drill-")
 	if err != nil {
 		return err
 	}

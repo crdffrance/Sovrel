@@ -68,7 +68,7 @@ func friendlyOperationResult(output string) string {
 		}
 		if strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &result) == nil && result.Snapshot != "" {
 			bytes := result.Stats.UploadedContentBytes + result.Stats.UploadedMetadataBytes
-			snapshots = append(snapshots, tr("%s saved · %d files · %s uploaded", result.Job, result.Stats.Files, displayBytes(bytes)))
+			snapshots = append(snapshots, tr("%s saved", result.Job)+" · "+countLabel(result.Stats.Files, "file")+" · "+tr("%s uploaded", displayBytes(bytes)))
 			continue
 		}
 		last = cleanOperationLine(line)
@@ -83,16 +83,26 @@ func friendlyOperationResult(output string) string {
 }
 
 func displayBytes(value int64) string {
+	return localizedBytes(value, desktopMessages["@locale"])
+}
+
+func localizedBytes(value int64, locale string) string {
+	units := [...]string{"B", "KiB", "MiB", "GiB", "TiB"}
+	if locale == "fr" {
+		units = [...]string{"o", "Kio", "Mio", "Gio", "Tio"}
+	}
 	if value < 1024 {
-		return fmt.Sprintf("%d B", value)
+		return fmt.Sprintf("%d %s", value, units[0])
 	}
-	units := []string{"KiB", "MiB", "GiB", "TiB"}
-	number := float64(value)
-	for _, unit := range units {
+	number, unit := float64(value), 0
+	for number >= 1024 && unit < len(units)-1 {
 		number /= 1024
-		if number < 1024 || unit == "TiB" {
-			return fmt.Sprintf("%.1f %s", number, unit)
-		}
+		unit++
 	}
-	return fmt.Sprintf("%d B", value)
+	text := fmt.Sprintf("%.1f %s", number, units[unit])
+	switch locale {
+	case "fr", "es", "de", "it", "pt", "nl", "pl", "sv", "uk":
+		return strings.Replace(text, ".", ",", 1)
+	}
+	return text
 }

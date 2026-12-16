@@ -7,7 +7,9 @@ import (
 	"image/color"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -17,6 +19,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/vault"
 )
 
 func (u *desktopUI) panel(name string, body fyne.CanvasObject) *dialog.CustomDialog {
@@ -43,6 +46,7 @@ func rollup(days []app.DaySummary, now time.Time, n int) (app.DaySummary, []int6
 		total.Verified += d.Verified
 		total.UploadTime += d.UploadTime
 		total.Partial += d.Partial
+		total.Failed += d.Failed
 		total.Uploaded += d.Uploaded
 		total.Compressed += d.Compressed
 		total.Reused += d.Reused
@@ -69,6 +73,13 @@ func volumeGraph(bars []int64) fyne.CanvasObject {
 	return graph
 }
 
+type protectionRow struct {
+	plan  app.Plan
+	state app.DesktopPlanState
+	info  app.Insights
+	err   error
+}
+
 func (u *desktopUI) showOverview() {
 	list := container.NewVBox()
 	period := widget.NewSelect([]string{"7", "30", "90"}, nil)
@@ -81,19 +92,13 @@ func (u *desktopUI) showOverview() {
 		n, _ := strconv.Atoi(value)
 		list.RemoveAll()
 		list.Add(caption(tr("Loading…")))
-		type row struct {
-			plan  app.Plan
-			state app.DesktopPlanState
-			info  app.Insights
-			err   error
-		}
 		go func() {
 			plans, err := u.service.Plans()
-			var rows []row
+			var rows []protectionRow
 			for _, plan := range plans {
 				st, e := app.ReadDesktopPlan(plan.Config)
 				info, e2 := app.ReadInsights(plan.Config)
-				rows = append(rows, row{plan, st, info, errors.Join(e, e2)})
+				rows = append(rows, protectionRow{plan, st, info, errors.Join(e, e2)})
 			}
 			u.dispatch(func() {
 				if request != id {
@@ -106,6 +111,9 @@ func (u *desktopUI) showOverview() {
 				}
 				if len(rows) == 0 {
 					list.Add(caption(tr("Create a plan and add a source to back up.")))
+				}
+				if len(rows) > 0 {
+					list.Add(protectionSummary(rows, time.Now()))
 				}
 				for _, r := range rows {
 					plan, st, i := r.plan, r.state, r.info
@@ -120,6 +128,8 @@ func (u *desktopUI) showOverview() {
 					if problem := agentProblemText(st); problem != "" {
 						body.Add(accentLabel(caption(tr(problem)), theme.ColorNameError))
 					}
+					body.Add(widget.NewAccordion(widget.NewAccordionItem(tr("Backup calendar"), protectionCalendar(i.Days, time.Now(), n))))
+					body.Add(accentLabel(caption(tr("Uploaded")), mutedTextColor))
 					body.Add(volumeGraph(bars))
 					if total.Logical > 0 {
 						body.Add(caption(tr("Data processed") + " · " + displayBytes(total.Logical) + "    " + tr("Files") + " · " + fmt.Sprint(total.Files) + "    " + tr("Verified") + " · " + displayBytes(total.Verified)))
@@ -138,6 +148,12 @@ func (u *desktopUI) showOverview() {
 					if len(i.Tests) > 0 {
 						test := i.Tests[0]
 						body.Add(caption(tr("Last successful test") + " · " + tr(test.Kind) + " · " + test.Job + " · " + dateTime(test.At)))
+					}
+					if !i.PhraseTest.IsZero() {
+						body.Add(caption(tr("Recovery phrase checked") + " · " + dateTime(i.PhraseTest)))
+					}
+					if !i.ReplicaTest.IsZero() {
+						body.Add(caption(tr("Second copy tested") + " · " + dateTime(i.ReplicaTest)))
 					}
 					if !i.Independent.IsZero() {
 						body.Add(caption(tr("Recovery without local vault") + " · " + dateTime(i.Independent)))
@@ -163,6 +179,7 @@ func (u *desktopUI) showOverview() {
 						body.Add(caption(text))
 					}
 					actions := []fyne.CanvasObject{
+						widget.NewButton(tr("Recovery checks"), func() { box.Hide(); u.recoveryChecks(plan, i) }),
 						widget.NewButton(tr("Automation"), func() { box.Hide(); u.automation(plan, i.Controls, i.Timing) }),
 						widget.NewButton(tr("Diagnostics"), func() { box.Hide(); u.diagnose(plan, st) }),
 						widget.NewButton(tr("Schedule template"), func() { box.Hide(); u.editTemplate(plan) }),
@@ -188,7 +205,7 @@ func (u *desktopUI) showOverview() {
 					if i.Replica == "" {
 						body.Add(actionRow(widget.NewButton(tr("Add a second copy"), func() { box.Hide(); u.addReplica(plan) })))
 					} else {
-						body.Add(actionRow(widget.NewButton(tr("Verify second copy"), func() {
+						body.Add(actionRow(widget.NewButton(tr("Repair from second copy"), func() { box.Hide(); u.previewRepair(plan, st) }), widget.NewButton(tr("Verify second copy"), func() {
 							box.Hide()
 							u.actionForPlan("Verify second copy", plan.Name, st.DisplayName, func() (string, error) { return u.service.runAt(context.Background(), plan.Config, "replica", "verify") }, nil)
 						}), widget.NewButton(tr("Restore from second copy"), func() { box.Hide(); u.restore.openReplica(plan.Config) })))
@@ -210,14 +227,43 @@ func (u *desktopUI) automation(plan app.Plan, c app.PlanControls, timing app.Tim
 	reconnect.SetChecked(c.OnReconnect)
 	changes := widget.NewCheck(tr("Watch folders between scheduled scans"), nil)
 	changes.SetChecked(c.WatchChanges)
+	watched := widget.NewMultiLineEntry()
+	watched.SetMinRowsVisible(2)
+	watched.SetText(strings.Join(timing.WatchPaths, "\n"))
+	addPath := func(p string) {
+		if strings.ContainsAny(p, "\n\r") {
+			return
+		}
+		if watched.Text != "" {
+			p = watched.Text + "\n" + p
+		}
+		watched.SetText(p)
+		changes.SetChecked(true)
+	}
+	choose := widget.NewButton(tr("Choose file…"), func() {
+		dialog.ShowFileOpen(func(f fyne.URIReadCloser, err error) {
+			if err != nil {
+				u.message(tr("Choose file…"), err)
+				return
+			}
+			if f != nil {
+				defer f.Close()
+				addPath(f.URI().Path())
+			}
+		}, u.window)
+	})
+	filter := widget.NewAccordion(widget.NewAccordionItem(tr("Watch selected files or folders"), container.NewVBox(caption(tr("One path per line. Leave empty to watch all sources. Each trigger backs up the whole plan.")), watched, actionRow(choose, widget.NewButton(tr("Choose folder…"), func() { u.chooseFolder(addPath) })))))
+
 	adaptive := widget.NewCheck(tr("Reduce parallel work on battery or under load"), nil)
 	adaptive.SetChecked(c.Adaptive)
+	quiet := widget.NewCheck(tr("Quiet scheduled backups during limit hours"), nil)
+	quiet.SetChecked(c.QuietBackup)
 	rate := field(strconv.Itoa(c.RateMiB))
 	pause := widget.NewSelect([]string{tr("Keep current setting"), tr("Resume now"), "1 h", "4 h", "24 h"}, nil)
 	pause.SetSelectedIndex(0)
 	form := widget.NewForm(formItem(tr("Pause scheduled tasks"), pause), formItem(tr("MiB/s · 0 = unlimited"), rate), formItem(tr("Limit hours (blank = all day)"), hours))
-	content := container.NewVBox(form, adaptive, battery, reconnect, changes, caption(tr("Change monitoring can request folder access. Scheduled scans continue even if monitoring is unavailable.")))
-	dialog.NewCustomConfirm(tr("Automation"), tr("Save"), tr("Cancel"), content, func(ok bool) {
+	content := container.NewVBox(form, quiet, adaptive, battery, reconnect, changes, filter, caption(tr("Change monitoring can request folder access. Scheduled scans continue even if monitoring is unavailable.")))
+	d := dialog.NewCustomConfirm(tr("Automation"), tr("Save"), tr("Cancel"), container.NewVScroll(content), func(ok bool) {
 		if !ok {
 			return
 		}
@@ -228,10 +274,17 @@ func (u *desktopUI) automation(plan app.Plan, c app.PlanControls, timing app.Tim
 		}
 		timing.PauseOnBattery = battery.Checked
 		timing.RateHours = hours.Text
+		timing.WatchPaths = nil
+		for _, p := range strings.Split(watched.Text, "\n") {
+			if p != "" {
+				timing.WatchPaths = append(timing.WatchPaths, p)
+			}
+		}
 		c.RateMiB = n
 		c.OnReconnect = reconnect.Checked
 		c.WatchChanges = changes.Checked
 		c.Adaptive = adaptive.Checked
+		c.QuietBackup = quiet.Checked
 		switch idx := pause.SelectedIndex(); idx {
 		case 1:
 			c.PauseUntil = time.Time{}
@@ -239,7 +292,10 @@ func (u *desktopUI) automation(plan app.Plan, c app.PlanControls, timing app.Tim
 			c.PauseUntil = time.Now().Add(time.Duration([]int{1, 4, 24}[idx-2]) * time.Hour)
 		}
 		u.actionForPlan("Automation", plan.Name, "", func() (string, error) { return "", app.SaveAutomation(plan.Config, c, &timing) }, nil)
-	}, u.window).Show()
+	}, u.window)
+	size := u.window.Canvas().Size()
+	d.Resize(fyne.NewSize(min(size.Width-48, 660), min(size.Height-62, 560)))
+	d.Show()
 }
 func (u *desktopUI) diagnose(p app.Plan, st app.DesktopPlanState) {
 	u.actionForPlan("Diagnostics", p.Name, st.DisplayName, func() (string, error) {
@@ -274,46 +330,125 @@ func (u *desktopUI) diagnose(p app.Plan, st app.DesktopPlanState) {
 		return "", errors.Join(problems...)
 	}, nil)
 }
-func (u *desktopUI) restoreTest(p app.Plan, st app.DesktopPlanState) {
-	phrase := widget.NewPasswordEntry()
-	kit := field("")
-	browse := widget.NewButton(tr("Choose folder…"), func() { u.chooseFolder(kit.SetText) })
-	method := widget.NewSelect([]string{tr("Secret phrase"), tr("Recovery kit"), tr("Local vault")}, nil)
-	row := container.NewBorder(nil, nil, nil, browse, kit)
-	method.OnChanged = func(string) {
-		phrase.Hide()
-		row.Hide()
-		switch method.SelectedIndex() {
-		case 0:
-			phrase.Show()
-		case 1:
-			row.Show()
-		}
+
+// Keep translated labels separate from the method being tested. In particular,
+// a replica drill must never fall back to the primary's local vault.
+type restoreCheckForm struct {
+	method      *localizedSelect
+	phrase, kit *widget.Entry
+	second      *widget.Check
+	start       *widget.Button
+	hint        *widget.Label
+	content     fyne.CanvasObject
+}
+
+func (u *desktopUI) newRestoreCheckForm(hasReplica bool) *restoreCheckForm {
+	f := &restoreCheckForm{
+		method: newLocalizedSelect([]string{"Secret phrase", "Recovery kit", "Local vault"}, nil),
+		phrase: password(), kit: field(""), hint: caption(""),
+		start: widget.NewButton(tr("Start test"), nil),
 	}
-	method.SetSelectedIndex(0)
-	content := container.NewVBox(caption(tr("The latest complete backup of each source will be restored to temporary storage and removed. Allow enough free space. A partial or missing latest point fails the test.")), method, phrase, row)
-	d := dialog.NewCustomConfirm(tr("Test my restore"), tr("Start test"), tr("Cancel"), content, func(ok bool) {
-		secret, folder := phrase.Text, kit.Text
-		phrase.SetText("")
-		if !ok {
+	f.start.Importance = widget.HighImportance
+	f.phrase.SetPlaceHolder(tr("At least 24 characters"))
+	f.kit.SetPlaceHolder(tr("Folder containing private.json and fingerprint.txt"))
+	browse := widget.NewButton(tr("Choose folder…"), func() { u.chooseFolder(f.kit.SetText) })
+	row := container.NewBorder(nil, nil, nil, browse, f.kit)
+	f.second = widget.NewCheck(tr("Test from the second copy only"), func(enable bool) {
+		if enable && f.method.selectedKey() == "Local vault" {
+			f.method.SetSelected("Secret phrase")
+		}
+		limit := len(f.method.keys)
+		if enable {
+			limit--
+		}
+		options := make([]string, limit)
+		for i, k := range f.method.keys[:limit] {
+			options[i] = tr(k)
+		}
+		f.method.SetOptions(options)
+		f.validate()
+	})
+	if !hasReplica {
+		f.second.Hide()
+	}
+	f.method.setOnChanged(func(mode string) {
+		if mode == "Secret phrase" {
+			f.phrase.Show()
+		} else {
+			f.phrase.Hide()
+			f.phrase.SetText("")
+		}
+		if mode == "Recovery kit" {
+			row.Show()
+		} else {
+			row.Hide()
+			f.kit.SetText("")
+		}
+		f.validate()
+	})
+	f.phrase.OnChanged = func(string) { f.validate() }
+	f.kit.OnChanged = func(string) { f.validate() }
+	f.method.SetSelected("Secret phrase")
+	f.content = container.NewVBox(caption(tr("The latest complete backup of each source will be restored to temporary storage and removed. Allow enough free space. A partial or missing latest point fails the test.")), f.second, f.method.Select, f.phrase, row, f.hint)
+	return f
+}
+
+func (f *restoreCheckForm) validate() bool {
+	valid := false
+	switch f.method.selectedKey() {
+	case "Secret phrase":
+		valid = vault.ValidatePassphrase([]byte(f.phrase.Text)) == nil
+		f.hint.SetText(tr("Enter the original secret phrase. For older backups without phrase recovery, use the recovery kit instead."))
+	case "Recovery kit":
+		valid = filepath.IsAbs(f.kit.Text) && !strings.ContainsAny(f.kit.Text, "\x00\r\n")
+		f.hint.SetText(tr("Choose the folder containing private.json and fingerprint.txt."))
+	case "Local vault":
+		valid = !f.second.Checked
+		f.hint.SetText(tr("This tests recovery on this computer. To test recovery on another computer, use your phrase or kit."))
+	}
+	if valid {
+		f.start.Enable()
+	} else {
+		f.start.Disable()
+	}
+	return valid
+}
+
+func (u *desktopUI) restoreTest(p app.Plan, st app.DesktopPlanState) {
+	f := u.newRestoreCheckForm(st.HasReplica)
+	if st.PreferRecoveryKit {
+		f.method.SetSelected("Recovery kit")
+	}
+	d := dialog.NewCustomWithoutButtons(tr("Test my restore"), container.NewVScroll(f.content), u.window)
+	d.SetOnClosed(func() { f.phrase.SetText(""); f.kit.SetText("") })
+	f.start.OnTapped = func() {
+		if !f.validate() || u.busy || u.privacy.locked {
 			return
 		}
-		mode := method.SelectedIndex()
-		if mode != 0 {
-			secret = ""
+		mode, fromCopy := f.method.selectedKey(), f.second.Checked
+		var secret, folder string
+		switch mode {
+		case "Secret phrase":
+			secret = f.phrase.Text
+		case "Recovery kit":
+			folder = f.kit.Text
 		}
-		if mode != 1 {
-			folder = ""
-		}
+		d.Hide()
 		u.actionForPlan("Test my restore", p.Name, st.DisplayName, func() (string, error) {
-			if mode == 2 {
+			if mode == "Local vault" {
 				return u.service.runAt(context.Background(), p.Config, "verify", "--restore-drill")
 			}
 			ctx, finish := u.service.operationContext(context.Background())
 			defer finish()
-			return "", app.TestIndependentRestore(ctx, p.Config, secret, folder)
+			return "", app.TestIndependentCopy(ctx, p.Config, secret, folder, fromCopy)
 		}, nil)
-	}, u.window)
-	d.Resize(fyne.NewSize(540, 320))
+	}
+	d.SetButtons([]fyne.CanvasObject{widget.NewButton(tr("Cancel"), d.Hide), f.start})
+	size := u.window.Canvas().Size()
+	height := float32(350)
+	if st.HasReplica {
+		height += 40
+	}
+	d.Resize(fyne.NewSize(min(size.Width-44, 580), min(size.Height-50, height)))
 	d.Show()
 }

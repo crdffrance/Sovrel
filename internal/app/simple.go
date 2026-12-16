@@ -152,7 +152,7 @@ func runDeleteFiles(configPath string, args []string, out, log io.Writer) error 
 			return err
 		}
 		for _, job := range c.Jobs {
-			if job.Name == name && job.Database == nil {
+			if job.Name == name && job.Database == nil && job.Capture == nil {
 				if len(job.Roots) != 1 {
 					return errors.New("grouped backup has several paths; run config simplify or delete by --path")
 				}
@@ -237,7 +237,7 @@ func extractBackupPaths(args []string) ([]string, []string, error) {
 
 func fileJob(c Config, name string) model.Job {
 	for _, job := range c.Jobs {
-		if job.Name == name && job.Database == nil {
+		if job.Name == name && job.Database == nil && job.Capture == nil {
 			return job
 		}
 	}
@@ -317,7 +317,7 @@ func prepareBackupPaths(ctx context.Context, configPath string, c Config, paths 
 	}
 	legacy := false
 	for _, job := range c.Jobs {
-		legacy = legacy || (job.Database == nil && job.Path == "")
+		legacy = legacy || (job.Database == nil && job.Capture == nil && job.Path == "")
 	}
 	if requested != "" {
 		for _, job := range c.Jobs {

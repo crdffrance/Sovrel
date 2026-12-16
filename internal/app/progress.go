@@ -20,15 +20,16 @@ import (
 type OperationPhase string
 
 const (
-	PhaseConnect   OperationPhase = "Connecting to destination"
-	PhasePrepare   OperationPhase = "Preparing sources"
-	PhaseBackup    OperationPhase = "Backing up and checking uploads"
-	PhaseCommit    OperationPhase = "Saving restore point"
-	PhaseSaved     OperationPhase = "Restore point saved"
-	PhaseRestore   OperationPhase = "Restoring files"
-	PhaseVerify    OperationPhase = "Verifying repository"
-	PhaseRetention OperationPhase = "Checking retention"
-	PhaseCleanup   OperationPhase = "Removing expired backups"
+	PhaseConnect      OperationPhase = "Connecting to destination"
+	PhasePrepare      OperationPhase = "Preparing sources"
+	PhaseBackup       OperationPhase = "Backing up and checking uploads"
+	PhaseCommit       OperationPhase = "Saving restore point"
+	PhaseSaved        OperationPhase = "Restore point saved"
+	PhaseRestoreCheck OperationPhase = "Checking restore destination"
+	PhaseRestore      OperationPhase = "Restoring files"
+	PhaseVerify       OperationPhase = "Verifying repository"
+	PhaseRetention    OperationPhase = "Checking retention"
+	PhaseCleanup      OperationPhase = "Removing expired backups"
 )
 
 // OperationProgress accompanies, but does not change, the CLI's logs and JSON.
@@ -283,12 +284,20 @@ func logFileProgress(journal *runLog, label, unit string, notify func(done, tota
 }
 
 func observeRestore(ctx context.Context, journal *runLog) func(maint.RestoreProgress) {
-	var log func(int, int)
+	var log, check func(int, int)
 	if journal != nil {
+		check = logFileProgress(journal, string(PhaseRestoreCheck), "entries", nil)
 		log = logFileProgress(journal, "Restore", "files", nil)
 	}
 	lastFiles := 0
 	return func(p maint.RestoreProgress) {
+		if p.Checking {
+			reportOperation(ctx, OperationProgress{Phase: PhaseRestoreCheck, Done: int64(p.Checked), Total: int64(p.ToCheck)})
+			if check != nil {
+				check(p.Checked, p.ToCheck)
+			}
+			return
+		}
 		if p.Notice != "" {
 			if journal != nil {
 				journal.warn("%s", p.Notice)

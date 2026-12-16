@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
@@ -26,7 +28,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.1.59"
+var Version = "0.2.0"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -70,6 +72,7 @@ func DefaultConfigPath() string {
 const usage = ` - incremental backups
 
 sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity PRIVATE --fingerprint ID] COMMAND
+  --read-only                            offline local snapshots or restore with a phrase or kit
   plan list | create NAME | recover NAME [--kit DIR]
                                           manage independent backup plans
   keygen --private FILE --public FILE     generate an offline recovery identity
@@ -78,6 +81,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   template export                       print portable automation settings
   template import FILE [--apply]        preview or apply automation settings
   config-get FIELD                      print a configured setup value
+  rescue [--from DIR] [--to NEW_DIR]    restore a disconnected local backup without a profile
   setup [--recover [--kit DIR]]         configure or recover an installed repository
   init [--wizard]                        initialize; guide first-time setup
   secret convert                        unlock the local vault with a phrase
@@ -95,6 +99,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   source remove PATH [--job NAME]         stop backing up a directory
   source exclude PATH [--job NAME] [--name NAME]  exclude a path or pattern
   source list                            list configured directories
+  capture add NAME KIND [SOURCE] | list | remove NAME  inventory, image, docker-volume or proxmox-vm
   database replay --from DIR --until RFC3339 --to FILE  build offline point-in-time SQL
   database discover ENGINE              list local application databases
   database list | add [OPTIONS] NAME | set [OPTIONS] NAME | remove NAME  manage SQL jobs
@@ -113,6 +118,8 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   restore ID --path FILE --save-as ABSOLUTE_FILE [--keep-both]  save a single file safely
   restore list                          list available snapshots
   restore ID --to DIR --restore-metadata  apply captured access rules and extended attributes
+  verify --repair-preview | --repair      preview or repair from the second copy
+  verify --disaster-drill [--second-copy] restore without the local vault or cache
   verify [--full] [--restore-test | --restore-drill | --restore-drill-sql]  verify packs and test recovery
   retention show | set | pin | unpin    manage restore-point retention
   retention pause | resume              suspend or resume future cleanup for this plan
@@ -159,6 +166,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	file := global.String("config", defaultConfig, "configuration YAML")
 	planName := global.String("plan", "default", "independent backup plan")
 	global.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
+	readOnly := global.Bool("read-only", false, "read an offline local repository without writing a lock")
 	fromReplica := global.Bool("replica", false, "read only from the configured second copy")
 	identity := global.String("identity", "", "offline private recovery key")
 	fingerprint := global.String("fingerprint", "", "repository fingerprint from the offline kit")
@@ -183,12 +191,33 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return nil
 	}
 	cmd := a[0]
+	if *readOnly && (*fromReplica || (cmd != "snapshots" && cmd != "restore") || (*identity == "" && *phraseFile == "")) {
+		return errors.New("--read-only requires offline recovery credentials and supports only snapshots and restore")
+	}
 	if *fromReplica && cmd != "snapshots" && cmd != "restore" && cmd != "mount" {
 		return errors.New("--replica supports only snapshots, restore and mount")
 	}
 	args = a[1:]
 	if err = validatePrivilegedOperationConfig(baseConfig, *file, cmd, args); err != nil {
 		return err
+	}
+	if cmd == "rescue" {
+		invalid := false
+		global.Visit(func(f *flag.Flag) {
+			if f.Name != "debug" {
+				invalid = true
+			}
+		})
+		if invalid {
+			return errors.New("rescue uses its own offline prompts. Run sovrel rescue without profile or credential flags")
+		}
+		return runRescue(ctx, args, os.Stdin, out, journal)
+	}
+	if cmd == "capture" {
+		if *identity != "" || *phraseFile != "" || *fingerprint != "" {
+			return errors.New("capture settings require a local plan")
+		}
+		return configureCapture(*file, args, out)
 	}
 	restoreFilesMode := false
 	if cmd == "retention" || cmd == "config" && len(args) > 0 && args[0] == "compression" {
@@ -496,6 +525,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
+	var repairPreview, repair, disaster, secondCopy bool
 	var all, dry, full, apply, latest, configure, estimate bool
 	var skipLockedFiles, resumeSQL, restoreTest bool
 	var drill, sqlDrill, restoreMetadata, keepBoth bool
@@ -539,6 +569,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		flags.BoolVar(&drill, "restore-drill", false, "restore and reread the latest point of every configured job")
 		flags.BoolVar(&sqlDrill, "restore-drill-sql", false, "also import SQL into disposable offline containers")
 		flags.BoolVar(&restoreTest, "restore-test", false, "test a temporary restore for each latest backup")
+		flags.BoolVar(&repairPreview, "repair-preview", false, "preview authenticated repairs")
+		flags.BoolVar(&repair, "repair", false, "repair from a second copy and verify in full")
+		flags.BoolVar(&disaster, "disaster-drill", false, "restore to temporary storage without a local vault")
+		flags.BoolVar(&secondCopy, "second-copy", false, "use only the second copy for the disaster drill")
 		flags.BoolVar(&full, "full", false, "read all repository objects")
 	case "prune":
 		flags.BoolVar(&apply, "apply", false, "apply retention")
@@ -623,6 +657,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if err := validateRootOperationState(c); err != nil {
 		return err
 	}
+	if secondCopy && !disaster || disaster && (repair || repairPreview || full || restoreTest || drill || sqlDrill) || repairPreview && (repair || full || restoreTest || drill || sqlDrill) || offlineRecovery && (repair || repairPreview) {
+		return errors.New("choose one verification or recovery mode; repair requires the local vault")
+	}
 	if cmd == "restore" && restoreFilesMode && selection != "" {
 		if restoreJob == "" {
 			return errors.New("restore files --include requires --name NAME")
@@ -642,7 +679,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if cmd == "backup" && filesOnly && all && !dry {
 		for _, job := range c.Jobs {
-			if job.Database == nil && job.Path == "" {
+			if job.Database == nil && job.Capture == nil && job.Path == "" {
 				if err := simplifyConfig(*file, out); err != nil {
 					return err
 				}
@@ -689,7 +726,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	})
 	opt.Warning = func(message string) { journal.warn("%s", message) }
 	if parallelCommand {
-		if autoWorkers {
+		if quietBackup(ctx, c, cmd, time.Now(), &opt) {
+			workers = 1
+			journal.info("Quiet backup active. Using one worker and pacing source chunks at 16 MiB/s.")
+		} else if autoWorkers {
 			workers = adaptiveWorkers(ctx, c, parallel.MaxWorkers)
 		}
 		opt.Workers = workers
@@ -705,8 +745,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			selected[name] = true
 		}
 		for _, j := range c.Jobs {
-			if (all && (!filesOnly || j.Database == nil)) || j.Name == pos || selected[j.Name] {
-				if filesOnly && j.Database != nil {
+			if (all && (!filesOnly || j.Database == nil && j.Capture == nil)) || j.Name == pos || selected[j.Name] {
+				if filesOnly && (j.Database != nil || j.Capture != nil) {
 					continue
 				}
 				jobs = append(jobs, j)
@@ -720,8 +760,22 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		if dry {
 			for _, j := range jobs {
+				if j.Capture != nil {
+					fmt.Fprintf(out, "capture %s: %s\n", j.Name, j.Capture.Kind)
+					continue
+				}
 				if j.Database != nil {
 					fmt.Fprintf(out, "database %s: %s %s\n", j.Name, j.Database.Engine, databaseSourceName(j.Database))
+					continue
+				}
+				if estimate {
+					files, size, omitted, e := engine.EstimateSelection(ctx, opt, j)
+					if e != nil {
+						return e
+					}
+					if _, e = fmt.Fprintf(out, "%s files=%d logical_bytes=%d omitted=%d\n", j.Name, files, size, omitted); e != nil {
+						return e
+					}
 					continue
 				}
 				if err = engine.Preview(ctx, opt, j, out); err != nil {
@@ -730,6 +784,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 			return nil
 		}
+	}
+	if disaster {
+		return testRecoveryAccess(ctx, c, *identity, *fingerprint, *phraseFile, secondCopy, true, workers, journal)
 	}
 	if cmd == "backup" && !dry {
 		journal.info("Checking repository access and backup lock...")
@@ -742,7 +799,17 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	reportOperation(ctx, OperationProgress{Phase: PhaseConnect})
 	journal.debugf("Connecting to repository...")
 	openStore := store.New
-	if *fromReplica {
+	if *readOnly {
+		if c.Repository.LocalPath == "" {
+			return errors.New("--read-only requires a disconnected local copy")
+		}
+		repo := filepath.Join(c.Repository.LocalPath, filepath.FromSlash(c.Repository.Prefix))
+		if desktopPathInside(c.CacheDir, repo) || (cmd == "restore" && desktopPathInside(dest, repo)) {
+			return errors.New("use a cache and a restore destination outside the repository")
+		}
+		openStore = store.OpenReadOnly
+		journal.info("Offline recovery without a repository lock. Keep this copy disconnected from writers.")
+	} else if *fromReplica {
 		if c.Replica == nil {
 			return errors.New("no second copy is configured")
 		}
@@ -834,7 +901,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	// A single CAS-protected lock also prevents prune racing a reader on another host.
 	var lock *repositoryLock
 	release := func() error { return nil }
-	if !*fromReplica {
+	if !*fromReplica && !*readOnly {
 		journal.debugf("Acquiring repository lock...")
 		lock, err = acquireWithRecovery(ctx, s, v, c.Host, cmd, c.Repository, c.CacheDir)
 		if err != nil {
@@ -856,8 +923,22 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	recordCompleteBackup := cmd == "backup" && all && len(jobs) == len(c.Jobs) && !offlineRecovery && !isScheduledTask(ctx)
 	defer func() {
 		if !offlineRecovery && (cmd == "backup" || cmd == "verify" || cmd == "restore" || cmd == "prune" && apply) {
-			if auditErr := recordAudit(c, v, cmd, started, isScheduledTask(ctx), err); auditErr != nil {
+			action := cmd
+			if repairPreview {
+				action = "repair-preview"
+			} else if repair {
+				action = "repair"
+			}
+			if auditErr := recordAudit(c, v, action, started, isScheduledTask(ctx), err); auditErr != nil {
 				journal.warn("Could not update local audit log. Run sovrel audit to check it. %v", auditErr)
+			}
+		}
+		if cmd == "backup" && err != nil && !errors.Is(err, context.Canceled) {
+			var partial PartialBackupError
+			if !errors.As(err, &partial) {
+				if logErr := updateDay(c, func(day *DaySummary) { day.Failed++ }); logErr != nil {
+					journal.warn("Could not save failure to protection history: %v", logErr)
+				}
 			}
 		}
 		if e := release(); e != nil {
@@ -911,8 +992,38 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			drill = c.RestoreDrill == "full"
 			sqlDrill = c.RestoreDrill == "sql"
 		}
-		if err := verifyRepository(s, "Verify"); err != nil || !(drill || sqlDrill) {
-			return err
+		if repair || repairPreview {
+			count, e := recoverObjects(ctx, c, s, v, cache, workers, repair, lock, journal)
+			if e != nil {
+				return e
+			}
+			if repairPreview {
+				_, e = fmt.Fprintf(out, "repairable_objects=%d\n", count)
+				return e
+			}
+			full = true
+		}
+		verifyErr := verifyRepository(s, "Verify")
+		if verifyErr != nil && !repair && !offlineRecovery && isScheduledTask(ctx) && c.AutoRepair && ctx.Err() == nil && !store.Transient(verifyErr) {
+			journal.warn("Verification failed: %v. Checking the second copy.", verifyErr)
+			repair = true
+			count, e := recoverObjects(ctx, c, s, v, cache, workers, true, lock, journal)
+			if e != nil || count == 0 {
+				return errors.Join(verifyErr, e)
+			}
+			full = true
+			verifyErr = verifyRepository(s, "Verify")
+		}
+		if verifyErr != nil {
+			return verifyErr
+		}
+		if isScheduledTask(ctx) && c.CheckRecoveryPhrase && !offlineRecovery {
+			if e := testRecoveryAccess(ctx, c, "", "", "", false, false, workers, journal); e != nil {
+				return e
+			}
+		}
+		if !(drill || sqlDrill) {
+			return nil
 		}
 		var importer maint.SQLDrill
 		if sqlDrill {
@@ -1075,7 +1186,16 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		var count, total int64
 		var cachedEstimate bool
 		reportOperation(ctx, OperationProgress{Phase: PhasePrepare, Job: j.Name})
-		if j.Database != nil {
+		if j.Capture != nil {
+			journal.info("Preparing %s for %s...", j.Capture.Kind, j.Name)
+			if j.Capture.Kind == "inventory" {
+				schedule, err := yaml.Marshal(portableSchedule(c))
+				if err != nil {
+					return err
+				}
+				opt.InventorySchedule = schedule
+			}
+		} else if j.Database != nil {
 			journal.info("Preparing database backup %s...", j.Name)
 			previous := readEstimate(cache, j.Name)
 			if previous.Bytes > 0 {

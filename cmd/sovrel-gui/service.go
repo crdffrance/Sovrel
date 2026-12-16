@@ -410,7 +410,7 @@ func (s *Service) RestoreOffline(history app.DesktopHistory, snapshot, selection
 	if err != nil {
 		return "", err
 	}
-	return "Files restored to " + destination, nil
+	return tr("Files restored to %s", destination), nil
 }
 
 func (s *Service) RestoreOfflinePaths(history app.DesktopHistory, snapshot string, paths []string, destination string) (string, error) {
@@ -424,7 +424,7 @@ func (s *Service) RestoreOfflinePaths(history app.DesktopHistory, snapshot strin
 	if err := history.RestoreOfflinePaths(ctx, snapshot, paths, destination); err != nil {
 		return "", err
 	}
-	return "Files restored to " + destination, nil
+	return tr("Files restored to %s", destination), nil
 }
 func (s *Service) Schedule(backup, verify, prune, clock string) (string, error) {
 	return s.scheduleAt(s.configPath(), app.AgentSchedule{Backup: backup, Verify: verify, Prune: prune, DailyTime: clock})

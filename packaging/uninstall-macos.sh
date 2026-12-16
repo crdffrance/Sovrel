@@ -52,7 +52,7 @@ remove_presentation_link /Applications/Sovrel.app "$app"
 remove_presentation_link /usr/local/bin/sovrel "$cli"
 remove_presentation_link /usr/local/sbin/sovrel-install "$protected/bin/sovrel-install"
 remove_presentation_link /usr/local/sbin/sovrel-uninstall "$protected/bin/sovrel-uninstall"
-for path in /Library '/Library/Application Support' "$protected"; do
+for path in /Library '/Library/Application Support' "$protected" "$protected/bin"; do
   if [ -e "$path" ] || [ -L "$path" ]; then
     mode=$(stat -f %Lp "$path")
     if [ -L "$path" ] || [ ! -d "$path" ] || [ "$(stat -f %u "$path")" != 0 ] ||
@@ -63,7 +63,18 @@ for path in /Library '/Library/Application Support' "$protected"; do
     fi
   fi
 done
-if [ -d "$protected" ]; then
+# Keep the privileged updater preference in its original protected directory.
+# Never import policy from the desktop user's writable profile.
+if [ "$keep" -eq 1 ] && [ -f "$cli.update-policy" ] && [ ! -L "$cli.update-policy" ]; then
+  for parent in "$protected" "$protected/bin"; do
+    for item in "$parent"/* "$parent"/.[!.]* "$parent"/..?*; do
+      case "$item" in
+        "$protected/bin"|"$cli.update-policy") continue ;;
+      esac
+      if [ -e "$item" ] || [ -L "$item" ]; then rm -rf "$item"; fi
+    done
+  done
+elif [ -d "$protected" ]; then
   rm -rf "$protected"
 fi
 pkgutil --forget fr.crdf.sovrel >/dev/null 2>&1 || true

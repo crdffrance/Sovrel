@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"time"
 
 	"sovrel.local/sovrel/internal/filelock"
 	"sovrel.local/sovrel/internal/model"
@@ -168,7 +169,6 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 			return nil, errors.New("an interrupted restore in this directory belongs to another snapshot")
 		}
 		s.resuming = true
-		restoreNotice(report, "Checking files from the interrupted restore…")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -195,9 +195,14 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 	var required int64
 	first := make(map[string]os.FileInfo)
 	var scratch []byte
-	for _, original := range names {
+	var lastCheck time.Time
+	for i, original := range names {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if s.resuming && report != nil && (i == 0 || time.Since(lastCheck) >= 500*time.Millisecond) {
+			report(RestoreProgress{Checking: true, Checked: i, ToCheck: len(names)})
+			lastCheck = time.Now()
 		}
 		name := outputs[original]
 		if err := checkDir(path.Dir(name)); err != nil {
@@ -254,10 +259,27 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 					if err != nil {
 						return nil, err
 					}
-					_, err = checkFile(ctx, f, *e, v, c, &scratch, nil, nil)
+					_, err = checkFile(ctx, f, *e, v, c, &scratch, nil)
 					f.Close()
 					if err != nil {
 						return nil, fmt.Errorf("check existing file %q: %w", name, err)
+					}
+					// A crash after no-replace publication can leave a second
+					// name for the same verified file. Never unlink a different file.
+					for _, temp := range s.partialNames(v, name) {
+						st, err := root.Lstat(temp)
+						if errors.Is(err, os.ErrNotExist) {
+							continue
+						}
+						if err != nil {
+							return nil, err
+						}
+						if !os.SameFile(info, st) {
+							return nil, fmt.Errorf("unexpected restore file at %q", temp)
+						}
+						if err := removeSame(root, temp, info); err != nil {
+							return nil, err
+						}
 					}
 				}
 			}
@@ -284,16 +306,22 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 			_ = s.finish()
 			return nil, err
 		}
-	} else {
-		restoreNotice(report, fmt.Sprintf("Resuming restore. Verified %d existing entries.", len(s.existing)))
+	} else if report != nil {
+		report(RestoreProgress{Checking: true, Checked: len(names), ToCheck: len(names)})
 	}
 	ok = true
 	return s, nil
 }
 
+type partialCopy struct {
+	reader   *blockReader
+	out      io.Writer
+	progress *restoreProgress
+}
+
 // For a partial file, copy only complete authenticated chunks to a fresh
 // private file. Never open a previous partial or a published file for writing.
-func checkFile(ctx context.Context, f *os.File, e model.Entry, v *vault.Vault, c *catalog, scratch *[]byte, out *os.File, progress *restoreProgress) (int, error) {
+func checkFile(ctx context.Context, f *os.File, e model.Entry, v *vault.Vault, c *catalog, scratch *[]byte, partial *partialCopy) (int, error) {
 	for i, id := range e.Chunks {
 		if err := ctx.Err(); err != nil {
 			return i, err
@@ -306,8 +334,21 @@ func checkFile(ctx context.Context, f *os.File, e model.Entry, v *vault.Vault, c
 			*scratch = make([]byte, size)
 		}
 		b := (*scratch)[:size]
-		_, err := io.ReadFull(f, b)
-		if out != nil && err == io.EOF {
+		n, err := io.ReadFull(f, b)
+		if partial != nil && err == io.ErrUnexpectedEOF {
+			// A crash can split a write. Check the surviving bytes too, then
+			// copy the whole authenticated chunk, never the incomplete tail.
+			chunks, readErr := partial.reader.readPack(ctx, c.chunks[id].pack)
+			if readErr != nil {
+				return i, readErr
+			}
+			data := chunks[id]
+			if len(data) != len(b) || !hmac.Equal(data[:n], b[:n]) {
+				return i, errors.New("partial file contents changed since restore")
+			}
+			b, err = data, nil
+		}
+		if partial != nil && err == io.EOF {
 			return i, nil
 		}
 		if err != nil {
@@ -316,11 +357,13 @@ func checkFile(ctx context.Context, f *os.File, e model.Entry, v *vault.Vault, c
 		if v.ID("chunk", b) != id {
 			return i, errors.New("file contents changed since restore")
 		}
-		if out != nil {
-			if _, err := out.Write(b); err != nil {
+		if partial != nil {
+			if _, err := partial.out.Write(b); err != nil {
 				return i, err
 			}
-			progress.wrote(len(b))
+			if partial.progress != nil {
+				partial.progress.wrote(len(b))
+			}
 		}
 	}
 	var extra [1]byte
@@ -330,64 +373,91 @@ func checkFile(ctx context.Context, f *os.File, e model.Entry, v *vault.Vault, c
 	return len(e.Chunks), nil
 }
 
-func (s *restoreState) write(ctx context.Context, r *blockReader, out *os.File, tmp, output string, e model.Entry, progress *restoreProgress) error {
-	if len(e.Chunks) < 2 {
-		return r.writeFile(ctx, out, e, progress)
+// Use two authenticated names per output. A process killed during a copy may
+// leave both. Never append to an existing file or search by wildcard.
+func (s *restoreState) partialNames(v *vault.Vault, output string) [2]string {
+	base := path.Join(path.Dir(output), ".sovrel-part-"+v.ID("local/partial-v1", []byte(s.tag+"\x00"+output)))
+	return [2]string{base, base + ".next"}
+}
+
+type restoreStage struct {
+	name     string
+	previous string
+	info     os.FileInfo
+	keep     bool
+}
+
+func (s *restoreState) stage(ctx context.Context, r *blockReader, output string, e model.Entry) (*restoreStage, error) {
+	names := s.partialNames(r.v, output)
+	stage := &restoreStage{name: names[0]}
+	if !s.resuming {
+		return stage, nil
 	}
-	part := path.Join(path.Dir(output), ".sovrel-part-"+r.v.ID("local/partial-v1", []byte(s.tag+"\x00"+output)))
-	if s.resuming {
-		info, err := s.root.Lstat(part)
-		if err == nil {
-			f, err := openRegular(s.root, part, info)
-			if err != nil {
-				return err
-			}
-			var scratch []byte
-			n, err := checkFile(ctx, f, e, r.v, r.c, &scratch, out, progress)
-			f.Close()
-			if err != nil {
-				return fmt.Errorf("check interrupted file %q: %w", output, err)
-			}
-			if err := removeSame(s.root, part, info); err != nil {
-				return err
-			}
-			e.Chunks = e.Chunks[n:]
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
+	for i, name := range names {
+		info, err := s.root.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() > e.Size {
+			return nil, fmt.Errorf("unexpected interrupted file at %q", name)
+		}
+		if stage.info == nil {
+			stage.previous, stage.info, stage.name = name, info, names[1-i]
+			continue
+		}
+		// During a second interruption, the shorter copy is redundant.
+		// Authenticate it before removing it to free the next output slot.
+		if info.Size() > stage.info.Size() {
+			stage.name = stage.previous
+			stage.previous = name
+			stage.info, info = info, stage.info
+		}
+		if _, err := s.copyPartial(ctx, r, stage.name, info, e, io.Discard, nil); err != nil {
+			return nil, err
 		}
 	}
-	// Save only whole chunks, including when a local write ran out of space.
-	start, err := out.Seek(0, io.SeekCurrent)
+	return stage, nil
+}
+
+func (s *restoreState) copyPartial(ctx context.Context, r *blockReader, name string, info os.FileInfo, e model.Entry, out io.Writer, progress *restoreProgress) (int, error) {
+	f, err := openRegular(s.root, name, info)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	err = r.writeFile(ctx, out, e, progress)
-	if err != nil {
-		if st, statErr := out.Stat(); statErr == nil && st.Size() > 0 {
-			end := start
-			for _, id := range e.Chunks {
-				size := r.c.chunks[id].size
-				if size > st.Size()-end {
-					break
-				}
-				end += size
-			}
-			if end == 0 {
-				return err
-			}
-			if end != st.Size() {
-				if trimErr := out.Truncate(end); trimErr != nil {
-					return errors.Join(err, trimErr)
-				}
-			}
-			if syncErr := out.Sync(); syncErr != nil {
-				return errors.Join(err, syncErr)
-			}
-			if closeErr := out.Close(); closeErr != nil {
-				return errors.Join(err, closeErr)
-			}
-			return errors.Join(err, s.root.Link(tmp, part))
+	var scratch []byte
+	n, err := checkFile(ctx, f, e, r.v, r.c, &scratch, &partialCopy{reader: r, out: out, progress: progress})
+	if err = errors.Join(err, f.Close()); err != nil {
+		return 0, err
+	}
+	if file, ok := out.(*os.File); ok {
+		if err := file.Sync(); err != nil {
+			return 0, err
 		}
+	}
+	return n, removeSame(s.root, name, info)
+}
+
+func (s *restoreState) write(ctx context.Context, r *blockReader, out *os.File, stage *restoreStage, output string, e model.Entry, progress *restoreProgress) error {
+	if stage.info != nil {
+		n, err := s.copyPartial(ctx, r, stage.previous, stage.info, e, out, progress)
+		if err != nil {
+			return fmt.Errorf("check interrupted file %q: %w", output, err)
+		}
+		e.Chunks = e.Chunks[n:]
+	}
+	err := r.writeFile(ctx, out, e, progress)
+	if err == nil {
+		return nil
+	}
+	// A short final write is checked against the authenticated pack on retry.
+	// Keep the new partial even if the device failed to flush it.
+	info, statErr := out.Stat()
+	if statErr != nil || info.Size() > 0 {
+		stage.keep = true
+		return errors.Join(err, statErr, out.Sync())
 	}
 	return err
 }
