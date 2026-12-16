@@ -130,6 +130,8 @@ func runDaemonSchedule(configPath string, args []string, out, log io.Writer) err
 	reconnect := flags.Bool("on-reconnect", false, "back up when the local destination returns")
 	changesWatch := flags.Bool("watch-changes", false, "watch folders between scheduled scans")
 	adaptive := flags.Bool("adaptive", false, "adapt workers to available resources")
+	battery := flags.Bool("pause-on-battery", false, "pause automatic work while on battery")
+	hours := flags.String("limit-hours", "", "local rate limit window HH:MM-HH:MM (blank for all day)")
 	rate := flags.Int("limit-mib", 0, "combined transfer target in MiB/s (0 = unlimited)")
 	backup := flags.String("backup", "", "backup cadence: daily, off, 6h, 24h or 7d")
 	verify := flags.String("verify", "", "verification cadence: off, 24h or 7d")
@@ -156,6 +158,7 @@ func runDaemonSchedule(configPath string, args []string, out, log io.Writer) err
 		key string
 		val any
 	}{
+		"pause-on-battery": {"pause_on_battery", *battery}, "limit-hours": {"transfer_hours", *hours},
 		"pause": {"pause_until", until}, "on-reconnect": {"backup_on_reconnect", *reconnect}, "watch-changes": {"watch_changes", *changesWatch}, "adaptive": {"adaptive_workers", *adaptive}, "limit-mib": {"transfer_mib_per_second", *rate}}
 	var fields []string
 	flags.Visit(func(f *flag.Flag) {

@@ -41,6 +41,37 @@ func openReplica(ctx context.Context, primary store.Store, config *store.Config)
 }
 
 func runReplica(ctx context.Context, configPath string, args []string, out io.Writer, journal *runLog) (err error) {
+	if len(args) > 0 && (args[0] == "add-remote" || args[0] == "test-remote") {
+		f := flag.NewFlagSet("replica "+args[0], flag.ContinueOnError)
+		f.SetOutput(journal.out)
+		var r DesktopSetup
+		f.StringVar(&r.RepositoryType, "provider", "", "sftp, webdav, drive, onedrive or b2")
+		f.StringVar(&r.RemoteProfile, "profile", "", "private rclone profile")
+		f.StringVar(&r.RemoteCA, "ca-file", "", "optional WebDAV CA certificate")
+		f.StringVar(&r.Prefix, "prefix", "", "dedicated remote folder")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		dest, err := r.destination(r.Prefix)
+		if err != nil {
+			return err
+		}
+		if f.NArg() != 0 || dest.Remote == nil {
+			return errors.New("use --provider, --profile and --prefix")
+		}
+		if args[0] == "test-remote" {
+			if err = store.CheckAccess(ctx, dest); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(out, "Remote profile has read access. No files were written.")
+			return err
+		}
+		if err = AddReplica(ctx, configPath, r, "", 0); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, "Second copy verified and enabled.")
+		return err
+	}
 	if len(args) == 0 || (args[0] != "sync" && args[0] != "verify") {
 		return errors.New("use replica sync or replica verify")
 	}
@@ -103,6 +134,9 @@ func runReplica(ctx context.Context, configPath string, args []string, out io.Wr
 		return err
 	}
 	defer func() { err = errors.Join(err, lock.release()) }()
+	return syncReplicaLocked(ctx, primary, r, v, c, workers, out, journal)
+}
+func syncReplicaLocked(ctx context.Context, primary store.Store, r *store.Replica, v *vault.Vault, c Config, workers int, out io.Writer, journal *runLog) error {
 	cache := filepath.Join(c.CacheDir, v.Fingerprint())
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		return err

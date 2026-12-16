@@ -8,10 +8,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func windowsConstrained(ctx context.Context) bool {
+func windowsBattery() bool {
 	var status [12]byte
 	ok, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetSystemPowerStatus").Call(uintptr(unsafe.Pointer(&status[0])))
-	if ok != 0 && status[0] == 0 {
+	return ok != 0 && status[0] == 0
+}
+func windowsConstrained(ctx context.Context) bool {
+	if windowsBattery() {
 		return true
 	}
 	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetSystemTimes")

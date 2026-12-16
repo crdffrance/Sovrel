@@ -67,6 +67,34 @@ Run `sovrel replica verify --expect SNAPSHOT` to authenticate the replica's comm
 
 Run `sovrel replica sync` before the first backup with a replica configured, including after a new `init`. It verifies the primary, copies existing objects and publishes commit markers last. You can repeat it after an interruption. At runtime the backup process needs access to the replica write credentials. Retention and locks affect the primary, so the replica can keep older generations. Plan the extra storage and provider-side retention accordingly. Test recovery using the replica as the `repository` and the original offline key and fingerprint.
 
+### SFTP, WebDAV and cloud copies
+
+Choose **Overview → Add a second copy → Cloud / SFTP** or use the commands below. These providers are available for a second copy and read-only recovery. Keep the primary on a local disk, SMB or S3. Allow space for a temporary repository object during upload. Every future backup must reach the replica to finish. Each object incurs a client invocation and read-back, so measure costs and time with a small plan first.
+
+Install [rclone](https://rclone.org/docs/) in `/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin` or `Program Files/rclone`. A root agent needs a root-controlled installation. Use a private, dedicated directory outside the backup sources, accessible to the agent account. Create a separate configuration file with one remote named `sovrel`. Use the provider's normal authorization flow in `rclone config --config /private/sovrel.conf`. Protect the file as a secret (0600 on Unix). Give the client write access to this directory if token refresh requires it. Sovrel accepts these profile fields in addition to `type`.
+
+| Provider | `type` | Profile settings |
+| --- | --- | --- |
+| [SFTP](https://rclone.org/sftp/) | `sftp` | `host`, `port`, `user`, `pass` or absolute `key_file`, optional `key_file_pass`, absolute `known_hosts_file`. Check the host fingerprint independently. Remote shell commands are disabled. |
+| [WebDAV](https://rclone.org/webdav/) | `webdav` | HTTPS `url`, `vendor`, `user`, `pass`. For a private CA, select a trusted certificate or supply `--ca-file /private/ca.pem`. |
+| [Google Drive](https://rclone.org/drive/) | `drive` | `token`, `scope`, `client_id`, `client_secret`, `root_folder_id`, `team_drive` |
+| [OneDrive](https://rclone.org/onedrive/) | `onedrive` | `token`, `client_id`, `client_secret`, `drive_id`, `drive_type` |
+| [Backblaze B2](https://rclone.org/b2/) | `b2` | `account` and `key`. Include the bucket name at the start of the prefix. |
+
+Use one writer per dedicated prefix. Use letters, digits, underscores, dots and hyphens within folder names. Choose a new empty folder. The profile test checks read access. Adding a copy verifies the primary, synchronizes existing history and reads the objects back before saving the setting.
+
+```sh
+sovrel replica test-remote --provider sftp --profile /private/sovrel.conf --prefix laptop/history
+sovrel replica add-remote --provider sftp --profile /private/sovrel.conf --prefix laptop/history
+sovrel replica verify
+sovrel --replica snapshots
+sovrel --replica restore SNAPSHOT_ID --to /private/restore
+```
+
+Sovrel asks [rclone to skip existing files](https://rclone.org/docs/#immutable) and checks the returned contents. A mismatch fails the operation. This does not guarantee atomic creation across writers or provider-enforced immutability. Keep unrelated applications out of that prefix. No replica deletion or remote shell is required. If the original computer is unavailable, choose **Open backup → Cloud / SFTP**, reconnect the same provider and prefix, then supply the original recovery method. Keep the authorization details separate from the encrypted repository.
+
+`bash tests/remote-copy.sh` uses ephemeral SFTP and TLS WebDAV servers on loopback. Google Drive, OneDrive and native B2 profile validation alone does not establish that a specific account can upload and recover data.
+
 ### Optional S3 Object Lock
 
 Use a fresh replica bucket with Object Lock and versioning already enabled. Add the following keys inside `replica` alongside the bucket and separate credentials.

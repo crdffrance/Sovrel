@@ -54,6 +54,24 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 	must(privatefile.Restrict(path("fingerprint.txt"), 0600))
 	opts := PlanControls{time.Now().UTC().Truncate(time.Second).Add(time.Hour), true, true, true, 22}
 	must(SetPlanControls(file, opts))
+	alerts := AlertSettings{TelegramToken: "1234:TemporaryPrivateKey", TelegramChat: "-123", Summary: "weekly"}
+	must(SavePlanAlerts(file, AlertSettings{}, alerts))
+	if SavePlanAlerts(file, AlertSettings{}, AlertSettings{}) == nil {
+		t.Fatal("overwrote a concurrent edit")
+	}
+	if SavePlanAlerts(file, alerts, AlertSettings{Webhook: "http://example.test"}) == nil {
+		t.Fatal("accepted invalid alert settings")
+	}
+	stored, e := PlanAlertSettings(file)
+	must(e)
+	if stored != alerts {
+		t.Fatal("alert settings changed")
+	}
+	must(run("template", "export"))
+	if strings.Contains(output.String(), "TemporaryPrivateKey") {
+		t.Fatal("template contains alert credentials")
+	}
+	must(SavePlanAlerts(file, alerts, AlertSettings{}))
 	history, e := ReadInsights(file)
 	must(e)
 	if history.Controls != opts {
@@ -63,7 +81,43 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 	if run("agent", "schedule", "--limit-mib", "-2") == nil {
 		t.Fatal("invalid limit accepted")
 	}
+	must(run("template", "export"))
+	tpl := path("portable.yaml")
+	if strings.Contains(output.String(), "secret") || strings.Contains(output.String(), "repo") || strings.Contains(output.String(), "docs") {
+		t.Fatal("nonportable data exported")
+	}
+	must(os.WriteFile(tpl, bytes.ReplaceAll(output.Bytes(), []byte("6h"), []byte("4h")), 0600))
+	must(run("template", "import", tpl))
+	check, e := readConfig(file)
+	must(e)
+	if check.BackupInterval != "6h" {
+		t.Fatal("preview edited config")
+	}
+	must(run("template", "import", tpl, "--apply"))
+	check, e = readConfig(file)
+	must(e)
+	if check.BackupInterval != "4h" || check.LocalVault != c.LocalVault {
+		t.Fatal("invalid import")
+	}
+	must(os.WriteFile(tpl, []byte("format: sovrel-schedule-1\nsecret_file: fake\n"), 0600))
+	if run("template", "import", tpl, "--apply") == nil {
+		t.Fatal("unexpected template key")
+	}
 	must(run("backup", "test"))
+	must(run("audit"))
+	if !strings.Contains(output.String(), "backup") || !strings.Contains(output.String(), "complete") {
+		t.Fatal(output.String())
+	}
+	logPath := auditPath(c, v)
+	originalLog, e := os.ReadFile(logPath)
+	must(e)
+	bad := bytes.Clone(originalLog)
+	bad[len(bad)-1] ^= 1
+	must(os.WriteFile(logPath, bad, 0600))
+	if run("audit") == nil {
+		t.Fatal("tampered audit accepted")
+	}
+	must(os.WriteFile(logPath, originalLog, 0600))
 	h := DesktopHistory{ConfigPath: file}
 	points, e := h.Snapshots(ctx)
 	must(e)
@@ -71,6 +125,24 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 		t.Fatal(len(points))
 	}
 	original := points[0]
+	outputFile := path("docs/n51")
+	if e = run("restore", original.ID, "--path", "docs/n51", "--save-as", outputFile); !errors.Is(e, os.ErrExist) {
+		t.Fatal("did not preserve conflicting file", e)
+	}
+	must(run("restore", original.ID, "--path", "docs/n51", "--save-as", outputFile, "--keep-both"))
+	recovered, e := os.ReadFile(outputFile + " (restored 1)")
+	must(e)
+	if string(recovered) != "important" {
+		t.Fatal("recovered file mismatch")
+	}
+	must(os.Remove(outputFile + " (restored 1)"))
+	if run("restore", original.ID, "--path", "docs", "--save-as", path("unexpected")) == nil {
+		t.Fatal("saved directory as file")
+	}
+	must(run("search", "docs/n51", "--all-plans"))
+	if !strings.Contains(output.String(), original.ID) || !strings.Contains(output.String(), "docs/n51") {
+		t.Fatal(output.String())
+	}
 	for n := range 50 {
 		must(os.Remove(path(fmt.Sprintf("docs/n%d", n))))
 	}
@@ -97,6 +169,17 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 		t.Fatal("unflagged point accepted")
 	}
 	must(run("retention", "acknowledge", alert))
+	h2, err := ReadInsights(file)
+	must(err)
+	if len(h2.Pinned) != 1 || h2.Pinned[0] != original.ID {
+		t.Fatalf("missing protective pin: %v", h2.Pinned)
+	}
+	must(run("retention", "pause"))
+	if err := run("prune", "--apply"); err == nil || !strings.Contains(err.Error(), "emergency hold") {
+		t.Fatal(err)
+	}
+	must(run("prune", "--dry-run"))
+	must(run("retention", "resume"))
 	must(run("prune", "--dry-run"))
 	if strings.Contains(output.String(), "Cleanup paused") {
 		t.Fatal(output.String())
@@ -150,6 +233,43 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 	if len(history.Tests) == 0 || len(history.Alerts) != 0 {
 		t.Fatal(history)
 	}
+	if e := AddReplica(ctx, file, DesktopSetup{RepositoryType: "local", LocalPath: path("docs")}, "", 0); e == nil {
+		t.Fatal("replica inside source accepted")
+	}
+	second := t.TempDir()
+	must(AddReplica(ctx, file, DesktopSetup{RepositoryType: "local", LocalPath: second}, "", 0))
+	must(run("replica", "verify", "--expect", original.ID))
+	testReadOnlyVolume(t, DesktopHistory{ConfigPath: file, FromReplica: true}, original.ID)
+	must(run("backup", "test"))
+	must(run("replica", "verify"))
+	// Keep the entire primary offline for the listing, GUI and CLI restores.
+	must(os.Rename(path("repo"), path("unplugged")))
+	if run("--replica", "backup", "test") == nil {
+		t.Fatal("mutable replica operation allowed")
+	}
+	must(run("--replica", "snapshots"))
+	if !strings.Contains(output.String(), original.ID) {
+		t.Fatal("missing retained point")
+	}
+	must(run("--replica", "restore", original.ID, "--to", path("secondary-cli")))
+	reader := DesktopHistory{ConfigPath: file, FromReplica: true}
+	pointsFromReplica, e := reader.Snapshots(ctx)
+	must(e)
+	if len(pointsFromReplica) == 0 {
+		t.Fatal("missing second copy")
+	}
+	must(reader.RestoreOffline(ctx, original.ID, "docs/n1", path("secondary-gui")))
+	for _, folder := range []string{"secondary-cli", "secondary-gui"} {
+		got, e := os.ReadFile(path(folder + "/docs/n1"))
+		must(e)
+		if string(got) != "important" {
+			t.Fatal("incorrect replica restore")
+		}
+	}
+	if _, e = os.Stat(path("repo")); !os.IsNotExist(e) {
+		t.Fatal("primary touched")
+	}
+	must(os.Rename(path("unplugged"), path("repo")))
 	must(os.Rename(c.LocalVault, path("detached")))
 	must(os.Rename(c.SecretFile, path("detached-secret")))
 	if TestIndependentRestore(ctx, file, phrase+"bad", "") == nil {
@@ -199,6 +319,35 @@ func TestReconnectPauseAndTransferCancellation(t *testing.T) {
 	}
 	if maint.RestoreSelectionKey([]string{"b", "a", "b"}) != maint.RestoreSelectionKey([]string{"a", "b"}) {
 		t.Fatal("unstable selection")
+	}
+}
+
+func TestPendingWatchAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(file, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	state := daemonState{PendingChanges: now.Add(-time.Minute * 2)}
+	if err := saveDaemonState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := readDaemonState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Config{CacheDir: dir, WatchChanges: true, BackupInterval: "6h"}
+	info, _ := os.Stat(file)
+	var triggers backupTriggers
+	defer triggers.stop()
+	if !triggers.check(t.Context(), c, file, info, now, saved, newRunLog(io.Discard)) {
+		t.Fatal("lost rescan request")
+	}
+	triggers.consume()
+	saved.PendingChanges = time.Time{}
+	if triggers.check(t.Context(), c, file, info, now, saved, newRunLog(io.Discard)) {
+		t.Fatal("duplicated rescan request")
 	}
 }
 

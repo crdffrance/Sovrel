@@ -9,17 +9,20 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"sovrel.local/sovrel/internal/parallel"
 )
 
 // Share the budget between workers, with cancellation for long waits.
 type transferPacer struct {
-	mu   sync.Mutex
-	rate int64
-	next time.Time
+	mu    sync.Mutex
+	rate  int64
+	hours rateHours
+	next  time.Time
 }
 
 func (p *transferPacer) wait(ctx context.Context, n int) error {
-	if p.rate <= 0 || n <= 0 {
+	if p.rate <= 0 || n <= 0 || !p.hours.active(time.Now()) {
 		return ctx.Err()
 	}
 	p.mu.Lock()
@@ -42,7 +45,7 @@ func (p *transferPacer) wait(ctx context.Context, n int) error {
 
 func adaptiveWorkers(ctx context.Context, c Config, limit int) int {
 	cores := runtime.GOMAXPROCS(0)
-	n := min(limit, max(1, cores-1))
+	n := min(limit, max(1, cores-1), max(1, int(parallel.MemoryBudget()/(128<<20))))
 	var load string
 	battery := false
 	switch runtime.GOOS {

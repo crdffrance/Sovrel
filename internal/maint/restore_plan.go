@@ -39,7 +39,7 @@ func RestoreWithProgress(ctx context.Context, s store.Store, v *vault.Vault, id,
 // RestorePathsWithProgress restores several paths as one resumable operation.
 // The same set of paths must be supplied when resuming an interrupted restore.
 func RestorePathsWithProgress(ctx context.Context, s store.Store, v *vault.Vault, id string, paths []string, dest, cacheDir string, progress func(RestoreProgress), workerLimit ...int) error {
-	return restorePaths(ctx, s, v, id, paths, dest, cacheDir, progress, workerLimit...)
+	return restorePaths(ctx, s, v, id, paths, dest, cacheDir, progress, nil, workerLimit...)
 }
 
 func snapshotForSelection(snap model.Snapshot, selection string) (model.Snapshot, error) {
@@ -75,12 +75,12 @@ func snapshotForSelection(snap model.Snapshot, selection string) (model.Snapshot
 
 func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, report func(RestoreProgress), workerLimit ...int) error {
 	if selection == "" || selection == "." {
-		return restorePaths(ctx, s, v, id, nil, dest, cacheDir, report, workerLimit...)
+		return restorePaths(ctx, s, v, id, nil, dest, cacheDir, report, nil, workerLimit...)
 	}
-	return restorePaths(ctx, s, v, id, []string{selection}, dest, cacheDir, report, workerLimit...)
+	return restorePaths(ctx, s, v, id, []string{selection}, dest, cacheDir, report, nil, workerLimit...)
 }
 
-func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string, selections []string, dest, cacheDir string, report func(RestoreProgress), workerLimit ...int) error {
+func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string, selections []string, dest, cacheDir string, report func(RestoreProgress), file *singleFileTarget, workerLimit ...int) error {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 && workerLimit[0] > 0 {
 		workers = min(workerLimit[0], parallel.MaxWorkers)
@@ -150,6 +150,16 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 		if entries[selection] == nil {
 			return fmt.Errorf("path %q does not exist in snapshot", selection)
 		}
+	}
+	if file != nil {
+		entry := entries[selections[0]]
+		if entry.Kind == "hardlink" {
+			entry = entries[entry.Target]
+		}
+		if entry == nil || entry.Kind != "file" {
+			return errors.New("select a single regular file or hard link")
+		}
+		return file.publish(ctx, newBlockReader(s, v, c, workers), *entry, report)
 	}
 	return restoreEntries(ctx, s, v, snap, selectionKey, dest, chosen, entries, c, report, workers, nil)
 }

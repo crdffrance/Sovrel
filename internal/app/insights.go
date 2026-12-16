@@ -24,7 +24,9 @@ type PlanControls struct {
 }
 type DaySummary struct {
 	Date                         string
-	Points, Partial              int
+	Points, Partial, Alerts      int
+	Logical, Files, Verified     int64
+	UploadTime                   time.Duration
 	Uploaded, Reused, Compressed int64
 }
 type DrillResult struct {
@@ -33,11 +35,17 @@ type DrillResult struct {
 	Duration            time.Duration
 }
 type Insights struct {
-	Independent time.Time
-	Days        []DaySummary
-	Tests       []DrillResult
-	Alerts      map[string]string
-	Controls    PlanControls
+	Replica       string
+	LockDays      int
+	LockMode      string
+	CleanupPaused bool
+	Timing        TimingControls
+	Pinned        []string
+	Independent   time.Time
+	Days          []DaySummary
+	Tests         []DrillResult
+	Alerts        map[string]string
+	Controls      PlanControls
 }
 
 func readSummary(c Config, name string, target any) error {
@@ -103,6 +111,13 @@ func recordBackup(c Config, s model.Snapshot, stats model.Stats) error {
 	}
 	d := &days[i]
 	d.Points++
+	d.Logical += stats.ProcessedBytes
+	d.Files += stats.Files
+	d.Verified += stats.VerifiedBytes
+	d.UploadTime += stats.UploadTime
+	if s.ChangeAlert != "" {
+		d.Alerts++
+	}
 	if s.OmittedEntries() != 0 {
 		d.Partial++
 	}
@@ -124,6 +139,14 @@ func ReadInsights(path string) (i Insights, err error) {
 	if err != nil {
 		return i, err
 	}
+	if c.Replica != nil {
+		i.Replica = planDestinationLabel(Config{Repository: *c.Replica})
+		i.LockDays = c.Replica.ObjectLockDays
+		i.LockMode = c.Replica.ObjectLockMode
+	}
+	i.CleanupPaused = c.CleanupPaused
+	i.Pinned = c.PinnedSnapshots
+	i.Timing = TimingControls{c.PauseOnBattery, c.RateHours}
 	i.Controls = PlanControls{c.PauseUntil, c.OnReconnect, c.WatchChanges, c.Adaptive, c.RateMiB}
 	i.Alerts, err = pendingAlerts(c)
 	return i, errors.Join(err, readSummary(c, "independent-test", &i.Independent), readSummary(c, "protection-days", &i.Days), readSummary(c, "restore-tests", &i.Tests))
@@ -142,7 +165,24 @@ func setControl(root *yaml.Node, key string, val any) error {
 }
 
 func SetPlanControls(path string, options PlanControls) error {
+	return SaveAutomation(path, options, nil)
+}
+func SaveAutomation(path string, options PlanControls, timing *TimingControls) error {
+	if timing != nil {
+		if _, err := parseRateHours(timing.RateHours); err != nil {
+			return err
+		}
+	}
 	return editConfigYAML(path, func(root *yaml.Node) error {
+		if timing != nil {
+			if err := setControl(root, "pause_on_battery", timing.PauseOnBattery); err != nil {
+				return err
+			}
+			removeConfigField(root, "transfer_hours")
+			if timing.RateHours != "" {
+				setConfigScalar(root, "transfer_hours", timing.RateHours)
+			}
+		}
 		for _, field := range []struct {
 			key string
 			val any

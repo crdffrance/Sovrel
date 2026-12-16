@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"runtime"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 // Progress reports the dump client's activity. Table may run concurrently with
 // the reader of the SQL stream. Exported is called only after a successful dump.
 type Progress struct {
+	Overlap  bool
 	Prepare  func(io.Reader)
 	Started  func()
 	Table    func(string)
@@ -29,6 +31,15 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 	db := job.Database
 	if db == nil {
 		return fmt.Errorf("job %q has no database", job.Name)
+	}
+	if err := ValidateScope(*db); err != nil {
+		return err
+	}
+	if db.PITRBase != "" {
+		return errors.New("point-in-time jobs require binlog capture")
+	}
+	if db.Engine == "postgresql" {
+		return dumpPostgres(ctx, *db, progress, consume)
 	}
 	bestEffort := db.Consistency == model.SQLBestEffort
 	if bestEffort && db.DefaultsFile != "" {
@@ -85,6 +96,9 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 	} else {
 		query += " AND COALESCE(UPPER(ENGINE), 'UNKNOWN') <> 'INNODB'"
 	}
+	if db.Table != "" {
+		query += " AND TABLE_NAME='" + db.Table + "'"
+	}
 	checkArgs := append(append([]string{}, connection...), "--batch", "--skip-column-names", "--database="+db.Name, "--execute="+query)
 	check := exec.CommandContext(ctx, clientExecutable, checkArgs...)
 	check.Stderr = os.Stderr
@@ -99,7 +113,14 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 		}
 		return fmt.Errorf("non-InnoDB tables (%s): choose locked or best-effort consistency for MyISAM or MEMORY, or supply a consistent external dump as a file source", engines)
 	}
-	args := append(append([]string{}, connection...), "--quick", "--routines", "--events", "--triggers", "--skip-dump-date", "--hex-blob")
+	args := append(append([]string{}, connection...), "--quick", "--triggers", "--skip-dump-date", "--hex-blob")
+	if db.Table == "" {
+		args = append(args, "--routines", "--events")
+	}
+	target := []string{db.Name}
+	if db.Table != "" {
+		target = append(target, db.Table)
+	}
 	if db.Engine == "mysql" {
 		args = append(args, "--set-gtid-purged=OFF", "--no-tablespaces")
 	}
@@ -131,19 +152,21 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 		var timeout time.Duration
 		cancel := func() {}
 		if locked {
-			args = append(args, "--skip-force", "--lock-all-tables", db.Name)
+			args = append(args, "--skip-force", "--lock-all-tables")
 			timeout = db.LockTimeout
 			if timeout == 0 {
 				timeout = model.DefaultSQLLockTimeout
 			}
 			dumpCtx, cancel = context.WithTimeout(ctx, timeout)
 		} else {
-			args = append(args, "--skip-force", "--single-transaction", "--skip-lock-tables", db.Name)
+			args = append(args, "--skip-force", "--single-transaction", "--skip-lock-tables")
 		}
 		defer cancel()
-		err := stage.capture(ctx, start, func(output io.Writer) error {
+		args = append(args, target...)
+		overlap := bestEffort && progress.Overlap && runtime.GOOS != "windows"
+		export := func(output io.Writer) error {
 			cmd := exec.CommandContext(dumpCtx, toolExecutable, args...)
-			if bestEffort && progress.Prepare != nil {
+			if !overlap && bestEffort && progress.Prepare != nil {
 				reader, writer := io.Pipe()
 				done := make(chan struct{})
 				go func() { defer close(done); defer reader.Close(); progress.Prepare(reader) }()
@@ -161,7 +184,11 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 				return fmt.Errorf("%s failed, dump discarded: %w", tool, err)
 			}
 			return nil
-		})
+		}
+		if overlap {
+			return stage.pipeline(ctx, start, export, consume, exported)
+		}
+		err := stage.capture(ctx, start, export)
 		cancel()
 		if err != nil {
 			return err
@@ -170,7 +197,7 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 		// The dump client has exited before any repository writes can stall it.
 		return stage.Read(ctx, consume)
 	}
-	args = append(args, "--single-transaction", db.Name)
+	args = append(append(args, "--single-transaction"), target...)
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(child, toolExecutable, args...)

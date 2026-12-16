@@ -158,6 +158,20 @@ func TestIndependentPlansBackupVerifyRestore(t *testing.T) {
 			t.Fatalf("cross-plan restore included %s: %v", other, err)
 		}
 	}
+	hits, err := SearchAllPlans(t.Context(), base.config, ".txt")
+	if err != nil || len(hits) != 2 || hits[0].Plan == hits[1].Plan || hits[0].Plan == "" || hits[1].Plan == "" {
+		t.Fatalf("cross-plan search: %v %v", hits, err)
+	}
+	if err = os.Rename(second.LocalPath, second.LocalPath+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	hits, err = SearchAllPlans(t.Context(), base.config, ".txt")
+	if err == nil || len(hits) != 1 || hits[0].Plan != "default" {
+		t.Fatal("lost partial results", hits, err)
+	}
+	if err = os.Rename(second.LocalPath+"-offline", second.LocalPath); err != nil {
+		t.Fatal(err)
+	}
 	var out, log bytes.Buffer
 	if err := Run(context.Background(), []string{"plan", "list"}, &out, &log); err != nil || !strings.Contains(out.String(), "Documents") {
 		t.Fatalf("plan list: %v %s", err, out.String())

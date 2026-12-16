@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"sovrel.local/sovrel/internal/engine"
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -33,6 +34,9 @@ func TestReplicaSyncAndOfflineRecovery(t *testing.T) {
 	if err := os.WriteFile(secret, key, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := privatefile.Restrict(secret, 0600); err != nil {
+		t.Fatal(err)
+	}
 	private, public := filepath.Join(dir, "private"), filepath.Join(dir, "public")
 	if err := vault.Keygen(private, public); err != nil {
 		t.Fatal(err)
@@ -46,6 +50,9 @@ func TestReplicaSyncAndOfflineRecovery(t *testing.T) {
 			contents += fmt.Sprintf("replica: {local_path: %q}\n", replica)
 		}
 		if err := os.WriteFile(config, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := privatefile.Restrict(config, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,6 +127,9 @@ func TestReplicaSyncAndOfflineRecovery(t *testing.T) {
 	recovery := filepath.Join(dir, "recovery.yaml")
 	data := fmt.Sprintf("host: rescue\nrepository: {local_path: %q}\ncache_dir: %q\nbackups: []\n", replica, filepath.Join(dir, "recovery-cache"))
 	if err := os.WriteFile(recovery, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(recovery, 0600); err != nil {
 		t.Fatal(err)
 	}
 	args := []string{"--config", recovery, "--identity", private, "--fingerprint", fingerprint}

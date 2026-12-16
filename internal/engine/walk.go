@@ -141,6 +141,7 @@ func (p protectedPaths) contains(name string, info os.FileInfo) bool {
 }
 
 type sourceItem struct {
+	Archive  *model.ArchiveFile
 	Entry    model.Entry
 	Info     os.FileInfo
 	Root     *os.Root

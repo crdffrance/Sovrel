@@ -81,12 +81,41 @@ func (b *writer) writePage() error {
 }
 
 func loadPages(ctx context.Context, s store.Store, v *vault.Vault, snap *model.Snapshot) error {
+	return visitPages(ctx, s, v, snap.Pages, func(entries []model.Entry) error {
+		snap.Entries = append(snap.Entries, entries...)
+		return nil
+	})
+}
+
+// VisitSnapshotEntries exposes only authenticated entries from a committed
+// snapshot. Search and tree views can discard chunk lists one page at a time.
+// It is not a substitute for full verification when a caller stops early.
+func VisitSnapshotEntries(ctx context.Context, s store.Store, v *vault.Vault, id string, visit func([]model.Entry) error) error {
+	snap, err := readSnapshot(ctx, s, v, id, false)
+	if err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if snap.Version == 1 {
+		return visit(snap.Entries)
+	}
+	return visitPages(ctx, s, v, snap.Pages, visit)
+}
+
+func visitPages(ctx context.Context, s store.Store, v *vault.Vault, pages []string, visit func([]model.Entry) error) error {
 	seen := make(map[string]bool)
-	for _, id := range snap.Pages {
+	for _, id := range pages {
 		if !validID(id) || seen[id] {
 			return errors.New("invalid or duplicate manifest page")
 		}
 		seen[id] = true
+	}
+	for _, id := range pages {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		raw, _, err := getObject(ctx, s, v, "pages/"+id)
 		if err != nil {
 			return fmt.Errorf("read manifest page %s: %w", id, err)
@@ -105,7 +134,9 @@ func loadPages(ctx context.Context, s store.Store, v *vault.Vault, snap *model.S
 		if len(entries) == 0 || len(entries) > entriesPerPage {
 			return errors.New("invalid manifest page length")
 		}
-		snap.Entries = append(snap.Entries, entries...)
+		if err := visit(entries); err != nil {
+			return err
+		}
 	}
 	return nil
 }

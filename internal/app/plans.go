@@ -116,6 +116,8 @@ func planDestination(c Config) string {
 
 func planDestinationLabel(c Config) string {
 	switch {
+	case c.Repository.Remote != nil:
+		return c.Repository.Remote.Provider + " · " + c.Repository.Prefix
 	case c.Repository.SMB != nil:
 		return c.Repository.SMB.Address()
 	case c.Repository.Bucket != "":

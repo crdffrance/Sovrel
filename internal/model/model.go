@@ -26,6 +26,11 @@ const (
 )
 
 type Database struct {
+	PITRBase     string        `yaml:"pitr_base,omitempty"`
+	BinlogDir    string        `yaml:"binlog_dir,omitempty"`
+	Table        string        `yaml:"table,omitempty"`
+	PGUser       string        `yaml:"pg_user,omitempty"`
+	PGHost       string        `yaml:"pg_host,omitempty"`
 	Engine       string        `yaml:"engine"`
 	Name         string        `yaml:"name"`
 	DefaultsFile string        `yaml:"defaults_file"`
@@ -47,7 +52,18 @@ type Job struct {
 	Cautious    bool     `yaml:"cautious"`
 	KeepForever bool     `yaml:"keep_forever"`
 }
+
+// ArchiveFile is an exact, mandatory member of a database recovery set.
+// A cache hit is valid only for the same validation scope and file stamp.
+type ArchiveFile struct {
+	Path, Name, Scope string
+	Size              int64
+	ModTime           time.Time
+	Validate          func(context.Context, io.ReaderAt) error
+}
 type Options struct {
+	Archive           []ArchiveFile
+	ArchiveIndex      []byte
 	SQLChunks         *[]int
 	ExtendedMetadata  bool
 	StreamManifest    bool // publish bounded pages and return just the header for large jobs

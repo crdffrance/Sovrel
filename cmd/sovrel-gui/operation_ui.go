@@ -541,6 +541,10 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 	if label == "Backup" {
 		u.setManualTrayBackup(true)
 	}
+	if label == "Restore" && u.restore.history.FromReplica {
+		u.operationPlan = tr("Second copy")
+		u.operationPlanID, u.operationConfig = "", u.restore.history.ConfigPath
+	}
 	if label == "Restore" && u.restore.recovery != nil {
 		u.operationPlan = "Recovery kit"
 		u.operationPlanID, u.operationConfig = "", ""
@@ -565,7 +569,7 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 	u.indeterminate.Show()
 	u.indeterminate.Start()
 	switch label {
-	case "Backup", "Restore", quickVerification, fullVerification, "Retention preview", "Retention cleanup", "Sync replica":
+	case "Backup", "Restore", "Mount read-only", "Prepare SQL", quickVerification, fullVerification, "Retention preview", "Retention cleanup", "Sync replica":
 		u.cancelButton.Show()
 		u.cancelButton.Enable()
 	default:

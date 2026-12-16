@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	"sovrel.local/sovrel/internal/engine"
@@ -59,6 +60,9 @@ func runRetention(ctx context.Context, path string, args []string, out, log io.W
 		if err != nil {
 			return err
 		}
+		if c.CleanupPaused {
+			fmt.Fprintln(out, "Emergency hold active. Cleanup paused.")
+		}
 		if c.Retention == nil {
 			fmt.Fprintf(out, "Retention: %d days by default\n", c.RetentionDays)
 		} else {
@@ -70,6 +74,20 @@ func runRetention(ctx context.Context, path string, args []string, out, log io.W
 		return nil
 	}
 	switch args[0] {
+	case "pause", "resume":
+		if len(args) != 1 {
+			return errors.New("use retention pause or retention resume")
+		}
+		pause := args[0] == "pause"
+		if err := editConfigYAML(path, func(root *yaml.Node) error { return setControl(root, "cleanup_paused", pause) }); err != nil {
+			return err
+		}
+		if pause {
+			fmt.Fprintln(out, "Cleanup paused for this plan. Backups and verification remain enabled. An active cleanup may finish.")
+		} else {
+			fmt.Fprintln(out, "Emergency hold released. Change alerts and snapshot pins remain in effect.")
+		}
+		return nil
 	case "set":
 		flags := flag.NewFlagSet("retention set", flag.ContinueOnError)
 		flags.SetOutput(log)
@@ -179,6 +197,7 @@ func updateSnapshotList(ctx context.Context, path, id string, pin, review bool, 
 	if _, err := readLockedRetention(path, c); err != nil {
 		return err
 	}
+	var protect string
 	if pin {
 		snap, err := engine.ReadSnapshot(ctx, s, v, id)
 		if err != nil {
@@ -190,8 +209,34 @@ func updateSnapshotList(ctx context.Context, path, id string, pin, review bool, 
 		if snap.Host != c.Host {
 			return fmt.Errorf("snapshot %s belongs to host %s", id, snap.Host)
 		}
+		if review {
+			points, err := engine.ListSnapshots(ctx, s, v, 2)
+			if err != nil {
+				return err
+			}
+			var last time.Time
+			for _, candidate := range points {
+				if candidate.Host == snap.Host && candidate.Job == snap.Job && candidate.OmittedEntries() == 0 && candidate.ChangeAlert == "" && candidate.Created.Before(snap.Created) && candidate.Created.After(last) {
+					last = candidate.Created
+					protect = candidate.ID
+				}
+			}
+		}
 	}
 	if err := editConfigYAML(path, func(root *yaml.Node) error {
+		if protect != "" {
+			pins := yamlField(root, "pinned_snapshots")
+			if pins == nil {
+				pins = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+				root.Content = append(root.Content, yamlScalar("pinned_snapshots"), pins)
+			}
+			if pins.Kind != yaml.SequenceNode {
+				return errors.New("pinned_snapshots must be a YAML list")
+			}
+			if !slices.ContainsFunc(pins.Content, func(n *yaml.Node) bool { return n.Value == protect }) {
+				pins.Content = append(pins.Content, yamlScalar(protect))
+			}
+		}
 		pins := yamlField(root, key)
 		if pins == nil {
 			if !pin {
@@ -215,6 +260,9 @@ func updateSnapshotList(ctx context.Context, path, id string, pin, review bool, 
 		return err
 	}
 	if review {
+		if protect != "" {
+			fmt.Fprintf(out, "Pinned prior complete point %s. Verify its contents before relying on it.\n", protect)
+		}
 		fmt.Fprintf(out, "Changes acknowledged for %s. No files were deleted.\n", id)
 	} else if pin {
 		fmt.Fprintf(out, "Snapshot pinned: %s\n", id)

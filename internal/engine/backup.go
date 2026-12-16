@@ -215,6 +215,9 @@ func (b *writer) chunk(data []byte, owned bool) (string, error) {
 	if e := b.collectReady(); e != nil {
 		return "", e
 	}
+	if b.changes != nil {
+		b.changes.sample(data)
+	}
 	id := b.v.ID("chunk", data)
 	b.stats.ReadBytes += int64(len(data))
 	b.stats.ProcessedBytes += int64(len(data))
@@ -315,6 +318,9 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 		}
 	}
 	id := b.v.ID("cache-path", []byte(b.opt.Host+"\x00"+filepath.Clean(i.Abs)))
+	if i.Archive != nil {
+		id = b.v.ID("sql-archive-cache-v1", []byte(id+"\x00"+i.Archive.Scope))
+	}
 	if !i.Cautious && stat.Inode != 0 {
 		if reused, e := b.reuseCachedFile(&entry, id, stat, large); reused || e != nil {
 			return entry, e
@@ -338,17 +344,36 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 		return entry, errSourceChanged
 	}
 	cacheStat := stat
+	var multipleLinks bool
 	if !i.Cautious && stat.Inode == 0 {
 		var release func()
-		cacheStat, release = openedFileCacheStamp(f, i.Frozen, stat)
+		cacheStat, multipleLinks, release = openedFileCacheStamp(f, i.Frozen, stat)
 		var reused bool
 		if cacheStat.Inode != 0 {
-			reused, e = b.reuseCachedFile(&entry, id, cacheStat, large)
+			// NTFS link counts and IDs are available from the guarded handle,
+			// not from directory enumeration. Never infer links from equal content.
+			key := [2]uint64{cacheStat.Device, cacheStat.Inode}
+			if prior, ok := b.links[key]; multipleLinks && ok && prior.Stat == cacheStat {
+				entry.Kind, entry.Target = "hardlink", prior.Path
+				b.stats.ReusedBytes += entry.Size
+				b.stats.ProcessedBytes += entry.Size
+				reused = true
+			} else {
+				reused, e = b.reuseCachedFile(&entry, id, cacheStat, large)
+				if reused && e == nil && multipleLinks {
+					b.links[key] = linkRecord{entry.Path, cacheStat}
+				}
+			}
 		}
 		if release != nil {
 			release()
 		}
 		if reused || e != nil {
+			return entry, e
+		}
+	}
+	if i.Archive != nil {
+		if e := i.Archive.Validate(b.ctx, f); e != nil {
 			return entry, e
 		}
 	}
@@ -372,7 +397,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	if cacheStat.Inode != 0 && stat.Inode == 0 && !i.Frozen {
 		// A live Windows cache miss releases the guard during the content read.
 		// Recheck before caching so an intervening write cannot save a stale entry.
-		current, release := openedFileCacheStamp(f, false, stat)
+		current, linked, release := openedFileCacheStamp(f, false, stat)
 		if release != nil {
 			release()
 		}
@@ -380,9 +405,13 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			return entry, errSourceChanged
 		}
 		cacheStat = current
+		multipleLinks = linked
 	}
 	if !i.Cautious && cacheStat.Inode != 0 {
 		e = b.cache.saveFile(b.ctx, b.v, id, cacheStat, chunks)
+	}
+	if e == nil && multipleLinks && cacheStat.Inode != 0 {
+		b.links[[2]uint64{cacheStat.Device, cacheStat.Inode}] = linkRecord{entry.Path, cacheStat}
 	}
 	if e == nil && large {
 		b.debugf("Completed large file %q (%d bytes)", entry.Path, n)
@@ -429,6 +458,10 @@ func (b *writer) entry(i sourceItem) error {
 	entry := i.Entry
 	if entry.Kind == "file" {
 		var e error
+		if b.changes != nil {
+			b.changes.random = false
+			b.changes.sampled = false
+		}
 		entry, e = b.regular(i)
 		if e != nil {
 			return fmt.Errorf("%s: %w", i.Entry.Path, e)
@@ -573,7 +606,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	b.debugf("Local deduplication cache ready.")
 	b.startPacks(opt.Workers)
 	defer b.stopPacks()
-	if job.Database != nil {
+	if job.Database != nil && job.Database.PITRBase != "" {
+		e = b.archiveDatabase()
+	} else if job.Database != nil {
 		e = b.dump(job)
 	} else {
 		var p protectedPaths

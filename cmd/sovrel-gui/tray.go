@@ -137,12 +137,15 @@ func (u *desktopUI) setManualAttention(active bool) {
 }
 
 func (u *desktopUI) trayBackupAction() *fyne.MenuItem {
+	if u.privacy.locked {
+		return &fyne.MenuItem{Label: tr("Unlock Sovrel"), Disabled: true}
+	}
 	t := u.tray
 	var choices []*fyne.MenuItem
 	if t.manual {
 		generation := t.manualGeneration
 		item := fyne.NewMenuItem(tr("%s (manual)", displayPlan(u.operationPlanID, u.operationPlan)), func() {
-			if t.manual && t.manualGeneration == generation {
+			if !u.privacy.locked && t.manual && t.manualGeneration == generation {
 				u.requestOperationCancel()
 			}
 		})
@@ -157,7 +160,7 @@ func (u *desktopUI) trayBackupAction() *fyne.MenuItem {
 	switch len(choices) {
 	case 0:
 		return fyne.NewMenuItem(tr(trayStartBackup), func() {
-			if !t.manual && len(t.scheduled) == 0 {
+			if !u.privacy.locked && !t.manual && len(t.scheduled) == 0 {
 				u.backupNow()
 			}
 		})
@@ -177,7 +180,7 @@ func (u *desktopUI) trayBackupAction() *fyne.MenuItem {
 
 func (u *desktopUI) cancelTrayScheduledBackup(backup scheduledBackup) {
 	t := u.tray
-	if t.cancelling[backup] || !slices.Contains(t.scheduled, backup) {
+	if u.privacy.locked || t.cancelling[backup] || !slices.Contains(t.scheduled, backup) {
 		return
 	}
 	if t.cancelling == nil {

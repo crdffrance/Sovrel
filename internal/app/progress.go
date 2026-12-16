@@ -72,8 +72,9 @@ type backupProgress struct {
 }
 
 type progressEstimate struct {
-	Files int64 `json:"files"`
-	Bytes int64 `json:"bytes"`
+	Duration time.Duration `json:"elapsed_ns,omitempty"`
+	Files    int64         `json:"files"`
+	Bytes    int64         `json:"bytes"`
 }
 
 func progressEstimatePath(cacheDir, job string) string {
@@ -81,24 +82,23 @@ func progressEstimatePath(cacheDir, job string) string {
 }
 
 func loadProgressEstimate(cacheDir, job string) (int64, int64) {
-	file, err := os.Open(progressEstimatePath(cacheDir, job))
-	if err != nil {
-		return 0, 0
+	e := readEstimate(cacheDir, job)
+	return e.Files, e.Bytes
+}
+func readEstimate(cacheDir, job string) progressEstimate {
+	data, err := readDaemonStateFile(progressEstimatePath(cacheDir, job))
+	var e progressEstimate
+	if err != nil || len(data) > 1024 || json.Unmarshal(data, &e) != nil || e.Files < 0 || e.Bytes < 0 || e.Duration < 0 {
+		return progressEstimate{}
 	}
-	defer file.Close()
-	var estimate progressEstimate
-	data, err := io.ReadAll(io.LimitReader(file, 1024))
-	if err != nil || json.Unmarshal(data, &estimate) != nil || estimate.Files < 0 || estimate.Bytes < 0 {
-		return 0, 0
-	}
-	return estimate.Files, estimate.Bytes
+	return e
 }
 
-func saveProgressEstimate(cacheDir, job string, files, bytes int64) error {
+func saveProgressEstimate(cacheDir, job string, files, bytes int64, elapsed time.Duration) error {
 	if files < 0 || bytes < 0 {
 		return errors.New("negative progress estimate")
 	}
-	data, err := json.Marshal(progressEstimate{files, bytes})
+	data, err := json.Marshal(progressEstimate{Duration: elapsed, Files: files, Bytes: bytes})
 	if err != nil {
 		return err
 	}

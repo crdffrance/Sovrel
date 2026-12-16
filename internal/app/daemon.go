@@ -37,6 +37,8 @@ func agentIdentity() string {
 }
 
 type daemonState struct {
+	WatchCursor    string    `json:"watch_cursor,omitempty"`
+	PendingChanges time.Time `json:"pending_changes,omitempty"`
 	// A manual partial point updates the displayed result only. Preserve the
 	// previous agent cadence, including any retry already due.
 	beforeManualPartial  *time.Time
@@ -478,6 +480,8 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 		}
 	}
 	defer releaseSlot()
+	var nextReport, nextPowerCheck time.Time
+	var battery bool
 	var triggers backupTriggers
 	defer triggers.stop()
 	journal.info("Agent started: backup=%s, verify=%s, prune=%s.", backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
@@ -519,6 +523,9 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			state.Next = plannedBackup(now, state.withManualBackup(c.CacheDir), c)
 			state.Verify = plannedMaintenance(now, state.Verify, c.VerifyInterval)
 			state.Prune = plannedMaintenance(now, state.Prune, c.PruneInterval)
+			if c.CleanupPaused {
+				state.Prune.Next = time.Time{}
+			}
 		}
 		if err := saveDaemonState(c.CacheDir, state); err != nil {
 			return err
@@ -531,12 +538,26 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			continue
 		}
 		now := time.Now()
+		if c.PauseOnBattery && !now.Before(nextPowerCheck) {
+			battery = onBattery(ctx)
+			nextPowerCheck = now.Add(time.Minute)
+		}
+		if c.PauseOnBattery && battery {
+			waitDaemonConfig(ctx, drain, configPath, configInfo, time.Minute)
+			continue
+		}
 		if c.PauseUntil.After(now) {
 			triggers.stop()
 			waitDaemonConfig(ctx, drain, configPath, configInfo, min(c.PauseUntil.Sub(now), time.Minute))
 			continue
 		}
 		forced := triggers.check(ctx, c, configPath, configInfo, now, state.withManualBackup(c.CacheDir), journal)
+		if !state.PendingChanges.Equal(triggers.dirty) {
+			state.PendingChanges = triggers.dirty
+			if err := saveDaemonState(c.CacheDir, state); err != nil {
+				return err
+			}
+		}
 		task, next := nextDaemonTask(state)
 		if forced {
 			task, next = "backup", now
@@ -586,6 +607,12 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				return err
 			}
 			var command []string
+			// Use the pre-scan watermark only after a complete backup. A
+			// change racing with the traversal must be replayed on restart.
+			var watchCursor string
+			if task == "backup" && c.WatchChanges {
+				watchCursor = sourceCursor(watchRoots(c))
+			}
 			taskCtx := ctx
 			finishTask := func() {}
 			switch task {
@@ -609,6 +636,13 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			}
 			state.Running, state.BackupID, state.BackupProgress = "", "", nil
 			finished := time.Now()
+			nextReport = time.Time{}
+			if task == "backup" && runErr == nil {
+				state.WatchCursor = watchCursor
+			}
+			if task == "backup" && (cancelled || runErr == nil) {
+				state.PendingChanges = time.Time{}
+			}
 			if cancelled {
 				state.LastCancelled, state.LastError = finished, ""
 				journal.info("Scheduled backup cancelled. The schedule remains active.")
@@ -649,6 +683,10 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			}
 			continue
 		}
+		if c.Alerts != nil && !now.Before(nextReport) {
+			nextReport = now.Add(5 * time.Minute)
+			checkReports(ctx, c, state.withManualBackup(c.CacheDir), now, journal)
+		}
 		wait := time.Minute
 		if !next.IsZero() {
 			wait = min(time.Until(next), time.Minute)
@@ -666,6 +704,15 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 func printControls(c Config, out io.Writer) {
 	if c.PauseUntil.After(time.Now()) {
 		fmt.Fprintf(out, "paused_until=%s\n", c.PauseUntil.Local().Format(time.RFC3339))
+	}
+	if c.CleanupPaused {
+		fmt.Fprintln(out, "emergency_cleanup_hold=true")
+	}
+	if c.PauseOnBattery {
+		fmt.Fprintln(out, "pause_on_battery=true")
+	}
+	if c.RateHours != "" {
+		fmt.Fprintf(out, "transfer_hours=%s\n", c.RateHours)
 	}
 	fmt.Fprintf(out, "backup_on_reconnect=%t watch_changes=%t adaptive_workers=%t transfer_mib_per_second=%d\n", c.OnReconnect, c.WatchChanges, c.Adaptive, c.RateMiB)
 }

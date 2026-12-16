@@ -97,6 +97,7 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 		}
 		desktopControls.Add(showDock)
 	}
+	desktopControls.Add(u.privacyControls())
 	desktopControls.Add(container.NewHBox(widget.NewButton(tr("About %s", productName), u.about)))
 	notifications := widget.NewCheck(tr("Enable system notifications"), nil)
 	notifications.SetChecked(prefs.Notifications)

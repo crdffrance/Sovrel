@@ -18,11 +18,16 @@ import (
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
+	"sovrel.local/sovrel/internal/sqlbackup"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
 
 type Config struct {
+	Alerts           *AlertSettings        `yaml:"alerts,omitempty"`
+	CleanupPaused    bool                  `yaml:"cleanup_paused,omitempty"`
+	PauseOnBattery   bool                  `yaml:"pause_on_battery,omitempty"`
+	RateHours        string                `yaml:"transfer_hours,omitempty"`
 	PauseUntil       time.Time             `yaml:"pause_until,omitempty"`
 	OnReconnect      bool                  `yaml:"backup_on_reconnect,omitempty"`
 	WatchChanges     bool                  `yaml:"watch_changes,omitempty"`
@@ -120,6 +125,14 @@ func readConfig(path string) (Config, error) {
 			return c, errors.New("SMB share, username and password are required")
 		}
 	}
+	if c.Repository.Remote != nil {
+		return c, errors.New("remote profiles are supported only on the replica")
+	}
+	if c.Replica != nil && c.Replica.Remote != nil {
+		if err := store.ValidateRemote(*c.Replica); err != nil {
+			return c, err
+		}
+	}
 	if c.Repository.ObjectLockMode != "" || c.Repository.ObjectLockDays != 0 {
 		return c, errors.New("Object Lock is supported only on the replica")
 	}
@@ -134,7 +147,7 @@ func readConfig(path string) (Config, error) {
 			(c.Replica.SessionToken != "" && c.Replica.AccessKeyID == "") {
 			return c, errors.New("replica access_key_id and secret_access_key must be set together; session_token requires both")
 		}
-		if c.Replica.LocalPath == "" && c.Replica.Bucket == "" && c.Replica.SMB == nil {
+		if c.Replica.LocalPath == "" && c.Replica.Bucket == "" && c.Replica.SMB == nil && c.Replica.Remote == nil {
 			return c, errors.New("replica requires a bucket, local_path or SMB share")
 		}
 		if c.Repository.LocalPath != "" && c.Replica.LocalPath != "" {
@@ -153,7 +166,12 @@ func readConfig(path string) (Config, error) {
 			return c, errors.New("replica must use a separate SMB repository prefix or share")
 		}
 	}
-	if c.Repository.AccessKeyID != "" || c.Repository.SMB != nil || (c.Replica != nil && (c.Replica.AccessKeyID != "" || c.Replica.SMB != nil)) {
+	if c.Alerts != nil {
+		if err := c.Alerts.validate(); err != nil {
+			return c, err
+		}
+	}
+	if c.Alerts != nil || c.Repository.AccessKeyID != "" || c.Repository.SMB != nil || (c.Replica != nil && (c.Replica.AccessKeyID != "" || c.Replica.SMB != nil)) {
 		info, err := f.Stat()
 		if err != nil {
 			return c, err
@@ -173,6 +191,9 @@ func readConfig(path string) (Config, error) {
 	}
 	if _, err := time.Parse("15:04", c.BackupTime); err != nil {
 		return c, errors.New("backup_time must be HH:MM in the server's local time zone")
+	}
+	if _, err := parseRateHours(c.RateHours); err != nil {
+		return c, err
 	}
 	if c.RateMiB < 0 || c.RateMiB > 10000 {
 		return c, errors.New("transfer_mib_per_second must be between 0 and 10000")
@@ -326,7 +347,10 @@ func readConfig(path string) (Config, error) {
 			}
 		}
 		if db := j.Database; db != nil {
-			if db.Engine != "mysql" && db.Engine != "mariadb" {
+			if err := sqlbackup.ValidateScope(*db); err != nil {
+				return c, fmt.Errorf("%s: %w", j.Name, err)
+			}
+			if db.Engine != "mysql" && db.Engine != "mariadb" && db.Engine != "postgresql" {
 				return c, fmt.Errorf("%s: unknown database engine", j.Name)
 			}
 			if db.Name == "" || strings.HasPrefix(db.Name, "-") || strings.ContainsAny(db.Name, "\x00\r\n") {
@@ -352,6 +376,9 @@ func (c Config) options(configPath string) model.Options {
 	exclude := []string{configPath, c.CacheDir, c.LocalVault, c.SecretFile, c.PublicKey, c.Repository.LocalPath}
 	if c.Replica != nil {
 		exclude = append(exclude, c.Replica.LocalPath)
+		if c.Replica.Remote != nil {
+			exclude = append(exclude, c.Replica.Remote.ConfigFile, c.Replica.Remote.ConfigFile+".old")
+		}
 	}
 	if p := os.Getenv("AWS_SHARED_CREDENTIALS_FILE"); p != "" {
 		exclude = append(exclude, p)

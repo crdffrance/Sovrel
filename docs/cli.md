@@ -4,6 +4,8 @@ Use `sovrel help` for the installed version's options. The CLI is available on W
 
 [README](../README.md) · [Desktop guide](desktop.md) · [Repositories](repositories.md) · [Tests](testing.md)
 
+For a dedicated MySQL or MariaDB server, see [binary log archiving and offline recovery](automation-and-recovery.md#recover-mysql-or-mariadb-to-an-event-cutoff) for `database add --pitr-base` and `database replay`.
+
 ## Install on Debian
 
 Use the [signed installer and setup assistant](../README.md#quick-start-on-debian) for a new server. Setup creates the local vault and uses one protected `config.yaml` for the destination, S3 credentials, sources and schedules. The local unlock secret is stored separately. Choose `phrase` in setup to use a private phrase saved in `/etc/sovrel/secret`.
@@ -164,7 +166,7 @@ Under **Edit plan → Schedule → Integrity and retention schedules**, **Restor
 
 A full drill restores one job at a time under the private cache and rereads the output against the authenticated snapshot. It checks contents, links, modification times and Unix permission bits. A missing or partial latest point for a configured job on this host fails the drill. The log shows elapsed time and snapshot ID for each successful job. Sovrel removes the temporary tree and reports cleanup failures. Allow space for the largest job in uncompressed form and account for download costs. The repository lock stays held during the drill. The separate `--full` flag verifies all stored packs, including older data.
 
-The `sql` option additionally imports each configured SQL dump into a disposable local Docker container and runs the database table checker. Preload `mariadb:11.8.9` or `mysql:8.4` as appropriate. Allow extra space for the imported database. The agent needs access to a trusted local Docker engine. The container has no network or host directory mounts. The dump enters through standard input. A successful import cannot guarantee transactional consistency of a best-effort dump. Rehearse recovery on a replacement machine separately, including credentials, permissions and application checks.
+The `sql` option additionally imports each configured SQL dump into a disposable local Docker container and runs the database table checker. Preload the matching image from `mariadb:11.8.9`, `mysql:8.4` or `postgres:17-alpine`. Allow extra space for the imported database. The agent needs access to a trusted local Docker engine. The container has no network or host directory mounts. The dump enters through standard input. A successful import cannot guarantee transactional consistency of a best-effort dump. Rehearse recovery on a replacement machine separately, including credentials, permissions and application checks.
 
 ### Reading protection status
 
@@ -216,7 +218,7 @@ sovrel agent status
 | `adaptive_workers` | Reduce default concurrency when on battery or under load. Explicit worker counts take precedence. After a transient error, limit new concurrent requests for one minute. |
 | `transfer_mib_per_second` | Average combined transfer target for backup and restore, from 1 to 10,000 MiB/s. Zero disables pacing. Individual object transfers can burst above the target. |
 
-A triggered backup also runs database jobs in that plan. Separate file and SQL plans when they need different frequencies. Change notifications are best effort and may require folder permissions. They never qualify a file for reuse. Every scheduled scan still checks sources. If monitoring is incomplete, a warning is recorded and scheduled scans continue. The event stream is local and is not replayed after an agent restart.
+A triggered backup also runs database jobs in that plan. Separate file and SQL plans when they need different frequencies. Change notifications are best effort and may require folder permissions. They never qualify a file for reuse. Every scheduled scan still checks sources. If monitoring is incomplete, a warning is recorded and scheduled scans continue. The agent remembers a pending scan after it observes a change. Individual file events are local and cannot be replayed after an agent restart.
 
 ## Unusual changes
 
@@ -325,6 +327,10 @@ The scheduler runs the installed CLI and verifies the signed release. A desktop 
 - **DSM.** Remove the boot-up, backup and update tasks you registered first. Run `/volume1/sovrel-admin/bin/sovrel uninstall`. This removes the administration directory and the standard local repository at `/volume1/sovrel-repository`. Use `--keep-data` to retain local state.
 
 Store a copy of the offline kit elsewhere before uninstalling if you need to restore later. Remote S3 and SMB repositories remain available. When starting fresh, use an empty repository directory or S3 prefix.
+
+## PostgreSQL and table selection
+
+See [new database commands and recovery checks](automation-and-recovery.md#databases) for PostgreSQL, local discovery and backing up a single table. See [automation and recovery](automation-and-recovery.md) for portable schedules, emergency cleanup holds, notifications, file recovery without overwrites, cross-plan search and the local audit log.
 
 ## MariaDB and MySQL databases
 

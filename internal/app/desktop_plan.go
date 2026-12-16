@@ -120,7 +120,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 			result.Sources = append(result.Sources, DesktopSource{Job: job.Name, Path: source.Path})
 		}
 		if job.Database != nil {
-			result.Databases = append(result.Databases, DesktopDatabaseSource{Job: job.Name, Engine: job.Database.Engine, Database: job.Database.Name})
+			result.Databases = append(result.Databases, DesktopDatabaseSource{Job: job.Name, Engine: job.Database.Engine, Database: databaseSourceName(job.Database)})
 		}
 	}
 	state, err := readDaemonState(c.CacheDir)

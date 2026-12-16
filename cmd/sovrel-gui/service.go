@@ -109,6 +109,8 @@ func longOperation(args []string) bool {
 		return false
 	}
 	switch args[0] {
+	case "database":
+		return len(args) > 1 && args[1] == "replay"
 	case "backup", "restore", "verify", "prune", "replica":
 		return true
 	}

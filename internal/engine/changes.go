@@ -20,11 +20,23 @@ type changeIndex struct {
 	rows                  []byte
 	extensions            map[uint64]int
 	added, changed, count int
+	highChanged           int
+	sampled, random       bool
 }
 
 func shortHash(s string) uint64 {
 	d := sha256.Sum256([]byte(s))
 	return binary.LittleEndian.Uint64(d[:])
+}
+
+// Inspect only bytes already read by the backup. A uniform sample alone
+// cannot distinguish compressed files from ciphertext.
+func (x *changeIndex) sample(data []byte) {
+	if x.sampled {
+		return
+	}
+	x.sampled = true
+	x.random = highEntropy(data)
 }
 func (x *changeIndex) add(e model.Entry) {
 	if e.Kind != "file" && e.Kind != "hardlink" {
@@ -40,6 +52,9 @@ func (x *changeIndex) add(e model.Entry) {
 		x.added++
 	} else if old != content {
 		x.changed++
+		if x.random && e.Kind == "file" {
+			x.highChanged++
+		}
 	}
 	delete(x.previous, name)
 	x.extensions[ext]++
@@ -56,6 +71,9 @@ func (x *changeIndex) load(data []byte) {
 	}
 }
 func (x *changeIndex) warning() string {
+	if x.count >= 20 && x.highChanged >= 10 && x.highChanged*100 >= 15*x.count {
+		return fmt.Sprintf("Unusual changes compared with %d files: %d modified files have high entropy. Check for unexpected encryption or compression. Cleanup paused pending review.", x.count, x.highChanged)
+	}
 	if x.count < 100 {
 		return ""
 	}

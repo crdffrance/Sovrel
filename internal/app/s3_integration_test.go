@@ -133,7 +133,7 @@ func TestS3Recovery(t *testing.T) {
 	}
 	repo := map[string]any{"bucket": remote.Bucket, "region": remote.Region, "prefix": remote.Prefix, "endpoint": remote.Endpoint, "path_style": true}
 	file := filepath.Join(tmp, "backup.yaml")
-	writeConfig(file, map[string]any{"host": "source", "cache_dir": filepath.Join(tmp, "cache"), "repository": repo, "local_vault": filepath.Join(tmp, "binding"), "secret_file": secret, "recovery_public_key": public, "backups": []any{map[string]any{"name": "docs", "path": source, "alias": "docs"}}})
+	writeConfig(file, map[string]any{"host": "source", "adaptive_workers": true, "cache_dir": filepath.Join(tmp, "cache"), "repository": repo, "local_vault": filepath.Join(tmp, "binding"), "secret_file": secret, "recovery_public_key": public, "backups": []any{map[string]any{"name": "docs", "path": source, "alias": "docs"}}})
 	initOut := mustRun("--config", file, "init")
 	fp := strings.TrimPrefix(strings.SplitN(initOut, "\n", 2)[0], "repository fingerprint: ")
 	if err := ReconnectDesktopDestination(ctx, file, DesktopDestinationCredentials{Kind: "s3", Username: os.Getenv("AWS_ACCESS_KEY_ID"), Password: os.Getenv("AWS_SECRET_ACCESS_KEY")}); err != nil {

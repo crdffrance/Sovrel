@@ -73,6 +73,10 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   plan list | create NAME | recover NAME [--kit DIR]
                                           manage independent backup plans
   keygen --private FILE --public FILE     generate an offline recovery identity
+  search TEXT [--all-plans]             find files across restore points
+  audit                                 verify and show recent local operations
+  template export                       print portable automation settings
+  template import FILE [--apply]        preview or apply automation settings
   config-get FIELD                      print a configured setup value
   setup [--recover [--kit DIR]]         configure or recover an installed repository
   init [--wizard]                        initialize; guide first-time setup
@@ -91,6 +95,8 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   source remove PATH [--job NAME]         stop backing up a directory
   source exclude PATH [--job NAME] [--name NAME]  exclude a path or pattern
   source list                            list configured directories
+  database replay --from DIR --until RFC3339 --to FILE  build offline point-in-time SQL
+  database discover ENGINE              list local application databases
   database list | add [OPTIONS] NAME | set [OPTIONS] NAME | remove NAME  manage SQL jobs
   backup list | backup add DIR | backup remove DIR  manage backup paths
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
@@ -100,15 +106,20 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
                                           schedule backup, verification and retention
   daemon ...                            alias for agent
   snapshots                              list committed snapshots
+  mount SNAPSHOT --to DIR                browse a read-only volume under DIR
+  --replica snapshots | --replica restore SNAPSHOT --to DIR  read the second copy
   restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore or resume in DIR
   restore SNAPSHOT --to DIR --paths-json '["a","b"]' restore selected paths together
+  restore ID --path FILE --save-as ABSOLUTE_FILE [--keep-both]  save a single file safely
   restore list                          list available snapshots
   restore ID --to DIR --restore-metadata  apply captured access rules and extended attributes
   verify [--full] [--restore-test | --restore-drill | --restore-drill-sql]  verify packs and test recovery
   retention show | set | pin | unpin    manage restore-point retention
+  retention pause | resume              suspend or resume future cleanup for this plan
   retention acknowledge SNAPSHOT        release an inspected change alert
   prune [--dry-run | --apply]            preview or apply retention
   config compression auto|balanced|off  choose the compression profile
+  replica test-remote | add-remote --provider TYPE --profile FILE --prefix DIR
   replica sync [--workers N]             verify and copy history to a second store
   replica verify [--expect SNAPSHOT]      verify the replica without writing to it
   status                                 report verification state, latest snapshots
@@ -148,6 +159,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	file := global.String("config", defaultConfig, "configuration YAML")
 	planName := global.String("plan", "default", "independent backup plan")
 	global.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
+	fromReplica := global.Bool("replica", false, "read only from the configured second copy")
 	identity := global.String("identity", "", "offline private recovery key")
 	fingerprint := global.String("fingerprint", "", "repository fingerprint from the offline kit")
 	phraseFile := global.String("phrase-file", "", "original phrase in a private file for offline recovery")
@@ -171,6 +183,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return nil
 	}
 	cmd := a[0]
+	if *fromReplica && cmd != "snapshots" && cmd != "restore" && cmd != "mount" {
+		return errors.New("--replica supports only snapshots, restore and mount")
+	}
 	args = a[1:]
 	if err = validatePrivilegedOperationConfig(baseConfig, *file, cmd, args); err != nil {
 		return err
@@ -342,7 +357,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		journal.debugf("Managing sources in %q", *file)
 		return runSource(*file, args, out, log)
 	case "database":
+		if len(args) > 0 && args[0] == "replay" {
+			return runReplay(ctx, args[1:], out, log)
+		}
 		return runDatabase(*file, args, out, log)
+	case "mount":
+		if *identity != "" || *fingerprint != "" || *phraseFile != "" || len(args) != 3 || args[1] != "--to" {
+			return errors.New("use mount SNAPSHOT --to DIR with an installed plan")
+		}
+		return (DesktopHistory{ConfigPath: *file, FromReplica: *fromReplica}).Mount(ctx, args[0], args[2], func(dir string) { journal.info("Starting read-only volume at %s. Press Ctrl+C to detach.", dir) })
 	case "replica":
 		if *identity != "" || *fingerprint != "" || *phraseFile != "" {
 			return errors.New("replica commands use the local repository identity")
@@ -398,6 +421,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return errors.New("key-check requires --vault FILE --public FILE")
 		}
 		return vault.CheckPublicKey(*local, *pub)
+	case "search":
+		if *identity != "" || *phraseFile != "" {
+			return errors.New("search uses configured plans and their local vaults")
+		}
+		return runSearch(ctx, baseConfig, Plan{Name: *planName, Config: *file}, args, out)
+	case "audit":
+		if len(args) != 0 {
+			return errors.New("audit takes no arguments")
+		}
+		return showAudit(*file, out)
+	case "template":
+		return runTemplate(*file, args, out)
 	case "config-get":
 		if len(args) != 1 {
 			return errors.New("config-get requires one field")
@@ -463,7 +498,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var all, dry, full, apply, latest, configure, estimate bool
 	var skipLockedFiles, resumeSQL, restoreTest bool
-	var drill, sqlDrill, restoreMetadata bool
+	var drill, sqlDrill, restoreMetadata, keepBoth bool
+	var saveAs string
 	workers := parallel.DefaultWorkers
 	var dest, selection, pathsJSON, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
@@ -491,6 +527,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		flags.StringVar(&backupInclude, "include", "", "comma-separated paths or patterns to include")
 		flags.StringVar(&backupExclude, "exclude", "", "comma-separated paths or patterns to exclude")
 	case "restore":
+		flags.StringVar(&saveAs, "save-as", "", "restore one file to an absolute path without overwriting")
+		flags.BoolVar(&keepBoth, "keep-both", false, "use a new name on conflict with --save-as")
 		flags.StringVar(&dest, "to", "", "destination")
 		flags.StringVar(&selection, "path", "", "path or directory in the snapshot")
 		flags.BoolVar(&restoreMetadata, "restore-metadata", false, "apply archived access rules and extended attributes")
@@ -545,6 +583,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if cmd == "backup" && filesOnly && len(backupPaths) == 0 && pos == "" && !all {
 		return errors.New("backup files needs --path DIR, --name NAME, or --all")
+	}
+	if saveAs != "" {
+		if dest != "" || pathsJSON != "" || selection == "" || restoreMetadata || !filepath.IsAbs(saveAs) || !validSnapshotID(pos) || latest {
+			return errors.New("--save-as requires an explicit snapshot, --path FILE and an absolute output filename without --to or --restore-metadata")
+		}
+		dest = saveAs
+	} else if keepBoth {
+		return errors.New("--keep-both requires --save-as")
 	}
 	if cmd == "restore" && dest == "" {
 		return errors.New("restore requires --to DIR; use restore list to see snapshots")
@@ -644,7 +690,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	opt.Warning = func(message string) { journal.warn("%s", message) }
 	if parallelCommand {
 		if autoWorkers {
-			workers = adaptiveWorkers(ctx, c, workers)
+			workers = adaptiveWorkers(ctx, c, parallel.MaxWorkers)
 		}
 		opt.Workers = workers
 		journal.debugf("Using %d repository workers", workers)
@@ -675,7 +721,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if dry {
 			for _, j := range jobs {
 				if j.Database != nil {
-					fmt.Fprintf(out, "database %s: %s %s\n", j.Name, j.Database.Engine, j.Database.Name)
+					fmt.Fprintf(out, "database %s: %s %s\n", j.Name, j.Database.Engine, databaseSourceName(j.Database))
 					continue
 				}
 				if err = engine.Preview(ctx, opt, j, out); err != nil {
@@ -696,7 +742,22 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	reportOperation(ctx, OperationProgress{Phase: PhaseConnect})
 	journal.debugf("Connecting to repository...")
 	openStore := store.New
-	if cmd != "init" && c.Repository.LocalPath != "" {
+	if *fromReplica {
+		if c.Replica == nil {
+			return errors.New("no second copy is configured")
+		}
+		if cmd == "restore" {
+			for _, repo := range []store.Config{c.Repository, *c.Replica} {
+				if repo.LocalPath != "" && desktopPathInside(dest, filepath.Join(repo.LocalPath, filepath.FromSlash(repo.Prefix))) {
+					return errors.New("restore outside both repositories")
+				}
+			}
+		}
+		c.Repository = *c.Replica
+		c.CacheDir = filepath.Join(c.CacheDir, "read-replica")
+		openStore = store.OpenReadOnly
+		journal.info("Reading the second copy in read-only mode.")
+	} else if cmd != "init" && c.Repository.LocalPath != "" {
 		openStore = store.OpenExisting
 	}
 	s, err := openStore(ctx, c.Repository)
@@ -771,10 +832,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return unlock(ctx, s, v, token)
 	}
 	// A single CAS-protected lock also prevents prune racing a reader on another host.
-	journal.debugf("Acquiring repository lock...")
-	lock, err := acquireWithRecovery(ctx, s, v, c.Host, cmd, c.Repository, c.CacheDir)
-	if err != nil {
-		return err
+	var lock *repositoryLock
+	release := func() error { return nil }
+	if !*fromReplica {
+		journal.debugf("Acquiring repository lock...")
+		lock, err = acquireWithRecovery(ctx, s, v, c.Host, cmd, c.Repository, c.CacheDir)
+		if err != nil {
+			return err
+		}
+		release = lock.release
 	}
 	if cmd == "backup" && c.SecretMode == "phrase" && !offlineRecovery {
 		if e := vault.EnsurePhraseRecovery(ctx, s, c.LocalVault, c.SecretFile); e != nil {
@@ -786,15 +852,20 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		defer transfers.close()
 		s = transfers
 	}
-	release := lock.release
+	started := time.Now()
 	recordCompleteBackup := cmd == "backup" && all && len(jobs) == len(c.Jobs) && !offlineRecovery && !isScheduledTask(ctx)
 	defer func() {
+		if !offlineRecovery && (cmd == "backup" || cmd == "verify" || cmd == "restore" || cmd == "prune" && apply) {
+			if auditErr := recordAudit(c, v, cmd, started, isScheduledTask(ctx), err); auditErr != nil {
+				journal.warn("Could not update local audit log. Run sovrel audit to check it. %v", auditErr)
+			}
+		}
 		if e := release(); e != nil {
-			if store.Transient(e) && !errors.Is(e, store.ErrConflict) {
+			if lock != nil && store.Transient(e) && !errors.Is(e, store.ErrConflict) {
 				e = errors.Join(e, rememberRelease(c.CacheDir, v, lock.busy))
 			}
 			err = errors.Join(err, fmt.Errorf("release repository lock: %w", e))
-		} else {
+		} else if lock != nil {
 			journal.debugf("Repository lock released.")
 		}
 		if recordCompleteBackup {
@@ -913,7 +984,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		observe := observeRestore(ctx, journal)
 		var bytesDone int64
 		report := func(p maint.RestoreProgress) { observe(p); bytesDone = max(bytesDone, p.BytesDone) }
-		if !offlineRecovery {
+		if saveAs != "" {
+			name, e := maint.RestoreSingleFile(ctx, s, v, pos, selection, saveAs, cache, keepBoth, report, workers)
+			if e == nil {
+				journal.success("Saved recovered file to %q.", name)
+			}
+			return e
+		}
+		if !offlineRecovery && !*fromReplica {
 			plan := RestoreTicket{Snapshot: pos, Destination: dest, Path: selection, Paths: selectedPaths}
 			if e := saveTicket(c, v, plan); e != nil {
 				journal.warn("Could not save restore shortcut: %v", e)
@@ -960,6 +1038,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if err != nil {
 			return err
 		}
+		if current.CleanupPaused {
+			if apply {
+				return errors.New("Cleanup paused by emergency hold. Use retention resume after review.")
+			}
+			fmt.Fprintln(out, "Cleanup paused by emergency hold. Preview only.")
+		}
 		retention := current.retentionPolicy()
 		if apply {
 			verified := store.NewMetadataCache(s, 64<<20)
@@ -967,6 +1051,14 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			if err = verifyRepository(verified, ""); err != nil {
 				return err
 			}
+			current, err = readLockedRetention(*file, current)
+			if err != nil {
+				return err
+			}
+			if current.CleanupPaused {
+				return errors.New("Cleanup paused by emergency hold")
+			}
+			retention = current.retentionPolicy()
 			reportOperation(ctx, OperationProgress{Phase: PhaseCleanup})
 			return maint.PruneWithPolicy(ctx, verified, v, c.Host, retention, true, out, workers)
 		}
@@ -979,11 +1071,20 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		jobStarted := time.Now()
 		var count, total int64
 		var cachedEstimate bool
 		reportOperation(ctx, OperationProgress{Phase: PhasePrepare, Job: j.Name})
 		if j.Database != nil {
 			journal.info("Preparing database backup %s...", j.Name)
+			previous := readEstimate(cache, j.Name)
+			if previous.Bytes > 0 {
+				total = previous.Bytes
+				cachedEstimate = true
+				if previous.Duration > 0 {
+					journal.info("Previous SQL backup for %s: %s in %s. Using this size as an estimate.", j.Name, readableBytes(total), previous.Duration.Round(time.Millisecond))
+				}
+			}
 		} else {
 			if !estimate {
 				count, total = loadProgressEstimate(cache, j.Name)
@@ -1050,7 +1151,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if e := recordBackup(c, snap, stats); e != nil {
 			journal.warn("Could not save local protection history: %v", e)
 		}
-		if e := saveProgressEstimate(cache, j.Name, stats.Files, stats.ProcessedBytes); e != nil {
+		if e := saveProgressEstimate(cache, j.Name, stats.Files, stats.ProcessedBytes, time.Since(jobStarted)); e != nil {
 			journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
 		}
 		if j.Database != nil {

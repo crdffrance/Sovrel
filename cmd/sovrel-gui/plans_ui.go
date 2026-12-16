@@ -655,15 +655,63 @@ func (u *desktopUI) editSources(data Overview, closeEditor func()) fyne.CanvasOb
 		databases.Add(container.NewBorder(nil, nil, nil, remove, widget.NewLabel(database.Job+" · "+database.Database)))
 	}
 	job, database, host, user, secret := field(""), field(""), field("localhost"), field(""), password()
-	engine := widget.NewSelect([]string{"mariadb", "mysql"}, nil)
+	table := field("")
+	engine := widget.NewSelect([]string{"mariadb", "mysql", "postgresql"}, nil)
 	engine.SetSelected("mariadb")
+	direct := widget.NewForm(formItem(tr("Table (blank = whole database)"), table), formItem(tr("Host"), host), formItem(tr("User"), user), formItem(tr("Password"), secret))
+	base, logs := field(""), field("")
+	pickBase := widget.NewButton(tr("Choose file…"), func() {
+		dialog.ShowFileOpen(func(f fyne.URIReadCloser, err error) {
+			if err != nil {
+				u.message(tr("Choose file…"), err)
+				return
+			}
+			if f != nil {
+				defer f.Close()
+				base.SetText(f.URI().Path())
+			}
+		}, u.window)
+	})
+	pickLogs := widget.NewButton(tr("Choose folder"), func() { u.chooseFolder(logs.SetText) })
+	warning := readout()
+	warning.SetText(tr("Use a dedicated server. Closed logs include every database. The active log is excluded."))
+	archive := container.NewVBox(warning, widget.NewForm(formItem(tr("Baseline SQL"), container.NewBorder(nil, nil, nil, pickBase, base)), formItem(tr("Binary logs"), container.NewBorder(nil, nil, nil, pickLogs, logs))))
+	archive.Hide()
+	history := widget.NewCheck(tr("Point-in-time recovery"), func(active bool) {
+		if active {
+			secret.SetText("")
+			direct.Hide()
+			archive.Show()
+		} else {
+			archive.Hide()
+			direct.Show()
+		}
+	})
+	engine.OnChanged = func(name string) {
+		if name == "postgresql" {
+			history.SetChecked(false)
+			history.Hide()
+		} else {
+			history.Show()
+		}
+	}
 	addDatabase := widget.NewButton(tr("Add database"), func() {
-		request := app.DesktopDatabase{Job: job.Text, Engine: engine.Selected, Database: database.Text, Host: host.Text, Username: user.Text, Password: secret.Text}
+		request := app.DesktopDatabase{Table: table.Text, Job: job.Text, Engine: engine.Selected, Database: database.Text, Host: host.Text, Username: user.Text, Password: secret.Text}
+		if history.Checked {
+			if !filepath.IsAbs(base.Text) || !filepath.IsAbs(logs.Text) {
+				u.message(tr("Point-in-time recovery"), errors.New(tr("Choose the baseline and binary logs.")))
+				return
+			}
+			request = app.DesktopDatabase{Job: job.Text, Engine: engine.Selected, Database: database.Text, PITRBase: base.Text, BinlogDir: logs.Text}
+		}
 		secret.SetText("")
 		closeEditor()
 		u.action("Add database", func() (string, error) { return u.service.AddDatabase(request) })
 	})
-	databases.Add(widget.NewForm(formItem(tr("Backup name"), job), formItem(tr("Engine"), engine), formItem(tr("Database"), database), formItem(tr("Host"), host), formItem(tr("User"), user), formItem(tr("Password"), secret)))
+	databases.Add(widget.NewForm(formItem(tr("Backup name"), job), formItem(tr("Engine"), engine), formItem(tr("Database"), database)))
+	databases.Add(history)
+	databases.Add(direct)
+	databases.Add(archive)
 	databases.Add(addDatabase)
 	content := container.NewVBox(section(tr("Folders"), u.editPlanFolders(data)))
 	if runtime.GOOS == "windows" {

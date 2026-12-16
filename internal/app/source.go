@@ -499,6 +499,9 @@ func appendSourceYAML(path, jobName, rootName, source string) error {
 }
 
 func editConfigYAML(path string, mutate func(*yaml.Node) error) error {
+	return prepareConfigEdit(path, mutate, nil)
+}
+func prepareConfigEdit(path string, mutate func(*yaml.Node) error, before func(Config) error) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -549,8 +552,14 @@ func editConfigYAML(path string, mutate func(*yaml.Node) error) error {
 	if err = temp.Close(); err != nil {
 		return err
 	}
-	if _, err = readConfig(temp.Name()); err != nil {
+	updated, err := readConfig(temp.Name())
+	if err != nil {
 		return fmt.Errorf("updated configuration is invalid: %w", err)
+	}
+	if before != nil {
+		if err = before(updated); err != nil {
+			return err
+		}
 	}
 	current, err := os.Lstat(path)
 	if err != nil {
