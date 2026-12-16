@@ -111,8 +111,11 @@ jobs:
           AWS_ACCESS_KEY_ID: sovrelfixture
           AWS_SECRET_ACCESS_KEY: disposableFixture001
         run: |
-          docker pull mariadb:11.8.9
-          docker pull postgres:17-alpine
+          # Only public fixtures are needed. Do not inherit a stale registry login.
+          export DOCKER_CONFIG="$(mktemp -d)"
+          for image in mariadb:11.8.9 postgres:17-alpine rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c; do
+            docker pull "$image" || { sleep 10; docker pull "$image"; }
+          done
           docker run --rm -d --name sovrel-ci -p 127.0.0.1:19843:9000 \
             -e RUSTFS_ACCESS_KEY="$AWS_ACCESS_KEY_ID" -e RUSTFS_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" \
             -e RUSTFS_VOLUMES=/data rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c

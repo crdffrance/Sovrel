@@ -8,7 +8,7 @@ To rerun a failed tagged release, rerun its existing Actions job. To dispatch th
 
 ## DSM installer in a disposable container
 
-Run `bash tests/dsm-package.sh /path/to/extracted-dsm-directory` with Docker and a matching native architecture. Preload `debian:bookworm-slim`. Only the package is mounted, read-only. The test uses a container-local `/volume1`, disables networking, backs up a Unicode filename, checks a keep-data reinstall and verifies that the external repository survives full removal. This test does not run Synology Task Scheduler.
+Run `bash tests/dsm-package.sh /path/to/extracted-dsm-directory` with Docker and a matching native architecture. Preload `debian:bookworm-slim`. CI uses a fresh container from the Debian 12 Go image already downloaded for the build. The test never pulls an image. Only the package is mounted, read-only. The test uses a container-local `/volume1`, disables networking, backs up a Unicode filename, checks a keep-data reinstall and verifies that the external repository survives full removal. This test does not run Synology Task Scheduler.
 
 ## Installed Windows desktop
 

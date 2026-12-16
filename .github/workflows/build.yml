@@ -87,6 +87,9 @@ jobs:
     name: Linux and DSM / ${{ matrix.arch }}
     needs: test
     runs-on: ${{ matrix.runner }}
+    env:
+      # Run DSM checks in a fresh container from the same Debian 12 image.
+      SOVREL_BOOKWORM_IMAGE: golang:1.27.4-bookworm
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -119,9 +122,19 @@ jobs:
           # Build the CGO desktop executable against Debian 12's glibc. A GUI
           # linked on the newer runner cannot start on supported Debian 12 hosts.
           mkdir -p "$RUNNER_TEMP/release-assets"
-          docker run --rm --platform "linux/$ARCH" \
+          # Isolate public pulls from the runner's registry login. Both sources
+          # must serve the same multi-architecture manifest.
+          public_config=$(mktemp -d)
+          digest=sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+          image="library/golang@$digest"
+          if ! docker --config "$public_config" pull "$image"; then
+            image="mirror.gcr.io/$image"
+            docker --config "$public_config" pull "$image"
+          fi
+          docker tag "$image" "$SOVREL_BOOKWORM_IMAGE"
+          docker run --pull=never --rm --platform "linux/$ARCH" \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/release-assets:/out" \
-            -w /src golang:1.27.4-bookworm \
+            -w /src "$SOVREL_BOOKWORM_IMAGE" \
             bash -euc '
               export GOFLAGS=-buildvcs=false
               apt-get update -qq

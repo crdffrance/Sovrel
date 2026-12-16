@@ -5,7 +5,8 @@ package=${1:?usage: bash tests/dsm-package.sh EXTRACTED_DSM_DIRECTORY}
 package=$(cd "$package" && pwd -P)
 test -x "$package/sovrel"
 test -f "$package/config.example.yaml"
-docker run --rm --network none -i -v "$package:/package:ro" debian:bookworm-slim sh -eu <<'GUEST'
+image=${SOVREL_BOOKWORM_IMAGE:-debian:bookworm-slim}
+docker run --pull=never --rm --network none -i -v "$package:/package:ro" "$image" sh -eu <<'GUEST'
 test ! -e /volume1
 umask 077
 mkdir -p /volume1/demo /volume1/external
