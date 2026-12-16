@@ -22,6 +22,8 @@ import (
 // DesktopSetup is the same one-repository setup exposed by the interactive CLI.
 // A supplied phrase is passed in memory and saved only in the protected secret file.
 type DesktopSetup struct {
+	RemoteCA        string   `json:"remoteCA,omitempty"`
+	RemoteProfile   string   `json:"remoteProfile,omitempty"`
 	PlanName        string   `json:"planName"`
 	DisplayName     string   `json:"displayName,omitempty"`
 	Host            string   `json:"host"`

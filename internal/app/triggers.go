@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -45,7 +48,18 @@ func (t *backupTriggers) check(ctx context.Context, c Config, path string, info 
 			var watchCtx context.Context
 			watchCtx, t.cancel = context.WithCancel(ctx)
 			t.changed = make(chan struct{}, 1)
-			go watchSources(watchCtx, c, path, t.changed, log)
+			roots := watchRoots(c)
+			if len(roots) > 0 {
+				go watchWithRecovery(watchCtx, c, path, t.changed, log, state.WatchCursor, !state.LastAttempt.IsZero() || !state.LastSuccess.IsZero())
+			}
+		}
+	}
+	// Keep a coalesced rescan request across restarts. A lost watcher or
+	// disabled watch mode never cancels ordinary scheduled scans.
+	if c.WatchChanges && t.dirty.IsZero() && !state.PendingChanges.IsZero() {
+		t.dirty = state.PendingChanges
+		if t.dirty.After(now) {
+			t.dirty = now
 		}
 	}
 	if c.OnReconnect && c.Repository.LocalPath != "" {
@@ -72,13 +86,41 @@ func (t *backupTriggers) check(ctx context.Context, c Config, path string, info 
 	}
 	return !t.dirty.IsZero() && now.Sub(t.dirty) >= time.Minute && now.Sub(state.LastAttempt) >= daemonRetry && now.Sub(state.lastHandledBackup()) >= daemonRetry
 }
+func watchRoots(c Config) []string {
+	var roots []string
+	for _, j := range c.Jobs {
+		for _, r := range j.Roots {
+			roots = append(roots, filepath.Clean(r.Path))
+		}
+	}
+	return roots
+}
+
+func watchScope(roots []string) string {
+	h := sha256.New()
+	for _, root := range roots {
+		h.Write([]byte(root))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func requestScan(out chan struct{}) {
+	select {
+	case out <- struct{}{}:
+	default:
+	}
+}
+
 func watchSources(ctx context.Context, c Config, path string, out chan struct{}, log *runLog) {
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		log.warn("Change monitoring unavailable. Scheduled scans continue.")
+	watchWithRecovery(ctx, c, path, out, log, "", false)
+}
+
+func watchWithRecovery(ctx context.Context, c Config, path string, out chan struct{}, log *runLog, previous string, catchUp bool) {
+	roots := watchRoots(c)
+	if len(roots) == 0 {
 		return
 	}
-	defer w.Close()
 	exclude := c.options(path).ExcludePaths
 	skip := func(p string) bool {
 		for _, d := range exclude {
@@ -88,6 +130,52 @@ func watchSources(ctx context.Context, c Config, path string, out chan struct{},
 		}
 		return false
 	}
+	delay := time.Minute
+	gap := false
+	for ctx.Err() == nil {
+		if nativeWatch(ctx, roots, previous, catchUp, skip, out, log) {
+			return
+		}
+		if catchUp && !gap && (previous == "" || sourceCursor(roots) != previous) {
+			requestScan(out)
+			gap = true
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		watchDirectories(ctx, roots, skip, out, log, func() {
+			if gap || catchUp && (previous == "" || sourceCursor(roots) != previous) {
+				requestScan(out)
+			}
+			gap = false
+			delay = time.Minute
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		// Never allow an overflow or an unavailable root to silently disable
+		// notifications. Retry with backoff and reconcile the gap once.
+		if !gap {
+			requestScan(out)
+			gap = true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		previous, catchUp = "", true
+		delay = min(delay*2, 30*time.Minute)
+	}
+}
+
+func watchDirectories(ctx context.Context, roots []string, skip func(string) bool, out chan struct{}, log *runLog, ready func()) {
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		log.warn("Change monitoring unavailable. Scheduled scans continue.")
+		return
+	}
+	defer w.Close()
 	count := 0
 	add := func(dir string) error {
 		return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -104,22 +192,21 @@ func watchSources(ctx context.Context, c Config, path string, out chan struct{},
 				return fs.SkipDir
 			}
 			count++
-			if count > 4096 {
+			if runtime.GOOS == "darwin" && count > 2048 {
 				return fs.ErrInvalid
 			}
 			return w.Add(p)
 		})
 	}
-	for _, j := range c.Jobs {
-		for _, r := range j.Roots {
-			if add(r.Path) != nil {
-				if ctx.Err() == nil {
-					log.warn("Change monitoring incomplete. Scheduled scans continue.")
-				}
-				return
+	for _, root := range roots {
+		if add(root) != nil {
+			if ctx.Err() == nil {
+				log.warn("Change monitoring incomplete. Scheduled scans continue.")
 			}
+			return
 		}
 	}
+	ready()
 	for {
 		select {
 		case <-ctx.Done():
@@ -134,6 +221,14 @@ func watchSources(ctx context.Context, c Config, path string, out chan struct{},
 			select {
 			case out <- struct{}{}:
 			default:
+			}
+			if e.Has(fsnotify.Remove) || e.Has(fsnotify.Rename) {
+				for _, root := range roots {
+					if filepath.Clean(e.Name) == root {
+						log.warn("A watched root moved or disappeared. Retrying monitoring.")
+						return
+					}
+				}
 			}
 			if e.Has(fsnotify.Create) {
 				if st, err := os.Lstat(e.Name); err == nil && st.IsDir() && add(e.Name) != nil {

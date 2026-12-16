@@ -27,6 +27,8 @@ Open the **[latest stable release](https://github.com/crdffrance/Sovrel/releases
 
 **Local folders and S3-compatible buckets** are supported on all four platforms. **Direct SMB** is available on Windows and macOS.
 
+**New in v0.1.59.** [Automation and recovery options](docs/automation-and-recovery.md) include PostgreSQL, single-table jobs, MySQL and MariaDB log replay, [remote copies](docs/repositories.md#sftp-webdav-and-cloud-copies), direct recovery from a second copy, emergency cleanup holds, notifications and conflict-safe file recovery. You can also browse a restore point as a read-only volume, lock the desktop window and choose which folders to exclude.
+
 **MariaDB and MySQL.** In v0.1.52, new CLI jobs using a local Unix socket default to `best-effort`. This allows mixed InnoDB, MyISAM and MEMORY backups without a global read lock. Concurrent writes can leave nontransactional tables from different instants. Existing jobs keep their settings. [Set up a job](docs/cli.md#back-up-a-local-database) · [Change an existing job](docs/cli.md#existing-jobs-and-upgrades) · [Test a SQL restore](docs/cli.md#test-a-sql-restore)
 
 The release includes signed SHA-256 checksums and GitHub artifact attestations. The updater verifies the release signature and the downloaded archive. The Windows and macOS installers lack native OS code signatures, so installation can require explicit approval. See [manual download verification](docs/cli.md#verify-a-download).

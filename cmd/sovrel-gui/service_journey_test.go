@@ -113,6 +113,12 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 	if got, err := os.ReadFile(path("restored/documents/note.txt")); err != nil || string(got) != "first version" {
 		t.Fatalf("restored file: %q, %v", got, err)
 	}
+	if _, err := s.runAt(t.Context(), config, "restore", documentSnapshot, "--path", "documents/note.txt", "--save-as", path("restored/documents/note.txt"), "--keep-both"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path("restored/documents/note (restored 1).txt")); err != nil || string(got) != "first version" {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("second version"), 0600); err != nil {
 		t.Fatal(err)
 	}

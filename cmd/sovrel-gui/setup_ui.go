@@ -27,7 +27,14 @@ const (
 	smbDestination   = "SMB share"
 )
 
+const remoteDestination = "Cloud / SFTP"
+
+var remoteNames = []string{"SFTP", "WebDAV", "Google Drive", "OneDrive", "Backblaze B2"}
+var remoteTypes = map[string]string{"SFTP": "sftp", "WebDAV": "webdav", "Google Drive": "drive", "OneDrive": "onedrive", "Backblaze B2": "b2"}
+
 type destinationForm struct {
+	remoteType                                                                                *widget.Select
+	remoteProfile, remoteCA                                                                   *widget.Entry
 	wait                                                                                      *motionBar
 	object                                                                                    *fyne.Container
 	kind                                                                                      *localizedSelect
@@ -41,6 +48,9 @@ type destinationForm struct {
 }
 
 func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
+	return u.storageForm(recovering, false)
+}
+func (u *desktopUI) storageForm(recovering, allowRemote bool) *destinationForm {
 	form := &destinationForm{
 		local: field(""), bucket: field(""), region: field("eu-central-1"), endpoint: field(""), access: field(""), secret: password(),
 		share: field(""), user: field(""), smbPassword: password(), domain: field(""), prefix: field(""),
@@ -53,6 +63,9 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 	options := []string{localDestination, s3Destination}
 	if runtime.GOOS != "linux" {
 		options = append(options, smbDestination)
+	}
+	if allowRemote {
+		options = append(options, remoteDestination)
 	}
 	form.kind = newLocalizedSelect(options, nil)
 	local := widget.NewForm(formItem(tr("Folder"), container.NewBorder(nil, nil, nil, widget.NewButton(tr("Choose…"), func() { u.chooseFolder(form.local.SetText) }), form.local)))
@@ -91,11 +104,48 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 		}()
 	})
 	smbSection := container.NewVBox(smb, container.NewHBox(discover), discovery)
-	inputs := container.NewVBox(local, s3, smbSection)
+	form.remoteType = widget.NewSelect(remoteNames, nil)
+	form.remoteProfile, form.remoteCA = field(""), field("")
+	pick := func(e *widget.Entry) fyne.CanvasObject {
+		choose := widget.NewButton(tr("Choose file…"), func() {
+			dialog.ShowFileOpen(func(f fyne.URIReadCloser, err error) {
+				if err != nil {
+					u.message(tr("Choose file…"), err)
+					return
+				}
+				if f != nil {
+					defer f.Close()
+					e.SetText(f.URI().Path())
+				}
+			}, u.window)
+		})
+		return container.NewBorder(nil, nil, nil, choose, e)
+	}
+	ca := widget.NewForm(formItem(tr("CA certificate (optional)"), pick(form.remoteCA)))
+	ca.Hide()
+	remoteHelp := readout()
+	remoteHelp.SetText(tr("Install rclone and select a private configuration containing only the [sovrel] profile. For B2, enter bucket/folder as the prefix."))
+	remote := container.NewVBox(remoteHelp, widget.NewForm(formItem(tr("Provider"), form.remoteType), formItem("rclone.conf", pick(form.remoteProfile))), ca)
+	form.remoteType.SetSelected("SFTP")
+	form.remoteType.OnChanged = func(name string) {
+		if name == "WebDAV" {
+			ca.Show()
+		} else {
+			ca.Hide()
+		}
+		form.invalidateCheck()
+	}
+	inputs := container.NewVBox(local, s3, smbSection, remote)
 	optionsRow := container.NewGridWithColumns(len(options))
 	buttons := make([]*widget.Button, len(options))
 	for i, option := range options {
-		buttons[i] = widget.NewButtonWithIcon(tr(option), []fyne.Resource{theme.FolderIcon(), theme.UploadIcon(), theme.StorageIcon()}[i], func() { form.kind.SetSelected(option) })
+		icon := theme.StorageIcon()
+		if option == localDestination {
+			icon = theme.FolderIcon()
+		} else if option == s3Destination {
+			icon = theme.UploadIcon()
+		}
+		buttons[i] = widget.NewButtonWithIcon(tr(option), icon, func() { form.kind.SetSelected(option) })
 		optionsRow.Add(buttons[i])
 	}
 	form.kind.setOnChanged(func(value string) {
@@ -110,7 +160,10 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 		local.Hide()
 		s3.Hide()
 		smbSection.Hide()
+		remote.Hide()
 		switch value {
+		case remoteDestination:
+			remote.Show()
 		case localDestination:
 			local.Show()
 		case s3Destination:
@@ -120,7 +173,7 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 		}
 		inputs.Refresh()
 	})
-	for _, entry := range []*widget.Entry{form.local, form.bucket, form.region, form.endpoint, form.access, form.secret, form.share, form.user, form.smbPassword, form.domain, form.prefix} {
+	for _, entry := range []*widget.Entry{form.local, form.bucket, form.region, form.endpoint, form.access, form.secret, form.share, form.user, form.smbPassword, form.domain, form.prefix, form.remoteProfile, form.remoteCA} {
 		entry.OnChanged = func(string) { form.invalidateCheck() }
 	}
 	form.kind.SetSelected(localDestination)
@@ -138,6 +191,12 @@ func (u *desktopUI) destinationForm(recovering bool) *destinationForm {
 func (form *destinationForm) request() app.DesktopSetup {
 	request := app.DesktopSetup{Prefix: strings.TrimSpace(form.prefix.Text), Recover: form.recovering}
 	switch form.kind.selectedKey() {
+	case remoteDestination:
+		request.RepositoryType = remoteTypes[form.remoteType.Selected]
+		request.RemoteProfile = form.remoteProfile.Text
+		if request.RepositoryType == "webdav" {
+			request.RemoteCA = form.remoteCA.Text
+		}
 	case localDestination:
 		request.RepositoryType = "local"
 		request.LocalPath = form.local.Text
@@ -311,7 +370,7 @@ func (w *setupWizard) build() {
 	sourcePath.OnSubmitted = addPath
 	add := widget.NewButtonWithIcon(tr("Add folder…"), theme.ContentAddIcon(), func() { w.ui.chooseFolder(w.addFolder) })
 	typePath := container.NewBorder(nil, nil, nil, widget.NewButton(tr("Add path"), func() { addPath(sourcePath.Text) }), sourcePath)
-	folders := container.NewVBox(container.NewHBox(add), typePath, w.folders, widget.NewForm(formItem(tr("Plan name"), w.name)))
+	folders := container.NewVBox(container.NewHBox(add, w.suggestFolders()), typePath, w.folders, widget.NewForm(formItem(tr("Plan name"), w.name)))
 	destination := w.destination.object
 	if w.replacement {
 		kit := widget.NewButton(tr("Choose kit…"), func() { w.ui.chooseFolder(w.kit.SetText) })

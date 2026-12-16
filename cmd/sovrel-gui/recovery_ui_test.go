@@ -158,6 +158,8 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 	})
 	waitDesktop(t, u, func() bool { return !u.restore.loading && u.restore.stopEntries == nil })
 	if saved.SecretMode == "phrase" {
+		keyring := testKeyring{}
+		var expectedID string
 		secret, err := os.ReadFile(saved.SecretFile)
 		if err != nil {
 			t.Fatal(err)
@@ -173,6 +175,12 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 			if w.useKit.Checked {
 				t.Error("phrase recovery did not open by default")
 			}
+			expectedID = w.recoveryID
+			if expectedID == "" {
+				t.Error("missing verified repository ID")
+			}
+			w.credentials = keyring
+			w.remember.SetChecked(true)
 			w.phrase.SetText(strings.TrimSpace(string(secret)))
 			test.Tap(w.next)
 		})
@@ -180,11 +188,43 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 		u.dispatch(func() {
 			if u.recoveryWizard != nil || u.restore.recovery == nil || u.restore.recovery.Phrase != "" || u.restore.history.UnlockedVault == nil {
 				t.Errorf("phrase recovery did not create a sanitized session: %s", w.message.Text)
+			} else if u.restore.history.UnlockedVault.RecoveryID() != expectedID {
+				t.Error("recovered repository does not match the keyring lookup")
+			}
+			if w.phrase.Text != "" || w.form.smbPassword.Text != "" || w.form.secret.Text != "" {
+				t.Error("wizard retained a credential")
 			}
 			test.Tap(u.restore.endRecovery)
 			if u.restore.history.UnlockedVault != nil {
 				t.Error("closing recovery retained the unlocked repository")
 			}
+		})
+		waitDesktop(t, u, func() bool { return !u.restore.loading && u.restore.stopEntries == nil })
+		// Closing SMB and S3 sessions clears credentials and invalidates the form ID.
+		if len(keyring) != 1 || keyring[expectedID] != strings.TrimSpace(string(secret)) {
+			t.Fatal("missing saved phrase")
+		}
+		u.dispatch(func() {
+			test.Tap(u.restore.openRecovery)
+			w = u.recoveryWizard
+			w.credentials = keyring
+			w.prefill(location)
+			test.Tap(w.next)
+		})
+		waitDesktop(t, u, func() bool { return w.cancel == nil && w.step == 1 })
+		u.dispatch(func() {
+			if w.phrase.Text != "" || w.remember.Checked {
+				t.Error("implicit keyring use")
+			}
+			test.Tap(w.useSaved)
+		})
+		waitDesktop(t, u, func() bool { return u.recoveryWizard == nil || w.cancel == nil })
+		u.dispatch(func() {
+			if u.restore.recovery == nil || u.restore.recovery.Phrase != "" || u.restore.history.UnlockedVault == nil {
+				t.Errorf("keyring recovery failed: %s", w.message.Text)
+				return
+			}
+			test.Tap(u.restore.endRecovery)
 		})
 	}
 }

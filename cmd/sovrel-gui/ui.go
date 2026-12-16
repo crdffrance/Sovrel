@@ -26,6 +26,7 @@ const (
 )
 
 type desktopUI struct {
+	privacy                       privacyScreen
 	policyReader                  func() (string, error)
 	fx                            visualState
 	app                           fyne.App
@@ -108,6 +109,7 @@ func newDesktopUI(a fyne.App, window fyne.Window) *desktopUI {
 		app: a, window: window, service: &Service{}, dispatch: fyne.Do, latest: make(map[string]model.Snapshot), lastComplete: make(map[string]time.Time),
 		latestObserved: make(map[string]bool), historyLoadedAt: make(map[string]time.Time),
 	}
+	ui.window = &privateWindow{window, &privateCanvas{window.Canvas(), &ui.privacy}}
 	ui.fx.choice = motionPreference(a.Preferences())
 	ui.fx.bars = make(map[*motionBar]bool)
 	ui.service.setNotificationOptions(loadDesktopPreferences(a.Preferences()).notificationOptions())

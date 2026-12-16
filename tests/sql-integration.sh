@@ -129,4 +129,15 @@ if [ "$tables" != innodb ]; then
   test "$(db "$previous" -e 'SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE="BASE TABLE"')" = 1
   test -z "$(find "$work/cache" -name 'sql-*.pending*' -print)"
 fi
+if [ "$mode" = socket ]; then
+  "$sovrel" database add --engine "$engine" --database "$src" --table example one
+  "$sovrel" backup one
+  snapshot=$("$sovrel" snapshots | awk '$4=="one" {print $1;exit}')
+  "$sovrel" restore "$snapshot" --to "$work/files-one"
+  single="sovrel_single_$suffix"
+  db -e "CREATE DATABASE $single;"
+  db "$single" < "$work/files-one/one.sql"
+  test "$(db "$single" -e 'SELECT GROUP_CONCAT(HEX(payload) ORDER BY id) FROM example')" = '0001FF80,DEADBEEF'
+  test "$(db "$single" -e 'SHOW TABLES')" = 'example'
+fi
 printf '%s\n' "$engine $mode $tables dump and fresh import verified"

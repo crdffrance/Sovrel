@@ -22,6 +22,9 @@ import (
 func (request DesktopSetup) destination(prefix string) (store.Config, error) {
 	c := store.Config{Prefix: strings.TrimSpace(prefix)}
 	switch request.RepositoryType {
+	case "sftp", "webdav", "drive", "onedrive", "b2":
+		c.Remote = &store.RemoteConfig{Provider: request.RepositoryType, ConfigFile: request.RemoteProfile, CAFile: request.RemoteCA}
+		return c, store.ValidateRemote(c)
 	case "s3":
 		c.Bucket, c.Region, c.Endpoint = strings.TrimSpace(request.Bucket), strings.TrimSpace(request.Region), strings.TrimSpace(request.Endpoint)
 		c.AccessKeyID, c.SecretAccessKey = strings.TrimSpace(request.AccessKeyID), request.SecretAccessKey
@@ -109,16 +112,21 @@ func TestDesktopRecoverySource(ctx context.Context, request DesktopSetup) error 
 // first unlock method. A damaged optional phrase record does not prevent kit
 // recovery; the caller can still present that method.
 func DesktopPhraseRecoveryAvailable(ctx context.Context, request DesktopSetup) (bool, error) {
+	id, err := DesktopPhraseRecoveryID(ctx, request)
+	return id != "", err
+}
+
+func DesktopPhraseRecoveryID(ctx context.Context, request DesktopSetup) (string, error) {
 	repository, err := request.destination(request.Prefix)
 	if err != nil {
-		return false, DesktopDestinationInputError{err}
+		return "", DesktopDestinationInputError{err}
 	}
 	s, closeStore, err := openDesktopStore(ctx, repository, true)
 	if err != nil {
-		return false, desktopRecoverySourceError(err)
+		return "", desktopRecoverySourceError(err)
 	}
 	defer closeStore()
-	return vault.PhraseRecoveryAvailable(ctx, s)
+	return vault.PhraseRecoveryID(ctx, s)
 }
 
 func desktopRecoverySourceError(err error) error {
@@ -154,8 +162,10 @@ func TestDesktopDestination(ctx context.Context, request DesktopSetup) error {
 // DesktopHistory accesses either a configured plan or an offline recovery kit.
 // Open a fresh connection per request so navigating away can cancel its reads.
 type DesktopHistory struct {
-	ConfigPath string
-	Recovery   *DesktopSetup
+	readOnly    bool
+	FromReplica bool
+	ConfigPath  string
+	Recovery    *DesktopSetup
 	// UnlockedVault holds only derived repository keys for the current restore
 	// session. The user's phrase is never retained in the recovery form state.
 	UnlockedVault *vault.Vault
@@ -232,7 +242,16 @@ func (h DesktopHistory) open(ctx context.Context) (store.Store, *vault.Vault, Co
 	if err != nil {
 		return nil, nil, c, nil, err
 	}
-	s, closeStore, err := openDesktopStore(ctx, c.Repository, h.Recovery != nil)
+	if h.FromReplica {
+		if c.Replica == nil || h.Recovery != nil {
+			return nil, nil, c, nil, errors.New("no second copy is configured")
+		}
+		primary := c.Repository
+		c.Repository = *c.Replica
+		c.Replica = &primary
+		c.CacheDir = filepath.Join(c.CacheDir, "read-replica")
+	}
+	s, closeStore, err := openDesktopStore(ctx, c.Repository, h.Recovery != nil || h.FromReplica || h.readOnly)
 	if err != nil {
 		if h.Recovery != nil {
 			err = desktopRecoverySourceError(err)
@@ -283,6 +302,7 @@ type RestoreEntry struct {
 }
 
 type RestoreSearchResult struct {
+	Plan     string
 	Snapshot model.Snapshot
 	Path     string
 	Size     int64
@@ -316,6 +336,7 @@ func (h DesktopHistory) searchFiles(ctx context.Context, query string, limit int
 		return nil, err
 	}
 	result := make([]RestoreSearchResult, 0, min(limit, 32))
+	limitReached := errors.New("search result limit reached")
 	for i := len(points) - 1; i >= 0; i-- {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -323,18 +344,23 @@ func (h DesktopHistory) searchFiles(ctx context.Context, query string, limit int
 		if scope != nil && (points[i].Host != scope.Host || points[i].Job != scope.Job) {
 			continue
 		}
-		point, err := engine.ReadSnapshot(ctx, s, v, points[i].ID)
+		err := engine.VisitSnapshotEntries(ctx, s, v, points[i].ID, func(entries []model.Entry) error {
+			for _, entry := range entries {
+				if (entry.Kind != "file" && entry.Kind != "hardlink") || (scope != nil && entry.Path != query) || (scope == nil && !strings.Contains(strings.ToLower(entry.Path), query)) {
+					continue
+				}
+				result = append(result, RestoreSearchResult{Snapshot: points[i], Path: entry.Path, Size: entry.Size})
+				if len(result) == limit {
+					return limitReached
+				}
+			}
+			return ctx.Err()
+		})
+		if err == limitReached {
+			return result, nil
+		}
 		if err != nil {
 			return nil, err
-		}
-		for _, entry := range point.Entries {
-			if (entry.Kind != "file" && entry.Kind != "hardlink") || (scope != nil && entry.Path != query) || (scope == nil && !strings.Contains(strings.ToLower(entry.Path), query)) {
-				continue
-			}
-			result = append(result, RestoreSearchResult{Snapshot: points[i], Path: entry.Path, Size: entry.Size})
-			if len(result) == limit {
-				return result, nil
-			}
 		}
 	}
 	return result, nil
@@ -346,13 +372,15 @@ func (h DesktopHistory) Entries(ctx context.Context, id string) ([]RestoreEntry,
 		return nil, err
 	}
 	defer close()
-	snapshot, err := engine.ReadSnapshot(ctx, s, v, id)
+	var entries []RestoreEntry
+	err = engine.VisitSnapshotEntries(ctx, s, v, id, func(page []model.Entry) error {
+		for _, entry := range page {
+			entries = append(entries, RestoreEntry{Path: entry.Path, Kind: entry.Kind, Size: entry.Size})
+		}
+		return ctx.Err()
+	})
 	if err != nil {
 		return nil, err
-	}
-	entries := make([]RestoreEntry, 0, len(snapshot.Entries))
-	for _, entry := range snapshot.Entries {
-		entries = append(entries, RestoreEntry{Path: entry.Path, Kind: entry.Kind, Size: entry.Size})
 	}
 	return entries, nil
 }
@@ -480,7 +508,7 @@ func (h DesktopHistory) RestoreOfflinePaths(ctx context.Context, id string, path
 }
 
 func (h DesktopHistory) restoreOffline(ctx context.Context, id string, paths []string, destination string) error {
-	if h.Recovery == nil || !filepath.IsAbs(destination) {
+	if h.Recovery == nil && !h.FromReplica || !filepath.IsAbs(destination) {
 		return errors.New("choose a recovery kit and an absolute restore destination")
 	}
 	s, v, c, close, err := h.open(ctx)
@@ -488,6 +516,9 @@ func (h DesktopHistory) restoreOffline(ctx context.Context, id string, paths []s
 		return err
 	}
 	defer close()
+	if h.FromReplica && c.Replica.LocalPath != "" && desktopPathInside(destination, filepath.Join(c.Replica.LocalPath, filepath.FromSlash(c.Replica.Prefix))) {
+		return errors.New("restore to a folder outside the primary repository")
+	}
 	if c.Repository.LocalPath != "" && desktopPathInside(destination, filepath.Join(c.Repository.LocalPath, filepath.FromSlash(c.Repository.Prefix))) {
 		return errors.New("restore to a folder outside the backup repository")
 	}

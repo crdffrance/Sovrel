@@ -4,6 +4,6 @@ package engine
 
 import "os"
 
-func openedFileCacheStamp(_ *os.File, _ bool, _ fileStamp) (fileStamp, func()) {
-	return fileStamp{}, nil
+func openedFileCacheStamp(_ *os.File, _ bool, _ fileStamp) (fileStamp, bool, func()) {
+	return fileStamp{}, false, nil
 }

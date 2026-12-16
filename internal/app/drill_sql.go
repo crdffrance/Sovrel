@@ -20,6 +20,8 @@ func importDrillSQL(ctx context.Context, engine string, dump io.Reader) (err err
 	switch engine {
 	case "mysql":
 		image, client, ping, env = "mysql:8.4", "mysql", "mysqladmin", "MYSQL_ALLOW_EMPTY_PASSWORD=1"
+	case "postgresql":
+		image, env = "postgres:17-alpine", "POSTGRES_HOST_AUTH_METHOD=trust"
 	case "mariadb":
 	default:
 		return fmt.Errorf("unsupported SQL drill engine %q", engine)
@@ -46,7 +48,13 @@ func importDrillSQL(ctx context.Context, engine string, dump io.Reader) (err err
 		}
 		return cmd.Run()
 	}
-	if err = run(ctx, nil, "run", "--detach", "--rm", "--pull=never", "--network=none", "--name", name, "--security-opt=no-new-privileges", "--pids-limit=512", "-e", env, image, "--skip-networking", "--event-scheduler=OFF", "--local-infile=0"); err != nil {
+	server := []string{"--skip-networking", "--event-scheduler=OFF", "--local-infile=0"}
+	probe := "grep -Eq '^(mariadbd|mysqld)$' /proc/1/comm && " + ping + " --no-defaults --protocol=socket -uroot ping"
+	if engine == "postgresql" {
+		server = []string{"-c", "listen_addresses="}
+		probe = "grep -qx postgres /proc/1/comm && pg_isready -U postgres"
+	}
+	if err = run(ctx, nil, append([]string{"run", "--detach", "--rm", "--pull=never", "--network=none", "--name", name, "--security-opt=no-new-privileges", "--pids-limit=512", "-e", env, image}, server...)...); err != nil {
 		return fmt.Errorf("start isolated SQL drill (preload %s): %w", image, err)
 	}
 	defer func() {
@@ -58,13 +66,22 @@ func importDrillSQL(ctx context.Context, engine string, dump io.Reader) (err err
 	}()
 	ready, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	// The entrypoint runs a separate temporary initializer before exec'ing mysqld.
-	for run(ready, nil, "exec", name, "sh", "-c", "grep -Eq '^(mariadbd|mysqld)$' /proc/1/comm && "+ping+" --no-defaults --protocol=socket -uroot ping") != nil {
+	// Wait for the final server, not the temporary initialization process.
+	for run(ready, nil, "exec", name, "sh", "-c", probe) != nil {
 		select {
 		case <-ready.Done():
 			return fmt.Errorf("SQL drill startup: %w", ready.Err())
 		case <-time.After(time.Second):
 		}
+	}
+	if engine == "postgresql" {
+		if err = run(ctx, dump, "exec", "-i", "--user", "postgres", name, "psql", "-X", "--no-password", "--set=ON_ERROR_STOP=1", "--dbname=postgres"); err != nil {
+			return fmt.Errorf("import restored dump into %s: %w", image, err)
+		}
+		if err = run(ctx, nil, "exec", "--user", "postgres", name, "pg_amcheck", "--install-missing", "postgres"); err != nil {
+			return fmt.Errorf("check restored PostgreSQL tables: %w", err)
+		}
+		return nil
 	}
 	sql := func(input io.Reader, args ...string) error {
 		return run(ctx, input, append([]string{"exec", "-i", name, client, "--no-defaults", "--protocol=socket", "--binary-mode", "-uroot"}, args...)...)

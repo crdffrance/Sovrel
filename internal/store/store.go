@@ -26,18 +26,19 @@ var (
 )
 
 type Config struct {
-	ObjectLockDays  int        `yaml:"object_lock_days,omitempty"`
-	ObjectLockMode  string     `yaml:"object_lock_mode,omitempty"`
-	Endpoint        string     `yaml:"endpoint"`
-	Region          string     `yaml:"region"`
-	Bucket          string     `yaml:"bucket"`
-	Prefix          string     `yaml:"prefix"`
-	LocalPath       string     `yaml:"local_path"`
-	PathStyle       bool       `yaml:"path_style"`
-	AccessKeyID     string     `yaml:"access_key_id"`
-	SecretAccessKey string     `yaml:"secret_access_key"`
-	SessionToken    string     `yaml:"session_token"`
-	SMB             *SMBConfig `yaml:"smb,omitempty"`
+	Remote          *RemoteConfig `yaml:"remote,omitempty"`
+	ObjectLockDays  int           `yaml:"object_lock_days,omitempty"`
+	ObjectLockMode  string        `yaml:"object_lock_mode,omitempty"`
+	Endpoint        string        `yaml:"endpoint"`
+	Region          string        `yaml:"region"`
+	Bucket          string        `yaml:"bucket"`
+	Prefix          string        `yaml:"prefix"`
+	LocalPath       string        `yaml:"local_path"`
+	PathStyle       bool          `yaml:"path_style"`
+	AccessKeyID     string        `yaml:"access_key_id"`
+	SecretAccessKey string        `yaml:"secret_access_key"`
+	SessionToken    string        `yaml:"session_token"`
+	SMB             *SMBConfig    `yaml:"smb,omitempty"`
 }
 
 type Store interface {
@@ -96,6 +97,18 @@ func CheckBackupAccess(ctx context.Context, c Config) error {
 }
 
 func checkAccess(ctx context.Context, c Config, checkSMBWrites bool) error {
+	if c.Remote != nil {
+		r, err := openRemote(c)
+		if err != nil {
+			return err
+		}
+		target := "sovrel:"
+		if c.Remote.Provider == "b2" {
+			target += strings.SplitN(c.Prefix, "/", 2)[0]
+		}
+		_, err = r.run(ctx, 16<<20, "lsf", target, "--max-depth", "1", "--dirs-only")
+		return err
+	}
 	if c.LocalPath != "" {
 		if !filepath.IsAbs(c.LocalPath) {
 			return errors.New("choose an absolute destination folder")
@@ -153,6 +166,9 @@ const (
 )
 
 func open(ctx context.Context, c Config, mode repositoryOpenMode) (Store, error) {
+	if c.Remote != nil {
+		return openRemote(c)
+	}
 	create := mode == createRepository
 	if c.Prefix != "" && !validKey(strings.TrimSuffix(c.Prefix, "/")) {
 		return nil, errors.New("invalid repository prefix")

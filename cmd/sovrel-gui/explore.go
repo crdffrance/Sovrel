@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"path"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -147,7 +151,33 @@ func (r *restoreViewState) explore() {
 	preview := widget.NewButton(tr("Preview"), func() {
 		run(func(ctx context.Context) (any, error) { return h.Preview(ctx, point.ID, name) }, func(v any) { show(previewContent(v.([]byte))) })
 	})
+	save := widget.NewButton(tr("Save a copy…"), func() {
+		box.Hide()
+		r.ui.chooseFolder(func(dir string) {
+			input := field(path.Base(name))
+			warning := readout()
+			warning.SetText(tr("Existing files are kept. A number is added if the name is taken. Only file contents are restored."))
+			dialog.NewCustomConfirm(tr("Save a copy…"), tr("Save"), tr("Cancel"), container.NewVBox(caption(dir), input, warning), func(ok bool) {
+				if !ok {
+					return
+				}
+				target, err := singleRestorePath(dir, input.Text)
+				if err != nil {
+					r.setMessage(err.Error())
+					return
+				}
+				r.openResult.Hide()
+				r.ui.actionWithCompletion("Restore", func() (string, error) {
+					return r.ui.service.runAt(context.Background(), h.ConfigPath, "restore", point.ID, "--path", name, "--save-as", target, "--keep-both")
+				}, func() { r.openResult.OnTapped = func() { r.ui.openFolder(dir) }; r.openResult.Show() })
+			}, r.ui.window).Show()
+		})
+	})
+	if h.Recovery != nil || h.FromReplica {
+		save.Hide()
+	}
 	if name == "" || r.folders[name] {
+		save.Disable()
 		versions.Disable()
 		preview.Disable()
 	}
@@ -164,10 +194,35 @@ func (r *restoreViewState) explore() {
 			show(caption(tr("Refresh the restore points and try again.")))
 		})
 	})
-	if h.Recovery != nil {
+	if h.Recovery != nil || h.FromReplica {
 		resume.Hide()
 	}
-	header := container.NewVBox(title(r.snapshotText(point)), container.NewBorder(nil, nil, nil, compare, before), caption(name), actionRow(versions, preview, resume), wait)
+	mount := widget.NewButton(tr("Mount read-only"), func() {
+		box.Hide()
+		r.ui.chooseFolder(func(parent string) {
+			notice := tr("Choose a folder outside the sources. Requires rclone and a filesystem driver. Symbolic links are hidden. Cancel to disconnect the volume.")
+			if runtime.GOOS == "darwin" {
+				notice = tr("macOS opens this volume read-only. Symbolic links are hidden. Cancel to disconnect the volume.")
+			}
+			newConfirmation(tr("Mount read-only"), notice, func(ok bool) {
+				if !ok {
+					return
+				}
+				r.ui.action("Mount read-only", func() (string, error) {
+					ctx, finish := r.ui.service.mountContext()
+					defer finish()
+					err := h.Mount(ctx, point.ID, parent, func(target string) {
+						r.ui.dispatch(func() { r.ui.progressText.SetText(tr("Read-only volume") + " · " + target) })
+					})
+					if errors.Is(err, context.Canceled) {
+						return "", nil
+					}
+					return "", err
+				})
+			}, r.ui.window).Show()
+		})
+	})
+	header := container.NewVBox(container.NewBorder(nil, nil, nil, mount, title(r.snapshotText(point))), container.NewBorder(nil, nil, nil, compare, before), caption(name), actionRow(versions, preview, save, resume), wait)
 	show(caption(tr("Select an earlier point to compare, or select a file in the tree to see its versions and preview.")))
 	box = r.ui.panel("Explore…", container.NewBorder(header, nil, nil, nil, result))
 	box.SetOnClosed(func() {
@@ -204,12 +259,24 @@ func (r *restoreViewState) resume(t app.RestoreTicket, point model.Snapshot) {
 	d.Show()
 }
 
+func singleRestorePath(dir, name string) (string, error) {
+	if !filepath.IsAbs(dir) || !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." || strings.TrimSpace(name) == "" || strings.ContainsAny(name, "/\\:\x00\r\n") {
+		return "", fmt.Errorf("%s", tr("Choose a file name without a path."))
+	}
+	return filepath.Join(dir, name), nil
+}
+
 func previewContent(b []byte) fyne.CanvasObject {
 	if cfg, kind, e := image.DecodeConfig(bytes.NewReader(b)); e == nil && (kind == "png" || kind == "jpeg") && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= 4000000/cfg.Height {
 		if im, _, err := image.Decode(bytes.NewReader(b)); err == nil {
 			picture := canvas.NewImageFromImage(im)
 			picture.FillMode = canvas.ImageFillContain
 			return picture
+		}
+	}
+	if bytes.HasPrefix(b, []byte("PK\x03\x04")) {
+		if data := officePreview(b); len(data) > 0 {
+			b = data
 		}
 	}
 	if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {

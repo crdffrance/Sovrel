@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,9 +30,10 @@ type cache struct {
 	known, lookup, save, add *sql.Stmt
 	// A small complete set can answer both hits and misses in memory.
 	// Never treat a partial set as authoritative.
-	small  map[string]struct{}
-	probes int
-	cold   bool
+	small         map[[32]byte]struct{}
+	residentLimit int
+	probes        int
+	cold          bool
 }
 
 // CachedChunkPacks returns untrusted pack hints from the backup cache. A
@@ -130,7 +132,7 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 		return nil, e
 	}
 	db.SetMaxOpenConns(1)
-	c := &cache{db: db}
+	c := &cache{db: db, residentLimit: residentLimit(parallel.MemoryBudget())}
 	if _, e = db.ExecContext(ctx, `
  PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS change_index(id TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
@@ -179,41 +181,64 @@ func (c *cache) close() {
 	_ = c.db.Close()
 }
 
-const maxResidentChunks = 32768
+// Use no more than one sixteenth of estimated memory for the index.
+func residentLimit(memory uint64) int {
+	return int(min(uint64(1<<20), memory/16/80))
+}
+
+func compactID(id string) (key [32]byte, ok bool) {
+	if len(id) != 64 || strings.ToLower(id) != id {
+		return key, false
+	}
+	_, err := hex.Decode(key[:], []byte(id))
+	return key, err == nil
+}
 
 func (c *cache) warmIndex(ctx context.Context) error {
-	rows, err := c.tx.QueryContext(ctx, "SELECT DISTINCT id FROM chunks LIMIT ?", maxResidentChunks+1)
+	// Count before allocating. Do not warm a large database for short jobs.
+	var count int
+	if err := c.tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM chunks").Scan(&count); err != nil {
+		return err
+	}
+	if count > c.residentLimit || (count > 32768 && c.probes < 32768) {
+		return nil
+	}
+	rows, err := c.tx.QueryContext(ctx, "SELECT DISTINCT id FROM chunks")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	ids := make(map[string]struct{})
+	ids := make(map[[32]byte]struct{}, count)
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		ids[id] = struct{}{}
+		key, ok := compactID(id)
+		if !ok {
+			return nil
+		}
+		ids[key] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if len(ids) <= maxResidentChunks {
-		c.small = ids
-	}
+	c.small = ids
 	return nil
 }
 
 func (c *cache) has(ctx context.Context, id string) (bool, error) {
 	c.probes++
-	if c.small == nil && c.probes == 2048 {
+	if c.small == nil && (c.probes == 2048 || c.probes == 32768) {
 		if err := c.warmIndex(ctx); err != nil {
 			return false, err
 		}
 	}
 	if c.small != nil {
-		_, found := c.small[id]
-		return found, nil
+		if key, ok := compactID(id); ok {
+			_, found := c.small[key]
+			return found, nil
+		}
 	}
 	var one int
 	e := c.known.QueryRowContext(ctx, id).Scan(&one)
@@ -247,11 +272,16 @@ func (c *cache) register(ctx context.Context, id string, index map[string]int64)
 		}
 	}
 	if c.small != nil {
-		if len(c.small)+len(index) > maxResidentChunks {
+		if len(c.small)+len(index) > c.residentLimit {
 			c.small = nil
 		} else {
 			for chunk := range index {
-				c.small[chunk] = struct{}{}
+				key, ok := compactID(chunk)
+				if !ok {
+					c.small = nil
+					break
+				}
+				c.small[key] = struct{}{}
 			}
 		}
 	}
@@ -282,7 +312,7 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 		return e
 	}
 	if len(packs) == 0 {
-		c.small = make(map[string]struct{})
+		c.small = make(map[[32]byte]struct{})
 	}
 	if debug != nil {
 		debug(fmt.Sprintf("Remote cache index: %d packs, %d indexes", len(packs), len(indexes)))
@@ -433,7 +463,7 @@ func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileS
 	if f.Stat != st {
 		return nil, false, nil
 	}
-	if len(f.Chunks) >= 16 {
+	if c.small == nil && len(f.Chunks) >= 16 {
 		for batch := range slices.Chunk(f.Chunks, 256) {
 			ids := make(map[string]bool, len(batch))
 			args := make([]any, 0, len(batch))

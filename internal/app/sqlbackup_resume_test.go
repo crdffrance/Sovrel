@@ -92,7 +92,7 @@ func testSQLRetry(t *testing.T, scheduled bool) {
 	if err := os.WriteFile(config, []byte(configText), 0600); err != nil {
 		t.Fatal(err)
 	}
-	opt := model.Options{Host: "test", CacheDir: filepath.Join(cache, v.Fingerprint()), Compression: "auto"}
+	opt := model.Options{Workers: 2, Host: "test", CacheDir: filepath.Join(cache, v.Fingerprint()), Compression: "auto"}
 	if err := os.Mkdir(opt.CacheDir, 0700); err != nil {
 		t.Fatal(err)
 	}

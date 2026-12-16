@@ -20,10 +20,32 @@ func stagesSQL(job model.Job) bool {
 }
 
 func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, job model.Job, resume bool, journal *runLog) (model.Snapshot, model.Stats, error) {
+	if db := job.Database; db != nil && db.PITRBase != "" {
+		if resume {
+			return model.Snapshot{}, model.Stats{}, fmt.Errorf("PITR archives do not use SQL staging")
+		}
+		archive, index, err := sqlbackup.PlanArchive(ctx, *db)
+		if err != nil {
+			return model.Snapshot{}, model.Stats{}, err
+		}
+		opt.Archive, opt.ArchiveIndex = archive, index
+		cutoff, err := sqlbackup.ArchiveCutoff(index)
+		if err != nil {
+			return model.Snapshot{}, model.Stats{}, err
+		}
+		journal.info("Archiving SQL baseline and %d closed server logs through %s (%s). Active log excluded.", len(archive)-1, archive[len(archive)-1].Name, cutoff.Format(time.RFC3339))
+		if time.Since(cutoff) > 24*time.Hour {
+			journal.warn("The last binary log closed over 24 hours ago. Check log rotation before relying on this recovery point.")
+		}
+		return engine.Backup(ctx, s, v, opt, job)
+	}
 	var stage *sqlbackup.Stage
 	if stagesSQL(job) {
 		db := job.Database
 		scope := strings.Join([]string{opt.Host, job.Name, db.Engine, db.Name, db.Consistency, db.DefaultsFile, opt.Compression}, "\x00")
+		if db.Table != "" {
+			scope += "\x00table\x00" + db.Table
+		}
 		id := v.ID("sql-staging-v1", []byte(scope))
 		key := v.SQLStagingKey(id)
 		var err error
@@ -51,7 +73,7 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 				return consume(r, captured)
 			})
 		}
-		progress := sqlbackup.Progress{
+		progress := sqlbackup.Progress{Overlap: opt.SQLChunks != nil,
 			Started: func() {
 				switch job.Database.Consistency {
 				case model.SQLLocked:

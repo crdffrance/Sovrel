@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
 
@@ -63,6 +65,9 @@ func TestThousandsOfFilesRoundTrip(t *testing.T) {
 	if err := os.WriteFile(secret, key, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := privatefile.Restrict(secret, 0600); err != nil {
+		t.Fatal(err)
+	}
 	public := filepath.Join(dir, "public")
 	if err := vault.Keygen(filepath.Join(dir, "private"), public); err != nil {
 		t.Fatal(err)
@@ -70,6 +75,9 @@ func TestThousandsOfFilesRoundTrip(t *testing.T) {
 	configFile := filepath.Join(dir, "config.yaml")
 	config := fmt.Sprintf("host: stress\nrepository: {local_path: %q}\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\ncache_dir: %q\nbackups: []\n", filepath.Join(dir, "repo"), filepath.Join(dir, "vault"), secret, public, filepath.Join(dir, "cache"))
 	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(configFile, 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -148,7 +156,7 @@ func TestThousandsOfFilesRoundTrip(t *testing.T) {
 			}
 		}
 		link, err := os.Readlink(filepath.Join(generation.dest, "source", "shortcut.txt"))
-		if err != nil || link != "d00/f001.txt" {
+		if err != nil || filepath.ToSlash(link) != "d00/f001.txt" {
 			t.Fatalf("symlink mismatch: %q, %v", link, err)
 		}
 		original, err := os.Stat(filepath.Join(generation.dest, "source", "d00", "f000.txt"))
@@ -159,7 +167,7 @@ func TestThousandsOfFilesRoundTrip(t *testing.T) {
 		if err != nil || !os.SameFile(original, hardlink) {
 			t.Fatalf("hard link not restored: %v", err)
 		}
-		if original.Mode().Perm() != 0640 {
+		if runtime.GOOS != "windows" && original.Mode().Perm() != 0640 {
 			t.Fatalf("file mode changed: %v", original.Mode())
 		}
 	}

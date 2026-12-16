@@ -37,6 +37,11 @@ func rollup(days []app.DaySummary, now time.Time, n int) (app.DaySummary, []int6
 		d := byDate[now.AddDate(0, 0, i+1-n).Format(time.DateOnly)]
 		bars[i] = d.Uploaded
 		total.Points += d.Points
+		total.Files += d.Files
+		total.Alerts += d.Alerts
+		total.Logical += d.Logical
+		total.Verified += d.Verified
+		total.UploadTime += d.UploadTime
 		total.Partial += d.Partial
 		total.Uploaded += d.Uploaded
 		total.Compressed += d.Compressed
@@ -116,6 +121,18 @@ func (u *desktopUI) showOverview() {
 						body.Add(accentLabel(caption(tr(problem)), theme.ColorNameError))
 					}
 					body.Add(volumeGraph(bars))
+					if total.Logical > 0 {
+						body.Add(caption(tr("Data processed") + " · " + displayBytes(total.Logical) + "    " + tr("Files") + " · " + fmt.Sprint(total.Files) + "    " + tr("Verified") + " · " + displayBytes(total.Verified)))
+					}
+					if total.UploadTime > 0 {
+						body.Add(caption(tr("Average upload speed") + " · " + displayBytes(int64(float64(total.Uploaded)/total.UploadTime.Seconds())) + "/s"))
+					}
+					if len(i.Pinned) > 0 {
+						body.Add(caption(tr("Pinned restore points") + " · " + fmt.Sprint(len(i.Pinned))))
+					}
+					if i.CleanupPaused {
+						body.Add(accentLabel(caption(tr("Emergency hold active")), theme.ColorNameError))
+					}
 					body.Add(caption(tr("Restore points") + " · " + fmt.Sprint(total.Points) + "   /   " + tr("Partial") + " · " + fmt.Sprint(total.Partial)))
 					body.Add(caption(tr("Uploaded") + " · " + displayBytes(total.Uploaded) + "    " + tr("Reused") + " · " + displayBytes(total.Reused) + "    " + tr("Compression savings") + " · " + displayBytes(total.Compressed)))
 					if len(i.Tests) > 0 {
@@ -128,7 +145,7 @@ func (u *desktopUI) showOverview() {
 					for snapshot, warning := range i.Alerts {
 						body.Add(accentLabel(caption(warning+" · "+snapshot), theme.ColorNameError))
 						body.Add(widget.NewButton(tr("Review changes"), func() {
-							newConfirmation(tr("Resume cleanup?"), tr("Only confirm if you recognize these changes. Future cleanup may delete older restore points.")+"\n"+warning+"\n"+snapshot, func(ok bool) {
+							newConfirmation(tr("Resume cleanup?"), tr("Only confirm if you recognize these changes. The previous complete point without an alert will be pinned if available. Verify it before relying on it.")+"\n"+warning+"\n"+snapshot, func(ok bool) {
 								if ok {
 									box.Hide()
 									u.actionForPlan("Review changes", plan.Name, st.DisplayName, func() (string, error) {
@@ -138,15 +155,44 @@ func (u *desktopUI) showOverview() {
 							}, u.window).Show()
 						}))
 					}
+					if i.Replica != "" {
+						text := tr("Second copy") + " · " + i.Replica
+						if i.LockDays > 0 {
+							text += fmt.Sprintf(" · Object Lock %s · %d d", i.LockMode, i.LockDays)
+						}
+						body.Add(caption(text))
+					}
 					actions := []fyne.CanvasObject{
-						widget.NewButton(tr("Automation"), func() { box.Hide(); u.automation(plan, i.Controls) }),
+						widget.NewButton(tr("Automation"), func() { box.Hide(); u.automation(plan, i.Controls, i.Timing) }),
 						widget.NewButton(tr("Diagnostics"), func() { box.Hide(); u.diagnose(plan, st) }),
+						widget.NewButton(tr("Schedule template"), func() { box.Hide(); u.editTemplate(plan) }),
+						widget.NewButton(tr("External alerts"), func() { box.Hide(); u.editAlerts(plan) }),
 						widget.NewButton(tr("Test my restore"), func() { box.Hide(); u.restoreTest(plan, st) }),
 					}
+					label, action := tr("Pause cleanup"), "pause"
+					if i.CleanupPaused {
+						label, action = tr("Resume cleanup"), "resume"
+					}
+					actions = append(actions, widget.NewButton(label, func() {
+						newConfirmation(label, tr("This affects future cleanup for this plan. Backups and verification continue. Existing alerts and pins stay in effect."), func(ok bool) {
+							if ok {
+								box.Hide()
+								u.actionForPlan("Automation", plan.Name, st.DisplayName, func() (string, error) { return u.service.runAt(context.Background(), plan.Config, "retention", action) }, nil)
+							}
+						}, u.window).Show()
+					}))
 					if st.BackupInterval != "off" && !st.AgentRunning && !u.busy {
 						actions = append(actions, widget.NewButton(tr("Start background agent"), func() { box.Hide(); u.startScheduleAgent(plan.Config) }))
 					}
 					body.Add(actionRow(actions...))
+					if i.Replica == "" {
+						body.Add(actionRow(widget.NewButton(tr("Add a second copy"), func() { box.Hide(); u.addReplica(plan) })))
+					} else {
+						body.Add(actionRow(widget.NewButton(tr("Verify second copy"), func() {
+							box.Hide()
+							u.actionForPlan("Verify second copy", plan.Name, st.DisplayName, func() (string, error) { return u.service.runAt(context.Background(), plan.Config, "replica", "verify") }, nil)
+						}), widget.NewButton(tr("Restore from second copy"), func() { box.Hide(); u.restore.openReplica(plan.Config) })))
+					}
 				}
 			})
 		}()
@@ -155,7 +201,11 @@ func (u *desktopUI) showOverview() {
 	load(period.Selected)
 	box.SetOnClosed(func() { request++ })
 }
-func (u *desktopUI) automation(plan app.Plan, c app.PlanControls) {
+func (u *desktopUI) automation(plan app.Plan, c app.PlanControls, timing app.TimingControls) {
+	battery := widget.NewCheck(tr("Pause scheduled tasks on battery"), nil)
+	battery.SetChecked(timing.PauseOnBattery)
+	hours := field(timing.RateHours)
+	hours.SetPlaceHolder("08:00-18:00")
 	reconnect := widget.NewCheck(tr("Back up when the local destination returns"), nil)
 	reconnect.SetChecked(c.OnReconnect)
 	changes := widget.NewCheck(tr("Watch folders between scheduled scans"), nil)
@@ -165,8 +215,8 @@ func (u *desktopUI) automation(plan app.Plan, c app.PlanControls) {
 	rate := field(strconv.Itoa(c.RateMiB))
 	pause := widget.NewSelect([]string{tr("Keep current setting"), tr("Resume now"), "1 h", "4 h", "24 h"}, nil)
 	pause.SetSelectedIndex(0)
-	form := widget.NewForm(formItem(tr("Pause scheduled tasks"), pause), formItem(tr("MiB/s · 0 = unlimited"), rate))
-	content := container.NewVBox(form, adaptive, reconnect, changes, caption(tr("Change monitoring can request folder access. Scheduled scans continue even if monitoring is unavailable.")))
+	form := widget.NewForm(formItem(tr("Pause scheduled tasks"), pause), formItem(tr("MiB/s · 0 = unlimited"), rate), formItem(tr("Limit hours (blank = all day)"), hours))
+	content := container.NewVBox(form, adaptive, battery, reconnect, changes, caption(tr("Change monitoring can request folder access. Scheduled scans continue even if monitoring is unavailable.")))
 	dialog.NewCustomConfirm(tr("Automation"), tr("Save"), tr("Cancel"), content, func(ok bool) {
 		if !ok {
 			return
@@ -176,6 +226,8 @@ func (u *desktopUI) automation(plan app.Plan, c app.PlanControls) {
 			u.message("Automation", errors.New(tr("Enter a number from 0 to 10000.")))
 			return
 		}
+		timing.PauseOnBattery = battery.Checked
+		timing.RateHours = hours.Text
 		c.RateMiB = n
 		c.OnReconnect = reconnect.Checked
 		c.WatchChanges = changes.Checked
@@ -186,7 +238,7 @@ func (u *desktopUI) automation(plan app.Plan, c app.PlanControls) {
 		case 2, 3, 4:
 			c.PauseUntil = time.Now().Add(time.Duration([]int{1, 4, 24}[idx-2]) * time.Hour)
 		}
-		u.actionForPlan("Automation", plan.Name, "", func() (string, error) { return "", app.SetPlanControls(plan.Config, c) }, nil)
+		u.actionForPlan("Automation", plan.Name, "", func() (string, error) { return "", app.SaveAutomation(plan.Config, c, &timing) }, nil)
 	}, u.window).Show()
 }
 func (u *desktopUI) diagnose(p app.Plan, st app.DesktopPlanState) {

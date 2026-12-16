@@ -18,6 +18,10 @@ import (
 )
 
 type recoveryWizard struct {
+	credentials                   recoveryCredentials
+	recoveryID                    string
+	remember                      *widget.Check
+	useSaved, forget              *widget.Button
 	arrival                       entrance
 	ui                            *desktopUI
 	dialog                        *dialog.CustomDialog
@@ -46,7 +50,7 @@ func (u *desktopUI) startOfflineRecovery() {
 }
 
 func (w *recoveryWizard) build(prior *app.DesktopSetup) {
-	w.form = w.ui.destinationForm(true)
+	w.form = w.ui.storageForm(true, true)
 	w.form.test.SetText(tr("Test backup location"))
 	w.form.test.OnTapped = func() { w.checkSource(false) }
 	w.form.local.SetPlaceHolder(tr("Folder containing the existing %s backup", productName))
@@ -61,6 +65,11 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	w.progress.Hide()
 	w.form.onChange = func() {
 		w.checked = false
+		w.recoveryID = ""
+		if w.remember != nil {
+			w.remember.SetChecked(false)
+			w.phrase.SetText("")
+		}
 		if w.cancel == nil {
 			w.message.SetText("")
 		}
@@ -80,7 +89,7 @@ func (w *recoveryWizard) build(prior *app.DesktopSetup) {
 	keyForm := widget.NewForm(formItem(tr("Private key"), container.NewBorder(nil, nil, nil, chooseKey, w.key)), formItem(tr("Fingerprint"), w.fingerprint))
 	keyForm.Hide()
 	kitForm.Hide()
-	phraseForm := widget.NewForm(formItem(tr("Secret phrase"), w.phrase))
+	phraseForm := container.NewVBox(widget.NewForm(formItem(tr("Secret phrase"), w.phrase)), w.keyringControls(kitChanged))
 	w.separate = widget.NewCheck(tr("Use a separate private key and fingerprint"), func(separate bool) {
 		if separate {
 			kitForm.Hide()
@@ -160,6 +169,15 @@ func (w *recoveryWizard) prefill(prior app.DesktopSetup) {
 	w.useKit.SetChecked(prior.RecoveryKit != "" || prior.RecoveryPrivateKey != "")
 	w.form.prefix.SetText(prior.Prefix)
 	switch prior.RepositoryType {
+	case "sftp", "webdav", "drive", "onedrive", "b2":
+		w.form.kind.SetSelected(remoteDestination)
+		for name, id := range remoteTypes {
+			if id == prior.RepositoryType {
+				w.form.remoteType.SetSelected(name)
+			}
+		}
+		w.form.remoteProfile.SetText(prior.RemoteProfile)
+		w.form.remoteCA.SetText(prior.RemoteCA)
 	case "s3":
 		w.form.kind.SetSelected(s3Destination)
 		w.form.bucket.SetText(prior.Bucket)
@@ -221,16 +239,18 @@ func (w *recoveryWizard) checkSource(advance bool) {
 	}
 	w.checked = false
 	request := w.form.request()
-	var phraseAvailable bool
+	var id string
 	var phraseCheckError error
 	w.run(request, 20*time.Second, "Checking the backup location…", func(ctx context.Context) ([]model.Snapshot, error) {
 		if err := app.TestDesktopRecoverySource(ctx, request); err != nil {
 			return nil, err
 		}
-		phraseAvailable, phraseCheckError = app.DesktopPhraseRecoveryAvailable(ctx, request)
+		id, phraseCheckError = app.DesktopPhraseRecoveryID(ctx, request)
 		return nil, nil
 	}, func([]model.Snapshot) {
 		w.checked = true
+		w.recoveryID = id
+		phraseAvailable := id != ""
 		w.useKit.SetChecked(!phraseAvailable)
 		if phraseAvailable {
 			w.useKit.Enable()
@@ -255,11 +275,21 @@ func (w *recoveryWizard) checkSource(advance bool) {
 	})
 }
 
-func (w *recoveryWizard) unlock() {
+func (w *recoveryWizard) unlock() { w.unlockWithSaved(false) }
+
+func (w *recoveryWizard) unlockWithSaved(saved bool) {
+	if w.cancel != nil || !w.checked || w.step != 1 {
+		return
+	}
+	id := w.recoveryID
+	if saved && (w.useKit.Checked || id == "" || w.credentials == nil) {
+		return
+	}
+	remember := !saved && !w.useKit.Checked && w.remember.Checked && id != "" && w.credentials != nil
 	request := w.form.request()
 	if !w.useKit.Checked {
 		request.Phrase = w.phrase.Text
-		if len([]rune(request.Phrase)) < 24 {
+		if !saved && len([]rune(request.Phrase)) < 24 {
 			w.message.SetText(tr("Enter the original secret phrase (at least 24 characters)."))
 			return
 		}
@@ -278,10 +308,24 @@ func (w *recoveryWizard) unlock() {
 		}
 	}
 	var session app.DesktopHistory
+	var storeFailed bool
 	w.run(request, 2*time.Minute, "Unlocking the backup and loading restore points…", func(ctx context.Context) ([]model.Snapshot, error) {
 		var points []model.Snapshot
 		var err error
-		session, points, err = app.OpenDesktopRecoverySession(ctx, request)
+		candidate := request
+		if saved {
+			candidate.Phrase, err = w.credentials.load(ctx, id)
+			if err != nil || candidate.Phrase == "" {
+				return nil, errRecoveryKeyring
+			}
+		}
+		session, points, err = app.OpenDesktopRecoverySession(ctx, candidate)
+		if err == nil && id != "" && candidate.Phrase != "" && session.UnlockedVault.RecoveryID() != id {
+			return nil, vault.ErrRecoveryMismatch
+		}
+		if err == nil && remember && ctx.Err() == nil && len(points) != 0 {
+			storeFailed = w.credentials.save(ctx, id, candidate.Phrase) != nil
+		}
 		return points, err
 	}, func(points []model.Snapshot) {
 		if len(points) == 0 {
@@ -292,6 +336,9 @@ func (w *recoveryWizard) unlock() {
 		w.phrase.SetText("")
 		w.dialog.Hide()
 		w.ui.restore.openBackup(request, session, points)
+		if storeFailed {
+			dialog.ShowInformation(tr("Open backup"), tr("Backup opened. The system could not save the phrase."), w.ui.window)
+		}
 	})
 }
 
@@ -349,6 +396,8 @@ func recoveryHelp(err error, unlocking bool) string {
 		return tr("The backup header is damaged or unsupported. Check that you selected the original backup location.")
 	case errors.Is(err, app.ErrDesktopRecoveryKit):
 		return tr("Could not read fingerprint.txt. Choose the recovery kit folder that contains it.")
+	case errors.Is(err, errRecoveryKeyring):
+		return tr("Saved phrase unavailable. Enter the original phrase.")
 	case errors.Is(err, vault.ErrPhraseRecoveryUnavailable):
 		return tr("This backup needs its recovery kit. Phrase recovery was not enabled when it was created.")
 	case errors.Is(err, vault.ErrRecoveryPrivateKey) && errors.Is(err, os.ErrNotExist):

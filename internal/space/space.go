@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 )
 
+// Available reports bytes available to this process on an existing path.
+func Available(path string) (uint64, error) { return free(path) }
+
 // Check also supports destinations that have not yet been created.
 func Check(path string, need uint64) error {
 	dir := filepath.Clean(path)

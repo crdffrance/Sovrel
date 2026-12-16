@@ -33,6 +33,9 @@ func (l *runLog) protect(c Config) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.secrets = []string{c.Repository.AccessKeyID, c.Repository.SecretAccessKey, c.Repository.SessionToken}
+	if a := c.Alerts; a != nil {
+		l.secrets = append(l.secrets, a.Webhook, a.Discord, a.TelegramToken, a.SMTPPassword)
+	}
 	if c.Repository.SMB != nil {
 		l.secrets = append(l.secrets, c.Repository.SMB.Password)
 	}

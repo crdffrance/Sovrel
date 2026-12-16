@@ -100,11 +100,13 @@ jobs:
           SOVREL_TEST_S3_ENDPOINT: http://127.0.0.1:19843
           SOVREL_TEST_S3_DISCONNECT: '1'
           SOVREL_TEST_DOCKER_SQL: '1'
+          SOVREL_TEST_DOCKER_PG: '1'
           AWS_REGION: us-east-1
           AWS_ACCESS_KEY_ID: sovrelfixture
           AWS_SECRET_ACCESS_KEY: disposableFixture001
         run: |
           docker pull mariadb:11.8.9
+          docker pull postgres:17-alpine
           docker run --rm -d --name sovrel-ci -p 127.0.0.1:19843:9000 \
             -e RUSTFS_ACCESS_KEY="$AWS_ACCESS_KEY_ID" -e RUSTFS_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" \
             -e RUSTFS_VOLUMES=/data rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
@@ -114,4 +116,9 @@ jobs:
           curl --aws-sigv4 aws:amz:us-east-1:s3 -H 'x-amz-bucket-object-lock-enabled: true' \
             -u "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -fsS -X PUT "$SOVREL_TEST_S3_ENDPOINT/sovreltestlocked"
           SOVREL_TEST_LOCKED_S3=1 go test -mod=readonly -count=1 -v -run '^TestLocalS3ObjectLock$' ./internal/store
-          go test -mod=readonly -count=1 -v -run '^(TestS3Recovery|TestOfflineSQLDrill)$' ./internal/app
+          go test -mod=readonly -count=1 -v -run '^(TestS3Recovery|TestOfflineSQLDrill|TestPostgresOfflineDrill)$' ./internal/app
+      - name: Restore full databases and single tables offline
+        if: runner.os == 'Linux'
+        run: |
+          bash tests/isolated-sql.sh
+          bash tests/pitr-integration.sh mariadb

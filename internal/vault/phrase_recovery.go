@@ -49,30 +49,40 @@ func readPhraseRecovery(data []byte) (phraseRecoveryEnvelope, error) {
 // PhraseRecoveryAvailable inspects the read-only repository metadata without
 // deriving a key. A missing record means that the recovery kit is still needed.
 func PhraseRecoveryAvailable(ctx context.Context, s store.Store) (bool, error) {
+	id, err := PhraseRecoveryID(ctx, s)
+	return id != "", err
+}
+
+// RecoveryID identifies a particular immutable recovery header, even when
+// multiple repositories use the same offline identity.
+func (v *Vault) RecoveryID() string { return fmt.Sprintf("%x", v.headerDigest) }
+
+// PhraseRecoveryID is an untrusted keyring lookup hint until the vault is opened.
+func PhraseRecoveryID(ctx context.Context, s store.Store) (string, error) {
 	header, err := s.Get(ctx, recoveryKey)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	legacy, err := readEnvelope(header)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	data, err := s.Get(ctx, phraseRecoveryKey)
 	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	e, err := readPhraseRecovery(data)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	digest := sha256.Sum256(header)
 	if !hmac.Equal(e.HeaderDigest, digest[:]) || legacy.Encryption != "" && legacy.Encryption != e.Encryption {
-		return false, ErrRecoveryMismatch
+		return "", ErrRecoveryMismatch
 	}
-	return true, nil
+	return fmt.Sprintf("%x", digest), nil
 }
 
 // RecoverWithPhrase opens a repository using only its original phrase and the

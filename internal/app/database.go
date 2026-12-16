@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,15 +15,29 @@ import (
 	"gopkg.in/yaml.v3"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
+	"sovrel.local/sovrel/internal/sqlbackup"
 )
 
+func databaseSourceName(db *model.Database) string {
+	if db.PITRBase != "" {
+		return db.Name + " (PITR)"
+	}
+	if db.Table != "" {
+		return db.Name + "." + db.Table
+	}
+	return db.Name
+}
+
 type DesktopDatabase struct {
-	Job      string `json:"job"`
-	Engine   string `json:"engine"`
-	Database string `json:"database"`
-	Host     string `json:"host"`
-	Username string `json:"username"`
-	Password string `json:"password"`
+	PITRBase  string `json:"pitr_base,omitempty"`
+	BinlogDir string `json:"binlog_dir,omitempty"`
+	Table     string `json:"table,omitempty"`
+	Job       string `json:"job"`
+	Engine    string `json:"engine"`
+	Database  string `json:"database"`
+	Host      string `json:"host"`
+	Username  string `json:"username"`
+	Password  string `json:"password"`
 }
 
 func AddDesktopDatabase(request DesktopDatabase) (string, error) {
@@ -33,11 +48,12 @@ func AddDesktopDatabaseAt(request DesktopDatabase, planName string) (string, err
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return "", errors.New("desktop database setup is unavailable on this platform")
 	}
-	if !nameOK(request.Job) || request.Database == "" || request.Username == "" || request.Password == "" {
+	archive := request.PITRBase != "" || request.BinlogDir != ""
+	if !nameOK(request.Job) || request.Database == "" || !archive && (request.Username == "" || request.Password == "") {
 		return "", errors.New("job, database, username and password are required")
 	}
-	if request.Engine != "mysql" && request.Engine != "mariadb" {
-		return "", errors.New("database engine must be mysql or mariadb")
+	if request.Engine != "mysql" && request.Engine != "mariadb" && request.Engine != "postgresql" {
+		return "", errors.New("database engine must be mysql, mariadb or postgresql")
 	}
 	if request.Host == "" {
 		request.Host = "localhost"
@@ -58,6 +74,14 @@ func AddDesktopDatabaseAt(request DesktopDatabase, planName string) (string, err
 	if err != nil {
 		return "", err
 	}
+	if archive {
+		if request.Table != "" || request.Username != "" || request.Password != "" {
+			return "", errors.New("binary log archiving does not use a table selection or credentials")
+		}
+		var out, log strings.Builder
+		err = runDatabase(layout.config, []string{"add", "--engine", request.Engine, "--database", request.Database, "--pitr-base", request.PITRBase, "--binlog-dir", request.BinlogDir, request.Job}, &out, &log)
+		return strings.TrimSpace(out.String()), err
+	}
 	name := filepath.Join(layout.admin, "database-"+request.Job+".cnf")
 	if _, err := os.Lstat(name); err == nil {
 		return "", errors.New("database credentials file already exists")
@@ -68,6 +92,17 @@ func AddDesktopDatabaseAt(request DesktopDatabase, planName string) (string, err
 		return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(value) + "\""
 	}
 	content := "[client]\nhost=" + escape(request.Host) + "\nuser=" + escape(request.Username) + "\npassword=" + escape(request.Password) + "\n"
+	args := []string{"add", "--engine", request.Engine, "--database", request.Database, "--defaults-file", name}
+	if request.Table != "" {
+		args = append(args, "--table", request.Table)
+	}
+	if request.Engine == "postgresql" {
+		if strings.ContainsAny(request.Database+request.Host+request.Username, "*:\\") {
+			return "", errors.New("invalid pgpass field")
+		}
+		content = strings.Join([]string{request.Host, "5432", request.Database, request.Username, strings.NewReplacer("\\", "\\\\", ":", "\\:").Replace(request.Password)}, ":") + "\n"
+		args = append(args, "--pg-host", request.Host, "--pg-user", request.Username)
+	}
 	uid, gid, err := setupIdentity(layout)
 	if err != nil {
 		return "", err
@@ -76,7 +111,7 @@ func AddDesktopDatabaseAt(request DesktopDatabase, planName string) (string, err
 		return "", err
 	}
 	var out, log strings.Builder
-	err = runDatabase(layout.config, []string{"add", "--engine", request.Engine, "--database", request.Database, "--defaults-file", name, request.Job}, &out, &log)
+	err = runDatabase(layout.config, append(args, request.Job), &out, &log)
 	if err != nil {
 		os.Remove(name)
 		return "", err
@@ -143,6 +178,20 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 		return errors.New("use database list, database add NAME, database set NAME, or database remove NAME")
 	}
 	switch args[0] {
+	case "discover":
+		if len(args) != 2 {
+			return errors.New("use database discover mariadb|mysql|postgresql")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		names, err := sqlbackup.Discover(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			fmt.Fprintln(out, name)
+		}
+		return nil
 	case "list":
 		if len(args) != 1 {
 			return errors.New("database list takes no arguments")
@@ -154,14 +203,19 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 		fmt.Fprintln(out, "BACKUP NAME\tENGINE\tDATABASE")
 		for _, job := range config.Jobs {
 			if job.Database != nil {
-				fmt.Fprintf(out, "%s\t%s\t%s\n", job.Name, job.Database.Engine, job.Database.Name)
+				fmt.Fprintf(out, "%s\t%s\t%s\n", job.Name, job.Database.Engine, databaseSourceName(job.Database))
 			}
 		}
 		return nil
 	case "add":
 		flags := flag.NewFlagSet("database add", flag.ContinueOnError)
 		flags.SetOutput(log)
-		engine := flags.String("engine", "mariadb", "mysql or mariadb")
+		engine := flags.String("engine", "mariadb", "mysql, mariadb or postgresql")
+		table := flags.String("table", "", "single table name")
+		base := flags.String("pitr-base", "", "coordinate-bearing SQL dump for a dedicated instance")
+		logs := flags.String("binlog-dir", "", "directory with rotating binary logs")
+		pgHost := flags.String("pg-host", "", "PostgreSQL host")
+		pgUser := flags.String("pg-user", "", "PostgreSQL role")
 		database := flags.String("database", "", "database name")
 		defaults := flags.String("defaults-file", "", "private client defaults file")
 		consistency := flags.String("consistency", "", "transaction, locked or best-effort (default: best-effort for local sockets, transaction with --defaults-file)")
@@ -170,13 +224,13 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 			return err
 		}
 		if flags.NArg() != 1 || !nameOK(flags.Arg(0)) || *database == "" {
-			return errors.New("use database add --engine mysql|mariadb --database DB [--defaults-file FILE] [--consistency transaction|locked|best-effort] NAME")
+			return errors.New("use database add --engine mysql|mariadb|postgresql --database DB [--table TABLE] [--defaults-file FILE] [--consistency transaction|locked|best-effort] NAME")
 		}
 		// Choose and persist the default only when creating a job. Existing
 		// configurations without a consistency field remain transactional.
 		if *consistency == "" {
 			*consistency = model.SQLTransaction
-			if *defaults == "" {
+			if *defaults == "" && *engine != "postgresql" && *base == "" {
 				*consistency = model.SQLBestEffort
 			}
 		}
@@ -186,10 +240,10 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 		if *consistency == model.SQLBestEffort && *defaults != "" {
 			return errors.New("best-effort SQL backups require local socket authentication without a defaults_file")
 		}
-		if *engine != "mysql" && *engine != "mariadb" {
-			return errors.New("database engine must be mysql or mariadb")
+		if *engine != "mysql" && *engine != "mariadb" && *engine != "postgresql" {
+			return errors.New("database engine must be mysql, mariadb or postgresql")
 		}
-		if runtime.GOOS == "windows" && *defaults == "" {
+		if runtime.GOOS == "windows" && *defaults == "" && *base == "" {
 			return errors.New("Windows database backups require a private --defaults-file")
 		}
 		if *defaults != "" {
@@ -233,6 +287,11 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 			}
 			entry := yamlMapping("name", flags.Arg(0))
 			db := yamlMapping("engine", *engine, "name", *database)
+			for _, field := range []struct{ k, v string }{{"pitr_base", *base}, {"binlog_dir", *logs}, {"table", *table}, {"pg_host", *pgHost}, {"pg_user", *pgUser}} {
+				if field.v != "" {
+					setConfigScalar(db, field.k, field.v)
+				}
+			}
 			if *defaults != "" {
 				db.Content = append(db.Content, yamlScalar("defaults_file"), yamlScalar(filepath.Clean(*defaults)))
 			}
@@ -245,6 +304,10 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 			return nil
 		}); err != nil {
 			return err
+		}
+		if *base != "" {
+			fmt.Fprintf(out, "Added point-in-time archive %s. Use a dedicated server. Closed binary logs include all databases on this instance. The active log is excluded.\n", flags.Arg(0))
+			return nil
 		}
 		fmt.Fprintf(out, "Added database backup %s with %s consistency.\n", flags.Arg(0), *consistency)
 		if *consistency == model.SQLBestEffort {

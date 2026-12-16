@@ -107,6 +107,9 @@ func main() {
 		})
 	}
 	window.SetContent(ui.content())
+	if !smoke {
+		ui.lockDesktop()
+	}
 	a.Lifecycle().SetOnEnteredForeground(func() {
 		go func() {
 			reduced := reduceMotion()
@@ -122,6 +125,7 @@ func main() {
 		ui.syncMotion()
 		ui.fx.notice.hide()
 		window.Hide()
+		ui.lockDesktop()
 	})
 	if hasTray {
 		ui.configureTray(desk, icon)
@@ -137,6 +141,7 @@ func main() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	defer ui.service.shutdown()
 	if !smoke {
 		go ui.service.monitorAgent(ctx)
 		go ui.watchDisplay(ctx)

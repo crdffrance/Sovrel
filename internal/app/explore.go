@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -154,7 +156,7 @@ func (h DesktopHistory) Compare(ctx context.Context, before, after string) (d Di
 		if prev == nil {
 			d.Added++
 			add("+", e.Path)
-		} else if prev.Kind != e.Kind || prev.Mode != e.Mode || prev.Target != e.Target || prev.Size != e.Size || !slices.Equal(prev.Chunks, e.Chunks) {
+		} else if prev.Kind != e.Kind || prev.Mode != e.Mode || prev.UID != e.UID || prev.GID != e.GID || !maps.EqualFunc(prev.Attributes, e.Attributes, bytes.Equal) || prev.Target != e.Target || prev.Size != e.Size || !slices.Equal(prev.Chunks, e.Chunks) {
 			d.Modified++
 			add("~", e.Path)
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -21,12 +22,12 @@ func (s failedReplicaPut) PutNew(ctx context.Context, key string, data []byte) e
 }
 
 func TestReplicaPublishesCommitLastAndRetainsDeletedHistory(t *testing.T) {
-	primary, err := New(t.Context(), Config{LocalPath: t.TempDir()})
+	primary, err := New(t.Context(), Config{LocalPath: filepath.Join(t.TempDir(), "repo")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer primary.(*localStore).Close()
-	copyStore, err := New(t.Context(), Config{LocalPath: t.TempDir()})
+	copyStore, err := New(t.Context(), Config{LocalPath: filepath.Join(t.TempDir(), "repo")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,12 +76,12 @@ func TestReplicaPublishesCommitLastAndRetainsDeletedHistory(t *testing.T) {
 }
 
 func TestReplicaReplaysInterruptedPackAndRejectsDifferentObject(t *testing.T) {
-	primary, err := New(t.Context(), Config{LocalPath: t.TempDir()})
+	primary, err := New(t.Context(), Config{LocalPath: filepath.Join(t.TempDir(), "repo")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer primary.(*localStore).Close()
-	copyStore, err := New(t.Context(), Config{LocalPath: t.TempDir()})
+	copyStore, err := New(t.Context(), Config{LocalPath: filepath.Join(t.TempDir(), "repo")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -34,22 +34,22 @@ type fileBasicInfo struct {
 // a stable file ID and a change time independent of the last-write timestamp.
 // Keep the guard open through the cache lookup so buffered writes on a live
 // file cannot make old metadata look current. Frozen sources are already stable.
-func openedFileCacheStamp(f *os.File, frozen bool, scanned fileStamp) (fileStamp, func()) {
+func openedFileCacheStamp(f *os.File, frozen bool, scanned fileStamp) (fileStamp, bool, func()) {
 	handle := windows.Handle(f.Fd())
 	var remote byte
 	var status windows.IO_STATUS_BLOCK
 	if err := windows.NtQueryInformationFile(handle, &status, &remote, 1, fileIsRemoteDeviceInformation); err != nil || remote != 0 {
-		return fileStamp{}, nil
+		return fileStamp{}, false, nil
 	}
 	var fsName [16]uint16
 	if err := windows.GetVolumeInformationByHandle(handle, nil, 0, nil, nil, nil, &fsName[0], uint32(len(fsName))); err != nil || windows.UTF16ToString(fsName[:]) != "NTFS" {
-		return fileStamp{}, nil
+		return fileStamp{}, false, nil
 	}
 	var release func()
 	if !frozen {
 		reopened, _, _ := reopenFile.Call(uintptr(handle), windows.GENERIC_READ, windows.FILE_SHARE_READ, 0)
 		if windows.Handle(reopened) == windows.InvalidHandle {
-			return fileStamp{}, nil
+			return fileStamp{}, false, nil
 		}
 		handle = windows.Handle(reopened)
 		release = func() { _ = windows.CloseHandle(handle) }
@@ -63,10 +63,10 @@ func openedFileCacheStamp(f *os.File, frozen bool, scanned fileStamp) (fileStamp
 	if basicErr != nil || detailsErr != nil || id == 0 || (basic.Change == windows.Filetime{}) || size != scanned.Size ||
 		basic.Attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
 		basic.Write.Nanoseconds() != scanned.Mtime || basic.Creation.Nanoseconds() != scanned.Ctime {
-		return fileStamp{}, release
+		return fileStamp{}, false, release
 	}
 	return fileStamp{
 		Device: uint64(details.VolumeSerialNumber), Inode: id, Size: scanned.Size, Mtime: scanned.Mtime,
 		Ctime: basic.Change.Nanoseconds(), Birthtime: scanned.Ctime,
-	}, release
+	}, details.NumberOfLinks > 1 && details.VolumeSerialNumber != 0, release
 }

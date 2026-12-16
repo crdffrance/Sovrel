@@ -13,6 +13,7 @@ import (
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
+	"sovrel.local/sovrel/internal/sqlbackup"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -102,6 +103,21 @@ func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id stri
 		}
 		if job.Database == nil || sql == nil {
 			return nil
+		}
+		if job.Database.PITRBase != "" {
+			replayCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			r, w := io.Pipe()
+			done := make(chan error, 1)
+			go func() {
+				e := sqlbackup.Replay(replayCtx, dir, time.Time{}, w)
+				_ = w.CloseWithError(e)
+				done <- e
+			}()
+			e := sql(ctx, job.Database.Engine, r)
+			r.Close()
+			cancel()
+			return errors.Join(e, <-done)
 		}
 		name := job.Name + ".sql"
 		if e := entries[name]; e == nil || e.Kind != "file" || e.Size == 0 || len(entries) != 1 {

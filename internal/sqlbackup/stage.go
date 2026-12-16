@@ -87,6 +87,10 @@ func (s *Stage) capture(
 	captured time.Time,
 	export func(io.Writer) error,
 ) error {
+	return s.captureTo(ctx, captured, export, nil)
+}
+
+func (s *Stage) captureTo(ctx context.Context, captured time.Time, export func(io.Writer) error, started func(*os.File) error) error {
 	if err := space.Check(s.dir.Name(), stageBlock); err != nil {
 		return err
 	}
@@ -124,6 +128,11 @@ func (s *Stage) capture(
 	}
 	if err := w.record(date); err != nil {
 		return err
+	}
+	if started != nil {
+		if err := started(f); err != nil {
+			return err
+		}
 	}
 	if err := export(w); err != nil {
 		return err
@@ -192,6 +201,10 @@ func (s *Stage) Read(ctx context.Context, consume func(io.Reader, time.Time) err
 	if err := privatefile.CheckOpen(f, opened); err != nil {
 		return err
 	}
+	return s.decode(ctx, f, consume, true)
+}
+
+func (s *Stage) decode(ctx context.Context, f io.Reader, consume func(io.Reader, time.Time) error, published bool) error {
 	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
 		zstd.WithDecoderMaxMemory(stageBlock), zstd.WithDecodeAllCapLimit(true))
 	if err != nil {
@@ -217,7 +230,9 @@ func (s *Stage) Read(ctx context.Context, consume func(io.Reader, time.Time) err
 	if err := captured.UnmarshalBinary(date); err != nil || captured.IsZero() {
 		return errors.New("invalid SQL capture time")
 	}
-	s.Ready = true
+	if published {
+		s.Ready = true
+	}
 	if err := consume(r, captured.UTC()); err != nil {
 		return err
 	}

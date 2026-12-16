@@ -24,6 +24,7 @@ import (
 )
 
 type restoreViewState struct {
+	pendingHit               *app.RestoreSearchResult
 	totals                   map[string]selectionSize
 	form                     *fyne.Container
 	ui                       *desktopUI
@@ -45,14 +46,14 @@ type restoreViewState struct {
 	entriesReady             bool
 	restoreRate              int64
 
-	footer, historyIndicator                                                                            *fyne.Container
-	historyWait                                                                                         *motionBar
-	heading, message, contents, selection                                                               *widget.Label
-	timeline                                                                                            *widget.List
-	tree                                                                                                *widget.Tree
-	dateFilter, fileFilter, destination                                                                 *widget.Entry
-	restore, addSelection, clearSelection, openRecovery, endRecovery, editRecovery, refresh, openResult *widget.Button
-	omittedFiles                                                                                        *widget.Button
+	footer, historyIndicator                                                                                       *fyne.Container
+	historyWait                                                                                                    *motionBar
+	heading, message, contents, selection                                                                          *widget.Label
+	timeline                                                                                                       *widget.List
+	tree                                                                                                           *widget.Tree
+	dateFilter, fileFilter, destination                                                                            *widget.Entry
+	replaySQL, restore, addSelection, clearSelection, openRecovery, endRecovery, editRecovery, refresh, openResult *widget.Button
+	omittedFiles                                                                                                   *widget.Button
 }
 
 func (u *desktopUI) restorePage() fyne.CanvasObject {
@@ -113,8 +114,10 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	r.destination.OnChanged = func(string) { r.updateButtons() }
 	r.restore = widget.NewButtonWithIcon(tr("Restore files"), theme.DownloadIcon(), r.confirmRestore)
 	r.restore.Importance = widget.HighImportance
+	r.replaySQL = widget.NewButton(tr("Prepare SQL"), nil)
 	r.openResult = widget.NewButton(tr("Open restored folder"), nil)
 	r.openResult.Hide()
+	r.replaySQL.Hide()
 	r.clearSelection = widget.NewButton(tr("Select whole backup"), func() {
 		r.tree.UnselectAll()
 		r.selectedPath = ""
@@ -160,7 +163,7 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	panels.SetOffset(0.36)
 	r.form = card(container.NewVBox(
 		widget.NewForm(formItem(tr("Restore to"), container.NewBorder(nil, nil, nil, choose, r.destination))),
-		container.NewBorder(nil, nil, container.NewHBox(r.restore, r.openResult), nil, r.selection),
+		container.NewBorder(nil, nil, container.NewHBox(r.restore, r.openResult, r.replaySQL), nil, r.selection),
 	))
 	r.footer = container.NewVBox(r.form)
 	r.updateButtons()
@@ -173,6 +176,10 @@ func (r *restoreViewState) searchVersions(exact bool) {
 		r.setMessage(tr("Load restore points before searching files."))
 		return
 	}
+	all := widget.NewCheck(tr("Search all plans"), nil)
+	if exact || r.recovery != nil || r.history.FromReplica {
+		all.Hide()
+	}
 	query := field("")
 	query.SetPlaceHolder(tr("File name or path"))
 	status := readout()
@@ -184,7 +191,11 @@ func (r *restoreViewState) searchVersions(exact bool) {
 		return newSummaryRow()
 	}, func(index int, object fyne.CanvasObject) {
 		item := results[index]
-		object.(*summaryRow).set(item.Path, dateTime(item.Snapshot.Created)+" · "+r.sourceLabel(item.Snapshot.Job)+" · "+displayBytes(item.Size))
+		source := r.sourceLabel(item.Snapshot.Job)
+		if item.Plan != "" {
+			source = item.Plan + " · " + item.Snapshot.Job
+		}
+		object.(*summaryRow).set(item.Path, dateTime(item.Snapshot.Created)+" · "+source+" · "+displayBytes(item.Size))
 	})
 	var box dialog.Dialog
 	var stopSearch context.CancelFunc
@@ -194,14 +205,15 @@ func (r *restoreViewState) searchVersions(exact bool) {
 		}
 		item := results[index]
 		box.Hide()
-		r.dateFilter.SetText("")
-		r.fileFilter.SetText(item.Path)
-		for i, point := range r.filtered {
-			if point.ID == item.Snapshot.ID {
-				r.timeline.Select(i)
-				return
+		if item.Plan != "" && item.Plan != r.ui.service.selectedPlan() {
+			r.ui.selectPlan(item.Plan)
+			if r.ui.service.selectedPlan() == item.Plan {
+				r.pendingHit = &item
 			}
+			return
 		}
+		r.pendingHit = &item
+		r.focusHit()
 	}
 	scope := r.selected
 	search := widget.NewButton(tr("Search"), nil)
@@ -214,13 +226,19 @@ func (r *restoreViewState) searchVersions(exact bool) {
 		wait.Show()
 		status.SetText(tr("Searching restore points…"))
 		history, needle := r.history, query.Text
+		across := all.Visible() && all.Checked
+		list.UnselectAll()
+		results = nil
+		list.Refresh()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		stopSearch = cancel
 		go func() {
 			defer cancel()
 			var found []app.RestoreSearchResult
 			var err error
-			if exact {
+			if across {
+				found, err = app.SearchAllPlans(ctx, app.DefaultConfigPath(), needle)
+			} else if exact {
 				found, err = history.FileVersions(ctx, scope, needle)
 			} else {
 				found, err = history.SearchRestoreFiles(ctx, needle, 250)
@@ -229,6 +247,12 @@ func (r *restoreViewState) searchVersions(exact bool) {
 				wait.Hide()
 				search.Enable()
 				if err != nil {
+					if across && len(found) > 0 {
+						results = found
+						list.Refresh()
+						status.SetText(tr("Some plans were unavailable. Results are incomplete."))
+						return
+					}
 					status.SetText(r.errorText(err))
 					return
 				}
@@ -239,7 +263,7 @@ func (r *restoreViewState) searchVersions(exact bool) {
 		}()
 	}
 	query.OnSubmitted = func(string) { search.OnTapped() }
-	box = dialog.NewCustom(tr("Find a file across dates"), tr("Done"), container.NewBorder(container.NewVBox(query, search, status, wait), nil, nil, nil, list), r.ui.window)
+	box = dialog.NewCustom(tr("Find a file across dates"), tr("Done"), container.NewBorder(container.NewVBox(query, container.NewHBox(search, all), status, wait), nil, nil, nil, list), r.ui.window)
 	box.SetOnClosed(func() {
 		wait.Hide()
 		if stopSearch != nil {
@@ -295,6 +319,7 @@ func (r *restoreViewState) cancelReads() {
 }
 
 func (r *restoreViewState) resetPlan() {
+	r.pendingHit = nil
 	r.cancelReads()
 	if r.recovery != nil {
 		r.recovery.SecretAccessKey, r.recovery.SMBPassword = "", ""
@@ -308,6 +333,16 @@ func (r *restoreViewState) resetPlan() {
 	r.clearHistory()
 	r.dateFilter.SetText("")
 	r.fileFilter.SetText("")
+}
+
+func (r *restoreViewState) openReplica(config string) {
+	r.resetPlan()
+	r.history = app.DesktopHistory{ConfigPath: config, FromReplica: true}
+	r.heading.SetText(tr("Restore from second copy"))
+	r.openRecovery.Hide()
+	r.endRecovery.Show()
+	r.ui.tabs.SelectIndex(restoreView)
+	r.ensureHistory()
 }
 
 func (r *restoreViewState) openBackup(request app.DesktopSetup, session app.DesktopHistory, points []model.Snapshot) {
@@ -332,6 +367,7 @@ func (r *restoreViewState) clearHistory() {
 	r.clearEntries()
 	r.selected = model.Snapshot{}
 	r.openResult.Hide()
+	r.replaySQL.Hide()
 	r.destination.SetText("")
 	r.updateButtons()
 }
@@ -439,13 +475,15 @@ func (r *restoreViewState) loadHistory() {
 		return
 	}
 	data := r.ui.overview
-	if r.recovery == nil && (data.NeedsSetup || data.Config == "") {
+	if !r.history.FromReplica && r.recovery == nil && (data.NeedsSetup || data.Config == "") {
 		r.setMessage("Create a plan or choose Restore from an existing backup in Plans.")
 		return
 	}
 	r.cancelReads()
 	unlocked := r.history.UnlockedVault
-	r.history = app.DesktopHistory{ConfigPath: data.Config}
+	if !r.history.FromReplica {
+		r.history = app.DesktopHistory{ConfigPath: data.Config}
+	}
 	if r.recovery != nil {
 		// A copy gives the asynchronous reader its own credentials while the
 		// UI remains free to close the recovery session.
@@ -475,7 +513,7 @@ func (r *restoreViewState) loadHistory() {
 				r.setMessage("Could not load restore points. Check the destination or recovery kit, then refresh.\n" + r.errorText(err))
 				return
 			}
-			if len(points) != 0 && r.recovery == nil && points[0].Created.After(r.ui.latest[data.Config].Created) {
+			if len(points) != 0 && !history.FromReplica && r.recovery == nil && points[0].Created.After(r.ui.latest[data.Config].Created) {
 				r.ui.latest[data.Config] = points[0]
 			}
 			r.showSnapshots(points)
@@ -489,10 +527,14 @@ func (r *restoreViewState) showSnapshots(points []model.Snapshot) {
 	message := ""
 	if len(points) == 0 {
 		message = tr("No restore points are available yet.")
-	} else if r.recovery != nil {
+	} else if r.history.FromReplica || r.recovery != nil {
 		message = countLabel(int64(len(points)), "restore point") + " · Read-only access"
 	}
 	r.setMessage(message)
+	if r.pendingHit != nil {
+		r.focusHit()
+		return
+	}
 	r.filterSnapshots()
 	if r.selected.ID != "" && !r.entriesReady && r.stopEntries == nil {
 		r.loadEntries()
@@ -576,6 +618,9 @@ func (r *restoreViewState) filterSnapshots() {
 }
 
 func (r *restoreViewState) selectSnapshot(point model.Snapshot) {
+	if r.pendingHit != nil && point.ID != r.pendingHit.Snapshot.ID {
+		r.pendingHit = nil
+	}
 	if r.selected.ID != point.ID {
 		r.selected = point
 		r.clearEntries()
@@ -621,6 +666,7 @@ func (r *restoreViewState) loadEntries() {
 			r.entries, r.entriesReady = entries, true
 			r.showSelection()
 			r.renderTree()
+			r.selectHitPath()
 			r.treeArrival.play(r.ui)
 		})
 	}()
@@ -816,8 +862,9 @@ func (r *restoreViewState) confirmRestore() {
 		}
 		r.setMessage("")
 		r.openResult.Hide()
+		r.replaySQL.Hide()
 		r.ui.actionWithCompletion("Restore", func() (string, error) {
-			if history.Recovery != nil {
+			if history.FromReplica || history.Recovery != nil {
 				var result string
 				var err error
 				if len(paths) > 0 {
@@ -825,7 +872,7 @@ func (r *restoreViewState) confirmRestore() {
 				} else {
 					result, err = r.ui.service.RestoreOffline(history, point.ID, selection, destination)
 				}
-				if _, partial := err.(maint.PartialRestoreError); err != nil && !partial && !errors.Is(err, context.Canceled) {
+				if _, partial := err.(maint.PartialRestoreError); history.Recovery != nil && err != nil && !partial && !errors.Is(err, context.Canceled) {
 					err = errors.New(destinationError(*history.Recovery, err))
 				}
 				return result, err
@@ -837,6 +884,10 @@ func (r *restoreViewState) confirmRestore() {
 		}, func() {
 			r.openResult.OnTapped = func() { r.ui.openFolder(destination) }
 			r.openResult.Show()
+			if isRestoredArchive(destination) {
+				r.replaySQL.OnTapped = func() { r.prepareSQL(destination) }
+				r.replaySQL.Show()
+			}
 		})
 	}, r.ui.window)
 	box.Resize(fyne.NewSize(min(r.ui.window.Canvas().Size().Width-44, 590), min(r.ui.window.Canvas().Size().Height-50, 350)))
@@ -851,4 +902,94 @@ func (u *desktopUI) openFolder(dir string) {
 	if err != nil {
 		u.message(tr("Open folder"), err)
 	}
+}
+
+func isRestoredArchive(dir string) bool {
+	for _, file := range []string{"replay.json", "base.sql"} {
+		st, e := os.Lstat(filepath.Join(dir, file))
+		if e != nil || !st.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *restoreViewState) prepareSQL(dir string) {
+	message := readout()
+	message.SetText(tr("Creates a new SQL file for an isolated import. No database is modified."))
+	until := field("")
+	until.SetPlaceHolder("2026-01-31T12:30:00Z")
+	until.Disable()
+	latest := widget.NewCheck(tr("Include all closed logs"), func(v bool) {
+		if v {
+			until.Disable()
+		} else {
+			until.Enable()
+		}
+	})
+	latest.SetChecked(true)
+	dest := field(filepath.Join(dir, "recovery.sql"))
+	choose := widget.NewButton(tr("Choose folder"), func() { r.ui.chooseFolder(func(folder string) { dest.SetText(filepath.Join(folder, "recovery.sql")) }) })
+	form := container.NewVBox(message, latest, widget.NewForm(formItem(tr("Stop before"), until), formItem(tr("SQL file"), container.NewBorder(nil, nil, nil, choose, dest))))
+	box := dialog.NewCustomConfirm(tr("Point-in-time recovery"), tr("Prepare SQL"), tr("Cancel"), form, func(ok bool) {
+		if !ok {
+			return
+		}
+		args := []string{"database", "replay", "--from", dir, "--to", dest.Text}
+		if latest.Checked {
+			args = append(args, "--latest-closed")
+		} else {
+			args = append(args, "--until", strings.TrimSpace(until.Text))
+		}
+		r.ui.action("Prepare SQL", func() (string, error) { return r.ui.service.run(context.Background(), args...) })
+	}, r.ui.window)
+	box.Resize(fyne.NewSize(min(600, r.ui.window.Canvas().Size().Width-50), 310))
+	box.Show()
+}
+
+func (r *restoreViewState) focusHit() {
+	hit := r.pendingHit
+	if hit == nil {
+		return
+	}
+	// Prevent automatic selection of the first row while changing filters.
+	r.pendingHit = nil
+	r.dateFilter.SetText("")
+	r.fileFilter.SetText(hit.Path)
+	r.filterSnapshots()
+	for i, point := range r.filtered {
+		if point.ID != hit.Snapshot.ID {
+			continue
+		}
+		r.pendingHit = hit
+		r.selectedPaths = nil
+		r.timeline.Select(i)
+		r.selectHitPath()
+		return
+	}
+	r.setMessage(tr("Refresh the restore points and try again."))
+}
+
+func (r *restoreViewState) selectHitPath() {
+	hit := r.pendingHit
+	if hit == nil || !r.entriesReady || hit.Snapshot.ID != r.selected.ID {
+		return
+	}
+	r.pendingHit = nil
+	for _, e := range r.entries {
+		if e.Path != hit.Path {
+			continue
+		}
+		var parents []string
+		for p := path.Dir(e.Path); p != "." && p != "/" && p != ""; p = path.Dir(p) {
+			parents = append(parents, p)
+		}
+		slices.Reverse(parents)
+		for _, p := range parents {
+			r.tree.OpenBranch(p)
+		}
+		r.tree.Select(e.Path)
+		return
+	}
+	r.setMessage(tr("Refresh the restore points and try again."))
 }
