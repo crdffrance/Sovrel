@@ -74,7 +74,16 @@ func OpenReadOnly(ctx context.Context, c Config) (Store, error) {
 	return readOnlyStore{s}, nil
 }
 
+// IsReadOnly identifies intentionally read-only recovery sessions. Actual
+// access failures on writable repositories must still be reported.
+func IsReadOnly(s Store) bool {
+	r, ok := s.(interface{ ReadOnly() bool })
+	return ok && r.ReadOnly()
+}
+
 type readOnlyStore struct{ Store }
+
+func (readOnlyStore) ReadOnly() bool { return true }
 
 func (readOnlyStore) PutNew(context.Context, string, []byte) error { return os.ErrPermission }
 func (readOnlyStore) Delete(context.Context, string) error         { return os.ErrPermission }
@@ -442,7 +451,7 @@ func (l *localStore) publish(ctx context.Context, key string, data []byte, repla
 		return err
 	}
 	if replace {
-		err = l.root.Rename(temp, key)
+		err = l.replaceFile(ctx, temp, key)
 	} else {
 		err = l.root.Link(temp, key)
 	}

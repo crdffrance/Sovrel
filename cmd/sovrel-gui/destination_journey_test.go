@@ -222,6 +222,57 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	waitDesktop(t, u, func() bool { return u.overview.Config == config && !u.quickVerifyButton.Disabled() })
 	u.dispatch(func() { test.Tap(u.quickVerifyButton) })
 	waitAction(quickVerification, "Completed")
+	if destination == localDestination {
+		kit, err := app.DesktopRecoveryKit("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.dispatch(func() {
+			test.Tap(u.drillButton)
+			method, ok := journeyDialogObject(canvas, func(o fyne.CanvasObject) bool { _, ok := o.(*widget.Select); return ok }).(*widget.Select)
+			if !ok {
+				t.Error("missing recovery method")
+				return
+			}
+			switch encryptionMode(cipher) {
+			case "off":
+				if method.Selected != "Recovery kit" {
+					t.Error("a plan without a phrase should start with the kit")
+					return
+				}
+			case "xchacha20-poly1305":
+				method.SetSelected("Local vault")
+			}
+			if method.Selected != "Local vault" {
+				entry, ok := journeyDialogObject(canvas, func(o fyne.CanvasObject) bool {
+					e, ok := o.(*widget.Entry)
+					return ok && e.Password == (method.Selected == "Secret phrase")
+				}).(*widget.Entry)
+				if !ok {
+					t.Error("missing credentials field")
+					return
+				}
+				if entry.Password {
+					entry.SetText("Disposable desktop journey passphrase")
+				} else {
+					entry.SetText(kit)
+				}
+				defer func() {
+					if entry.Text != "" {
+						t.Error("credential remained in the closed form")
+					}
+				}()
+			}
+			tapDialog("Start test")
+			if !u.busy || !u.cancelButton.Visible() {
+				t.Error("restore test did not launch with cancellation available")
+			}
+		})
+		if t.Failed() {
+			return
+		}
+		waitAction("Test my restore", "Completed")
+	}
 	history := app.DesktopHistory{ConfigPath: config}
 	points, err := history.Snapshots(t.Context())
 	if err != nil || len(points) != 1 {

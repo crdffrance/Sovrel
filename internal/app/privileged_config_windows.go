@@ -18,7 +18,7 @@ import (
 // broken legacy plan does not stop healthy plans from backing up.
 func validatePrivilegedOperationConfig(baseConfig, configPath, command string, args []string) error {
 	switch command {
-	case "version", "help", "update", "uninstall", "keygen", "setup":
+	case "version", "help", "update", "uninstall", "keygen", "setup", "rescue": // rescue never reads installed configuration
 		return nil
 	case "plan":
 		if len(args) > 0 && (args[0] == "create" || args[0] == "recover") {
@@ -56,19 +56,7 @@ func validatePrivilegedOperationConfig(baseConfig, configPath, command string, a
 		return err
 	}
 	if command == "plan" && len(args) == 1 && args[0] == "list" {
-		if err := checkWindowsProfilePaths(baseConfig, ""); err != nil {
-			return err
-		}
-		plans, err := ListPlans(baseConfig)
-		if err != nil {
-			return err
-		}
-		for _, plan := range plans {
-			if err := checkWindowsProfilePaths(baseConfig, plan.Config); err != nil {
-				return err
-			}
-		}
-		return nil
+		return validateWindowsPlanList(baseConfig)
 	}
 	if command == "init" && strings.EqualFold(filepath.Clean(baseConfig), filepath.Clean(configPath)) {
 		if strings.EqualFold(filepath.Clean(configPath), filepath.Clean(layout.config)) {

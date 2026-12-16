@@ -25,6 +25,22 @@ func TestBackupProgressPresentation(t *testing.T) {
 	}
 }
 
+func TestRestoreCheckHasLocalizedProgress(t *testing.T) {
+	previous := desktopMessages
+	t.Cleanup(func() { desktopMessages = previous })
+	for _, code := range []string{"en", "fr", "es", "it", "de", "pt", "nl", "sv", "pl", "uk"} {
+		messages, err := loadDesktopMessages(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desktopMessages = messages
+		text, fraction, known := progressPresentation(app.OperationProgress{Phase: app.PhaseRestoreCheck, Done: 5, Total: 20})
+		if !known || fraction != .25 || !strings.HasSuffix(text, " · 5 / 20") || code != "en" && strings.HasPrefix(text, string(app.PhaseRestoreCheck)) {
+			t.Errorf("%s: %q, %v, %v", code, text, fraction, known)
+		}
+	}
+}
+
 func TestProgressPanelFollowsBackupAndVerification(t *testing.T) {
 	u := testDesktop(t)
 	u.busy = true
@@ -74,7 +90,7 @@ func TestProgressPanelShowsThroughputAndRemainingTime(t *testing.T) {
 		if u.transferText.Hidden || u.transferText.Text != "15.0 MiB/s written · About 6s left in this step" {
 			t.Errorf("restore transfer details: %q", u.transferText.Text)
 		}
-		if u.progress.Hidden || u.progress.Value != .25 || !strings.Contains(u.progressText.Text, "0 / 1 files · 30.0 MiB / 120.0 MiB") {
+		if u.progress.Hidden || u.progress.Value != .25 || !strings.Contains(u.progressText.Text, "0 / 1 file · 30.0 MiB / 120.0 MiB") {
 			t.Errorf("progress inside the file: %v, %q", u.progress.Value, u.progressText.Text)
 		}
 		u.presentProgress(restore, start.Add(13*time.Second))
@@ -296,5 +312,21 @@ func TestSnapshotNamesUseFolderNames(t *testing.T) {
 	}
 	if got := snapshotJobLabel("fs-photos-87654321", nil); got != "photos" {
 		t.Fatalf("removed source: %q", got)
+	}
+}
+
+func TestLocalizedBytes(t *testing.T) {
+	for _, tc := range []struct {
+		locale string
+		value  int64
+		want   string
+	}{
+		{"", 1536, "1.5 KiB"}, {"en", 0, "0 B"}, {"fr", 512, "512 o"}, {"fr", 1536, "1,5 Kio"},
+		{"fr", 1 << 20, "1,0 Mio"}, {"fr", 1 << 30, "1,0 Gio"}, {"fr", 1 << 40, "1,0 Tio"},
+		{"de", 1 << 20, "1,0 MiB"}, {"es", 1 << 50, "1024,0 TiB"},
+	} {
+		if got := localizedBytes(tc.value, tc.locale); got != tc.want {
+			t.Errorf("%s %d: got %q, want %q", tc.locale, tc.value, got, tc.want)
+		}
 	}
 }

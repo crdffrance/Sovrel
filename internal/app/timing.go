@@ -12,6 +12,7 @@ import (
 )
 
 type TimingControls struct {
+	WatchPaths     []string
 	PauseOnBattery bool
 	RateHours      string
 }

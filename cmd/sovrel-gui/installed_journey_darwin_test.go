@@ -18,7 +18,7 @@ import (
 var installedDesktop *desktopUI
 
 func TestMain(m *testing.M) {
-	if os.Getenv("SOVREL_INSTALLED_JOURNEY") != "1" || os.Getenv("SOVREL_INSTALLED_NATIVE") != "1" {
+	if os.Getenv("SOVREL_BUNDLE_CHILD") != "1" && (os.Getenv("SOVREL_INSTALLED_JOURNEY") != "1" || os.Getenv("SOVREL_INSTALLED_NATIVE") != "1") {
 		os.Exit(m.Run())
 	}
 	a := fyneapp.NewWithID("fr.crdf.sovrel.installed-test")
@@ -66,6 +66,32 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), "Sovrel-Recovery-Kit", "private.json")); err != nil {
 		t.Fatalf("installer did not prepare the recovery kit: %v", err)
 	}
+	runMacFirstRunJourney(t, config, macProtectedCLI)
+}
+
+// Drive the real Fyne window in a scratch profile without touching the
+// installed profile, launch daemon or recovery identity.
+func TestMacBundleFirstRun(t *testing.T) {
+	binary := os.Getenv("SOVREL_TEST_BUNDLE_CLI")
+	if binary == "" {
+		t.Skip("requires a disposable native window and extracted package CLI")
+	}
+	if !filepath.IsAbs(binary) || os.Getenv("SOVREL_INSTALLED_JOURNEY") == "1" {
+		t.Fatal("choose an absolute CLI path and an isolated profile")
+	}
+	// Fyne watches settings files until process exit. Have the parent
+	// own cleanup so those watchers never see a partially removed profile.
+	if os.Getenv("SOVREL_BUNDLE_CHILD") != "1" {
+		runMacTestChild(t)
+		return
+	}
+	if installedDesktop == nil || os.Getenv("SOVREL_CONFIG") == "" {
+		t.Fatal("missing test window or CLI")
+	}
+	runMacFirstRunJourney(t, os.Getenv("SOVREL_CONFIG"), binary)
+}
+
+func runMacFirstRunJourney(t *testing.T, config, binary string) {
 	u := installedDesktop
 	onUI := fyne.DoAndWait
 	if u == nil {
@@ -122,13 +148,14 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 		test.Tap(w.next)
 	})
 	waitInstalledDesktop(t, onUI, func() bool { return u.wizard == nil && !u.planSummary.Hidden && !u.backupButton.Disabled() })
-	if _, err := os.Stat(filepath.Join(filepath.Dir(config), "vault.json")); err != nil {
+	vault, _, _ := sovrelapp.DesktopSetupFiles(config)
+	if _, err := os.Stat(vault); err != nil {
 		t.Fatalf("desktop did not initialize a vault: %v", err)
 	}
 	if _, err := os.Stat(config); err != nil {
 		t.Fatalf("setup did not write the default config: %v", err)
 	}
-	if output, err := exec.Command(macProtectedCLI, "--config", config, "status").CombinedOutput(); err != nil {
+	if output, err := exec.Command(binary, "--config", config, "status").CombinedOutput(); err != nil {
 		t.Fatalf("installed CLI cannot read desktop configuration: %v\n%s", err, output)
 	}
 	canvas := u.window.Canvas()
@@ -194,7 +221,7 @@ func TestInstalledMacFirstRunJourney(t *testing.T) {
 		}
 	}
 	cliRestore := filepath.Join(root, "restore-cli")
-	if output, err := exec.Command(macProtectedCLI, "--config", config, "restore", second, "--to", cliRestore).CombinedOutput(); err != nil {
+	if output, err := exec.Command(binary, "--config", config, "restore", second, "--to", cliRestore).CombinedOutput(); err != nil {
 		t.Fatalf("installed CLI restore: %v\n%s", err, output)
 	}
 	if content, err := os.ReadFile(filepath.Join(cliRestore, "source", "sample.txt")); err != nil || string(content) != "second version" {
@@ -217,4 +244,25 @@ func firstSnapshotID(t *testing.T, config string) string {
 		t.Fatalf("no snapshot: %v", err)
 	}
 	return points[0].ID
+}
+
+func runMacTestChild(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	for _, name := range []string{"Caches", "Preferences", "Application Support"} {
+		if err := os.MkdirAll(filepath.Join(home, "Library", name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), self, "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout=90s")
+	cmd.Env = append(os.Environ(), "HOME="+home, "SOVREL_BUNDLE_CHILD=1", "SOVREL_CONFIG="+filepath.Join(home, "config.yaml"), "SOVREL_INSTALLED_FIXTURE=")
+	output, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "--- PASS: "+t.Name()) {
+		t.Fatalf("native journey failed: %v\n%s", err, output)
+	}
+	t.Log(string(output))
 }

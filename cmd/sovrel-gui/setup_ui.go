@@ -266,7 +266,7 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 			unchanged := revision == form.revision
 			switch {
 			case !unchanged:
-				form.setCheckStatus("Destination settings changed. Test the new settings.")
+				form.setCheckStatus(tr("Destination settings changed. Test the new settings."))
 			case err != nil:
 				var invalid app.DesktopDestinationInputError
 				if !errors.As(err, &invalid) {
@@ -274,9 +274,9 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 				}
 				form.setCheckStatus(destinationHelp(err))
 			case request.RepositoryType == "smb" && !request.Recover:
-				form.setCheckStatus(productName + " can read and write to this SMB folder.")
+				form.setCheckStatus(tr("%s can read and write to this SMB folder.", productName))
 			default:
-				form.setCheckStatus("Destination is reachable and readable.")
+				form.setCheckStatus(tr("Destination is reachable and readable."))
 			}
 			if finished != nil {
 				finished(unchanged && err == nil)
@@ -286,6 +286,10 @@ func (form *destinationForm) checkAccess(u *desktopUI, request app.DesktopSetup,
 }
 
 type setupWizard struct {
+	estimateID       uint64
+	stopEstimate     context.CancelFunc
+	estimateText     *widget.Label
+	estimateButton   *widget.Button
 	arrival          entrance
 	creating         *motionBar
 	ui               *desktopUI
@@ -325,7 +329,7 @@ func (u *desktopUI) startNewPlan() {
 	}
 	if planName != "" {
 		if config, err := app.PlanConfigPath(app.DefaultConfigPath(), planName); err == nil && app.DesktopSetupPending(config) {
-			u.actionWithCompletion("Finish plan setup", func() (string, error) { return u.service.ResumeSetup(planName) }, func() { u.showFirstBackup(planName, false) })
+			u.actionWithCompletion("Finish plan setup", func() (string, error) { return u.service.ResumeSetup(planName) }, func() { u.showFirstBackup(planName, false, nil) })
 			return
 		}
 	}
@@ -370,7 +374,11 @@ func (w *setupWizard) build() {
 	sourcePath.OnSubmitted = addPath
 	add := widget.NewButtonWithIcon(tr("Add folder…"), theme.ContentAddIcon(), func() { w.ui.chooseFolder(w.addFolder) })
 	typePath := container.NewBorder(nil, nil, nil, widget.NewButton(tr("Add path"), func() { addPath(sourcePath.Text) }), sourcePath)
-	folders := container.NewVBox(container.NewHBox(add, w.suggestFolders()), typePath, w.folders, widget.NewForm(formItem(tr("Plan name"), w.name)))
+	w.estimateText = caption("")
+	w.estimateText.Hide()
+	w.estimateButton = widget.NewButtonWithIcon(tr("Estimate size"), theme.InfoIcon(), w.estimate)
+	w.estimateButton.Disable()
+	folders := container.NewVBox(actionRow(add, w.suggestFolders(), w.estimateButton), typePath, w.folders, w.estimateText, widget.NewForm(formItem(tr("Plan name"), w.name)))
 	destination := w.destination.object
 	if w.replacement {
 		kit := widget.NewButton(tr("Choose kit…"), func() { w.ui.chooseFolder(w.kit.SetText) })
@@ -391,25 +399,24 @@ func (w *setupWizard) build() {
 	strength.plain = true
 	strengthLabel := caption("")
 	meter := container.NewVBox(progressTrack(strength), strengthLabel)
-	meter.Hide()
+	// Reserve the meter before typing so the automatic backup checkbox
+	// stays under the pointer when the strength feedback changes.
 	w.phrase.OnChanged = func(phrase string) {
-		if phrase == "" {
-			strength.Hide()
-			meter.Hide()
-			return
-		}
 		score, label := phraseFeedback(phrase)
-		meter.Show()
-		strength.Show()
 		strength.SetValue(score)
 		strengthLabel.SetText(tr(label))
 	}
 	w.cipher.OnChanged = func(string) {
 		if w.requiresPhrase() {
 			protectionFields.Show()
+			meter.Show()
+			strength.Show()
+			w.phrase.OnChanged(w.phrase.Text)
 			protection.SetText(tr("Your phrase can recover this backup on another computer. Keep the optional recovery kit separately."))
 		} else {
 			protectionFields.Hide()
+			meter.Hide()
+			strength.Hide()
 			w.phrase.SetText("")
 			w.confirm.SetText("")
 			protection.SetText(tr("Anyone with access to this destination can read the backup contents and metadata. %s generates a local key to verify integrity.", productName))
@@ -460,9 +467,11 @@ func (w *setupWizard) build() {
 		w.message, nil, nil, container.NewVScroll(inset(w.arrival.wrap(w.content), 4, 3))), w.ui.window)
 	w.dialog.SetButtons([]fyne.CanvasObject{widget.NewButton(tr("Cancel"), w.dialog.Hide), w.back, w.next})
 	w.dialog.SetOnClosed(func() {
+		w.cancelEstimate()
 		w.destination.stopCheck()
 		w.creating.Hide()
 		w.steps.Hide()
+		strength.Hide()
 		if w.ui.wizard == w {
 			w.ui.wizard = nil
 		}
@@ -493,7 +502,57 @@ func (w *setupWizard) addFolder(path string) {
 	w.renderFolders()
 }
 
+func (w *setupWizard) cancelEstimate() {
+	w.estimateID++
+	if w.stopEstimate != nil {
+		w.stopEstimate()
+		w.stopEstimate = nil
+	}
+	w.estimateButton.SetText(tr("Estimate size"))
+	w.estimateText.Hide()
+}
+func (w *setupWizard) estimate() {
+	if w.stopEstimate != nil {
+		w.cancelEstimate()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	w.stopEstimate = cancel
+	w.estimateID++
+	request := w.estimateID
+	sources := append([]string(nil), w.sources...)
+	w.estimateButton.SetText(tr("Cancel"))
+	w.estimateText.SetText(tr("Checking folders…"))
+	w.estimateText.Show()
+	go func() {
+		defer cancel()
+		files, size, omitted, err := app.EstimateDesktopSources(ctx, sources)
+		w.ui.dispatch(func() {
+			if request != w.estimateID || w.ui.wizard != w {
+				return
+			}
+			w.stopEstimate = nil
+			w.estimateButton.SetText(tr("Estimate size"))
+			if err != nil {
+				w.estimateText.SetText(tr("Estimate unavailable") + " · " + err.Error())
+				return
+			}
+			text := countLabel(files, "file") + " · " + displayBytes(size) + " · " + tr("Before compression and deduplication")
+			if omitted > 0 {
+				text += "\n" + tr("Omitted files") + " · " + fmt.Sprint(omitted)
+			}
+			w.estimateText.SetText(text)
+		})
+	}()
+}
+
 func (w *setupWizard) renderFolders() {
+	w.cancelEstimate()
+	if len(w.sources) > 0 {
+		w.estimateButton.Enable()
+	} else {
+		w.estimateButton.Disable()
+	}
 	w.folders.Objects = nil
 	for index, path := range w.sources {
 		caption := readout()
@@ -512,6 +571,9 @@ func (w *setupWizard) renderFolders() {
 func (w *setupWizard) render(step int) {
 	if step < 0 || step >= len(w.pages) {
 		return
+	}
+	if step != 0 {
+		w.cancelEstimate()
 	}
 	w.step = step
 	for index, page := range w.pages {
@@ -645,7 +707,7 @@ func (w *setupWizard) requiresPhrase() bool {
 
 func (w *setupWizard) submit() {
 	requiresPhrase := w.requiresPhrase()
-	if requiresPhrase && (len(w.phrase.Text) < 24 || w.phrase.Text != w.confirm.Text) {
+	if requiresPhrase && (vault.ValidatePassphrase([]byte(w.phrase.Text)) != nil || w.phrase.Text != w.confirm.Text) {
 		w.message.SetText(tr("Enter the same secret phrase twice. Use at least 24 characters."))
 		return
 	}
@@ -676,7 +738,7 @@ func (w *setupWizard) submit() {
 		skipLocked := w.skipLocked.Checked
 		request.SkipLockedFiles = &skipLocked
 	}
-	request.VerifyInterval, request.PruneInterval, request.RetentionDays = w.verify.Text, w.prune.Text, days
+	request.VerifyInterval, request.PruneInterval, request.RetentionDays = scheduleValue(w.verify.Text), scheduleValue(w.prune.Text), days
 	automatic := w.automatic.Checked
 	if automatic {
 		request.BackupInterval = map[string]string{"Daily": "daily", "Every 6 hours": "6h", "Every 12 hours": "12h", "Weekly": "7d"}[w.cadence.selectedKey()]
@@ -727,16 +789,20 @@ func (w *setupWizard) submit() {
 			w.ui.restore.resetPlan()
 			w.ui.healthKnown, w.ui.healthError = false, ""
 			w.ui.refresh()
-			if scheduleError != nil {
-				w.ui.message(tr("Enable automatic backups"), scheduleError)
-				return
-			}
-			w.ui.showFirstBackup(request.PlanName, request.Recover)
+			// A scheduling failure must never hide recovery instructions or
+			// prevent the first manual backup of an initialized repository.
+			w.ui.showFirstBackup(request.PlanName, request.Recover, scheduleError)
 		})
 	}()
 }
 
-func (u *desktopUI) showFirstBackup(plan string, reconnected bool) {
+type desktopSessionError struct{}
+
+func (desktopSessionError) Error() string {
+	return tr("The Linux user service is unavailable. Sign out and back in, then start the background agent from Plans.")
+}
+
+func (u *desktopUI) showFirstBackup(plan string, reconnected bool, scheduleError error) {
 	text := readout()
 	kit, _ := app.DesktopRecoveryKit(plan)
 	if reconnected {
@@ -764,9 +830,23 @@ func (u *desktopUI) showFirstBackup(plan string, reconnected bool) {
 	if reconnected {
 		closeLabel = tr("Done")
 	}
-	ready = dialog.NewCustom(tr("Backup plan ready"), closeLabel, container.NewVBox(text, actions), u.window)
+	body := container.NewVBox(text)
+	height := float32(250)
+	if scheduleError != nil {
+		u.log(tr("Enable automatic backups") + " · " + scheduleError.Error())
+		warning := readout()
+		warning.Importance = widget.WarningImportance
+		warning.SetText(tr("Automatic backups are not confirmed. You can back up now and check the agent in Plans."))
+		var sessionErr desktopSessionError
+		if errors.As(scheduleError, &sessionErr) {
+			warning.SetText(sessionErr.Error())
+		}
+		body.Add(warning)
+		height = 340
+	}
+	ready = dialog.NewCustom(tr("Backup plan ready"), closeLabel, container.NewBorder(nil, actions, nil, nil, container.NewVScroll(body)), u.window)
 	size := u.window.Canvas().Size()
-	ready.Resize(fyne.NewSize(min(size.Width-44, 560), min(size.Height-50, 250)))
+	ready.Resize(fyne.NewSize(min(size.Width-44, 560), min(size.Height-50, height)))
 	ready.Show()
 }
 

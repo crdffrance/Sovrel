@@ -332,9 +332,86 @@ func secureWindowsTree(root string) error {
 	return nil
 }
 
+const cacheArchiveStamp = "20060102-150405.000000000"
+
+// The old cache is never used as trusted input. Protect only its directories
+// so a later uninstall can verify the entire profile before removing it.
+// Pin each ancestor while descending and never traverse a reparse point.
+func protectArchivedCacheDir(path string) error {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return fmt.Errorf("open archived cache directory %s: %w", path, err)
+	}
+	dir := os.NewFile(uintptr(h), path)
+	defer dir.Close()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return fmt.Errorf("refusing linked or invalid archived cache directory: %s", path)
+	}
+	if err := privatefile.RestrictOpen(dir, 0700); err != nil {
+		return err
+	}
+	children, err := dir.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		p := filepath.Join(path, child.Name())
+		name, err := windows.UTF16PtrFromString(p)
+		if err != nil {
+			return err
+		}
+		attr, err := windows.GetFileAttributes(name)
+		if err != nil {
+			return err
+		}
+		if attr&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return fmt.Errorf("refusing linked archived cache entry: %s", p)
+		}
+		if attr&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+			if err := protectArchivedCacheDir(p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func protectPreviousWindowsCaches(path string) error {
+	parent := filepath.Dir(path)
+	siblings, err := os.ReadDir(parent)
+	if err != nil {
+		return err
+	}
+	prefix := filepath.Base(path) + ".pre-system-agent-"
+	for _, entry := range siblings {
+		name := entry.Name()
+		if len(name) != len(prefix)+len(cacheArchiveStamp) || !strings.EqualFold(name[:len(prefix)], prefix) {
+			continue
+		}
+		stamp := name[len(prefix):]
+		if parsed, err := time.Parse(cacheArchiveStamp, stamp); err != nil || parsed.Format(cacheArchiveStamp) != stamp {
+			continue
+		}
+		if err := protectArchivedCacheDir(filepath.Join(parent, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func replaceUntrustedWindowsCache(path string) error {
 	if _, err := os.Lstat(path); err == nil {
-		stamp := time.Now().UTC().Format("20060102-150405.000000000")
+		stamp := time.Now().UTC().Format(cacheArchiveStamp)
 		saved := path + ".pre-system-agent-" + stamp
 		if _, err := os.Lstat(saved); err == nil {
 			return fmt.Errorf("cache archive already exists: %s", saved)
@@ -345,6 +422,9 @@ func replaceUntrustedWindowsCache(path string) error {
 			return fmt.Errorf("preserve old agent cache: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := protectPreviousWindowsCaches(path); err != nil {
 		return err
 	}
 	if err := os.Mkdir(path, 0700); err != nil {

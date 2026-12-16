@@ -26,6 +26,7 @@ const (
 )
 
 type desktopUI struct {
+	pendingSource                 string
 	privacy                       privacyScreen
 	policyReader                  func() (string, error)
 	fx                            visualState
@@ -47,8 +48,12 @@ type desktopUI struct {
 	startingScheduleAgent         bool
 	agentTaskActive, windowHidden bool
 	tray                          *backupTray
+	stopTrayGuard                 context.CancelFunc
 
 	planRows        *fyne.Container
+	recentDays      *fyne.Container
+	advancedInfo    *widget.Label
+	drillButton     *widget.Button
 	overview        Overview
 	lastPlans       []app.PlanInfo
 	health          maint.VerificationStatus
@@ -330,7 +335,7 @@ func (u *desktopUI) selectPlan(name string) {
 }
 
 func (u *desktopUI) backupNow() {
-	if u.overview.Config == "" || u.overview.NeedsSetup || len(u.overview.Sources)+len(u.overview.Databases) == 0 {
+	if u.overview.Config == "" || u.overview.NeedsSetup || len(u.overview.Sources)+len(u.overview.Databases)+len(u.overview.Captures) == 0 {
 		u.status.SetText(tr("Create a plan and add a source to back up."))
 		return
 	}
@@ -345,7 +350,7 @@ func dateTime(t time.Time) string {
 	if t.IsZero() {
 		return "—"
 	}
-	return t.Local().Format("2 Jan 2006, 15:04")
+	return shortDate(t.Local()) + t.Local().Format(", 15:04")
 }
 
 func displayPlan(name, label string) string {
@@ -360,7 +365,18 @@ func displayPlan(name, label string) string {
 }
 
 func countLabel(count int64, singular string) string {
-	if count == 1 {
+	// These seven countable nouns use integer forms in the desktop catalogs.
+	// Polish and Ukrainian use a separate form for 0, 5–20, 25–30, etc.
+	locale := desktopMessages["@locale"]
+	one := count == 1 || locale == "fr" && count == 0
+	if locale == "pl" || locale == "uk" {
+		tail, pair := count%10, count%100
+		one = one || locale == "uk" && tail == 1 && pair != 11
+		if !one && (tail < 2 || tail > 4 || pair >= 12 && pair <= 14) {
+			return fmt.Sprintf("%d %s", count, tr(singular+" (many)"))
+		}
+	}
+	if one {
 		return fmt.Sprintf("%d %s", count, tr(singular))
 	}
 	plural := singular + "s"

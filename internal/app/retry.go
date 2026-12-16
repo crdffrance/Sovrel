@@ -82,6 +82,12 @@ func newTransferStore(s store.Store, c Config, lock *repositoryLock, v *vault.Va
 	return t
 }
 
+func (t *transferStore) ReadOnly() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return store.IsReadOnly(t.current)
+}
+
 func (t *transferStore) close() {
 	if t.closeCurrent != nil {
 		t.closeCurrent()

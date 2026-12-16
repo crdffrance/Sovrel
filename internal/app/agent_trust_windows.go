@@ -19,23 +19,33 @@ const (
 	windowsAdminsSID = "S-1-5-32-544"
 )
 
-// WindowsInstalledProfileProtected lets the desktop app request elevation only
-// after its shared profile has been migrated to administrator-only access.
-func WindowsInstalledProfileProtected() bool {
+// ValidateWindowsDesktopProfile must succeed in the elevated desktop process.
+// An unelevated caller may be unable to inspect even the profile directory.
+func ValidateWindowsDesktopProfile() error {
 	layout, err := installedSetupLayout()
-	if err != nil || checkWindowsAgentReboot(false) != nil || checkWindowsProfilePaths(layout.config, "") != nil {
-		return false
-	}
-	plans, err := ListPlans(layout.config)
 	if err != nil {
-		return false
+		return err
+	}
+	if err := checkWindowsAgentReboot(false); err != nil {
+		return err
+	}
+	return validateWindowsPlanList(layout.config)
+}
+
+func validateWindowsPlanList(config string) error {
+	if err := checkWindowsProfilePaths(config, ""); err != nil {
+		return err
+	}
+	plans, err := ListPlans(config)
+	if err != nil {
+		return err
 	}
 	for _, plan := range plans {
-		if checkWindowsProfilePaths(layout.config, plan.Config) != nil {
-			return false
+		if err := checkWindowsProfilePaths(config, plan.Config); err != nil {
+			return err
 		}
 	}
-	return true
+	return nil
 }
 
 // checkSystemAgentPlanAccess is deliberately stricter than the normal private

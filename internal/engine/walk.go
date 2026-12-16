@@ -504,16 +504,23 @@ func Preview(ctx context.Context, opt model.Options, job model.Job, out io.Write
 // Estimate counts selected files and logical bytes using metadata only. The
 // result is an estimate because sources can change between this walk and backup.
 func Estimate(ctx context.Context, opt model.Options, job model.Job) (files, bytes int64, err error) {
+	files, bytes, _, err = EstimateSelection(ctx, opt, job)
+	return
+}
+
+// EstimateSelection also counts omitted source entries, separately from
+// deliberate exclusions, so an unavailable root cannot appear empty.
+func EstimateSelection(ctx context.Context, opt model.Options, job model.Job) (files, bytes, omitted int64, err error) {
 	if job.Database != nil {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	p, err := protect(append(append([]string{}, opt.ExcludePaths...), opt.CacheDir))
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	type estimateResult struct {
-		files, bytes, skipped int64
-		notes                 []string
+		files, bytes, skipped, omitted int64
+		notes                          []string
 	}
 	var skipped int64
 	reported := 0
@@ -533,7 +540,7 @@ func Estimate(ctx context.Context, opt model.Options, job model.Job) (files, byt
 			}
 			return nil
 		}}
-		w.skipUnavailable = func(name string, reason error) { _ = w.note(name, reason.Error()) }
+		w.skipUnavailable = func(name string, reason error) { result.omitted++; _ = w.note(name, reason.Error()) }
 		if !opt.StrictLockedFiles {
 			w.skipLocked = func(name string) { w.skipUnavailable(name, ErrSourceFileLocked) }
 		}
@@ -559,13 +566,14 @@ func Estimate(ctx context.Context, opt model.Options, job model.Job) (files, byt
 			}
 		}
 		skipped += result.skipped
+		omitted += result.omitted
 		return nil
 	})
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	if opt.Debug != nil && skipped > 10 {
 		opt.Debug(fmt.Sprintf("Skipped %d source entries in total (first 10 shown)", skipped))
 	}
-	return files, bytes, nil
+	return files, bytes, omitted, nil
 }

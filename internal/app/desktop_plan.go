@@ -52,6 +52,8 @@ type DesktopSource struct {
 	Path    string
 }
 
+type DesktopCapture struct{ Job, Kind, Source string }
+
 type DesktopDatabaseSource struct {
 	Job      string
 	Engine   string
@@ -59,6 +61,9 @@ type DesktopDatabaseSource struct {
 }
 
 type DesktopPlanState struct {
+	Captures                                   []DesktopCapture
+	Days                                       []DaySummary
+	HasReplica, PreferRecoveryKit              bool
 	ChangeAlert                                string
 	PauseUntil                                 time.Time
 	RestoreDrill, SourceSnapshots              string
@@ -109,15 +114,22 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	if err != nil {
 		return DesktopPlanState{}, err
 	}
-	result := DesktopPlanState{PauseUntil: c.PauseUntil, ChangeAlert: pendingAlert(c), RestoreDrill: c.RestoreDrill, SourceSnapshots: c.SourceSnapshots,
+	result := DesktopPlanState{HasReplica: c.Replica != nil, PauseUntil: c.PauseUntil, ChangeAlert: pendingAlert(c), RestoreDrill: c.RestoreDrill, SourceSnapshots: c.SourceSnapshots,
 		DisplayName: desktopPlanLabel(c.LocalVault), Destination: planDestination(c), DestinationLabel: planDestinationLabel(c),
 		BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime, ProtectionMaxAge: c.ProtectionMaxAge,
 		SkipLockedFiles: c.skipLockedFiles(),
 		RetentionDays:   c.RetentionDays, Retention: c.Retention, Compression: c.Compression,
-		Encryption:     desktopPlanEncryption(c.LocalVault),
-		VerifyInterval: maintenanceScheduleLabel(c.VerifyInterval), PruneInterval: maintenanceScheduleLabel(c.PruneInterval),
+		Encryption: desktopPlanEncryption(c.LocalVault),
+		// Prefer a kit for locally generated secrets, without guessing whether
+		// a phrase was enrolled on another computer or probing the repository.
+		PreferRecoveryKit: c.SecretMode == "file",
+		VerifyInterval:    maintenanceScheduleLabel(c.VerifyInterval), PruneInterval: maintenanceScheduleLabel(c.PruneInterval),
 	}
+	_ = readSummary(c, "protection-days", &result.Days)
 	for _, job := range c.Jobs {
+		if job.Capture != nil {
+			result.Captures = append(result.Captures, DesktopCapture{job.Name, job.Capture.Kind, job.Capture.Source})
+		}
 		for _, source := range job.Roots {
 			result.Sources = append(result.Sources, DesktopSource{Job: job.Name, Path: source.Path, Root: source.Name, Exclude: source.Exclude})
 		}

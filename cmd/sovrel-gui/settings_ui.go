@@ -39,7 +39,7 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 		}, u.window)
 	})
 	u.updateRollback = widget.NewButton(tr(rollbackUpdateAction), func() {
-		message := productName + " will reopen after restoring the previous version. Your system may ask for administrator approval."
+		message := tr("%s will reopen after restoring the previous version. Your system may ask for administrator approval.", productName)
 		showConfirmation(tr("Restore previous version?"), message, func(yes bool) {
 			if yes {
 				u.installDesktopUpdate(true, "stable", false)
@@ -79,7 +79,18 @@ func (u *desktopUI) preferencesPage() *container.AppTabs {
 	languageNotice := accentLabel(caption(tr("Quit and reopen Sovrel to apply the selected language.")), mutedTextColor)
 	languageNotice.Hide()
 	language := desktopLanguageSelect(u.app.Preferences(), languageNotice.Show)
-	desktopControls := container.NewVBox(widget.NewForm(formItem(tr("Language"), language), formItem(tr("Animations"), u.motionSelect())), languageNotice, startup)
+	view := newLocalizedSelect([]string{"Simple", "Advanced"}, nil)
+	view.SetSelectedIndex(0)
+	if u.app.Preferences().Bool(prefAdvanced) {
+		view.SetSelectedIndex(1)
+	}
+	view.setOnChanged(func(v string) {
+		u.app.Preferences().SetBool(prefAdvanced, v == "Advanced")
+		if u.advancedInfo != nil {
+			u.renderAdvanced(u.overview)
+		}
+	})
+	desktopControls := container.NewVBox(widget.NewForm(formItem(tr("Language"), language), formItem(tr("Plan view"), view.Select), formItem(tr("Animations"), u.motionSelect())), languageNotice, startup)
 	if u.setDockIcon != nil {
 		showDock := widget.NewCheck(tr("Show %s in the Dock", productName), nil)
 		showDock.SetChecked(u.app.Preferences().Bool(prefShowDockIcon))

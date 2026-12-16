@@ -37,7 +37,12 @@ type Database struct {
 	Consistency  string        `yaml:"consistency,omitempty"`
 	LockTimeout  time.Duration `yaml:"lock_timeout,omitempty"`
 }
+type Capture struct {
+	Kind   string `yaml:"kind"`
+	Source string `yaml:"source,omitempty"`
+}
 type Job struct {
+	Capture       *Capture  `yaml:"capture,omitempty"`
 	Name          string    `yaml:"name"`
 	Roots         []Root    `yaml:"roots"`
 	Database      *Database `yaml:"database"`
@@ -62,6 +67,7 @@ type ArchiveFile struct {
 	Validate          func(context.Context, io.ReaderAt) error
 }
 type Options struct {
+	InventorySchedule []byte
 	Archive           []ArchiveFile
 	ArchiveIndex      []byte
 	SQLChunks         *[]int
@@ -76,6 +82,7 @@ type Options struct {
 	Warning           func(string)
 	Workers           int // concurrent repository operations; zero uses the default
 	Progress          func(Stats)
+	PaceSource        func(context.Context, int) error
 	BeforeCommit      func()
 	Debug             func(string)
 	Dump              func(context.Context, Job, func(io.Reader, time.Time) error) error

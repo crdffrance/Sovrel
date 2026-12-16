@@ -113,7 +113,7 @@ func RebindLocal(ctx context.Context, s store.Store, localPath, secretPath, priv
 		return nil, err
 	}
 	defer clear(phrase)
-	if err := checkPassphrase(phrase); err != nil {
+	if err := ValidatePassphrase(phrase); err != nil {
 		return nil, err
 	}
 	b.Mode = "passphrase"

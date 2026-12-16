@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
@@ -27,6 +25,7 @@ type restoreViewState struct {
 	pendingHit               *app.RestoreSearchResult
 	totals                   map[string]selectionSize
 	form                     *fyne.Container
+	body, filePanel          *fyne.Container
 	ui                       *desktopUI
 	treeArrival              entrance
 	reading                  *motionBar
@@ -43,6 +42,7 @@ type restoreViewState struct {
 	folders                  map[string]bool
 	selectedPath             string
 	selectedPaths            map[string]bool
+	pickRequired             bool
 	entriesReady             bool
 	restoreRate              int64
 
@@ -106,6 +106,7 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	}
 	r.tree.OnSelected = func(id widget.TreeNodeID) {
 		r.selectedPath = id
+		r.pickRequired = false
 		r.showSelection()
 		r.updateButtons()
 	}
@@ -122,6 +123,8 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 		r.tree.UnselectAll()
 		r.selectedPath = ""
 		r.selectedPaths = nil
+		r.pickRequired = false
+		r.fileFilter.SetText("")
 		r.showSelection()
 		r.updateButtons()
 	})
@@ -132,7 +135,14 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 		if r.selectedPaths == nil {
 			r.selectedPaths = make(map[string]bool)
 		}
-		r.selectedPaths[r.selectedPath] = true
+		if r.selectedPaths[r.selectedPath] {
+			delete(r.selectedPaths, r.selectedPath)
+			r.tree.UnselectAll()
+			r.selectedPath = ""
+			r.pickRequired = len(r.selectedPaths) == 0
+		} else {
+			r.selectedPaths[r.selectedPath] = true
+		}
 		r.showSelection()
 		r.updateButtons()
 	})
@@ -157,9 +167,9 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	points := container.NewBorder(container.NewVBox(iconTitle(theme.HistoryIcon(), tr("Restore points")), container.NewBorder(nil, nil, nil, widget.NewButtonWithIcon("", theme.CalendarIcon(), r.calendar), r.dateFilter), r.historyIndicator), nil, nil, nil, r.timeline)
 	fileHeading := container.NewBorder(nil, nil, title(tr("Files in this backup")), r.omittedFiles)
 	r.reading = u.bar(true)
-	files := container.NewBorder(container.NewVBox(fileHeading, r.fileFilter, r.contents, progressTrack(r.reading)),
+	r.filePanel = container.NewBorder(container.NewVBox(fileHeading, r.fileFilter, r.contents, progressTrack(r.reading)),
 		actionRow(r.addSelection, r.clearSelection, widget.NewButton(tr("Explore…"), r.explore)), nil, nil, r.treeArrival.wrap(r.tree))
-	panels := container.NewHSplit(card(points), card(files))
+	panels := container.NewHSplit(card(points), card(r.filePanel))
 	panels.SetOffset(0.36)
 	r.form = card(container.NewVBox(
 		widget.NewForm(formItem(tr("Restore to"), container.NewBorder(nil, nil, nil, choose, r.destination))),
@@ -167,7 +177,8 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	))
 	r.footer = container.NewVBox(r.form)
 	r.updateButtons()
-	return container.NewPadded(container.NewBorder(container.NewVBox(heading, r.message), r.footer, nil, nil, panels))
+	r.body = container.NewBorder(container.NewVBox(heading, r.message), r.footer, nil, nil, panels)
+	return container.NewPadded(r.body)
 }
 
 func (r *restoreViewState) searchAcrossDates() { r.searchVersions(false) }
@@ -193,7 +204,7 @@ func (r *restoreViewState) searchVersions(exact bool) {
 		item := results[index]
 		source := r.sourceLabel(item.Snapshot.Job)
 		if item.Plan != "" {
-			source = item.Plan + " · " + item.Snapshot.Job
+			source = r.ui.restorePlanName(item.Plan) + " · " + item.Snapshot.Job
 		}
 		object.(*summaryRow).set(item.Path, dateTime(item.Snapshot.Created)+" · "+source+" · "+displayBytes(item.Size))
 	})
@@ -218,7 +229,7 @@ func (r *restoreViewState) searchVersions(exact bool) {
 	scope := r.selected
 	search := widget.NewButton(tr("Search"), nil)
 	search.OnTapped = func() {
-		if strings.TrimSpace(query.Text) == "" {
+		if query.Text == "" || !exact && strings.TrimSpace(query.Text) == "" {
 			status.SetText(tr("Enter a file name to search."))
 			return
 		}
@@ -258,7 +269,7 @@ func (r *restoreViewState) searchVersions(exact bool) {
 				}
 				results = found
 				list.Refresh()
-				status.SetText(tr("%d matching file versions (up to 250 shown).", len(found)))
+				status.SetText(versionCountLabel(len(found), exact))
 			})
 		}()
 	}
@@ -286,6 +297,9 @@ func (r *restoreViewState) setMessage(message string) {
 	} else {
 		r.message.Show()
 	}
+	// The message sits above the split pane. Fyne can repaint the label
+	// without moving its siblings when the window size stays unchanged.
+	r.body.Refresh()
 }
 
 func (r *restoreViewState) setHistoryLoading(loading bool) {
@@ -379,6 +393,7 @@ func (r *restoreViewState) describe(text string) {
 	} else {
 		r.contents.Show()
 	}
+	r.filePanel.Refresh()
 }
 func (r *restoreViewState) clearEntries() {
 	r.reading.Hide()
@@ -387,6 +402,7 @@ func (r *restoreViewState) clearEntries() {
 	r.entriesReady = false
 	r.selectedPath = ""
 	r.selectedPaths = nil
+	r.pickRequired = false
 	r.tree.UnselectAll()
 	r.tree.CloseAllBranches()
 	r.tree.Refresh()
@@ -447,12 +463,15 @@ func (r *restoreViewState) showSelection() {
 		}
 	}
 	switch {
+	case r.needsSelection():
+		r.selection.SetText(tr("Select a file or folder to restore."))
+		return
 	case len(selectedPaths) == 0 && r.selectedPath == "":
 		r.selection.SetText(tr("Whole restore point") + " · " + displayBytes(size))
 	case len(selectedPaths) == 0:
 		r.selection.SetText(path.Base(r.selectedPath) + " · " + displayBytes(size))
 	default:
-		r.selection.SetText(tr("%d selected files · %s", count, displayBytes(size)))
+		r.selection.SetText(tr("Selection") + " · " + countLabel(count, "file") + " · " + displayBytes(size))
 	}
 	if r.restoreRate > 0 && size >= r.restoreRate {
 		r.selection.SetText(r.selection.Text + " · ≈ " + (time.Duration(size/r.restoreRate) * time.Second).String())
@@ -476,7 +495,7 @@ func (r *restoreViewState) loadHistory() {
 	}
 	data := r.ui.overview
 	if !r.history.FromReplica && r.recovery == nil && (data.NeedsSetup || data.Config == "") {
-		r.setMessage("Create a plan or choose Restore from an existing backup in Plans.")
+		r.setMessage(tr("Choose Open backup… to find an existing backup, or create a plan in Plans."))
 		return
 	}
 	r.cancelReads()
@@ -508,9 +527,7 @@ func (r *restoreViewState) loadHistory() {
 			r.stopHistory = nil
 			r.setHistoryLoading(false)
 			if err != nil {
-				r.loaded = false
-				r.clearEntries()
-				r.setMessage("Could not load restore points. Check the destination or recovery kit, then refresh.\n" + r.errorText(err))
+				r.historyFailed(err)
 				return
 			}
 			if len(points) != 0 && !history.FromReplica && r.recovery == nil && points[0].Created.After(r.ui.latest[data.Config].Created) {
@@ -521,6 +538,16 @@ func (r *restoreViewState) loadHistory() {
 	}()
 }
 
+func (r *restoreViewState) historyFailed(err error) {
+	// A failed refresh must not leave the previous list selectable.
+	r.loaded = false
+	r.pendingHit = nil
+	r.setSnapshots(nil)
+	r.filterSnapshots()
+	r.ui.log(tr("Restore points") + " · " + r.errorText(err))
+	r.setMessage(tr("Could not load restore points. Check the connection and refresh.") + " " + tr("See Activity for details."))
+}
+
 func (r *restoreViewState) showSnapshots(points []model.Snapshot) {
 	r.loaded = true
 	r.setSnapshots(points)
@@ -528,7 +555,7 @@ func (r *restoreViewState) showSnapshots(points []model.Snapshot) {
 	if len(points) == 0 {
 		message = tr("No restore points are available yet.")
 	} else if r.history.FromReplica || r.recovery != nil {
-		message = countLabel(int64(len(points)), "restore point") + " · Read-only access"
+		message = countLabel(int64(len(points)), "restore point") + " · " + tr("Read-only access")
 	}
 	r.setMessage(message)
 	if r.pendingHit != nil {
@@ -557,7 +584,7 @@ func (r *restoreViewState) setSnapshots(points []model.Snapshot) {
 }
 
 func (r *restoreViewState) snapshotLabel(snapshot model.Snapshot) string {
-	label := snapshot.Created.Local().Format("2 Jan 2006, 15:04:05") + " · " + r.sourceLabel(snapshot.Job) + " · " + snapshot.Host
+	label := dateTime(snapshot.Created) + snapshot.Created.Local().Format(":05") + " · " + r.sourceLabel(snapshot.Job) + " · " + snapshot.Host
 	if snapshot.SkippedSourceEntries > 0 {
 		label += " · " + tr("Partial (%s omitted)", countLabel(snapshot.OmittedEntries(), "source entry"))
 	} else if snapshot.SkippedLockedFiles > 0 {
@@ -582,11 +609,11 @@ func (r *restoreViewState) sourceLabel(job string) string {
 }
 
 func (r *restoreViewState) filterSnapshots() {
-	query := strings.ToLower(strings.TrimSpace(r.dateFilter.Text))
+	query := app.RestoreSearchText(strings.TrimSpace(r.dateFilter.Text))
 	r.filtered = nil
 	selectedIndex := -1
 	for _, point := range r.snapshots {
-		text := strings.ToLower(r.snapshotText(point) + " " + point.Created.Local().Format("2006-01-02") + " " + point.ID)
+		text := app.RestoreSearchText(r.snapshotText(point) + " " + point.Created.Local().Format("2006-01-02") + " " + point.ID)
 		if query != "" && !strings.Contains(text, query) {
 			continue
 		}
@@ -658,7 +685,8 @@ func (r *restoreViewState) loadEntries() {
 			r.stopEntries = nil
 			r.reading.Hide()
 			if err != nil {
-				r.describe(tr("Could not read the backup. Refresh to try again.\n%s", r.errorText(err)))
+				r.ui.log(tr("Files in this backup") + " · " + r.errorText(err))
+				r.describe(tr("Could not read the backup. Refresh to try again.\n%s", tr("See Activity for details.")))
 				return
 			}
 			r.restoreRate = rate
@@ -678,7 +706,15 @@ func (r *restoreViewState) renderTree() {
 	}
 	children, folders := restoreTree(r.entries, r.fileFilter.Text)
 	r.children, r.folders = children, folders
+	// A filtered-out highlight must never revert to restoring the whole point.
+	// Explicit additions to the selection survive a search for another file.
+	if name := r.selectedPath; name != "" && !slices.Contains(children[archiveParent(name)], name) {
+		r.tree.UnselectAll()
+		r.selectedPath = ""
+		r.pickRequired = true
+	}
 	r.tree.Refresh()
+	r.showSelection()
 	if len(children[""]) == 0 && r.fileFilter.Text != "" {
 		r.describe(tr("No matching files or folders."))
 	} else {
@@ -688,12 +724,12 @@ func (r *restoreViewState) renderTree() {
 }
 
 func restoreTree(entries []app.RestoreEntry, filter string) (map[string][]string, map[string]bool) {
-	needle := strings.ToLower(strings.TrimSpace(filter))
+	needle := app.RestoreSearchText(strings.TrimSpace(filter))
 	children := make(map[string][]string)
 	folders := make(map[string]bool)
 	seen := make(map[string]bool)
 	for _, entry := range entries {
-		if needle != "" && !strings.Contains(strings.ToLower(entry.Path), needle) {
+		if needle != "" && !strings.Contains(app.RestoreSearchText(entry.Path), needle) {
 			continue
 		}
 		if entry.Kind == "dir" {
@@ -718,6 +754,10 @@ func restoreTree(entries []app.RestoreEntry, filter string) (map[string][]string
 	return children, folders
 }
 
+func (r *restoreViewState) needsSelection() bool {
+	return r.selectedPath == "" && len(r.selectedPaths) == 0 && (r.pickRequired || strings.TrimSpace(r.fileFilter.Text) != "")
+}
+
 func (r *restoreViewState) updateButtons() {
 	if r.selected.OmittedEntries() > 0 {
 		r.omittedFiles.Show()
@@ -731,15 +771,22 @@ func (r *restoreViewState) updateButtons() {
 			connection.Enable()
 		}
 	}
-	if r.ui.busy || r.loading || !r.entriesReady || r.selected.ID == "" || !filepath.IsAbs(r.destination.Text) {
+	if r.ui.busy || r.loading || !r.entriesReady || r.selected.ID == "" || !filepath.IsAbs(r.destination.Text) || r.needsSelection() {
 		r.restore.Disable()
 	} else {
 		r.restore.Enable()
 	}
-	if r.selectedPath == "" && len(r.selectedPaths) == 0 {
+	if r.selectedPath == "" && len(r.selectedPaths) == 0 && !r.needsSelection() {
 		r.clearSelection.Disable()
 	} else {
 		r.clearSelection.Enable()
+	}
+	label := tr("Add to restore")
+	if r.selectedPaths[r.selectedPath] {
+		label = tr("Deselect")
+	}
+	if r.addSelection.Text != label {
+		r.addSelection.SetText(label)
 	}
 	if r.selectedPath == "" || r.ui.busy {
 		r.addSelection.Disable()
@@ -754,7 +801,7 @@ func (r *restoreViewState) showOmittedFiles() {
 	omitted := append(append([]string(nil), point.SkippedLockedPaths...), point.SkippedSourcePaths...)
 	paths.SetText(strings.Join(omitted, "\n"))
 	summary := readout()
-	label := countLabel(point.OmittedEntries(), "source entry") + " omitted when this point was saved."
+	label := tr("%s omitted when this point was saved.", countLabel(point.OmittedEntries(), "source entry"))
 	if int64(len(omitted)) < point.OmittedEntries() {
 		label += " " + tr("The backup log lists all paths.")
 	}
@@ -828,7 +875,7 @@ func restoreSafetyMessage(point model.Snapshot, resuming bool) string {
 }
 
 func (r *restoreViewState) confirmRestore() {
-	if r.restore.Disabled() {
+	if r.restore.Disabled() || r.needsSelection() {
 		return
 	}
 	destination := filepath.Clean(r.destination.Text)
@@ -856,13 +903,34 @@ func (r *restoreViewState) confirmRestore() {
 	}
 	warning := readout()
 	warning.SetText(restoreSafetyMessage(point, resuming))
-	box := dialog.NewCustomConfirm(title, action, tr("Cancel"), container.NewVBox(confirm, widget.NewSeparator(), warning), func(yes bool) {
+	body := container.NewVBox(confirm, widget.NewSeparator(), warning)
+	if len(paths) > 0 {
+		// Keep the full set accessible without constructing thousands of labels.
+		selectionList := widget.NewList(func() int { return len(paths) }, func() fyne.CanvasObject {
+			item := widget.NewLabel("")
+			item.Truncation = fyne.TextTruncateEllipsis
+			return item
+		}, func(i int, o fyne.CanvasObject) { o.(*widget.Label).SetText(paths[i]) })
+		detail := caption("")
+		detail.Wrapping = fyne.TextWrapBreak
+		selectionList.OnSelected = func(i int) { detail.SetText(paths[i]) }
+		body.Add(container.NewGridWrap(fyne.NewSize(460, min(116, float32(len(paths))*40)), selectionList))
+		body.Add(detail)
+	}
+	if strings.TrimSpace(r.fileFilter.Text) != "" && (r.folders[selection] || len(paths) > 0) {
+		body.Add(caption(tr("Selected folders include all their contents, even files hidden by the filter.")))
+	}
+	migrate := widget.NewCheck(tr("Set up backups on this computer after restoring"), nil)
+	if history.Recovery != nil && !resuming && selection == "" && len(paths) == 0 && point.OmittedEntries() == 0 {
+		body.Add(widget.NewSeparator())
+		body.Add(migrate)
+		body.Add(caption(tr("Start a separate plan for the restored folder. Choose a new destination and schedule. The original backup stays unchanged.")))
+	}
+	box := dialog.NewCustomConfirm(title, action, tr("Cancel"), container.NewVScroll(body), func(yes bool) {
 		if !yes {
 			return
 		}
 		r.setMessage("")
-		r.openResult.Hide()
-		r.replaySQL.Hide()
 		r.ui.actionWithCompletion("Restore", func() (string, error) {
 			if history.FromReplica || history.Recovery != nil {
 				var result string
@@ -884,20 +952,51 @@ func (r *restoreViewState) confirmRestore() {
 		}, func() {
 			r.openResult.OnTapped = func() { r.ui.openFolder(destination) }
 			r.openResult.Show()
+			if migrate.Checked {
+				r.ui.protectRestoredFolder(destination)
+			}
 			if isRestoredArchive(destination) {
 				r.replaySQL.OnTapped = func() { r.prepareSQL(destination) }
 				r.replaySQL.Show()
 			}
 		})
 	}, r.ui.window)
-	box.Resize(fyne.NewSize(min(r.ui.window.Canvas().Size().Width-44, 590), min(r.ui.window.Canvas().Size().Height-50, 350)))
+	box.Resize(fyne.NewSize(min(r.ui.window.Canvas().Size().Width-44, 590), min(r.ui.window.Canvas().Size().Height-50, 437)))
 	box.Show()
 }
 
+// Do not clone the old machine's privileged configuration, credentials or
+// cleanup schedule. The new plan is written only on wizard confirmation.
+func (u *desktopUI) protectRestoredFolder(destination string) {
+	config := app.DefaultConfigPath()
+	if u.wizard != nil || u.recoveryWizard != nil {
+		return
+	}
+	name := ""
+	if needed, reconnect := setupState(config); needed && !app.PlanRemoved(config) {
+		if _, err := os.Lstat(config); reconnect || !errors.Is(err, os.ErrNotExist) {
+			dialog.ShowInformation(tr("Create a backup plan"), tr("Finish setting up the existing plan first. Your restored files are ready."), u.window)
+			return
+		}
+		name = "default"
+	}
+	u.showWizard(name, false)
+	u.wizard.addFolder(destination)
+	u.wizard.automatic.SetChecked(false)
+	u.wizard.prune.SetText(scheduleLabel("off", false))
+}
+
 func (u *desktopUI) openFolder(dir string) {
-	location, err := url.Parse(storage.NewFileURI(dir).String())
+	if !filepath.IsAbs(dir) {
+		u.message(tr("Open folder"), errors.New(tr("Choose an existing folder or enter its full path.")))
+		return
+	}
+	info, err := os.Stat(dir)
+	if err == nil && !info.IsDir() {
+		err = errors.New(tr("Choose an existing folder or enter its full path."))
+	}
 	if err == nil {
-		err = u.app.OpenURL(location)
+		err = u.revealDirectory(dir)
 	}
 	if err != nil {
 		u.message(tr("Open folder"), err)

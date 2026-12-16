@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
 	"gopkg.in/yaml.v3"
 
 	"sovrel.local/sovrel/internal/engine"
@@ -63,13 +64,28 @@ func (request DesktopSetup) destination(prefix string) (store.Config, error) {
 	return c, nil
 }
 
+// Resolve the nearest existing ancestor too. A new destination can sit
+// below an alias (/var and /private/var on macOS, for example).
+func desktopCanonicalPath(p string) string {
+	original := filepath.Clean(p)
+	current := original
+	for {
+		if real, e := filepath.EvalSymlinks(current); e == nil {
+			suffix, e := filepath.Rel(current, original)
+			if e == nil && filepath.IsLocal(suffix) {
+				return filepath.Join(real, suffix)
+			}
+			return original
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return original
+		}
+		current = parent
+	}
+}
 func desktopPathInside(path, parent string) bool {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
-		parent = resolved
-	}
+	path, parent = desktopCanonicalPath(path), desktopCanonicalPath(parent)
 	relative, err := filepath.Rel(parent, path)
 	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
@@ -311,18 +327,31 @@ type RestoreSearchResult struct {
 // SearchRestoreFiles reads authenticated manifests once per point while
 // keeping the result set bounded for a desktop search dialog.
 func (h DesktopHistory) SearchRestoreFiles(ctx context.Context, query string, limit int) ([]RestoreSearchResult, error) {
-	return h.searchFiles(ctx, query, limit, nil)
-}
-func (h DesktopHistory) FileVersions(ctx context.Context, point model.Snapshot, path string) ([]RestoreSearchResult, error) {
-	return h.searchFiles(ctx, path, 250, &point)
-}
-func (h DesktopHistory) searchFiles(ctx context.Context, query string, limit int, scope *model.Snapshot) ([]RestoreSearchResult, error) {
-	if scope == nil {
-		query = strings.ToLower(strings.TrimSpace(query))
-	}
+	query = RestoreSearchText(strings.TrimSpace(query))
 	if query == "" {
 		return nil, errors.New("enter a file name to search")
 	}
+	return h.searchFiles(ctx, limit, nil, func(name string) bool {
+		return strings.Contains(RestoreSearchText(name), query)
+	})
+}
+
+// RestoreSearchText produces a comparison key for text filters only. Keep the
+// stored path unchanged for selecting and restoring the matching file.
+func RestoreSearchText(name string) string {
+	return strings.ToLower(norm.NFC.String(name))
+}
+
+// The tree already supplies a stored path. Keep byte-exact selection even
+// on filesystems that can hold both Unicode spellings side by side.
+func (h DesktopHistory) FileVersions(ctx context.Context, point model.Snapshot, path string) ([]RestoreSearchResult, error) {
+	if path == "" {
+		return nil, errors.New("enter a file name to search")
+	}
+	return h.searchFiles(ctx, 250, &point, func(name string) bool { return name == path })
+}
+
+func (h DesktopHistory) searchFiles(ctx context.Context, limit int, scope *model.Snapshot, match func(string) bool) ([]RestoreSearchResult, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 250
 	}
@@ -346,7 +375,7 @@ func (h DesktopHistory) searchFiles(ctx context.Context, query string, limit int
 		}
 		err := engine.VisitSnapshotEntries(ctx, s, v, points[i].ID, func(entries []model.Entry) error {
 			for _, entry := range entries {
-				if (entry.Kind != "file" && entry.Kind != "hardlink") || (scope != nil && entry.Path != query) || (scope == nil && !strings.Contains(strings.ToLower(entry.Path), query)) {
+				if (entry.Kind != "file" && entry.Kind != "hardlink") || !match(entry.Path) {
 					continue
 				}
 				result = append(result, RestoreSearchResult{Snapshot: points[i], Path: entry.Path, Size: entry.Size})
@@ -508,6 +537,10 @@ func (h DesktopHistory) RestoreOfflinePaths(ctx context.Context, id string, path
 }
 
 func (h DesktopHistory) restoreOffline(ctx context.Context, id string, paths []string, destination string) error {
+	return h.restoreOfflineWithLog(ctx, id, paths, destination, nil)
+}
+
+func (h DesktopHistory) restoreOfflineWithLog(ctx context.Context, id string, paths []string, destination string, journal *runLog) error {
 	if h.Recovery == nil && !h.FromReplica || !filepath.IsAbs(destination) {
 		return errors.New("choose a recovery kit and an absolute restore destination")
 	}
@@ -528,5 +561,5 @@ func (h DesktopHistory) restoreOffline(ctx context.Context, id string, paths []s
 		defer transfers.close()
 		s = transfers
 	}
-	return maint.RestorePathsWithProgress(ctx, s, v, id, paths, destination, "", observeRestore(ctx, nil))
+	return maint.RestorePathsWithProgress(ctx, s, v, id, paths, destination, "", observeRestore(ctx, journal))
 }

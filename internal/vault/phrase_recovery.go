@@ -89,7 +89,7 @@ func PhraseRecoveryID(ctx context.Context, s store.Store) (string, error) {
 // remote repository. A repository initialized before this format must first be
 // enrolled from a machine that still has its local vault, or use its kit.
 func RecoverWithPhrase(ctx context.Context, s store.Store, phrase []byte) (*Vault, error) {
-	if err := checkPassphrase(phrase); err != nil {
+	if err := ValidatePassphrase(phrase); err != nil {
 		return nil, err
 	}
 	header, err := s.Get(ctx, recoveryKey)
@@ -164,7 +164,7 @@ func EnsurePhraseRecovery(ctx context.Context, s store.Store, localPath, secretP
 		return err
 	}
 	defer clear(phrase)
-	if err := checkPassphrase(phrase); err != nil {
+	if err := ValidatePassphrase(phrase); err != nil {
 		return err
 	}
 	verifyExisting := func() error {

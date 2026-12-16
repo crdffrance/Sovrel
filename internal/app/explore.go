@@ -118,9 +118,9 @@ func (h DesktopHistory) Preview(ctx context.Context, id, name string) ([]byte, e
 }
 
 type Differences struct {
-	Added, Modified, Missing int
-	Partial                  bool
-	Samples                  []string
+	Added, Modified, Missing, Moved int
+	Partial                         bool
+	Samples                         []string
 }
 
 func (h DesktopHistory) Compare(ctx context.Context, before, after string) (d Differences, err error) {
@@ -140,6 +140,12 @@ func (h DesktopHistory) Compare(ctx context.Context, before, after string) (d Di
 	if a.Host != b.Host || a.Job != b.Job {
 		return d, errors.New("choose two restore points from the same source")
 	}
+	return compareEntries(ctx, a, b)
+}
+
+// Match only unique, identical regular files that disappeared and appeared
+// at different paths. Never infer moves across omissions or ambiguous copies.
+func compareEntries(ctx context.Context, a, b model.Snapshot) (d Differences, err error) {
 	d.Partial = a.OmittedEntries() != 0 || b.OmittedEntries() != 0
 	add := func(kind, name string) {
 		if len(d.Samples) < 500 {
@@ -151,9 +157,66 @@ func (h DesktopHistory) Compare(ctx context.Context, before, after string) (d Di
 		e := &a.Entries[i]
 		old[e.Path] = e
 	}
+	type match struct {
+		prior              *model.Entry
+		oldCount, newCount int
+		stillHere          bool
+	}
+	candidates := make(map[string]match)
+	// Repeated first chunks can make a match ambiguous. The full sequence
+	// must still match. Only allocate the index if there are new paths.
+	if !d.Partial {
+		for _, e := range b.Entries {
+			if ctx.Err() != nil {
+				return d, ctx.Err()
+			}
+			if old[e.Path] == nil && e.Kind == "file" && len(e.Chunks) > 0 {
+				candidates[e.Chunks[0]] = match{}
+			}
+		}
+	}
+	if len(candidates) > 0 {
+		for _, e := range a.Entries {
+			if e.Kind != "file" || len(e.Chunks) == 0 {
+				continue
+			}
+			if m, ok := candidates[e.Chunks[0]]; ok {
+				m.prior = old[e.Path]
+				m.oldCount++
+				candidates[e.Chunks[0]] = m
+			}
+		}
+		for _, e := range b.Entries {
+			if prev := old[e.Path]; prev != nil && prev.Kind == "file" && len(prev.Chunks) > 0 {
+				if m, ok := candidates[prev.Chunks[0]]; ok {
+					m.stillHere = true
+					candidates[prev.Chunks[0]] = m
+				}
+			}
+			if e.Kind != "file" || len(e.Chunks) == 0 {
+				continue
+			}
+			if m, ok := candidates[e.Chunks[0]]; ok {
+				m.newCount++
+				candidates[e.Chunks[0]] = m
+			}
+		}
+	}
 	for _, e := range b.Entries {
+		if ctx.Err() != nil {
+			return d, ctx.Err()
+		}
 		prev := old[e.Path]
 		if prev == nil {
+			if e.Kind == "file" && len(e.Chunks) > 0 {
+				m := candidates[e.Chunks[0]]
+				if m.oldCount == 1 && m.newCount == 1 && !m.stillHere && m.prior.Size == e.Size && slices.Equal(m.prior.Chunks, e.Chunks) {
+					d.Moved++
+					add("→", m.prior.Path+" → "+e.Path)
+					delete(old, m.prior.Path)
+					continue
+				}
+			}
 			d.Added++
 			add("+", e.Path)
 		} else if prev.Kind != e.Kind || prev.Mode != e.Mode || prev.UID != e.UID || prev.GID != e.GID || !maps.EqualFunc(prev.Attributes, e.Attributes, bytes.Equal) || prev.Target != e.Target || prev.Size != e.Size || !slices.Equal(prev.Chunks, e.Chunks) {

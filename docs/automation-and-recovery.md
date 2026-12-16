@@ -2,6 +2,8 @@
 
 These features are available in CRDF Sovrel v0.1.59 and later. Existing repositories keep their format. Keep your original credentials and check at least one recovery on another machine.
 
+For v0.2.0 and later, see [disaster drills and conditional repair](cli.md#recovery-without-this-computer).
+
 ## Remember a recovery phrase on this device
 
 In **Restore from an existing backup**, test the location and choose a phrase. **Save the phrase in this account’s keyring** is off by default. After successfully opening a backup with restore points, Sovrel can store the original phrase in macOS Keychain, Windows Credential Manager or a Linux Secret Service (install the optional `libsecret-tools` package on Debian). Windows supports up to 2,560 UTF-8 bytes for this option. If saving fails, the backup remains open.
@@ -95,6 +97,15 @@ sovrel --plan laptop template import schedule.yaml --apply
 - On Linux, inotify watches directories while the agent runs. After downtime or if no journal is available, a catch-up scan covers changes that could have been missed.
 
 An interrupted directory watcher retries with backoff. Filesystem events are hints. Ordinary scheduled backups still scan the sources. Reconnection uses the repository header, so an empty mount directory is insufficient.
+
+**Automation → Watch selected files or folders** limits which changes trigger extra scans. Enter absolute paths inside configured sources. An empty list watches all sources. Each trigger backs up the entire plan, including other jobs. Parent changes or missed events can also request a scan. Keep the normal schedule enabled. Events are grouped, so intermediate edits may be absent from the next point.
+
+```sh
+sovrel agent schedule --watch-changes --watch-path /srv/docs/budget.xlsx --watch-path /srv/docs/contracts
+sovrel agent schedule --watch-path=
+```
+
+Enable **Quiet scheduled backups during limit hours** in **Automation**, or run `sovrel agent schedule --quiet --limit-hours 08:00-18:00`. Disable it with `sovrel agent schedule --quiet=false`. Scheduled backups starting inside `transfer_hours` use one worker and pace chunk processing at 16 MiB/s until completion. Blank hours cover the entire day. Manual backups, restores, database export processes and metadata scans are unaffected. Configure transfer limits separately. Allow longer for the first backup.
 
 The template contains backup and verification intervals, daily time, adaptive mode, battery behavior and bandwidth settings. Preview is the default. Applying a template can enable or pause automated backups. Sources, credentials, destination, encryption, retention, pins and cleanup schedule stay with the receiving plan.
 

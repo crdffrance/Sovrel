@@ -99,6 +99,17 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 			t.Fatalf("unexpected search result: %+v", hit)
 		}
 	}
+	// Match composed and decomposed accents in text searches, but a tree
+	// selection must not silently switch to a different archive path.
+	history := DesktopHistory{ConfigPath: configFile}
+	accented, e := history.SearchRestoreFiles(t.Context(), "E\u0301TE\u0301", 2)
+	if e != nil || len(accented) != 2 || accented[0].Path != hits[0].Path {
+		t.Fatal("Unicode search lost stored spelling", accented, e)
+	}
+	other := strings.ReplaceAll(hits[0].Path, "é", "e\u0301")
+	if exact, e := history.FileVersions(t.Context(), hits[0].Snapshot, other); e != nil || len(exact) != 0 {
+		t.Fatal("exact selection crossed spellings", exact, e)
+	}
 	versionEntries, err := (DesktopHistory{ConfigPath: configFile}).Entries(context.Background(), hits[0].Snapshot.ID)
 	if err != nil {
 		t.Fatal(err)

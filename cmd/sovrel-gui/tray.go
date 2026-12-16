@@ -60,6 +60,16 @@ type backupTray struct {
 	detailAt                     time.Time
 }
 
+func (u *desktopUI) showDesktopWindow() {
+	if u.stopTrayGuard != nil {
+		u.stopTrayGuard()
+		u.stopTrayGuard = nil
+	}
+	u.windowHidden = false
+	u.syncMotion()
+	u.window.Show()
+}
+
 func (u *desktopUI) configureTray(desk desktop.App, icon fyne.Resource) {
 	status := fyne.NewMenuItem(tr(trayIdleText), nil)
 	status.Disabled = true
@@ -68,9 +78,7 @@ func (u *desktopUI) configureTray(desk desktop.App, icon fyne.Resource) {
 	quit.IsQuit = true // Fyne otherwise appends its own localized Quit item.
 	menu := fyne.NewMenu(productName, status, fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem(tr("Open %s", productName), func() {
-			u.windowHidden = false
-			u.syncMotion()
-			u.window.Show()
+			u.showDesktopWindow()
 			u.window.RequestFocus()
 		}),
 		backup,

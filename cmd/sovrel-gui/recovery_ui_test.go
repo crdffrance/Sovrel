@@ -68,8 +68,20 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 		}
 		u.dispatch(func() { w.prefill(location) })
 	}
+	if location.RepositoryType == "local" {
+		// The folder selected at creation should also work on its own after
+		// the original profile and the generated prefix have been lost.
+		u.dispatch(func() { w.form.prefix.SetText("") })
+	}
 	u.dispatch(func() { test.Tap(w.form.test) })
 	waitForError(0, productName+" backup found")
+	if location.RepositoryType == "local" {
+		u.dispatch(func() {
+			if w.form.prefix.Text != location.Prefix || !w.checked {
+				t.Errorf("wrong discovered folder: %q", w.form.prefix.Text)
+			}
+		})
+	}
 	u.dispatch(func() {
 		if w.useKit.Checked != (saved.SecretMode != "phrase") {
 			t.Errorf("wizard chose the wrong default recovery method for mode %q", saved.SecretMode)
@@ -79,6 +91,31 @@ func testExistingBackupRecovery(t *testing.T, u *desktopUI, config, restored str
 		}
 	})
 	if testErrors {
+		// With two possible repositories, continuing must stop at a choice.
+		other := filepath.Join(location.LocalPath, "sovrel", "other-computer", "repo")
+		if err := os.MkdirAll(other, 0700); err != nil {
+			t.Fatal(err)
+		}
+		header, err := os.ReadFile(filepath.Join(location.LocalPath, location.Prefix, "repo", "recovery-v1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(other, "recovery-v1"), header, 0600); err != nil {
+			t.Fatal(err)
+		}
+		u.dispatch(func() { w.form.prefix.SetText(""); test.Tap(w.next) })
+		waitForError(0, "Several backups found")
+		u.dispatch(func() {
+			if w.locations.Hidden || len(w.locations.Options) != 2 || w.checked {
+				t.Error("ambiguous backup advanced without a choice")
+			}
+			w.locations.SetSelected(location.Prefix)
+			if !w.locations.Hidden || w.form.prefix.Text != location.Prefix || w.checked {
+				t.Error("selected prefix did not invalidate the previous check")
+			}
+			test.Tap(w.form.test)
+		})
+		waitForError(0, productName+" backup found")
 		// A changed path invalidates the previously successful source test.
 		u.dispatch(func() {
 			w.form.prefix.SetText("missing-prefix")

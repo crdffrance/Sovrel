@@ -41,7 +41,8 @@ def run_command(binary, config, work, name, args):
             if proc.returncode:
                 raise RuntimeError(f"{name} exited with {proc.returncode}; see {err_path}")
     rss_bytes = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
-    return (out_path.read_text(), round(time.monotonic() - start, 3), rss_bytes)
+    return (out_path.read_text(), round(time.monotonic() - start, 3), rss_bytes,
+            round(usage.ru_utime + usage.ru_stime, 3))
 
 
 def main():
@@ -49,7 +50,11 @@ def main():
     parser.add_argument("directory", type=Path, help="existing empty scratch directory")
     parser.add_argument("--binary", required=True, type=Path, help="sovrel executable to test")
     parser.add_argument("--files", type=int, default=100_000, help="multiple of 100; default 100000")
+    parser.add_argument("--full-restore", action="store_true", help="restore and check every file at each point")
+    parser.add_argument("--ci", action="store_true", help="enforce the 3200-file smoke-test budgets")
     args = parser.parse_args()
+    if args.ci and (args.files != 3200 or not args.full_restore):
+        parser.error("--ci requires --files 3200 --full-restore")
     base = args.directory
     binary = args.binary.resolve(strict=True)
     if base.is_symlink() or not base.is_dir() or any(base.iterdir()):
@@ -93,7 +98,7 @@ def main():
         if stage == "changed-1pct":
             for i in range(0, args.files, 100):
                 (source / filename(i)).write_bytes(content(i, True))
-        stdout, seconds, rss_bytes = run(stage, "backup", "bench")
+        stdout, seconds, rss_bytes, cpu_seconds = run(stage, "backup", "bench")
         record = next(json.loads(line) for line in stdout.splitlines() if line.startswith("{"))
         stats = record["Stats"]
         packed = sum(p.stat().st_size for p in (objects / "packs").iterdir() if p.is_file())
@@ -108,23 +113,41 @@ def main():
             if stats["read_bytes"] != expected or stats["new_bytes"] != expected:
                 raise RuntimeError(f"changed pass must read exactly the modified 1%: {stats}")
         result = dict(stage=stage, files=args.files, seconds=seconds, max_rss_bytes=rss_bytes,
-                      physical_new_pack_bytes=delta, snapshot=record["Snapshot"], stats=stats)
+                      cpu_seconds=cpu_seconds, physical_new_pack_bytes=delta, snapshot=record["Snapshot"], stats=stats)
         results.append(result)
         print(json.dumps(result), flush=True)
 
-    run("verify", "verify", "--full")
+    _, verify_seconds, verify_rss, verify_cpu = run("verify", "verify", "--full")
     for result in results:
         stage = result["stage"]
         rel = filename(0)
         dest = work / ("restore-" + stage)
-        run("restore-sample-" + stage, "restore", result["snapshot"],
-            "--path", "files/" + rel.as_posix(), "--to", str(dest))
+        selection = [] if args.full_restore else ["--path", "files/" + rel.as_posix()]
+        _, duration, rss, cpu = run("restore-" + stage, "restore", result["snapshot"],
+                                    *selection, "--to", str(dest))
+        result.update(restore_seconds=duration, restore_cpu_seconds=cpu,
+                      restore_max_rss_bytes=rss, restored_files=args.files if args.full_restore else 1,
+                      verify_all_seconds=verify_seconds, verify_all_cpu_seconds=verify_cpu,
+                      verify_all_max_rss_bytes=verify_rss)
+        if args.full_restore:
+            for i in range(args.files):
+                expected = content(i, stage == "changed-1pct" and i % 100 == 0)
+                if (dest / "files" / filename(i)).read_bytes() != expected:
+                    raise RuntimeError(f"{stage} restored incorrect bytes for {filename(i)}")
+            if sum(p.is_file() for p in dest.rglob("*")) != args.files:
+                raise RuntimeError(f"{stage} restored unexpected files")
         data = (dest / "files" / rel).read_bytes()
         if data != content(0, stage == "changed-1pct"):
             raise RuntimeError(f"{stage}: restored sample differs from expected bytes")
         result["restored_sample_sha256"] = hashlib.sha256(data).hexdigest()
     (work / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-    print("Full verification and sample restore passed for all three snapshots.")
+    for row in results:
+        print(f"{row['stage']} backup {row['seconds']}s, restore {row['restore_seconds']}s, "
+              f"CPU {row['cpu_seconds']}s / {row['restore_cpu_seconds']}s")
+        if args.ci and (max(row["seconds"], row["restore_seconds"], verify_seconds) > 90 or
+                        max(row["max_rss_bytes"], row["restore_max_rss_bytes"], verify_rss) > 1024**3):
+            raise RuntimeError("3200-file benchmark exceeded 90 s or 1 GiB per operation")
+    print("Verification and restore checks passed for all three snapshots.")
 
 
 if __name__ == "__main__":

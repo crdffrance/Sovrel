@@ -107,3 +107,27 @@ func TestReplicaReplaysInterruptedPackAndRejectsDifferentObject(t *testing.T) {
 		t.Fatalf("different existing replica object accepted: %v", err)
 	}
 }
+
+func TestSyncDoesNotTrustListings(t *testing.T) {
+	ctx := t.Context()
+	s, err := New(ctx, Config{LocalPath: filepath.Join(t.TempDir(), "copy")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.(*localStore).Close()
+	key := "packs/fixture"
+	data := []byte("expected bytes")
+	if err := syncExact(ctx, s, key, data, true); err != nil {
+		t.Fatal("missing listed object was not created", err)
+	}
+	noWrites := failedReplicaPut{s, key}
+	if err := syncExact(ctx, noWrites, key, data, true); err != nil {
+		t.Fatal("unnecessary upload", err)
+	}
+	if err := syncExact(ctx, noWrites, key, []byte("different data"), true); err == nil {
+		t.Fatal("accepted corrupted content")
+	}
+	if err := syncExact(ctx, noWrites, key, data, false); err == nil {
+		t.Fatal("ignored failed conditional write")
+	}
+}

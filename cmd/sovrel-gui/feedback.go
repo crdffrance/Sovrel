@@ -130,6 +130,7 @@ type resultNotice struct {
 	view            *fyne.Container
 	heading, detail *widget.Label
 	mark            *healthBadge
+	action          *widget.Button
 	enter           entrance
 	expires         *time.Timer
 	generation      uint64
@@ -142,6 +143,7 @@ func (n *resultNotice) hide() {
 		n.expires = nil
 	}
 	n.view.Hide()
+	n.action.OnTapped = nil
 }
 func (u *desktopUI) resultLayer() fyne.CanvasObject {
 	n := &resultNotice{heading: title(""), detail: caption(""), mark: newHealthBadge()}
@@ -151,9 +153,9 @@ func (u *desktopUI) resultLayer() fyne.CanvasObject {
 	n.detail.Truncation = fyne.TextTruncateEllipsis
 	closeButton := widget.NewButtonWithIcon("", theme.CancelIcon(), n.hide)
 	closeButton.Importance = widget.LowImportance
-	open := widget.NewButton(tr("Activity"), func() { n.hide(); u.tabs.SelectIndex(activityView) })
-	open.Importance = widget.LowImportance
-	n.view = surface(inset(container.NewBorder(nil, nil, container.NewCenter(n.mark.icon), container.NewHBox(open, closeButton), container.NewVBox(n.heading, n.detail)), 8, 12), surfaceColor, 13, true)
+	n.action = widget.NewButton(tr("Activity"), nil)
+	n.action.Importance = widget.LowImportance
+	n.view = surface(inset(container.NewBorder(nil, nil, container.NewCenter(n.mark.icon), container.NewHBox(n.action, closeButton), container.NewVBox(n.heading, n.detail)), 8, 12), surfaceColor, 13, true)
 	n.view.Hide()
 	return container.New(noticeLayout{}, n.enter.wrap(n.view))
 }
@@ -169,10 +171,25 @@ func (noticeLayout) Layout(o []fyne.CanvasObject, s fyne.Size) {
 }
 func (u *desktopUI) showResult(event activityResult, details string) {
 	n := u.fx.notice
-	if n == nil || u.windowHidden || u.busy || u.wizard != nil || u.recoveryWizard != nil {
+	if n == nil || u.windowHidden || u.privacy.locked || u.busy || u.wizard != nil || u.recoveryWizard != nil {
 		return
 	}
 	n.hide()
+	// Capture the completed restore's folder even if the user later changes plans.
+	label := "Activity"
+	action := func() { u.tabs.SelectIndex(activityView) }
+	if event.Operation == "Restore" && event.Outcome == "Completed" && !u.restore.openResult.Hidden && u.restore.openResult.OnTapped != nil {
+		label, action = "Open folder", u.restore.openResult.OnTapped
+	}
+	n.action.SetText(tr(label))
+	generation := n.generation
+	n.action.OnTapped = func() {
+		if generation != n.generation || u.privacy.locked || u.windowHidden {
+			return
+		}
+		n.hide()
+		action()
+	}
 	heading := tr(event.Operation) + " · " + tr(event.Outcome)
 	if details == "" {
 		details = event.Plan
@@ -192,11 +209,10 @@ func (u *desktopUI) showResult(event activityResult, details string) {
 		n.mark.set(u, "error")
 	}
 	n.enter.play(u)
-	gen := n.generation
 	if event.Outcome == "Completed" {
 		n.expires = time.AfterFunc(5*time.Second, func() {
 			u.dispatch(func() {
-				if gen == n.generation {
+				if generation == n.generation {
 					n.hide()
 				}
 			})

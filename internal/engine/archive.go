@@ -53,10 +53,10 @@ func (b *writer) archiveMember(f model.ArchiveFile, guard protectedPaths) error 
 		return err
 	}
 	if guard.contains(f.Path, st) || guard.contains(resolved, st) {
-		return errors.New("protected SQL archive input")
+		return errors.New("protected archive input")
 	}
 	if !st.Mode().IsRegular() || st.Size() != f.Size || !st.ModTime().Equal(f.ModTime) || f.Validate == nil {
-		return errors.New("SQL archive input changed")
+		return errors.New("archive input changed")
 	}
 	item := sourceItem{Info: st, Root: root, Rel: base, Abs: f.Path, Archive: &f, Entry: model.Entry{Path: f.Name, Kind: "file", Size: st.Size(), Mtime: st.ModTime(), Mode: 0600}}
 	// Bypass hard-link coalescing for independently validated archive members.
@@ -65,7 +65,7 @@ func (b *writer) archiveMember(f model.ArchiveFile, guard protectedPaths) error 
 		return err
 	}
 	if e.Kind != "file" {
-		return errors.New("SQL archive members must be independent files")
+		return errors.New("archive members must be independent files")
 	}
 	b.stats.Files++
 	b.snap.Entries = append(b.snap.Entries, e)

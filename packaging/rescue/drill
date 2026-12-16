@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+umask 077
+dir=$(mktemp -d /root/test.XXXXXX)
+trap 'rm -rf "$dir"' EXIT
+cd "$dir"
+mkdir input
+head -c 8192 /dev/urandom >input/sample
+head -c 32 /dev/urandom >secret
+export SOVREL_CONFIG="$dir/plan.yaml"
+sovrel keygen --private "$dir/private" --public "$dir/public"
+cat >plan.yaml <<YAML
+host: rescue
+repository: {local_path: $dir/repo}
+local_vault: $dir/vault
+secret_file: $dir/secret
+recovery_public_key: $dir/public
+cache_dir: $dir/cache
+backups:
+  - path: $dir/input
+YAML
+fingerprint=$(sovrel init | awk '/^repository fingerprint/ {print $3}')
+test -n "$fingerprint"
+sovrel backup --all
+sovrel verify --full
+mv vault lost-vault
+sovrel --read-only --identity "$dir/private" --fingerprint "$fingerprint" restore latest --to "$dir/restored"
+cmp input/sample restored/input/sample
+echo 'SOVREL RESCUE DRILL PASSED'

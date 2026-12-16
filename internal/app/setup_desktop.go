@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"sovrel.local/sovrel/internal/engine"
+	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
@@ -97,6 +99,21 @@ func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
 		return resumeDesktopSetup(ctx, layout)
 	}
 	return setupDesktopWithLayout(ctx, request, layout)
+}
+
+// EstimateDesktopSources is opt-in. It never opens a repository or reads
+// file contents. Use the same walker and secret exclusions as the backup.
+func EstimateDesktopSources(ctx context.Context, sources []string) (int64, int64, int64, error) {
+	layout, _, err := desktopSetupLayout()
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	c := Config{CacheDir: layout.cache, ProtectedPaths: setupProtectedPaths(layout)}
+	job := model.Job{Name: "estimate"}
+	for i, source := range sources {
+		job.Roots = append(job.Roots, model.Root{Name: fmt.Sprintf("source-%d", i+1), Path: source})
+	}
+	return engine.EstimateSelection(ctx, c.options(layout.config), job)
 }
 
 func desktopSetupLayout() (setupLayout, bool, error) {
@@ -375,8 +392,8 @@ func setupDesktopWithLayout(ctx context.Context, request DesktopSetup, layout se
 			return "", err
 		}
 	} else {
-		if len(request.Phrase) < 24 || len(request.Phrase) > 4096 || strings.ContainsAny(request.Phrase, "\x00\r\n") {
-			return "", errors.New("secret phrase must contain 24 to 4096 characters on one line")
+		if err := vault.ValidatePassphrase([]byte(request.Phrase)); err != nil {
+			return "", err
 		}
 		secretContent = append([]byte(request.Phrase), '\n')
 	}

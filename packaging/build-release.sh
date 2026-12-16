@@ -41,6 +41,7 @@ for platform in linux dsm; do
   install -m 0644 README.md "$stage/README.md"
   install -m 0644 LICENSE "$stage/LICENSE"
   mkdir -p "$stage/docs/screenshots" "$stage/packaging/assets"
+  install -m 0644 docs/*.md "$stage/docs/"
   install -m 0644 docs/screenshots/*.png docs/screenshots/README.md "$stage/docs/screenshots/"
   install -m 0644 packaging/assets/Sovrel.png "$stage/packaging/assets/Sovrel.png"
   if [[ $platform == linux ]]; then

@@ -1,0 +1,26 @@
+#!/bin/busybox sh
+export PATH=/bin HOME=/root
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+while read -r mod; do
+    case "$mod" in
+      crct10dif-pclmul.ko|crc32c-intel.ko) insmod "/lib/modules/$mod" 2>/dev/null || true ;;
+      *) insmod "/lib/modules/$mod" || echo "Driver unavailable: $mod" ;;
+    esac
+done </etc/modules
+umask 077
+cd /root
+chmod 1777 /tmp
+echo
+echo 'CRDF Sovrel recovery shell (offline)'
+sovrel version
+echo 'No disks mounted. Run blkid to identify volumes.'
+echo 'Use /mnt/repo for read-only access and /mnt/output for a separate restore target.'
+echo 'Run rescue-files [repository-subfolder] after mounting both volumes.'
+echo 'The default is /mnt/repo/backup. Recovery writes to /mnt/output/recovered.'
+echo 'Use sovrel help for commands or rescue-drill for a test in memory.'
+echo 'Unmount any disks, then use poweroff -f to shut down.'
+while :; do setsid cttyhack sh -i; done

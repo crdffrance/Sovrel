@@ -4,6 +4,8 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/dialog"
@@ -59,9 +61,24 @@ func loadDesktopMessages(code string) (map[string]string, error) {
 	if err := json.Unmarshal(data, &messages); err != nil {
 		return nil, err
 	}
+	messages["@locale"] = code
 	return messages, nil
 }
 
+func weekdayNames() []string {
+	names := strings.Fields(tr("Mo Tu We Th Fr Sa Su"))
+	if len(names) != 7 {
+		return []string{"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"}
+	}
+	return names
+}
+func shortDate(t time.Time) string {
+	months := strings.Fields(tr("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"))
+	if len(months) != 12 {
+		return t.Format("2006-01-02")
+	}
+	return fmt.Sprintf("%d %s %d", t.Day(), months[t.Month()-1], t.Year())
+}
 func tr(message string, args ...any) string {
 	return translateMessage(desktopMessages, message, args...)
 }

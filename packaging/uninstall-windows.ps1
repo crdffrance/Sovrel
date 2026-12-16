@@ -121,7 +121,25 @@ if (-not $KeepData) {
     Remove-SovrelTree $admin
     Remove-SovrelTree $kit
 }
-if (-not $ExternalInstaller) { Remove-SovrelTree $install }
+# Older Inno uninstall logs delete the active filename unconditionally.
+# Preserve a kept policy inside the same administrator-owned directory.
+$policy = Join-Path $install 'sovrel.exe.update-policy'
+$savedPolicy = Join-Path $install 'sovrel.saved-update-policy'
+if ($KeepData -and (Test-Path -LiteralPath $policy -PathType Leaf)) {
+    Move-Item -LiteralPath $policy -Destination $savedPolicy -Force
+}
+if (-not $KeepData -and (Test-Path -LiteralPath $savedPolicy)) {
+    Remove-Item -LiteralPath $savedPolicy -Force
+}
+if (-not $ExternalInstaller) {
+    if ($KeepData -and (Test-Path -LiteralPath $savedPolicy -PathType Leaf)) {
+        foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($install)) {
+            if ($entry -ine $savedPolicy) { Remove-SovrelTree $entry }
+        }
+    } else {
+        Remove-SovrelTree $install
+    }
+}
 Write-Host 'CRDF Sovrel removed. Remote backups remain.'
 # A missing or already-stopped Scheduled Task can make schtasks return 1 even
 # though removal succeeded. Do not leak that stale native exit code to the

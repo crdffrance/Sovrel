@@ -6,6 +6,60 @@ Use the Go version in [go.mod](../go.mod). For a Linux build with UI tests, inst
 
 To rerun a failed tagged release, rerun its existing Actions job. To dispatch the workflow again, select the version tag itself with `gh workflow run release.yml --ref vX.Y.Z`. The builds use the commit selected by the GitHub event. The release workflow checks that the tag points to that commit and is reachable from `main`.
 
+## DSM installer in a disposable container
+
+Run `bash tests/dsm-package.sh /path/to/extracted-dsm-directory` with Docker and a matching native architecture. Preload `debian:bookworm-slim`. Only the package is mounted, read-only. The test uses a container-local `/volume1`, disables networking, backs up a Unicode filename, checks a keep-data reinstall and verifies that the external repository survives full removal. This test does not run Synology Task Scheduler.
+
+## Installed Windows desktop
+
+Use a disposable Windows VM, a synthetic local plan and an older installer. Record the SHA-256 hash of a test file and its restore point ID. Run the checks below on separate disposable profiles.
+
+**Before migration**, if the legacy plan is readable by a standard user, install the candidate and keep the system agent stopped. With that account run `sovrel verify --restore-test` and `sovrel verify --full --restore-drill`. Repeat with **Full verification** and **Test my restore → Local vault**. Check that no new `.restore-test-*` or `.restore-drill-*` directories remain in Local AppData or the cache. Confirm that the configuration and keys have the same hashes and permissions. In Explorer, restore the oldest version to a directory containing a newer namesake. Compare the numbered copy with the older hash. Check that both the source and the existing file retain their original contents.
+
+**Protected profile.** Review and migrate the test plan using the [system plan instructions](cli.md#system-and-personal-plans).
+
+1. Confirm a standard user cannot read the protected configuration. From Explorer choose **Restore with CRDF Sovrel…** on the backed-up file. Cancel the Windows prompt. The application must not show an empty profile or open protected data.
+2. Repeat and approve in the test session. Choose the earlier version, save it to an empty folder and compare SHA-256 hashes. The original source must be unchanged.
+3. Reinstall with an existing enabled system task. Wait for `sovrel agent status` to show `daemon=running`. Verify a new automatic point and restore both versions. Compare the results with their recorded hashes and run `sovrel verify --full --restore-drill`.
+4. Disable the agent in Sovrel, reinstall and confirm it stays off. Verify that a legacy plan awaiting administrator review is never started by the installer.
+
+## Installed Linux desktop
+
+Use a fresh disposable Debian VM with systemd, a desktop account and a tray host such as xfce4-panel. Keep the backup destination outside the profile and source tree. Use test secrets and synthetic data.
+
+After installation, test with a fresh home directory that has no `.cache`. Run `sovrel-gui --smoke-test` from the desktop session. Check that `~/.cache` is private, that Fyne creates its application cache and that no cache errors appear. Repeat with a new absolute `XDG_CACHE_HOME`. Existing directory permissions must stay unchanged.
+
+1. Unpack the matching Linux archive. Run `sudo ./install.sh --desktop --no-setup` and start a new login session as a normal user. Check `systemctl --user is-active default.target`.
+2. In the installed GUI, create a local plan for a folder containing a known file. Test the destination, enable automatic backup and enter a test phrase. Confirm the schedule checkbox stays in place. Save the kit separately and wait for an automatic point. Check `systemctl --user is-active sovrel-agent.service`.
+3. Restart the guest and sign in. Change the file, close the window and select **Back up now** in the tray. Reopen Sovrel, restore both points into separate empty directories and compare each with its original using `cmp`. Run `sovrel verify --full --restore-drill` as the desktop user.
+4. On another disposable profile without an active user service manager, repeat setup. Confirm that the warning leaves the kit instructions and manual backup available. With a notification server, leave the plan enabled for at least 20 seconds. Expect a single stopped-agent notification. The successful manual operation should stay complete and should not produce a failure alert.
+5. On a disposable system installation, run `sudo sovrel update --automatic-policy=off`, then `sudo sovrel uninstall --keep-data`. Reinstall and check that `/usr/local/bin/sovrel.update-policy` still contains `off` and a pre-upgrade point restores. Full removal deletes the standard local repository, so perform it only on a throwaway system.
+6. In an isolated desktop session without a StatusNotifier host, launch `sovrel-gui --background`. Expect the window to appear after about 14 seconds. Use a private test directory (`umask 077`) and a mix of large and small files. Record SHA-256 checksums outside the source. Close the window while backing up and again while restoring the whole point into a new directory. Each time, the window should return and the operation should finish. Check file counts and all hashes. Close the idle window and confirm the desktop process exits. Repeat with a tray host, verify the icon reopens the window and then stop the panel while the window is hidden. Expect it to return within about 25 seconds.
+
+## Reliability checks
+
+The [beta test report](beta-validation.md) records the platforms exercised and the remaining manual checks. For system capture tests, use a throwaway Docker engine with `debian:bookworm-slim` preloaded. Use a host CLI for Docker and a statically linked Linux CLI matching the container architecture for the synthetic Proxmox test. Run inventory tests only on disposable systems.
+
+```sh
+bash tests/docker-integration.sh /path/to/host/sovrel
+bash tests/proxmox-stream.sh /path/to/linux/sovrel
+SOVREL_TEST_INVENTORY=1 go test -count=1 -run TestCaptureRoundTrip ./internal/app
+```
+
+The [rescue image tests](system-recovery.md#offline-rescue-media) boot a restored copy and exercise the guided terminal on separate virtual disks. Neither test exposes a host block device to QEMU. To check the recovery prompts, folder choice, legacy kit fallback and bounded discovery independently, run `go test -count=1 -run 'TestRescue|TestRecoveryPrefixes' ./internal/app`.
+
+The fixtures below use temporary repositories. They cover loss of the original machine, damaged objects, mismatched second copies, concurrent updates, translation placeholders and calendar status.
+
+```sh
+go test -race -count=1 -run 'TestDisasterAndRepair|TestRepairPreservesHistory|TestAutonomyAndIndependentRecovery|TestReplicaSyncAndOfflineRecovery' ./internal/app ./internal/maint
+go test -count=1 -run 'TestEveryDesktopMessage|TestOverviewCountsAndCalendar' ./cmd/sovrel-gui
+SOVREL_STRESS_TEST=1 SOVREL_LARGE_TEST=1 SOVREL_MILLION=1 go test -count=1 -timeout 15m ./...
+```
+
+See the [independent review brief](review-brief.md) for additional work that needs external assessment.
+
+The build workflow records elapsed time, CPU time, peak resident memory and Zstandard profile results. The 3,200-file job checks cold, unchanged and 1% changed backups, verifies all data and restores every file from all three points. It fails on unexpected reads, uploaded content, file differences, more than 90 seconds per operation or over 1 GiB peak resident memory. These broad smoke-test limits detect major regressions. Use repeated runs on the same host for performance comparisons. Only the JSON summary and benchmark measurements are uploaded.
+
 ## Local repository
 
 ```sh
@@ -20,6 +74,22 @@ The desktop journey exercises creation, destination testing, backup, quick verif
 - Run `SOVREL_LARGE_TEST=1 go test -timeout 10m -run TestOneGiBRecovery -v ./internal/engine` to verify deduplication after an insertion into a 1 GiB file and recover both versions.
 - Run `SOVREL_STRESS_TEST=1 go test -timeout 15m -run TestThousandsOfFilesRoundTrip -v ./internal/app` to check two generations of 3,200 files with filters, additions, updates, deletions, links, full verification and selective restore.
 
+## Restoring a single file
+
+```sh
+go test -count=1 -run '^(TestFileCopyJourney|TestRestoreFilterDoesNotWidenSelection|TestDesktopCounts|TestTranslatedScheduleRoundTrip)$' ./cmd/sovrel-gui
+```
+
+On macOS, run the following from a logged-in desktop session. It opens a temporary window under an isolated home, submits file URLs directly to the AppKit service using a private pasteboard and verifies the recovered bytes. It does not check Finder menu registration.
+
+```sh
+SOVREL_TEST_FILE_SERVICE=1 go test -tags production -count=1 -v -run '^TestMacFileService$' ./cmd/sovrel-gui
+```
+
+To also test **Open folder**, set `SOVREL_TEST_OPEN_FOLDER=1` alongside `SOVREL_TEST_FILE_SERVICE=1` in the same command. Keep the session unlocked and Finder available. The test checks the exact file URL passed to macOS and waits for Finder to become active. It does not read other Finder windows.
+
+For the installed menu check, back up two different versions of `Données #1/Résumé été #1.txt` in an isolated profile. Put a third file with the same name in the output folder. Invoke the file manager menu, select the older version, cancel, then repeat and save. Compare the numbered copy with the original first version and confirm the source and existing destination are unchanged.
+
 ## Schedule changes and activity export
 
 ```sh
@@ -29,11 +99,25 @@ go test -mod=readonly -count=1 -run '^(TestPlanScheduleSavesAutomatically|TestCo
 
 These tests exercise live agent reloads, pausing and resuming a plan, retry status, automatic saves in the plan editor, clipboard export across plans, and the tray cancellation action. They use local fixtures and the desktop test driver.
 
+## Native macOS window with an isolated profile
+
+On a Mac with a desktop session, use a test build of the universal installer. Extract its payload into a new directory without replacing the installed application.
+
+```sh
+work=$(mktemp -d)
+pkgutil --expand-full /path/to/installer.pkg "$work/expanded"
+payload="$work/expanded/SovrelComponent.pkg/Payload/Library/Application Support/Sovrel-System"
+open -n -W "$payload/Sovrel.app" --args --smoke-test
+SOVREL_TEST_BUNDLE_CLI="$payload/bin/sovrel" go test -tags production -count=1 -timeout 2m -v -run '^TestMacBundleFirstRun$' ./cmd/sovrel-gui
+```
+
+The second check opens a native window using the Go test executable, drives setup and recovery with Fyne controls, and checks interoperability with the extracted CLI. It uses a temporary home. The installed-agent and installer checks still require a disposable machine.
+
 ## Installed agents
 
 Release jobs use the native scheduler on Windows, macOS and Linux. Each job creates a disposable plan, enables its cadence, verifies two points produced by the background agent with the desktop closed, and restores both byte-for-byte. The older point is restored with the offline recovery identity and fingerprint. The test also checks that a paused plan produces no snapshot.
 
-To run the same test against a disposable supervisor profile, point `SOVREL_AGENT_TEST_CONFIG` at its base configuration path and `SOVREL_AGENT_TEST_CLI` at the matching CLI. The test creates a temporary named plan next to the base configuration.
+To run the same test against a disposable supervisor profile, point `SOVREL_AGENT_TEST_CONFIG` at its base configuration path and `SOVREL_AGENT_TEST_CLI` at the matching CLI. The test creates a temporary named plan next to the base configuration. On disposable Windows hosts with `SOVREL_AGENT_TEST_ACCOUNT=LocalSystem`, also run `TestInstalledWindowsAgentVolume` from an elevated session. It creates a private temporary directory below the system drive root and repeats the two-version test there. It leaves the drive permissions unchanged.
 
 ```sh
 go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
@@ -59,6 +143,10 @@ On a test machine, open CRDF Sovrel in the signed-in desktop session. Create a l
 The [screenshot gallery](screenshots/README.md) describes the documentation renderer and its sample data. The renderer runs without a display server. Native installation, notification delivery and tray behavior should be checked in a real desktop session.
 
 ## Recovery release checks
+
+The recovery workflow runs a process interruption test using the candidate CLI on Windows, macOS and Linux. To reproduce it locally, point `SOVREL_TEST_RESTORE_CLI` to the absolute path of a test CLI built from this checkout, then run `go test -count=1 -timeout=5m -v -run '^TestRestoreProcessDeath$' ./internal/app`. Allow at least 512 MiB of temporary space. Only the restore subprocess started by the test is terminated.
+
+The test backs up 64 MiB of random data, interrupts an offline restore partway through the file, creates a newer point and resumes with `latest`. It checks the original SHA-256, unchanged source, removal of temporary plaintext, informational progress and a full verification with a restore drill. Separate tests in `internal/maint` simulate a write split inside a chunk, two partial files left by repeated interruptions, an interruption after publication and altered data.
 
 The [recovery workflow](../.github/workflows/recovery.yml) runs twice a week, on demand and before main prereleases and tagged releases. On Linux, macOS and Windows it verifies signed archives for the two most recent stable versions, creates temporary backups, replaces the CLI and desktop pair, verifies and restores the data, compares the bytes and rolls back both executables. This checks the update mechanism separately from the native installers.
 

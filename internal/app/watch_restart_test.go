@@ -61,3 +61,22 @@ func TestWatchDuringDowntime(t *testing.T) {
 		t.Fatal("USN unchanged after a write")
 	}
 }
+
+func TestWatchSelectedPaths(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "docs", "first.txt")
+	folder := filepath.Join(dir, "photos")
+	c := Config{Jobs: []model.Job{{Roots: []model.Root{{Path: dir}}}}}
+	watch := []string{file, folder}
+	if validateWatchPaths(c, watch) != nil || validateWatchPaths(c, []string{dir + "-outside"}) == nil {
+		t.Fatal("watch scope")
+	}
+	for _, p := range []string{file, dir, filepath.Dir(file), folder, filepath.Join(folder, "nested", "image.jpg")} {
+		if !watchMatches(watch, p) {
+			t.Fatal("missed", p)
+		}
+	}
+	if watchMatches(watch, file+".bak") || watchMatches(watch, folder+"-old") || !watchMatches(nil, file) {
+		t.Fatal("unexpected match")
+	}
+}

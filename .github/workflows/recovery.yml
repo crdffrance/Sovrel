@@ -58,6 +58,12 @@ jobs:
           flags="-X sovrel.local/sovrel/internal/app.Version=$version"
           CGO_ENABLED=0 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel
           CGO_ENABLED=1 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel-gui
+      - name: Resume a terminated restore and compare the original contents
+        shell: bash
+        run: |
+          cli=candidate/sovrel
+          if [[ "$RUNNER_OS" == Windows ]]; then cli=candidate/sovrel.exe; fi
+          SOVREL_TEST_RESTORE_CLI="$GITHUB_WORKSPACE/$cli" go test -mod=readonly -count=1 -timeout=5m -v -run '^TestRestoreProcessDeath$' ./internal/app
       # Keep the read-only token out of the test process and the old binaries.
       # Use the runner token for API metadata only. The updater still downloads
       # the archives, checksums and signatures from the public release URLs.

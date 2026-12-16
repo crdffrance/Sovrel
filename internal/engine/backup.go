@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/restic/chunker"
 
+	"sovrel.local/sovrel/internal/capture"
 	"sovrel.local/sovrel/internal/filemeta"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
@@ -209,6 +211,11 @@ func (b *writer) flush() error {
 	return nil
 }
 func (b *writer) chunk(data []byte, owned bool) (string, error) {
+	if b.opt.PaceSource != nil {
+		if err := b.opt.PaceSource(b.ctx, len(data)); err != nil {
+			return "", err
+		}
+	}
 	if e := b.ctx.Err(); e != nil {
 		return "", e
 	}
@@ -504,6 +511,48 @@ func (b *writer) entry(i sourceItem) error {
 	b.report(false)
 	return nil
 }
+func (b *writer) capture(source model.Capture) error {
+	if err := capture.Validate(source); err != nil {
+		return err
+	}
+	if source.Kind == "image" {
+		st, err := os.Lstat(source.Source)
+		if err != nil {
+			return err
+		}
+		if !st.Mode().IsRegular() || st.Size() == 0 {
+			return errors.New("expected a nonempty offline disk image")
+		}
+		guard, err := protect(append(append([]string{}, b.opt.ExcludePaths...), b.opt.CacheDir))
+		if err != nil {
+			return err
+		}
+		member := model.ArchiveFile{Path: source.Source, Name: "disk" + filepath.Ext(source.Source), Scope: "offline-image-v1", Size: st.Size(), ModTime: st.ModTime(), Validate: func(ctx context.Context, _ io.ReaderAt) error { return ctx.Err() }}
+		return b.archiveMember(member, guard)
+	}
+	record := func(name string, r io.Reader) error {
+		b.stats.CurrentPath = name
+		b.report(true)
+		ids, n, err := b.read(r, -1)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errors.New("capture returned no data")
+		}
+		b.stats.Files++
+		b.snap.Entries = append(b.snap.Entries, model.Entry{Path: name, Kind: "file", Mode: 0600, Mtime: b.snap.Created, Size: n, Chunks: ids})
+		return nil
+	}
+	if err := capture.Stream(b.ctx, source, record); err != nil {
+		return err
+	}
+	if source.Kind == "inventory" && len(b.opt.InventorySchedule) > 0 {
+		return record("schedule.yaml", bytes.NewReader(b.opt.InventorySchedule))
+	}
+	return nil
+}
+
 func (b *writer) dump(job model.Job) error {
 	if b.opt.Dump == nil {
 		return errors.New("database dump runner unavailable")
@@ -547,7 +596,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		return model.Snapshot{}, b.stats, errors.New("workers must be between 1 and 16")
 	}
 	var verifySource func(context.Context) error
-	if job.Database == nil {
+	if job.Database == nil && job.Capture == nil {
 		b.snap.SourceConsistency = "live"
 		if opt.SourceSnapshots == "vss" || opt.SourceSnapshots == "vss-required" {
 			frozen, verify, release, err := snapshotSources(ctx, job.Roots)
@@ -587,7 +636,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	defer c.close()
 	b.cache = c
-	if job.Database == nil {
+	if job.Database == nil && job.Capture == nil {
 		if err := b.beginChanges(ctx); err != nil {
 			b.snap.ChangeAlert = "Change baseline unavailable. Cleanup paused pending review."
 			if opt.Warning != nil {
@@ -606,7 +655,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	b.debugf("Local deduplication cache ready.")
 	b.startPacks(opt.Workers)
 	defer b.stopPacks()
-	if job.Database != nil && job.Database.PITRBase != "" {
+	if job.Capture != nil {
+		e = b.capture(*job.Capture)
+	} else if job.Database != nil && job.Database.PITRBase != "" {
 		e = b.archiveDatabase()
 	} else if job.Database != nil {
 		e = b.dump(job)

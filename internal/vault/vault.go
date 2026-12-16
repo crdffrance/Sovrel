@@ -27,7 +27,7 @@ var (
 	ErrRecoveryEnvelope    = errors.New("invalid or unsupported repository recovery envelope")
 	ErrRecoveryPrivateKey  = errors.New("invalid or unreadable recovery private key")
 	ErrRecoveryFingerprint = errors.New("the offline repository fingerprint must contain 64 hexadecimal characters")
-	ErrRecoveryMismatch    = errors.New("recovery kit does not match the repository")
+	ErrRecoveryMismatch    = errors.New("cannot unlock this repository with the supplied recovery credentials")
 )
 
 type identity struct {
@@ -199,7 +199,7 @@ func InitWithCipher(ctx context.Context, s store.Store, localPath, secretPath, p
 		}
 		defer clear(input)
 		if passphrase {
-			if e := checkPassphrase(input); e != nil {
+			if e := ValidatePassphrase(input); e != nil {
 				return nil, e
 			}
 		}
@@ -378,7 +378,7 @@ func unwrapSecret(b binding, repoID, phrase []byte) ([]byte, error) {
 // either the old binary secret or the new phrase, so interrupted conversions
 // can be resumed without changing the remote repository identity.
 func ConvertSecret(localPath, secretPath string, phrase []byte) (*Vault, error) {
-	if err := checkPassphrase(phrase); err != nil {
+	if err := ValidatePassphrase(phrase); err != nil {
 		return nil, err
 	}
 	before, err := Load(localPath, secretPath)
@@ -470,9 +470,11 @@ func ConvertSecret(localPath, secretPath string, phrase []byte) (*Vault, error) 
 	return converted, nil
 }
 
-func checkPassphrase(phrase []byte) error {
+// ValidatePassphrase checks the same UTF-8 character minimum and encoded
+// byte limit for both setup and recovery, before writing any secret.
+func ValidatePassphrase(phrase []byte) error {
 	if !utf8.Valid(phrase) || utf8.RuneCount(phrase) < 24 || len(phrase) > 4096 || bytes.ContainsAny(phrase, "\x00\r\n") {
-		return errors.New("passphrase must contain 24 to 4096 characters and no line breaks")
+		return errors.New("passphrase must contain at least 24 characters, at most 4096 UTF-8 bytes and no line breaks")
 	}
 	return nil
 }

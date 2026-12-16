@@ -48,9 +48,13 @@ func TestDocumentationScreenshots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if os.Getenv("SOVREL_SCREENSHOT_FR") == "1" {
+	language := os.Getenv("SOVREL_SCREENSHOT_LANGUAGE")
+	if language == "" && os.Getenv("SOVREL_SCREENSHOT_FR") == "1" {
+		language = "fr"
+	}
+	if language != "" {
 		old := desktopMessages
-		desktopMessages, err = loadDesktopMessages("fr")
+		desktopMessages, err = loadDesktopMessages(language)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,8 +65,8 @@ func TestDocumentationScreenshots(t *testing.T) {
 		variant = theme.VariantDark
 	}
 	u := testDesktopWithTheme(t, screenshotTheme{Theme: sovrelTheme{}, variant: variant})
-	if os.Getenv("SOVREL_SCREENSHOT_FR") == "1" {
-		u.app.Preferences().SetString(prefLanguage, "fr")
+	if language != "" {
+		u.app.Preferences().SetString(prefLanguage, language)
 		u.preferences = u.preferencesPage()
 	}
 	u.tabs.OnSelected = nil
@@ -115,8 +119,31 @@ func TestDocumentationScreenshots(t *testing.T) {
 		{Name: "default", DisplayName: "Work documents", Destination: data.Destination, DestinationLabel: data.DestinationLabel, Sources: 2, Schedule: "daily", Running: true, NextBackup: next, LastSuccess: last},
 		{Name: "photos", DisplayName: "Photos", Destination: "//nas.local/photos/sovrel", DestinationLabel: "//nas.local/photos", Sources: 1, Schedule: "6h", Running: true, NextBackup: lastPhotos.Add(6 * time.Hour), LastSuccess: lastPhotos},
 	}
+	for n := range 14 {
+		if n != 3 && n != 8 {
+			data.Days = append(data.Days, app.DaySummary{Date: now.AddDate(0, 0, -n).Format(time.DateOnly), Points: 2})
+		}
+	}
+	data.Encryption = "aes-256-gcm"
+	data.Compression = "auto"
+	data.RetentionDays = 30
+	data.LastComplete = last
 	u.renderOverview(data)
 	capture("overview.png")
+	u.restoreTest(app.Plan{Name: data.Plan, Config: config}, data.DesktopPlanState)
+	capture("check-restore.png")
+	dismiss()
+	if os.Getenv("SOVREL_SCREENSHOT_DRILL_ONLY") == "1" {
+		return
+	}
+	u.app.Preferences().SetBool(prefAdvanced, true)
+	u.renderAdvanced(data)
+	capture("advanced.png")
+	u.app.Preferences().SetBool(prefAdvanced, false)
+	u.renderAdvanced(data)
+	u.showBackupCalendar(data.Days, now)
+	capture("calendar.png")
+	dismiss()
 	u.showPlanEditor()
 	capture("sources.png")
 	editor, ok := journeyDialogObject(canvas, func(object fyne.CanvasObject) bool {
@@ -149,6 +176,9 @@ func TestDocumentationScreenshots(t *testing.T) {
 	u.restore.tree.Select("Documents/Reports/December.pdf")
 	u.restore.destination.SetText("/Users/alex/Restores/December report")
 	capture("restore.png")
+	u.saveFileCopy(app.RestoreSearchResult{Plan: "default", Snapshot: u.restore.selected, Path: "Documents/Reports/December.pdf"}, config)
+	capture("save-copy.png")
+	dismiss()
 	u.tabs.SelectIndex(activityView)
 	u.recordActivity(activityResult{When: last, Plan: "Work documents", Operation: "Backup", Outcome: "Completed", Detail: "1 restore point saved"})
 	u.recordActivity(activityResult{When: last.Add(-time.Hour), Plan: "Photos", Operation: "Scheduled backup", Outcome: "Partial", Detail: "1 file was in use. All other files were saved."})

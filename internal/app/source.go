@@ -225,7 +225,7 @@ func excludeSource(configPath string, args []string, out, log io.Writer) error {
 	}
 	var matches []candidate
 	for _, job := range c.Jobs {
-		if job.Database != nil || (*jobName != "" && job.Name != *jobName) {
+		if job.Capture != nil || job.Database != nil || (*jobName != "" && job.Name != *jobName) {
 			continue
 		}
 		for _, root := range job.Roots {
@@ -376,6 +376,9 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 	for _, job := range c.Jobs {
 		if job.Name != *jobName {
 			continue
+		}
+		if job.Capture != nil {
+			return errors.New("choose a folder job")
 		}
 		if job.Database != nil {
 			return fmt.Errorf("%s is a database job; choose a file job", *jobName)

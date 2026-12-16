@@ -62,6 +62,14 @@ func (b *planRowButton) TappedSecondary(event *fyne.PointEvent) {
 
 func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.planRows = container.NewVBox()
+	u.recentDays = container.NewVBox()
+	u.advancedInfo = caption("")
+	u.drillButton = widget.NewButtonWithIcon(tr("Test my restore"), theme.HistoryIcon(), func() {
+		data := u.overview
+		if !u.busy && data.Config != "" {
+			u.restoreTest(app.Plan{Name: data.Plan, Config: data.Config}, data.DesktopPlanState)
+		}
+	})
 	u.newPlanButton = widget.NewButtonWithIcon(tr("New plan"), theme.ContentAddIcon(), u.startNewPlan)
 	u.offlineButton = widget.NewButtonWithIcon(tr("Restore from an existing backup"), theme.FolderOpenIcon(), u.startOfflineRecovery)
 	u.offlineButton.Importance = widget.LowImportance
@@ -83,7 +91,7 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.editPlanButton = widget.NewButtonWithIcon(tr("Edit plan"), theme.SettingsIcon(), u.showPlanEditor)
 	u.quickVerifyButton = widget.NewButton(tr(quickVerification), func() { u.verifyPlan(false) })
 	u.fullVerifyButton = widget.NewButton(tr(fullVerification), func() { u.verifyPlan(true) })
-	u.startAgentButton = widget.NewButton(tr("Start background agent"), func() {
+	u.startAgentButton = widget.NewButton(tr("Start agent"), func() {
 		u.startScheduleAgent(u.overview.Config)
 	})
 	u.startAgentButton.Hide()
@@ -103,20 +111,28 @@ func (u *desktopUI) plansPage() fyne.CanvasObject {
 	u.fx.badge = newHealthBadge()
 	u.fx.countdown = caption("")
 	hero := container.NewThemeOverride(surface(inset(container.NewVBox(
-		container.NewBorder(nil, nil, nil, container.NewCenter(u.fx.badge.icon), container.NewVBox(u.planTitle, u.protectionStatus)), metadata,
+		container.NewBorder(nil, nil, nil, container.NewCenter(u.fx.badge.icon), container.NewVBox(u.planTitle, u.protectionStatus)), metadata, u.advancedInfo,
 		inset(actionRow(u.backupButton, u.restorePlanButton, u.editPlanButton), 4, 0),
 	), 11, 15), heroSurfaceColor, 16, false), heroTheme{})
+	// Let long translated headings wrap inside their own column instead of
+	// widening the entire dashboard beyond the vertical scroll viewport.
+	dateHeading := func(icon fyne.Resource, text string) fyne.CanvasObject {
+		label := title(text)
+		label.Wrapping = fyne.TextWrapWord
+		return container.NewBorder(nil, nil, widget.NewIcon(icon), nil, label)
+	}
 	backupDates := container.NewGridWithColumns(2,
-		card(container.NewVBox(iconTitle(theme.ConfirmIcon(), tr("Last complete point")), u.lastCompleteBackup,
+		planCard(container.NewVBox(dateHeading(theme.ConfirmIcon(), tr("Last complete point")), u.lastCompleteBackup,
 			u.latestBackupHeading, u.lastBackup)),
-		card(container.NewVBox(iconTitle(theme.CalendarIcon(), tr("Next backup")), u.nextBackup, accentLabel(u.fx.countdown, mutedTextColor), u.startAgentButton)),
+		planCard(container.NewVBox(dateHeading(theme.CalendarIcon(), tr("Next backup")), u.nextBackup, accentLabel(u.fx.countdown, mutedTextColor), u.startAgentButton)),
 	)
 	u.planSummary = container.NewVBox(
 		hero,
 		u.scheduledPanel,
 		backupDates,
-		card(container.NewVBox(iconTitle(theme.ConfirmIcon(), tr("Integrity")), u.integrity,
-			actionRow(u.quickVerifyButton, u.fullVerifyButton, u.fixPlanButton), verificationHelp, u.protectionDetail)),
+		planCard(container.NewVBox(container.NewBorder(nil, nil, iconTitle(theme.ConfirmIcon(), tr("Integrity")), nil, u.integrity),
+			actionRow(u.quickVerifyButton, u.fullVerifyButton, u.drillButton, u.fixPlanButton), verificationHelp, u.protectionDetail)),
+		u.recentDays,
 	)
 	u.planSummary.Hide()
 	u.firstPlanButton = widget.NewButtonWithIcon(tr("Create a backup plan"), theme.ContentAddIcon(), u.startNewPlan)
@@ -272,35 +288,45 @@ func (u *desktopUI) renderOverview(data Overview) {
 		u.fx.planEnter.play(u)
 	}
 	u.planTitle.SetText(displayPlan(data.Plan, data.DisplayName))
+	u.renderAdvanced(data)
+	u.renderProtectionStrip(data)
+	if u.busy || data.ActiveTask != "" {
+		u.drillButton.Disable()
+	} else {
+		u.drillButton.Enable()
+	}
 	u.destination.SetText(data.DestinationLabel)
 	var sources []string
 	if len(data.Sources) > 0 {
 		sources = append(sources, countLabel(int64(len(data.Sources)), "folder"))
+	}
+	if len(data.Captures) > 0 {
+		sources = append(sources, fmt.Sprintf("%s · %d", tr("System backups"), len(data.Captures)))
 	}
 	if len(data.Databases) > 0 {
 		sources = append(sources, countLabel(int64(len(data.Databases)), "database"))
 	}
 	sourceCount := strings.Join(sources, " · ")
 	if sourceCount == "" {
-		sourceCount = "No sources configured"
+		sourceCount = tr("No sources configured")
 	}
 	if u.sourceCount.Text != sourceCount {
 		u.sourceCount.SetText(sourceCount)
 		u.planSummary.Refresh()
 	}
-	if u.busy || data.ActiveTask == "backup" || len(sources) == 0 {
+	if u.busy || data.ActiveTask != "" || len(sources) == 0 {
 		u.backupButton.Disable()
 	} else {
 		u.backupButton.Enable()
 	}
-	if u.busy {
+	if u.busy || data.ActiveTask != "" {
 		u.editPlanButton.Disable()
 		u.fullVerifyButton.Disable()
 	} else {
 		u.editPlanButton.Enable()
 		u.fullVerifyButton.Enable()
 	}
-	if u.busy || u.healthKnown && u.health.Failed {
+	if u.busy || data.ActiveTask != "" || u.healthKnown && u.health.Failed {
 		u.quickVerifyButton.Disable()
 	} else {
 		u.quickVerifyButton.Enable()
@@ -346,6 +372,11 @@ func (u *desktopUI) renderOverview(data Overview) {
 	}
 	u.renderScheduleAgent()
 	u.fixPlanButton.Hide()
+	if u.busy || data.ActiveTask != "" {
+		u.fixPlanButton.Disable()
+	} else {
+		u.fixPlanButton.Enable()
+	}
 	u.protectionDetail.SetText("")
 	switch {
 	case u.healthError != "":
@@ -357,6 +388,11 @@ func (u *desktopUI) renderOverview(data Overview) {
 	case u.healthKnown && u.health.Failed:
 		u.integrity.SetText(tr("Integrity problem recorded"))
 		u.protectionDetail.SetText(tr("Run a full verification to check the repository."))
+		if data.HasReplica {
+			u.fixPlanButton.SetText(tr("Repair from second copy"))
+			u.fixPlanButton.OnTapped = func() { u.previewRepair(app.Plan{Name: data.Plan, Config: data.Config}, data.DesktopPlanState) }
+			u.fixPlanButton.Show()
+		}
 	case u.healthKnown && u.health.Overdue:
 		u.integrity.SetText(tr("Verification overdue"))
 	case u.healthKnown && !u.health.LastComplete.IsZero():
@@ -388,7 +424,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 		u.fixPlanButton.SetText(tr("Review changes"))
 		u.fixPlanButton.OnTapped = u.showOverview
 		u.fixPlanButton.Show()
-	case u.healthError != "" || data.AgentError != "" || data.BackupError != "" || u.healthKnown && u.health.Failed:
+	case data.VerifyError != "" || data.PruneError != "" || u.healthError != "" || data.AgentError != "" || data.BackupError != "" || u.healthKnown && (u.health.Failed || u.health.Overdue):
 		u.protectionStatus.SetText(tr("Needs attention · Open the details below"))
 	case skipped > 0:
 		u.protectionStatus.SetText(tr("Partial restore point · Some files were omitted"))
@@ -405,7 +441,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 	switch {
 	case data.ChangeAlert != "" || u.healthError != "" || data.AgentError != "" || data.BackupError != "" || data.VerifyError != "" || data.PruneError != "" || u.healthKnown && u.health.Failed:
 		badge = "error"
-	case skipped > 0 || staleNotice != "":
+	case skipped > 0 || staleNotice != "" || u.healthKnown && u.health.Overdue:
 		badge = "partial"
 	case data.ActiveTask != "" || u.busy && u.fx.currentAction != "":
 		badge = "active"
@@ -725,6 +761,7 @@ func (u *desktopUI) editSources(data Overview, closeEditor func()) fyne.CanvasOb
 		content.Add(u.lockedFileSettings(data, closeEditor))
 	}
 	content.Add(widget.NewAccordion(widget.NewAccordionItem(tr("Databases"), databases)))
+	content.Add(widget.NewAccordion(widget.NewAccordionItem(tr("System backups"), u.systemBackups(data))))
 	return inset(content, 4, 8)
 }
 
@@ -744,12 +781,6 @@ func (u *desktopUI) lockedFileSettings(data Overview, closeEditor func()) fyne.C
 		})
 	})
 	return section(tr("Files in use"), container.NewVBox(skip, helper, container.NewHBox(save)))
-}
-
-func scheduleEntry(value string, choices ...string) *widget.SelectEntry {
-	entry := widget.NewSelectEntry(choices)
-	entry.SetText(value)
-	return entry
 }
 
 func (u *desktopUI) startAgentIfStopped(config string) error {
@@ -883,4 +914,67 @@ func folderLabel(path string) string {
 		return tr("Files")
 	}
 	return label
+}
+
+func planCard(content fyne.CanvasObject) *fyne.Container {
+	return surface(inset(content, 6, 16), surfaceColor, 14, true)
+}
+
+// The strip uses local summaries only. Opening a plan must not query a NAS
+// or trigger permission prompts for its source folders.
+func (u *desktopUI) renderProtectionStrip(data Overview) {
+	u.recentDays.RemoveAll()
+	if len(data.Days) == 0 {
+		u.recentDays.Hide()
+		return
+	}
+	now := time.Now()
+	days := map[string]app.DaySummary{}
+	for _, d := range data.Days {
+		days[d.Date] = d
+	}
+	const span = 14
+	cells := container.NewGridWithColumns(span)
+	for i := range span {
+		date := now.AddDate(0, 0, i+1-span)
+		d := days[date.Format(time.DateOnly)]
+		fill := theme.ColorNameInputBorder
+		switch dayImportance(d) {
+		case widget.HighImportance:
+			fill = theme.ColorNamePrimary
+		case widget.WarningImportance:
+			fill = theme.ColorNameWarning
+		case widget.DangerImportance:
+			fill = theme.ColorNameError
+		}
+		height := canvas.NewRectangle(color.Transparent)
+		height.SetMinSize(fyne.NewSize(5, 9))
+		cells.Add(surface(height, fill, 4, false))
+	}
+	sum, _ := rollup(data.Days, now, span)
+	summary := fmt.Sprintf("%s · %d    %s · %d    %s · %d", tr("Restore points"), sum.Points, tr("Partial"), sum.Partial, tr("Failures"), sum.Failed)
+	calendar := widget.NewButtonWithIcon(tr("Backup calendar"), theme.CalendarIcon(), func() {
+		u.showBackupCalendar(data.Days, now)
+	})
+	calendar.Importance = widget.LowImportance
+	u.recentDays.Add(planCard(container.NewVBox(container.NewBorder(nil, nil, title(tr("Last 14 days")), calendar, accentLabel(caption(summary), mutedTextColor)), inset(cells, 3, 7))))
+	u.recentDays.Show()
+}
+
+const prefAdvanced = "desktop.advanced"
+
+func (u *desktopUI) renderAdvanced(data Overview) {
+	if !u.app.Preferences().Bool(prefAdvanced) {
+		u.advancedInfo.Hide()
+		return
+	}
+	lines := []string{tr("Encryption") + " · " + encryptionLabel(data.Encryption), tr("Compression") + " · " + tr(compressionLabel(data.Compression))}
+	if data.Retention != nil {
+		t := data.Retention
+		lines = append(lines, fmt.Sprintf("%s · %d / %d / %d (%s / %s / %s)", tr("Retention"), t.Daily, t.Weekly, t.Monthly, tr("Days"), tr("Weeks"), tr("Months")))
+	} else if data.RetentionDays > 0 {
+		lines = append(lines, fmt.Sprintf("%s · %d %s", tr("Retention"), data.RetentionDays, tr("Days")))
+	}
+	u.advancedInfo.SetText(strings.Join(lines, "     "))
+	u.advancedInfo.Show()
 }

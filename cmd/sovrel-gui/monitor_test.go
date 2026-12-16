@@ -128,6 +128,51 @@ func TestAgentAttentionIncludesStoppedAndStalePlans(t *testing.T) {
 	}
 }
 
+func TestAgentStartupAndOverdueNotices(t *testing.T) {
+	now := time.Now()
+	var notice agentNoticeState
+	plan := app.DesktopPlanState{BackupInterval: "6h", LastSuccess: now}
+	check := func(at time.Time, want string) {
+		t.Helper()
+		if got, _ := notice.backupProblem(plan, at); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	check(now, "")
+	check(now.Add(19*time.Second), "")
+	plan.AgentRunning = true
+	check(now.Add(20*time.Second), "")
+	plan.AgentRunning = false
+	check(now.Add(21*time.Second), "")
+	check(now.Add(42*time.Second), "Automatic backup agent is stopped")
+	plan.PauseUntil = now.Add(time.Hour)
+	check(now.Add(43*time.Second), "")
+	if problem := agentProblemText(plan); problem != "" {
+		t.Fatal(problem)
+	}
+	plan.PauseUntil = time.Time{}
+	plan.AgentError = "service unavailable"
+	check(now.Add(44*time.Second), "Background agent needs attention")
+	plan.BackupError = "read failure"
+	check(now.Add(45*time.Second), "Backup failed")
+	plan.AgentError, plan.BackupError, plan.AgentRunning = "", "", true
+	plan.LastSuccess = now.Add(-48 * time.Hour)
+	check(now.Add(time.Minute), "Complete backup overdue")
+	plan.LastComplete = now
+	check(now.Add(time.Minute), "")
+	for _, language := range desktopLanguages[1:] {
+		catalog, err := loadDesktopMessages(language.code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, title := range []string{"Backup failed", "Background agent needs attention", "Automatic backup agent is stopped", "Complete backup overdue"} {
+			if strings.TrimSpace(catalog[title]) == "" {
+				t.Errorf("%s missing %s", language.code, title)
+			}
+		}
+	}
+}
+
 func TestAgentNotificationsRespectCategoriesAndChanges(t *testing.T) {
 	var notices []string
 	s := &Service{onNotify: func(title, body string) error {

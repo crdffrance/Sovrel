@@ -133,6 +133,44 @@ func TestNoticeAndRestoreSizes(t *testing.T) {
 		t.Fatal("unexpected background notice")
 	}
 }
+func TestRestoreNoticeOpensOnlyItsOwnFolder(t *testing.T) {
+	u := testDesktop(t)
+	n := u.fx.notice
+	event := activityResult{Outcome: "Completed", Operation: "Restore"}
+	u.showResult(event, "")
+	if n.action.Text != tr("Activity") {
+		t.Fatal("offered a folder without a restore destination")
+	}
+	calls := 0
+	u.restore.openResult.OnTapped = func() { calls++ }
+	u.restore.openResult.Show()
+	u.showResult(event, "")
+	if n.action.Text != tr("Open folder") || n.action.OnTapped == nil {
+		t.Fatal("missing direct access to restored folder")
+	}
+	open := n.action.OnTapped
+	u.restore.openResult.OnTapped = func() { t.Error("opened a different restore") }
+	u.privacy.locked = true
+	open()
+	if calls != 0 {
+		t.Fatal("opened while locked")
+	}
+	u.privacy.locked = false
+	open()
+	open()
+	if calls != 1 || !n.view.Hidden {
+		t.Fatal("notice should open the original folder once")
+	}
+	u.showResult(event, "")
+	stale := n.action.OnTapped
+	u.showResult(activityResult{Outcome: "Completed", Operation: "Backup"}, "")
+	stale()
+	if n.action.Text != tr("Activity") || n.view.Hidden {
+		t.Fatal("previous action affected a later notice")
+	}
+	n.hide()
+}
+
 func TestMotionWizard(t *testing.T) {
 	u := testDesktop(t)
 	u.showWizard("", false)

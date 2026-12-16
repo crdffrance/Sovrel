@@ -109,7 +109,7 @@ jobs:
         run: go test -mod=readonly -count=1 ./...
       - name: Test Windows backup and restore
         if: matrix.platform == 'windows'
-        run: go test -mod=readonly -count=1 -run 'TestReplica|TestArchiveChain|TestRemoteProfile|TestRemoteDestinationForm|TestPendingWatchAfterRestart|TestWatchDuringDowntime|TestManualPartialPreservesAgentCadence|TestAutonomyAndIndependentRecovery|TestSourceChangeEvents|TestDaemonRunsBackupAndStopsCleanly|TestOverviewPeriodAndQuietHours|TestWindowsLocalRoundTrip|TestExclusiveRepositoryAccess|TestWindowsDaemonStateSurvivesConcurrentReader|TestWindowsDaemonStateReadWaitsForSharingLock|TestWindowsAgentReportsStartupFailure|TestScheduledPlanOffersToStartTheAgent|TestPlanMenusShowRepositoryEncryption|TestBackupHandlesLegacySourceSnapshotModes|TestAgentDetectsExecutableReplacement|TestScheduledBackupWaitsForBusyRepository|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestDesktopAgentControlKeepsProfilesSeparate|TestPlanSetupAndRestoreNavigation|TestCopyActivityLogs|TestPlanScheduleSavesAutomatically|TestAgentReloadsScheduleWhileIdle|TestAgentRetriesConfigAfterTransientSharingViolation|TestScheduledBackupStatusShowsRetry|TestAgentScheduleCommandAndIntervals|TestDaemonRetriesFromFailureCompletion|TestPlanEditorStaysOpenWhileEditingFolders|TestSettingsTabsKeepPreferencesAndUpdateActions|TestTrayTracksOverlappingBackups|TestTrayCancelActionTargetsTheActiveBackup|TestCancelScheduledBackupKeepsItsScheduleAndPreviousSnapshot|TestTrayFramesKeepLogoAndRotateBadge|TestTrayAttentionBadgeRemainsVisibleDuringBackup|TestNeedsAttentionUsesRedStatusAndTrayAlert|TestMonitorReportsScheduledBackupOnOtherPlan|TestFirstPlanButtonUsesDefaultWithoutConfiguration|TestFirstPlanButtonOffersRecoveryForExistingVault|TestRestoreTreeFiltersFileAndPreservesFolders|TestProgressPanelFollowsBackupAndVerification|TestProgressPanelShowsThroughputAndRemainingTime|TestScheduledBackupProgressFollowsSelectedPlan|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestWindowsDesktopPairUpdateRollback|TestWindowsBackupLockedSourceFiles|TestWindowsSourceLockRetry|TestWindowsBackupDirectoryJunctions|TestBackupContinuesWhenAFileDisappears|TestBackupContinuesWhenAnotherSourceIsUnavailable|TestSkipLockedFilesConfigSwitch|TestPlanMaintenanceCanSaveAndPreviewRetention|TestCalendarRetention|TestRollingS3MetadataCache|TestCompressionProfilesRoundTrip|TestSimpleBackupAndRestorePaths|TestRestorePreservesFilesWithCrossPlatformNames|TestPortableRestoreNamePolicy|TestActionFailureHintDistinguishesSourceLocks|TestPrivilegedS3|TestS3CustomCABundle' ./...
+        run: go test -mod=readonly -count=1 -run 'TestRescue|TestRecoveryPrefixes|TestReplica|TestArchiveChain|TestRemoteProfile|TestRemoteDestinationForm|TestPendingWatchAfterRestart|TestWatchDuringDowntime|TestManualPartialPreservesAgentCadence|TestAutonomyAndIndependentRecovery|TestSourceChangeEvents|TestDaemonRunsBackupAndStopsCleanly|TestOverviewPeriodAndQuietHours|TestWindowsLocalRoundTrip|TestExclusiveRepositoryAccess|TestWindowsDaemonStateSurvivesConcurrentReader|TestWindowsDaemonStateReadWaitsForSharingLock|TestMissingPlanStatus|TestAgentAbsentFromList|TestEveryDesktopMessage|TestDesktopCounts|TestTranslatedScheduleRoundTrip|TestFileCopyJourney|TestRestoreNoticeOpensOnlyItsOwnFolder|TestNoticeAndRestoreSizes|TestRestoreFilterDoesNotWidenSelection|TestSetupPhraseValidationAndSchedulePosition|TestAgentFailureKeepsRecoveryAndFirstBackup|TestWindowsAgentReportsStartupFailure|TestScheduledPlanOffersToStartTheAgent|TestPlanMenusShowRepositoryEncryption|TestBackupHandlesLegacySourceSnapshotModes|TestAgentDetectsExecutableReplacement|TestScheduledBackupWaitsForBusyRepository|TestDesktopSetupLocalBackupRestore|TestDesktopServiceBackupRestoreJourney|TestIndependentPlansBackupVerifyRestore|TestServiceSelectsIndependentPlan|TestDesktopAgentControlKeepsProfilesSeparate|TestPlanSetupAndRestoreNavigation|TestCopyActivityLogs|TestPlanScheduleSavesAutomatically|TestAgentReloadsScheduleWhileIdle|TestAgentRetriesConfigAfterTransientSharingViolation|TestScheduledBackupStatusShowsRetry|TestAgentScheduleCommandAndIntervals|TestDaemonRetriesFromFailureCompletion|TestPlanEditorStaysOpenWhileEditingFolders|TestSettingsTabsKeepPreferencesAndUpdateActions|TestTrayTracksOverlappingBackups|TestTrayCancelActionTargetsTheActiveBackup|TestCancelScheduledBackupKeepsItsScheduleAndPreviousSnapshot|TestTrayFramesKeepLogoAndRotateBadge|TestTrayAttentionBadgeRemainsVisibleDuringBackup|TestNeedsAttentionUsesRedStatusAndTrayAlert|TestMonitorReportsScheduledBackupOnOtherPlan|TestFirstPlanButtonUsesDefaultWithoutConfiguration|TestFirstPlanButtonOffersRecoveryForExistingVault|TestRestoreTreeFiltersFileAndPreservesFolders|TestProgressPanelFollowsBackupAndVerification|TestProgressPanelShowsThroughputAndRemainingTime|TestScheduledBackupProgressFollowsSelectedPlan|TestSetupRequiredClearsPreviousPlanState|TestPlanSelectionStaysOnRunningPlan|TestSetupEncryptionChoicesMatchRepositoryModes|TestSnapshotNamesUseFolderNames|TestDesktopPreferencesDefaultsAndPersistence|TestAgentStartupAndOverdueNotices|TestAgentNotificationsRespectCategoriesAndChanges|TestUpdateNotificationsAreDeduplicatedAndOptional|TestBackupProgressPresentation|TestReleaseChannelSelectsNewestEligibleVersion|TestPreviewChannelAuthenticatesSelectedRelease|TestSetupStateDetectsIncompleteVault|TestSetupStateUsesConfiguredLocalFiles|TestPrivateACL|TestWindowsDesktopPairUpdateRollback|TestWindowsBackupLockedSourceFiles|TestWindowsSourceLockRetry|TestWindowsBackupDirectoryJunctions|TestBackupContinuesWhenAFileDisappears|TestBackupContinuesWhenAnotherSourceIsUnavailable|TestSkipLockedFilesConfigSwitch|TestPlanMaintenanceCanSaveAndPreviewRetention|TestCalendarRetention|TestRollingS3MetadataCache|TestCompressionProfilesRoundTrip|TestSimpleBackupAndRestorePaths|TestRestorePreservesFilesWithCrossPlatformNames|TestPortableRestoreNamePolicy|TestActionFailureHintDistinguishesSourceLocks|TestPrivilegedS3|TestS3CustomCABundle' ./...
       - name: Test Windows SMB backup and restore
         if: matrix.platform == 'windows' && matrix.arch == 'amd64'
         shell: pwsh
@@ -140,6 +140,7 @@ jobs:
           Copy-Item packaging/assets/Sovrel.ico stage/Sovrel.ico
           Copy-Item README.md,LICENSE stage/
           New-Item -ItemType Directory -Path stage/docs/screenshots,stage/packaging/assets -Force | Out-Null
+          Copy-Item docs/*.md stage/docs/
           Copy-Item docs/screenshots/*.png,docs/screenshots/README.md stage/docs/screenshots/
           Copy-Item packaging/assets/Sovrel.png stage/packaging/assets/
           $name = if ($env:SOVREL_VERSION) { "sovrel-$env:SOVREL_VERSION-desktop-windows-$env:GOARCH.zip" } else { "sovrel-desktop-windows-$env:GOARCH.zip" }
@@ -168,7 +169,7 @@ jobs:
           $version = if ($label -match '^v(\d+\.\d+\.\d+)(?:-(?:alpha|beta)\.\d+)?$') {
             $Matches[1]
           } else {
-            (Select-String -Path internal/app/cli.go -Pattern '^var Version = "([^"]+)"').Matches.Groups[1].Value
+            (Select-String -Path internal/app/cli.go -Pattern '^var Version = "([0-9]+\.[0-9]+\.[0-9]+)(?:-[^"]+)?"').Matches.Groups[1].Value
           }
           & $iscc "/DSourceRoot=$($PWD.Path)" "/DAppVersion=$version" "/DReleaseTag=$label" packaging/windows-installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -241,7 +242,7 @@ jobs:
           if ((Get-ScheduledTask -TaskName 'SovrelUpdater').Principal.LogonType -ne 'ServiceAccount') { throw 'The updater must run as a background service account' }
           & $env:SOVREL_AGENT_TEST_CLI update --automatic-policy=off
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
+          go test -mod=readonly -count=1 -v -run '^(TestInstalledAgentBackupRestore|TestInstalledWindowsAgentVolume)$' -timeout 8m ./internal/app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-Content -Raw -LiteralPath $policy).Trim() -ne 'off') { throw 'Update opt-out was not saved' }
           & $env:SOVREL_AGENT_TEST_CLI agent disable
@@ -340,12 +341,18 @@ jobs:
           }
           & (Join-Path $installed 'sovrel.exe') version
           & (Join-Path $installed 'Sovrel-GUI.exe') --version
+          $fileAction = 'HKLM:\Software\Classes\*\shell\CRDFSovrel'
+          $command = (Get-Item -LiteralPath ($fileAction + '\command')).GetValue('')
+          $expected = '"{0}" --restore-file "%1"' -f (Join-Path $installed 'Sovrel-GUI.exe')
+          if ($command -ne $expected) { throw 'Explorer file recovery command missing or incorrectly quoted' }
           if ($env:SOVREL_VERSION -match '^v(\d+\.\d+\.\d+)(?:-(?:alpha|beta)\.\d+)?$') {
             $appEntry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\fr.crdf.sovrel_is1'
             if ((Get-ItemPropertyValue -LiteralPath $appEntry -Name DisplayVersion) -ne $Matches[1]) {
               throw 'Installed Apps version does not match the release tag'
             }
           }
+          $firstStatus = & (Join-Path $installed 'sovrel.exe') agent status
+          if ($LASTEXITCODE -ne 0 -or $firstStatus -notcontains 'daemon=unconfigured') { throw 'New installation did not report that it needs a plan' }
           $privateKey = Join-Path $env:ProgramData 'Sovrel-Recovery-Kit\private.json'
           if (-not (Test-Path -LiteralPath $privateKey)) {
             Get-Content -LiteralPath $setupLog -Tail 100 -ErrorAction SilentlyContinue
@@ -356,8 +363,12 @@ jobs:
           # through keep-data reinstall without silently restarting the agent.
           & (Join-Path $installed 'sovrel.exe') agent disable
           if ($LASTEXITCODE -ne 0) { throw 'Could not disable the installed agent before keep-data reinstall' }
+          & (Join-Path $installed 'sovrel.exe') agent disable
+          if ($LASTEXITCODE -ne 0) { throw 'Disabling an already absent agent failed' }
           $disabledMarker = Join-Path $env:ProgramData 'Sovrel\config.yaml.agent-disabled'
           if (-not (Test-Path -LiteralPath $disabledMarker)) { throw 'Agent preference marker is missing' }
+          & (Join-Path $installed 'sovrel.exe') update --automatic-policy=off
+          if ($LASTEXITCODE -ne 0) { throw 'Could not turn off automatic updates' }
           $removeResult = Invoke-SovrelInstallerPhase -Label 'keep-data uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/KEEPDATA')
           if ($removeResult -ne 0) { throw "Keep-data uninstaller failed: $removeResult" }
           if (-not (Test-Path $privateKey)) { throw 'Keep-data uninstall removed the recovery kit' }
@@ -377,6 +388,7 @@ jobs:
             throw "Reinstall failed: $setupResult"
           }
           if ((Get-FileHash $privateKey -Algorithm SHA256).Hash -ne $fingerprint) { throw 'Reinstall changed the recovery identity' }
+          if ((Get-Content -LiteralPath (Join-Path $installed 'sovrel.exe.update-policy') -Raw).Trim() -ne 'off') { throw 'Reinstall lost the update opt-out' }
           if (-not (Test-Path -LiteralPath $disabledMarker)) { throw 'Reinstall lost the disabled agent preference' }
           if (Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue) { throw 'Reinstall restarted a deliberately disabled agent' }
           $removeResult = Invoke-SovrelInstallerPhase -Label 'complete uninstall' -FilePath (Join-Path $installed 'unins000.exe') -Arguments @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
@@ -390,6 +402,7 @@ jobs:
             Start-Sleep -Milliseconds 500
           }
           if (Test-Path $installed) { Get-ChildItem -LiteralPath $installed -Force -ErrorAction SilentlyContinue | Select-Object Name | Format-Table | Out-Host }
+          if (Test-Path -LiteralPath $fileAction) { throw 'Explorer command remains after uninstall' }
           if (Test-Path $installed) { throw 'Installation directory remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel-Recovery-Kit')) { throw 'Recovery kit remains after uninstall' }
           if (Test-Path (Join-Path $env:ProgramData 'Sovrel')) { throw 'Local state remains after uninstall' }
@@ -415,6 +428,9 @@ jobs:
           CC: ${{ matrix.arch == 'arm64' && 'clang -arch arm64' || 'clang' }}
           CGO_ENABLED: '1'
           MACOSX_DEPLOYMENT_TARGET: '13.0'
+          CGO_CFLAGS: '-O2 -g -mmacosx-version-min=13.0'
+          CGO_CXXFLAGS: '-O2 -g -mmacosx-version-min=13.0'
+          CGO_LDFLAGS: '-O2 -g -mmacosx-version-min=13.0'
           SOVREL_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
@@ -434,7 +450,7 @@ jobs:
           if [[ $SOVREL_VERSION =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta)\.[0-9]+)?$ ]]; then
             bundle_version=${BASH_REMATCH[1]}
           else
-            bundle_version=$(sed -n 's/^var Version = "\([0-9.]*\)"/\1/p' internal/app/cli.go)
+            bundle_version=$(sed -En 's/^var Version = "([0-9]+\.[0-9]+\.[0-9]+)(-[^"]+)?"$/\1/p' internal/app/cli.go)
           fi
           test -n "$bundle_version"
           /usr/bin/plutil -replace CFBundleShortVersionString -string "$bundle_version" stage/Info.plist
@@ -442,6 +458,7 @@ jobs:
           cp packaging/assets/Sovrel.icns stage/Sovrel.icns
           cp README.md LICENSE stage/
           mkdir -p stage/docs/screenshots stage/packaging/assets
+          cp docs/*.md stage/docs/
           cp docs/screenshots/*.png docs/screenshots/README.md stage/docs/screenshots/
           cp packaging/assets/Sovrel.png stage/packaging/assets/
           chmod 0755 stage/install.sh stage/uninstall.sh stage/sovrel stage/sovrel-gui stage/sovrel-publish
@@ -522,10 +539,11 @@ jobs:
         run: |
           set -euo pipefail
           label=${SOVREL_VERSION:-dev}
+          binary_version=$(sed -n 's/^var Version = "\([^"]*\)"$/\1/p' internal/app/cli.go)
           if [[ $label =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta)\.[0-9]+)?$ ]]; then
             version=${BASH_REMATCH[1]}
           else
-            version=$(sed -n 's/^var Version = "\([0-9.]*\)"$/\1/p' internal/app/cli.go)
+            version=$(sed -En 's/^var Version = "([0-9]+\.[0-9]+\.[0-9]+)(-[^"]+)?"$/\1/p' internal/app/cli.go)
           fi
           amd64=$(find macos-artifacts/desktop-macos-amd64 -name '*.tar.gz' -print -quit)
           arm64=$(find macos-artifacts/desktop-macos-arm64 -name '*.tar.gz' -print -quit)
@@ -590,9 +608,11 @@ jobs:
             "$RUNNER_TEMP/system-agent.test" -test.v -test.run '^(TestInstalledAgentBackupRestore|TestMacRootConfigRejectsWritablePath)$' -test.timeout 4m
           SOVREL_AGENT_TEST_ACCOUNT="$(id -un)" SOVREL_AGENT_TEST_CLI="$cli" SOVREL_AGENT_TEST_CONFIG='/Library/Application Support/Sovrel/config.yaml' \
             go test -mod=readonly -count=1 -v -run '^TestInstalledAgentBackupRestore$' -timeout 4m ./internal/app
-          test "$("$cli" version)" = "sovrel ${SOVREL_VERSION:-$version}"
-          test "$("$gui" --version)" = "${SOVREL_VERSION:-$version}"
+          test "$("$cli" version)" = "sovrel ${SOVREL_VERSION:-$binary_version}"
+          test "$("$gui" --version)" = "${SOVREL_VERSION:-$binary_version}"
           test "$(plutil -extract CFBundleDisplayName raw "$protected/Sovrel.app/Contents/Resources/en.lproj/InfoPlist.strings")" = 'CRDF Sovrel'
+          test "$(plutil -extract NSServices.0.NSMessage raw "$protected/Sovrel.app/Contents/Info.plist")" = sovrelRestore
+          test "$(plutil -extract NSServices.0.NSSendTypes.0 raw "$protected/Sovrel.app/Contents/Info.plist")" = public.file-url
           for key in CFBundleShortVersionString CFBundleVersion; do
             test "$(plutil -extract "$key" raw "$protected/Sovrel.app/Contents/Info.plist")" = "$version"
           done
@@ -647,6 +667,13 @@ jobs:
             echo 'Reinstall changed the original vault.' >&2
             exit 1
           fi
+          sudo env SUDO_USER="$(id -un)" /bin/sh "$protected/bin/sovrel-uninstall" --keep-data
+          test ! -e "$cli"
+          test "$(cat "$cli.update-policy")" = off
+          sudo installer -pkg "$package" -target /
+          test "$(cat "$cli.update-policy")" = off
+          "$cli" --config "$config" restore latest --to "$fixture/restore-after-reinstall"
+          cmp "$fixture/source/sample.txt" "$fixture/restore-after-reinstall/source/sample.txt"
           sudo env SUDO_USER="$(id -un)" /bin/sh "$protected/bin/sovrel-uninstall"
           test ! -L /Applications/Sovrel.app
           test ! -L /usr/local/bin/sovrel

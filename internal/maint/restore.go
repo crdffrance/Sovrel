@@ -4,8 +4,6 @@ package maint
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -65,21 +63,25 @@ func fileMetadata(parent *os.File, name string, f *os.File, e model.Entry) error
 	return setTimes(parent, name, e)
 }
 
-func (r *blockReader) file(ctx context.Context, parent *os.File, name string, e model.Entry, progress *restoreProgress, state *restoreState, output string) error {
-	var suffix [16]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
+func (r *blockReader) file(ctx context.Context, parent *os.File, name string, e model.Entry, progress *restoreProgress, state *restoreState, output string) (result error) {
+	stage, err := state.stage(ctx, r, output, e)
+	if err != nil {
 		return err
 	}
-	tmp := ".sovrel-restore-" + hex.EncodeToString(suffix[:])
+	tmp := path.Base(stage.name)
 	dirfd := int(parent.Fd())
 	fd, err := unix.Openat(dirfd, tmp, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
 	if err != nil {
 		return err
 	}
 	out := os.NewFile(uintptr(fd), tmp)
-	defer unix.Unlinkat(dirfd, tmp, 0)
+	defer func() {
+		if !stage.keep {
+			result = errors.Join(result, unix.Unlinkat(dirfd, tmp, 0))
+		}
+	}()
 	defer out.Close()
-	if err := state.write(ctx, r, out, path.Join(path.Dir(output), tmp), output, e, progress); err != nil {
+	if err := state.write(ctx, r, out, stage, output, e, progress); err != nil {
 		return err
 	}
 	if err := fileMetadata(parent, tmp, out, e); err != nil {

@@ -52,7 +52,7 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 	must(e)
 	must(os.WriteFile(path("fingerprint.txt"), []byte(v.Fingerprint()+"\n"), 0600))
 	must(privatefile.Restrict(path("fingerprint.txt"), 0600))
-	opts := PlanControls{time.Now().UTC().Truncate(time.Second).Add(time.Hour), true, true, true, 22}
+	opts := PlanControls{time.Now().UTC().Truncate(time.Second).Add(time.Hour), true, true, true, 22, true}
 	must(SetPlanControls(file, opts))
 	alerts := AlertSettings{TelegramToken: "1234:TemporaryPrivateKey", TelegramChat: "-123", Summary: "weekly"}
 	must(SavePlanAlerts(file, AlertSettings{}, alerts))
@@ -77,7 +77,16 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 	if history.Controls != opts {
 		t.Fatalf("controls: %+v", history.Controls)
 	}
-	must(run("agent", "schedule", "--pause", "0", "--adaptive=false", "--watch-changes=false", "--on-reconnect=false", "--limit-mib", "0"))
+	must(run("agent", "schedule", "--watch-path", path("docs/n1")))
+	watched, e := readConfig(file)
+	must(e)
+	if len(watched.WatchPaths) != 1 || watched.WatchPaths[0] != path("docs/n1") {
+		t.Fatal("missing trigger filter")
+	}
+	if run("agent", "schedule", "--watch-path", path("elsewhere")) == nil {
+		t.Fatal("accepted trigger outside sources")
+	}
+	must(run("agent", "schedule", "--watch-path=", "--pause", "0", "--adaptive=false", "--quiet=false", "--watch-changes=false", "--on-reconnect=false", "--limit-mib", "0"))
 	if run("agent", "schedule", "--limit-mib", "-2") == nil {
 		t.Fatal("invalid limit accepted")
 	}
@@ -405,5 +414,52 @@ func TestSourceChangeEvents(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestQuietBackupIsScopedAndCancelable(t *testing.T) {
+	c := Config{QuietBackup: true, RateHours: "22:00-07:00"}
+	ctx := context.WithValue(t.Context(), scheduledTaskKey{}, true)
+	now := time.Date(2026, 1, 1, 23, 0, 0, 0, time.Local)
+	var opt model.Options
+	if quietBackup(ctx, c, "restore", now, &opt) || quietBackup(t.Context(), c, "backup", now, &opt) || quietBackup(ctx, c, "backup", now.Add(8*time.Hour), &opt) || opt.PaceSource != nil {
+		t.Fatal("quiet profile applied outside chosen scope")
+	}
+	if !quietBackup(ctx, c, "backup", now, &opt) || opt.PaceSource == nil {
+		t.Fatal("night schedule ignored")
+	}
+	if err := opt.PaceSource(ctx, 16); err != nil {
+		t.Fatal(err)
+	}
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := opt.PaceSource(stopped, 1<<20); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestCompareUniqueMoves(t *testing.T) {
+	f := func(path, id string) model.Entry {
+		return model.Entry{Path: path, Kind: "file", Size: 9, Chunks: []string{"start", id}}
+	}
+	a := model.Snapshot{Entries: []model.Entry{f("old", "content")}}
+	b := model.Snapshot{Entries: []model.Entry{f("new", "content")}}
+	check := func(want int) {
+		d, e := compareEntries(t.Context(), a, b)
+		if e != nil || d.Moved != want || d.Missing != 1-want || d.Added != len(b.Entries)-want {
+			t.Fatal(d, e)
+		}
+	}
+	check(1)
+	b.SkippedLockedFiles = 1
+	check(0)
+	b.SkippedLockedFiles = 0
+	b.Entries[0] = f("new", "other")
+	check(0)
+	b.Entries = []model.Entry{f("one", "content"), f("two", "content")}
+	check(0)
+	b.Entries = []model.Entry{f("old", "other"), f("new", "content")}
+	if d, e := compareEntries(t.Context(), a, b); e != nil || d.Moved != 0 || d.Modified != 1 || d.Added != 1 {
+		t.Fatal(d, e)
 	}
 }

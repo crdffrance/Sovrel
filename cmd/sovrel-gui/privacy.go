@@ -190,6 +190,10 @@ func (u *desktopUI) lockDesktop() {
 				s.content = nil
 				s.entry = nil
 				u.refreshPrivacyTray()
+				if pending := u.pendingSource; pending != "" {
+					u.pendingSource = ""
+					u.fileRequest(pending)
+				}
 			})
 		}()
 	}

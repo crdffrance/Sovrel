@@ -21,6 +21,7 @@ import (
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
 )
 
 const activityPreference = "desktop.recentOperations"
@@ -128,6 +129,16 @@ func actionFailureHint(label string, err error) string {
 	var requestError *url.Error
 	var apiError interface{ ErrorCode() string }
 	switch {
+	case errors.Is(err, maint.ErrDrillMissing) && errors.Is(err, maint.ErrDrillPartial):
+		return tr("Some sources have no restore point or only a partial one. Check Activity and back them up again.")
+	case errors.Is(err, maint.ErrDrillMissing):
+		return tr("A source has no restore point here. Check the destination and run a backup.")
+	case errors.Is(err, maint.ErrDrillPartial):
+		return tr("The latest restore point is incomplete. Review the omitted files in Restore and back up again.")
+	case errors.Is(err, app.ErrDesktopRecoveryKit), errors.Is(err, app.ErrDesktopRecoveryNotFound),
+		errors.Is(err, vault.ErrPhraseRecoveryUnavailable), errors.Is(err, vault.ErrRecoveryMismatch),
+		errors.Is(err, vault.ErrRecoveryPrivateKey), errors.Is(err, vault.ErrRecoveryFingerprint), errors.Is(err, vault.ErrRecoveryEnvelope):
+		return recoveryHelp(err, true)
 	case errors.Is(err, app.ErrRepositoryBusy):
 		return tr("Another operation is using this repository. Try again when it finishes.")
 	case errors.Is(err, store.ErrSMBHostNotFound), errors.Is(err, store.ErrSMBLogon), errors.Is(err, store.ErrSMBShareNotFound):
@@ -394,7 +405,7 @@ func (u *desktopUI) presentProgress(progress app.OperationProgress, now time.Tim
 			icon = theme.ConfirmIcon()
 		case app.PhaseCommit:
 			icon = theme.DocumentSaveIcon()
-		case app.PhaseVerify:
+		case app.PhaseVerify, app.PhaseRestoreCheck:
 			icon = theme.SearchIcon()
 		case app.PhaseCleanup:
 			icon = theme.DeleteIcon()
@@ -485,13 +496,17 @@ func progressPresentation(progress app.OperationProgress) (string, float64, bool
 		if progress.Stats.UploadedBytes > 0 {
 			text += " · " + tr("%s uploaded", displayBytes(progress.Stats.UploadedBytes))
 		}
+	case app.PhaseRestoreCheck:
+		if total > 0 {
+			text += fmt.Sprintf(" · %d / %d", done, total)
+		}
 	case app.PhaseRestore, app.PhaseVerify:
 		if progress.Total > 0 {
-			unit := "files"
+			unit := "file"
 			if progress.Phase == app.PhaseVerify {
-				unit = "packs"
+				unit = "pack"
 			}
-			text += fmt.Sprintf(" · %d / %d %s", progress.Done, progress.Total, tr(unit))
+			text += fmt.Sprintf(" · %d / %s", progress.Done, countLabel(progress.Total, unit))
 		}
 		if progress.Phase == app.PhaseRestore && progress.BytesTotal > 0 {
 			done, total = progress.BytesDone, progress.BytesTotal
@@ -528,6 +543,9 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 	u.busy, u.cancelRequested = true, false
 	u.restoreOperation = label == "Restore"
 	if u.restoreOperation {
+		u.restore.openResult.Hide()
+		u.restore.openResult.OnTapped = nil
+		u.restore.replaySQL.Hide()
 		u.restore.form.Hide()
 	}
 	u.placeOperationBanner()
@@ -546,7 +564,7 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 		u.operationPlanID, u.operationConfig = "", u.restore.history.ConfigPath
 	}
 	if label == "Restore" && u.restore.recovery != nil {
-		u.operationPlan = "Recovery kit"
+		u.operationPlan = tr("Restore from an existing backup")
 		u.operationPlanID, u.operationConfig = "", ""
 	}
 	if u.tray != nil {
@@ -569,7 +587,7 @@ func (u *desktopUI) actionForPlan(label, planID, planLabel string, operation fun
 	u.indeterminate.Show()
 	u.indeterminate.Start()
 	switch label {
-	case "Backup", "Restore", "Mount read-only", "Prepare SQL", quickVerification, fullVerification, "Retention preview", "Retention cleanup", "Sync replica":
+	case "Backup", "Restore", "Test my restore", "Mount read-only", "Prepare SQL", quickVerification, fullVerification, "Retention preview", "Retention cleanup", "Sync replica":
 		u.cancelButton.Show()
 		u.cancelButton.Enable()
 	default:
@@ -630,7 +648,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 		entry.Detail = friendlyOperationResult(result)
 		if label == "Backup" {
 			if u.savedPoints > 0 {
-				entry.Detail = countLabel(int64(u.savedPoints), "restore point") + " saved"
+				entry.Detail = tr("%s saved", countLabel(int64(u.savedPoints), "restore point"))
 			}
 			_ = u.service.notifyFor("backup-success", "Backup completed", entry.Plan+" · "+tr("New restore point saved."))
 		}
@@ -665,18 +683,27 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 			}
 		}
 		if u.savedPoints != 0 && !partialBackup {
-			entry.Detail = countLabel(int64(u.savedPoints), "restore point") + " saved before the operation stopped.\n" + entry.Detail
+			entry.Detail = tr("%s saved before the operation stopped.", countLabel(int64(u.savedPoints), "restore point")) + "\n" + entry.Detail
 		}
 		body := actionFailureHint(label, err)
 		if entry.Outcome == "Cancelled" {
 			body = tr("%s stopped the operation.", productName)
 		}
 		if partialBackup {
-			body = partial.Error() + " " + tr("Open Restore to see the omissions.")
+			body = tr("%s omitted when this point was saved.", countLabel(partial.OmittedEntries(), "source entry")) + " " + tr("Open Restore to see the omissions.")
+			entry.Detail = body
 		} else if partialRestore {
-			body = partialFiles.Error() + " " + tr("Open Activity for details.")
+			var warnings []string
+			if partialFiles.OmittedLinks > 0 {
+				warnings = append(warnings, fmt.Sprintf("%s · %d", tr("Symbolic links skipped"), partialFiles.OmittedLinks))
+			}
+			if partialFiles.OmittedMetadata > 0 {
+				warnings = append(warnings, fmt.Sprintf("%s · %d", tr("Metadata skipped"), partialFiles.OmittedMetadata))
+			}
+			entry.Detail = strings.Join(warnings, " · ")
+			body = entry.Detail + " " + tr("Open Activity for details.")
 		} else if u.savedPoints != 0 {
-			body = countLabel(int64(u.savedPoints), "restore point") + " saved. " + body
+			body = tr("%s saved", countLabel(int64(u.savedPoints), "restore point")) + ". " + body
 		}
 		u.progressText.setOutcome(tr(entry.Outcome)+" · "+body, entry.Outcome)
 		u.dismissOperation.Show()
@@ -686,7 +713,7 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	u.setManualAttention(entry.Outcome == needsAttentionOutcome)
 	// Diagnostics are also available in the session log at full length.
 	if len(entry.Detail) > 1000 {
-		entry.Detail = entry.Detail[:1000] + "…"
+		entry.Detail = strings.ToValidUTF8(entry.Detail[:1000], "") + "…"
 	}
 	u.recordActivity(entry)
 	if err == nil && (label == "Backup" || label == "Restore" || label == fullVerification || label == quickVerification || label == "Retention cleanup") {

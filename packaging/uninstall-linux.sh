@@ -66,17 +66,19 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
 fi
 rm -f /usr/local/bin/sovrel /usr/local/bin/sovrel.previous /usr/local/bin/sovrel-gui \
-  /usr/local/bin/sovrel.update-policy /usr/local/bin/sovrel.update.lock /usr/local/sbin/sovrel-uninstall
+  /usr/local/bin/sovrel-gui.previous /usr/local/bin/sovrel.previous-seal.json \
+  /usr/local/bin/sovrel.update-status.json /usr/local/bin/sovrel.update.lock /usr/local/sbin/sovrel-uninstall
 rm -f /usr/local/share/applications/sovrel.desktop \
   /usr/local/share/icons/hicolor/1024x1024/apps/sovrel.png
 
 if [ "$keep_data" -eq 0 ]; then
+  rm -f /usr/local/bin/sovrel.update-policy
   rm -rf /etc/sovrel /var/lib/sovrel
   rm -f /root/sovrel-recovery-kit/private.json \
     /root/sovrel-recovery-kit/public.json /root/sovrel-recovery-kit/fingerprint.txt
   rmdir /root/sovrel-recovery-kit 2>/dev/null || true
   printf 'Removed Sovrel configuration, keys, vault, cache and local repository.\n'
 else
-  printf 'Kept /etc/sovrel, /var/lib/sovrel and the recovery kit.\n'
+  printf 'Kept /etc/sovrel, /var/lib/sovrel, the recovery kit and the automatic update policy.\n'
 fi
 printf 'Sovrel is uninstalled. Remote S3 repositories were not changed.\n'

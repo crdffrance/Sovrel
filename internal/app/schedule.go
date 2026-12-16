@@ -129,6 +129,14 @@ func runDaemonSchedule(configPath string, args []string, out, log io.Writer) err
 	pause := flags.Duration("pause", 0, "pause the agent for up to one year, or 0 to resume")
 	reconnect := flags.Bool("on-reconnect", false, "back up when the local destination returns")
 	changesWatch := flags.Bool("watch-changes", false, "watch folders between scheduled scans")
+	quiet := flags.Bool("quiet", false, "pace scheduled backups during limit hours")
+	var paths []string
+	flags.Func("watch-path", "only trigger on this file or folder (repeat for multiple, empty to clear)", func(p string) error {
+		if p != "" {
+			paths = append(paths, p)
+		}
+		return nil
+	})
 	adaptive := flags.Bool("adaptive", false, "adapt workers to available resources")
 	battery := flags.Bool("pause-on-battery", false, "pause automatic work while on battery")
 	hours := flags.String("limit-hours", "", "local rate limit window HH:MM-HH:MM (blank for all day)")
@@ -158,6 +166,8 @@ func runDaemonSchedule(configPath string, args []string, out, log io.Writer) err
 		key string
 		val any
 	}{
+		"watch-path":       {"watch_paths", paths},
+		"quiet":            {"quiet_backup", *quiet},
 		"pause-on-battery": {"pause_on_battery", *battery}, "limit-hours": {"transfer_hours", *hours},
 		"pause": {"pause_until", until}, "on-reconnect": {"backup_on_reconnect", *reconnect}, "watch-changes": {"watch_changes", *changesWatch}, "adaptive": {"adaptive_workers", *adaptive}, "limit-mib": {"transfer_mib_per_second", *rate}}
 	var fields []string
@@ -172,7 +182,11 @@ func runDaemonSchedule(configPath string, args []string, out, log io.Writer) err
 	if err := changes.Validate(); err != nil {
 		return err
 	}
-	if _, err := readConfig(configPath); err != nil {
+	current, err := readConfig(configPath)
+	if err != nil {
+		return err
+	}
+	if err := validateWatchPaths(current, paths); err != nil {
 		return err
 	}
 	if err := editConfigYAML(configPath, func(root *yaml.Node) error {

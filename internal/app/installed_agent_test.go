@@ -18,6 +18,11 @@ import (
 // Run against an already-running supervisor on a disposable installed or
 // isolated profile. No foreground backup command is used in this test.
 func TestInstalledAgentBackupRestore(t *testing.T) {
+	runInstalledAgentBackupRestore(t, "")
+}
+
+func runInstalledAgentBackupRestore(t *testing.T, destination string) {
+	t.Helper()
 	base := os.Getenv("SOVREL_AGENT_TEST_CONFIG")
 	binary := os.Getenv("SOVREL_AGENT_TEST_CLI")
 	if base == "" && binary == "" {
@@ -58,6 +63,9 @@ func TestInstalledAgentBackupRestore(t *testing.T) {
 	}
 
 	source, repository, secret := filepath.Join(dir, "source"), filepath.Join(dir, "repository"), filepath.Join(dir, "secret")
+	if destination != "" {
+		repository = filepath.Join(destination, "repository")
+	}
 	public, private := filepath.Join(dir, "public.json"), filepath.Join(dir, "private.json")
 	if err := os.Mkdir(source, 0700); err != nil {
 		t.Fatal(err)

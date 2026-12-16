@@ -52,6 +52,26 @@ func copyExact(ctx context.Context, destination Store, key string, data []byte) 
 	return nil
 }
 
+// During a repeated sync, avoid sending a full PUT for every known S3
+// object. Listings are only hints. Compare every byte, and fall back to
+// conditional creation if an object disappeared since the listing. Locked
+// copies always use PutNew so retention is confirmed by the service.
+func syncExact(ctx context.Context, destination Store, key string, data []byte, listed bool) error {
+	if listed {
+		actual, err := destination.Get(ctx, key)
+		if err == nil {
+			if !bytes.Equal(actual, data) {
+				return fmt.Errorf("replica object differs from primary: %s", key)
+			}
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("read existing replica %s: %w", key, err)
+		}
+	}
+	return copyExact(ctx, destination, key, data)
+}
+
 func (r *Replica) Get(ctx context.Context, key string) ([]byte, error) {
 	return r.primary.Get(ctx, key)
 }
@@ -153,6 +173,14 @@ func (r *Replica) Sync(ctx context.Context, workers int) (int, error) {
 				}
 			}
 		}
+		var listed map[string]ObjectVersion
+		if target, ok := r.copy.(*s3Store); ok && target.mode == "" && len(keys) >= 4 {
+			// Some write-only service policies lack ListBucket. Keep the
+			// original authenticated copy path in that case.
+			if versions, e := target.ListVersions(ctx, prefix); e == nil {
+				listed = versions
+			}
+		}
 		limit := workers
 		if prefix == "snapshots/" || prefix == "pages/" {
 			limit = 1 // a v1 manifest can be hundreds of MiB
@@ -166,7 +194,8 @@ func (r *Replica) Sync(ctx context.Context, workers int) (int, error) {
 			if err != nil {
 				return "", fmt.Errorf("read primary %s: %w", key, err)
 			}
-			return key, copyExact(ctx, r.copy, key, data)
+			_, exists := listed[key]
+			return key, syncExact(ctx, r.copy, key, data, exists)
 		}, func(_ int, _ string) error {
 			count++
 			return nil

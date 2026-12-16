@@ -380,13 +380,31 @@ if (-not $existingSetup -and -not (Test-Path -LiteralPath $secret)) {
 }
 if (-not $existingSetup) { Set-PrivateAcl $secret }
 $installedCLI = Join-Path $install 'sovrel.exe'
-$agent = ScheduledTasks\Get-ScheduledTask -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
+$agent = ScheduledTasks\Get-ScheduledTask -TaskPath '\' -TaskName 'SovrelAgent' -ErrorAction SilentlyContinue
 $agentDisabled = Test-Path -LiteralPath (Join-Path $admin 'config.yaml.agent-disabled')
-# Existing installations can contain plans writable by the desktop account.
-# Never run those plans as SYSTEM until an administrator reviews and secures
-# them with `sovrel agent secure`.
-if ($existingSetup -and -not $recover -and -not $agentDisabled) {
-    Write-Warning 'Existing backup plans require administrator review before use by the SYSTEM agent. After the current backup finishes, run sovrel agent disable, sovrel agent secure, review its plan summary, then run sovrel agent enable --user root from an elevated terminal. Existing backup data is preserved.'
+# Restart Manager can close the daemon while replacing the binaries. Resume
+# only the existing, enabled system task. Never recreate it, approve a pending
+# migration or promote a desktop-writable plan during an upgrade.
+$waitForAgent = $false
+if ($existingSetup -and -not $recover -and -not $agentDisabled -and
+    $existingAgentTask -and $null -ne $agent -and $agent.State -eq 'Ready') {
+    $expectedArgs = '--config "' + (Join-Path $admin 'config.yaml') + '" agent run --all'
+    $systemAccount = ([Security.Principal.SecurityIdentifier]::new('S-1-5-18')).Translate([Security.Principal.NTAccount]).Value
+    if ($agent.Principal.UserId -in @('S-1-5-18', 'SYSTEM', $systemAccount) -and
+        $agent.Principal.LogonType -eq 'ServiceAccount' -and @($agent.Actions).Count -eq 1 -and
+        $agent.Actions[0].CimClass.CimClassName -eq 'MSFT_TaskExecAction' -and
+        $agent.Actions[0].Execute -eq $installedCLI -and $agent.Actions[0].Arguments -ceq $expectedArgs -and
+        [string]::IsNullOrEmpty($agent.Actions[0].WorkingDirectory)) {
+        & $installedCLI --config (Join-Path $admin 'config.yaml') plan list | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            ScheduledTasks\Start-ScheduledTask -TaskPath '\' -TaskName 'SovrelAgent'
+            $waitForAgent = $true
+        }
+    }
+}
+if ($existingSetup -and -not $recover -and -not $agentDisabled -and -not $waitForAgent -and
+    ($null -eq $agent -or $agent.State -ne 'Running')) {
+    Write-Warning 'Existing backup plans require administrator review before use by the SYSTEM agent. After the current backup finishes, run sovrel agent disable and sovrel agent secure from an elevated terminal. Review the plan summary, restart Windows, then run sovrel agent enable --user root and sovrel agent status as administrator. Existing backup data is preserved.'
 }
 if (-not $recover -and -not $agentDisabled -and -not $existingSetup -and ($null -eq $agent -or $agent.State -eq 'Queued')) {
     if ($null -ne $agent -and $agent.State -eq 'Queued') {
@@ -396,9 +414,12 @@ if (-not $recover -and -not $agentDisabled -and -not $existingSetup -and ($null 
     }
     & $installedCLI --config (Join-Path $admin 'config.yaml') agent enable --user root
     if ($LASTEXITCODE -ne 0) { throw 'The Sovrel backup agent could not be enabled.' }
+    $waitForAgent = $true
+}
+if ($waitForAgent) {
     $deadline = [datetime]::UtcNow.AddSeconds(15)
     do {
-        $agentState = (ScheduledTasks\Get-ScheduledTask -TaskName 'SovrelAgent').State
+        $agentState = (ScheduledTasks\Get-ScheduledTask -TaskPath '\' -TaskName 'SovrelAgent').State
         if ($agentState -eq 'Running') { break }
         Start-Sleep -Milliseconds 250
     } while ([datetime]::UtcNow -lt $deadline)
@@ -407,6 +428,14 @@ if (-not $recover -and -not $agentDisabled -and -not $existingSetup -and ($null 
     }
 }
 $policy = "$installedCLI.update-policy"
+$savedPolicy = Join-Path $install 'sovrel.saved-update-policy'
+if (Test-Path -LiteralPath $savedPolicy -PathType Leaf) {
+    if (Test-Path -LiteralPath $policy) {
+        Remove-Item -LiteralPath $savedPolicy -Force
+    } else {
+        Move-Item -LiteralPath $savedPolicy -Destination $policy
+    }
+}
 if (-not (Test-Path -LiteralPath $policy)) {
     & $installedCLI update --automatic-policy=stable
     if ($LASTEXITCODE -ne 0) { throw 'The Sovrel automatic update policy could not be initialized.' }

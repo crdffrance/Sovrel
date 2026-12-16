@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"sovrel.local/sovrel/internal/store"
@@ -51,7 +52,7 @@ func TestPhraseOnlyRecoveryAcrossEncryptionModes(t *testing.T) {
 			if err != nil || string(plain) != "restorable content" {
 				t.Fatalf("restored content %q: %v", plain, err)
 			}
-			if _, err := RecoverWithPhrase(ctx, s, []byte("wrong long phrase that is certainly long enough")); !errors.Is(err, ErrRecoveryMismatch) {
+			if _, err := RecoverWithPhrase(ctx, s, []byte("wrong long phrase that is certainly long enough")); !errors.Is(err, ErrRecoveryMismatch) || strings.Contains(err.Error(), "recovery kit") || !strings.Contains(err.Error(), "incorrect phrase") {
 				t.Fatalf("wrong phrase: %v", err)
 			}
 		})
