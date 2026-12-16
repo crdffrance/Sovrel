@@ -46,6 +46,8 @@ func CheckKeyDirectory(path string, info os.FileInfo) error { return CheckDirect
 
 func Restrict(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
 
+func RestrictRepositoryOpen(file *os.File) error { return RestrictOpen(file, 0700) }
+
 func RestrictOpen(file *os.File, mode os.FileMode) error { return file.Chmod(mode) }
 
 // Root must never create or chmod a backup destination beneath a directory

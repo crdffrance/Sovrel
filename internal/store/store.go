@@ -218,7 +218,7 @@ func open(ctx context.Context, c Config, mode repositoryOpenMode) (Store, error)
 			if err != nil {
 				return nil, err
 			}
-			if err := privatefile.RestrictOpen(created, 0700); err != nil {
+			if err := privatefile.RestrictRepositoryOpen(created); err != nil {
 				created.Close()
 				return nil, err
 			}
@@ -259,7 +259,7 @@ func open(ctx context.Context, c Config, mode repositoryOpenMode) (Store, error)
 					root.Close()
 					return nil, openErr
 				}
-				if err = privatefile.RestrictOpen(created, 0700); err != nil {
+				if err = privatefile.RestrictRepositoryOpen(created); err != nil {
 					created.Close()
 					root.Close()
 					return nil, err

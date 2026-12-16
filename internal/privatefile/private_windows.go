@@ -262,6 +262,21 @@ func Restrict(path string, mode os.FileMode) error {
 // before changing its ACL through the handle. This prevents a concurrent path
 // replacement from redirecting the ACL operation to another Windows file.
 func RestrictOpen(file *os.File, mode os.FileMode) error {
+	return restrictOpen(file, mode, false)
+}
+
+// RestrictRepositoryOpen gives a newly created repository the same protection
+// required when the installed CLI and the SYSTEM agent reopen it. Outside
+// ProgramData, a personal write grant would fail CheckRootPathForWrite.
+func RestrictRepositoryOpen(file *os.File) error {
+	system, err := elevatedInstallation()
+	if err != nil {
+		return err
+	}
+	return restrictOpen(file, 0700, system)
+}
+
+func restrictOpen(file *os.File, mode os.FileMode, systemRepository bool) error {
 	if file == nil {
 		return errors.New("missing private file handle")
 	}
@@ -277,7 +292,7 @@ func RestrictOpen(file *os.File, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	installed := installedSystemProfilePath(file.Name()) || installedProgramPath(file.Name())
+	installed := systemRepository || installedSystemProfilePath(file.Name()) || installedProgramPath(file.Name())
 	if installed && !current.IsElevated() {
 		return errors.New("editing the installed Sovrel profile requires administrator approval")
 	}
@@ -380,24 +395,29 @@ func installedProgramPath(path string) bool {
 	return strings.EqualFold(candidate, root) || strings.HasPrefix(strings.ToLower(candidate), strings.ToLower(root)+string(filepath.Separator))
 }
 
+func elevatedInstallation() (bool, error) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return false, nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, windows.KF_FLAG_DEFAULT)
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "sovrel.exe")) ||
+		strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "Sovrel-GUI.exe")), nil
+}
+
 // CheckRootPathForWrite prevents the installed elevated CLI from creating a
 // repository or setup file below a directory controlled by another account.
 // Test binaries and ordinary desktop profiles keep their existing behavior.
 func CheckRootPathForWrite(path string) error {
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		return nil
-	}
-	self, err := os.Executable()
-	if err != nil {
+	installed, err := elevatedInstallation()
+	if err != nil || !installed {
 		return err
-	}
-	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, windows.KF_FLAG_DEFAULT)
-	if err != nil {
-		return err
-	}
-	if !strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "sovrel.exe")) &&
-		!strings.EqualFold(filepath.Clean(self), filepath.Join(programFiles, "Sovrel", "Sovrel-GUI.exe")) {
-		return nil
 	}
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("elevated destination must be absolute: %s", path)

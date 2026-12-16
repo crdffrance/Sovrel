@@ -209,6 +209,27 @@ func TestRestrictOpenInstalledFixture(t *testing.T) {
 	}
 }
 
+func TestPrivateACLElevatedRepositoryReopensOutsideProfile(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("requires an elevated Windows account")
+	}
+	dir := t.TempDir()
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := restrictOpen(f, 0700, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWindowsWriteParent(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkACL(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWindowsVolumeTraversalACL(t *testing.T) {
 	for _, tt := range []struct {
 		name, sddl   string
