@@ -618,5 +618,16 @@
   "To": "Para",
   "The agent sends the host name, status and totals to these recipients. Credentials are saved in the plan configuration.": "El agente envía el nombre del equipo, el estado y los totales a estos destinatarios. Las credenciales se guardan en la configuración del plan.",
   "Disable alerts": "Desactivar alertas",
-  "Remove all external alert settings from this plan?": "¿Eliminar todos los ajustes de alertas externas de este plan?"
+  "Remove all external alert settings from this plan?": "¿Eliminar todos los ajustes de alertas externas de este plan?",
+  "macOS opens this volume read-only. Symbolic links are hidden. Cancel to disconnect the volume.": "macOS abre el volumen en modo de solo lectura. Los enlaces simbólicos están ocultos. Pulsa Cancelar para desconectarlo.",
+  "Suggested folders": "Carpetas sugeridas",
+  "Suggestions": "Sugerencias",
+  "Exclusions": "Exclusiones",
+  "One relative pattern per line. Matching files and folders will be omitted from future backups.": "Un patrón relativo por línea. Los archivos y carpetas que coincidan se omitirán en futuras copias.",
+  "Schedule template": "Plantilla de programación",
+  "Copy settings between plans. Sources, destinations, credentials and retention remain unchanged.": "Copia ajustes entre planes. No se modifican los orígenes, destinos, credenciales ni la retención.",
+  "Copy schedule": "Copiar programación",
+  "Preview from clipboard": "Vista previa del portapapeles",
+  "Current schedule": "Programación actual",
+  "Proposed schedule": "Programación propuesta"
 }

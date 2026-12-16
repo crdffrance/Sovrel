@@ -618,5 +618,16 @@
   "To": "Till",
   "The agent sends the host name, status and totals to these recipients. Credentials are saved in the plan configuration.": "Agenten skickar värdnamn, status och summor till mottagarna. Inloggningsuppgifter sparas i planens konfiguration.",
   "Disable alerts": "Stäng av aviseringar",
-  "Remove all external alert settings from this plan?": "Ta bort alla externa aviseringsinställningar för planen?"
+  "Remove all external alert settings from this plan?": "Ta bort alla externa aviseringsinställningar för planen?",
+  "macOS opens this volume read-only. Symbolic links are hidden. Cancel to disconnect the volume.": "macOS öppnar volymen skrivskyddad. Symboliska länkar döljs. Välj Avbryt för att koppla från volymen.",
+  "Suggested folders": "Föreslagna mappar",
+  "Suggestions": "Förslag",
+  "Exclusions": "Undantag",
+  "One relative pattern per line. Matching files and folders will be omitted from future backups.": "Ett relativt mönster per rad. Matchande filer och mappar utelämnas från kommande säkerhetskopior.",
+  "Schedule template": "Schemamall",
+  "Copy settings between plans. Sources, destinations, credentials and retention remain unchanged.": "Kopiera inställningar mellan planer. Källor, mål, inloggning och lagringstid ändras inte.",
+  "Copy schedule": "Kopiera schema",
+  "Preview from clipboard": "Förhandsvisa från urklipp",
+  "Current schedule": "Aktuellt schema",
+  "Proposed schedule": "Föreslaget schema"
 }

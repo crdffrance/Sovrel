@@ -1,6 +1,6 @@
 # Automation and recovery
 
-These features are in development. Use a build from this branch to try them. Existing repositories keep their format. Keep your original credentials and check at least one recovery on another machine.
+These features are available in CRDF Sovrel v0.1.59 and later. Existing repositories keep their format. Keep your original credentials and check at least one recovery on another machine.
 
 ## Remember a recovery phrase on this device
 
@@ -20,9 +20,9 @@ Choose **Restore → Find across dates → Search all plans** to search the prim
 
 ## Browse a read-only volume
 
-Choose **Restore → Explore → Mount read-only**. Select an existing parent directory outside your backup sources, protected folders and repositories. Alternatively run `sovrel mount SNAPSHOT_ID --to /private/mounts`. Add `--replica` before `mount` for a second copy. Install a [mount-capable rclone build](https://rclone.org/commands/rclone_mount/) and a compatible driver (FUSE on Linux, macFUSE on macOS, WinFsp on Windows). Windows creates a new mount folder under the chosen directory. System accounts may restrict which directories are usable.
+Choose **Restore → Explore → Mount read-only**. Select an existing parent directory outside your backup sources, protected folders and repositories. Alternatively run `sovrel mount SNAPSHOT_ID --to /private/mounts`. Add `--replica` before `mount` for a second copy. On macOS, the packaged app and CLI use the system WebDAV filesystem through NetFS, with no additional driver. Linux and Windows require a [mount-capable rclone build](https://rclone.org/commands/rclone_mount/) and a compatible driver (FUSE on Linux, WinFsp on Windows). Windows creates a new mount folder under the chosen directory. System accounts may restrict which directories are usable.
 
-Leave Sovrel running while browsing. Use **Cancel** or Ctrl+C to detach. This is a read-only view. Files are decrypted on demand and visible to applications with access to the mount. The helper uses a temporary authenticated loopback connection with disk caching disabled. Other applications can still cache file contents. Symbolic links are hidden. The volume does not hold a repository lock. Pin the point before mounting if cleanup may run. If a pack disappears or becomes inaccessible, a read can fail. Use normal restore to recover the full tree with metadata.
+Leave Sovrel running while browsing. Use **Cancel** or Ctrl+C to detach. This is a read-only view. Files are decrypted on demand and visible to applications with access to the mount. The volume uses a temporary authenticated loopback connection. Rclone disk caching is disabled. Your operating system and other applications can cache file contents. Symbolic links are hidden. The volume does not hold a repository lock. Pin the point before mounting if cleanup may run. If a pack disappears or becomes inaccessible, a read can fail. Use normal restore to recover the full tree with metadata.
 
 ## Recover a single file
 
@@ -69,6 +69,14 @@ When the primary is unavailable, choose **Overview → Restore from second copy*
 sovrel --replica snapshots
 sovrel --replica restore SNAPSHOT_ID --to /private/second-copy-restore
 ```
+
+## Sources and schedule templates
+
+**New plan → Suggested folders** offers common paths without scanning them. Choose a folder only if it exists. For a database job use **Edit plan → Sources → Databases** and select the database engine. A folder containing database files is not a substitute for a database export.
+
+**Edit plan → Sources → Exclusions** lists rules for one folder. Type one relative pattern per line with forward slashes, or pick individual suggestions. Review them before saving. For example, `**/*.tmp` can match files throughout the tree. No suggestion is applied automatically. Remove the line to include matching files again in future backups. Earlier restore points stay unchanged.
+
+Use **Overview → Schedule template → Copy schedule** on the first plan. On another plan choose **Preview from clipboard**, review both schedules and confirm the change. If the plan changed since preview, reopen the template before applying it.
 
 ## Automation
 

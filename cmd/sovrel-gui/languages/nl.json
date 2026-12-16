@@ -618,5 +618,16 @@
   "To": "Aan",
   "The agent sends the host name, status and totals to these recipients. Credentials are saved in the plan configuration.": "De agent stuurt hostnaam, status en totalen naar deze ontvangers. Inloggegevens worden opgeslagen in de planconfiguratie.",
   "Disable alerts": "Meldingen uitschakelen",
-  "Remove all external alert settings from this plan?": "Alle externe meldingsinstellingen van dit plan verwijderen?"
+  "Remove all external alert settings from this plan?": "Alle externe meldingsinstellingen van dit plan verwijderen?",
+  "macOS opens this volume read-only. Symbolic links are hidden. Cancel to disconnect the volume.": "macOS opent dit volume alleen-lezen. Symbolische koppelingen zijn verborgen. Kies Annuleren om los te koppelen.",
+  "Suggested folders": "Voorgestelde mappen",
+  "Suggestions": "Suggesties",
+  "Exclusions": "Uitsluitingen",
+  "One relative pattern per line. Matching files and folders will be omitted from future backups.": "Eén relatief patroon per regel. Overeenkomende bestanden en mappen worden voortaan overgeslagen.",
+  "Schedule template": "Planningssjabloon",
+  "Copy settings between plans. Sources, destinations, credentials and retention remain unchanged.": "Kopieer instellingen tussen plannen. Bronnen, bestemmingen, inloggegevens en bewaartermijnen blijven gelijk.",
+  "Copy schedule": "Planning kopiëren",
+  "Preview from clipboard": "Klembordvoorbeeld",
+  "Current schedule": "Huidige planning",
+  "Proposed schedule": "Voorgestelde planning"
 }

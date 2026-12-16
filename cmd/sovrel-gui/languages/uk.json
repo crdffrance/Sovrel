@@ -618,5 +618,16 @@
   "To": "Кому",
   "The agent sends the host name, status and totals to these recipients. Credentials are saved in the plan configuration.": "Агент надсилає ім’я хоста, стан і підсумки цим одержувачам. Облікові дані зберігаються в конфігурації плану.",
   "Disable alerts": "Вимкнути сповіщення",
-  "Remove all external alert settings from this plan?": "Видалити всі налаштування зовнішніх сповіщень цього плану?"
+  "Remove all external alert settings from this plan?": "Видалити всі налаштування зовнішніх сповіщень цього плану?",
+  "macOS opens this volume read-only. Symbolic links are hidden. Cancel to disconnect the volume.": "macOS відкриває том лише для читання. Символічні посилання приховано. Натисніть «Скасувати», щоб від’єднати том.",
+  "Suggested folders": "Запропоновані папки",
+  "Suggestions": "Пропозиції",
+  "Exclusions": "Винятки",
+  "One relative pattern per line. Matching files and folders will be omitted from future backups.": "Один відносний шаблон на рядок. Відповідні файли та папки не потраплять до майбутніх копій.",
+  "Schedule template": "Шаблон розкладу",
+  "Copy settings between plans. Sources, destinations, credentials and retention remain unchanged.": "Копіюйте налаштування між планами. Джерела, місця призначення, облікові дані та термін зберігання залишаться без змін.",
+  "Copy schedule": "Копіювати розклад",
+  "Preview from clipboard": "Перегляд із буфера обміну",
+  "Current schedule": "Поточний розклад",
+  "Proposed schedule": "Запропонований розклад"
 }

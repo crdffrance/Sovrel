@@ -10,6 +10,7 @@ import (
 	_ "image/png"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -199,12 +200,16 @@ func (r *restoreViewState) explore() {
 	mount := widget.NewButton(tr("Mount read-only"), func() {
 		box.Hide()
 		r.ui.chooseFolder(func(parent string) {
-			newConfirmation(tr("Mount read-only"), tr("Choose a folder outside the sources. Requires rclone and a filesystem driver. Symbolic links are hidden. Cancel to disconnect the volume."), func(ok bool) {
+			notice := tr("Choose a folder outside the sources. Requires rclone and a filesystem driver. Symbolic links are hidden. Cancel to disconnect the volume.")
+			if runtime.GOOS == "darwin" {
+				notice = tr("macOS opens this volume read-only. Symbolic links are hidden. Cancel to disconnect the volume.")
+			}
+			newConfirmation(tr("Mount read-only"), notice, func(ok bool) {
 				if !ok {
 					return
 				}
 				r.ui.action("Mount read-only", func() (string, error) {
-					ctx, finish := r.ui.service.operationContext(context.Background())
+					ctx, finish := r.ui.service.mountContext()
 					defer finish()
 					err := h.Mount(ctx, point.ID, parent, func(target string) {
 						r.ui.dispatch(func() { r.ui.progressText.SetText(tr("Read-only volume") + " · " + target) })

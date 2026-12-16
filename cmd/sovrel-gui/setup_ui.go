@@ -370,7 +370,7 @@ func (w *setupWizard) build() {
 	sourcePath.OnSubmitted = addPath
 	add := widget.NewButtonWithIcon(tr("Add folder…"), theme.ContentAddIcon(), func() { w.ui.chooseFolder(w.addFolder) })
 	typePath := container.NewBorder(nil, nil, nil, widget.NewButton(tr("Add path"), func() { addPath(sourcePath.Text) }), sourcePath)
-	folders := container.NewVBox(container.NewHBox(add), typePath, w.folders, widget.NewForm(formItem(tr("Plan name"), w.name)))
+	folders := container.NewVBox(container.NewHBox(add, w.suggestFolders()), typePath, w.folders, widget.NewForm(formItem(tr("Plan name"), w.name)))
 	destination := w.destination.object
 	if w.replacement {
 		kit := widget.NewButton(tr("Choose kit…"), func() { w.ui.chooseFolder(w.kit.SetText) })

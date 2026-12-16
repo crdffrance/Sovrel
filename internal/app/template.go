@@ -42,6 +42,40 @@ func runTemplate(path string, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	return applyScheduleTemplate(path, current, data, apply, out)
+}
+
+func ExportSchedule(path string) (string, error) {
+	var buf bytes.Buffer
+	err := runTemplate(path, []string{"export"}, &buf)
+	return buf.String(), err
+}
+
+// PreviewSchedule retains the exact validated proposal. Confirming it never
+// reads a potentially changed clipboard or external file again.
+func PreviewSchedule(path, text string) (string, func() error, error) {
+	c, e := readConfig(path)
+	if e != nil {
+		return "", nil, e
+	}
+	current := portableSchedule(c)
+	var preview bytes.Buffer
+	if e = applyScheduleTemplate(path, current, []byte(text), false, &preview); e != nil {
+		return "", nil, e
+	}
+	return preview.String(), func() error {
+		latest, e := readConfig(path)
+		if e != nil {
+			return e
+		}
+		if portableSchedule(latest) != current {
+			return errors.New("the plan changed. Preview the template again")
+		}
+		return applyScheduleTemplate(path, current, []byte(text), true, io.Discard)
+	}, nil
+}
+
+func applyScheduleTemplate(path string, current scheduleTemplate, data []byte, apply bool, out io.Writer) error {
 	if len(data) > 4096 {
 		return errors.New("schedule template exceeds 4 KiB")
 	}
@@ -67,7 +101,7 @@ func runTemplate(path string, args []string, out io.Writer) error {
 		_, err := fmt.Fprintf(out, "Current automation\n%s\nProposed automation\n%s\nPreview only. Use --apply to replace these settings.\n", before, after)
 		return err
 	}
-	if err = editConfigYAML(path, func(root *yaml.Node) error {
+	if err := editConfigYAML(path, func(root *yaml.Node) error {
 		for i := 0; i < len(doc.Content); i += 2 {
 			key, val := doc.Content[i], doc.Content[i+1]
 			if key.Value == "format" {
@@ -80,6 +114,6 @@ func runTemplate(path string, args []string, out io.Writer) error {
 	}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(out, "Automation settings applied. Sources, repositories, credentials and retention unchanged.")
+	_, err := fmt.Fprintln(out, "Automation settings applied. Sources, repositories, credentials and retention unchanged.")
 	return err
 }

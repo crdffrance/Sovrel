@@ -624,7 +624,14 @@ func (u *desktopUI) editPlanFolders(data Overview) fyne.CanvasObject {
 				confirm.SetDismissText(tr("Cancel"))
 				confirm.Show()
 			})
-			items = append(items, container.NewBorder(nil, nil, nil, remove, caption))
+			exclude := widget.NewButton(tr("Exclusions"), func() {
+				if !u.busy {
+					u.editExclusions(source, func(next []string) {
+						change("Exclusions", func() (string, error) { return "", app.SaveSourceExclusions(data.Config, source, next) })
+					})
+				}
+			})
+			items = append(items, container.NewBorder(nil, nil, nil, container.NewHBox(exclude, remove), caption))
 		}
 		if len(sources) == 0 {
 			items = append(items, widget.NewLabel(tr("No folders added")))

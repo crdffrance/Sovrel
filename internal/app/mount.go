@@ -16,14 +16,17 @@ import (
 	"golang.org/x/net/webdav"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/privatefile"
-	"sovrel.local/sovrel/internal/store"
 )
 
 func volumeHandler(vol *maint.Volume, host, token string) http.Handler {
 	h := &webdav.Handler{FileSystem: vol, LockSystem: webdav.NewMemLS()}
 	slots := make(chan struct{}, 8)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != host || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+		if r.Host != host {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 && !nativeVolumeAuth(w, r, token) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -124,9 +127,13 @@ func (h DesktopHistory) Mount(ctx context.Context, id, dir string, starting func
 	addr := listener.Addr().String()
 	client, stop := context.WithCancel(ctx)
 	defer stop()
-	cmd, err := store.MountCommand(client, "http://"+addr, token, target)
-	if err != nil {
-		return err
+	if nativeMount {
+		parent := target
+		target = filepath.Join(parent, "Sovrel")
+		if err = os.Mkdir(target, 0700); err != nil {
+			return err
+		}
+		defer os.Remove(target)
 	}
 	server := &http.Server{Handler: volumeHandler(vol, addr, token), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, ReadTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return client }}
 	done := make(chan error, 1)
@@ -134,7 +141,7 @@ func (h DesktopHistory) Mount(ctx context.Context, id, dir string, starting func
 	if starting != nil {
 		starting(target)
 	}
-	err = cmd.Run()
+	err = runVolume(client, "http://"+addr+"/", token, target)
 	stop()
 	finish, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -144,11 +151,8 @@ func (h DesktopHistory) Mount(ctx context.Context, id, dir string, starting func
 	if serveErr := <-done; !errors.Is(serveErr, http.ErrServerClosed) {
 		return serveErr
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err != nil && !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("mount failed: %w", err)
 	}
-	if err != nil {
-		return fmt.Errorf("mount failed. Check rclone mount support and install macFUSE, WinFsp or FUSE for your platform: %w", err)
-	}
-	return nil
+	return ctx.Err()
 }

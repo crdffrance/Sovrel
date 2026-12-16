@@ -46,8 +46,10 @@ func DesktopErrorMessage(config string, err error) string {
 }
 
 type DesktopSource struct {
-	Job  string
-	Path string
+	Root    string
+	Exclude []string
+	Job     string
+	Path    string
 }
 
 type DesktopDatabaseSource struct {
@@ -117,7 +119,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	}
 	for _, job := range c.Jobs {
 		for _, source := range job.Roots {
-			result.Sources = append(result.Sources, DesktopSource{Job: job.Name, Path: source.Path})
+			result.Sources = append(result.Sources, DesktopSource{Job: job.Name, Path: source.Path, Root: source.Name, Exclude: source.Exclude})
 		}
 		if job.Database != nil {
 			result.Databases = append(result.Databases, DesktopDatabaseSource{Job: job.Name, Engine: job.Database.Engine, Database: databaseSourceName(job.Database)})

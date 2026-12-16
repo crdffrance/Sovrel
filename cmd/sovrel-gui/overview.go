@@ -165,6 +165,7 @@ func (u *desktopUI) showOverview() {
 					actions := []fyne.CanvasObject{
 						widget.NewButton(tr("Automation"), func() { box.Hide(); u.automation(plan, i.Controls, i.Timing) }),
 						widget.NewButton(tr("Diagnostics"), func() { box.Hide(); u.diagnose(plan, st) }),
+						widget.NewButton(tr("Schedule template"), func() { box.Hide(); u.editTemplate(plan) }),
 						widget.NewButton(tr("External alerts"), func() { box.Hide(); u.editAlerts(plan) }),
 						widget.NewButton(tr("Test my restore"), func() { box.Hide(); u.restoreTest(plan, st) }),
 					}

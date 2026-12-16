@@ -141,7 +141,7 @@ func main() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	defer ui.service.CancelOperation()
+	defer ui.service.shutdown()
 	if !smoke {
 		go ui.service.monitorAgent(ctx)
 		go ui.watchDisplay(ctx)

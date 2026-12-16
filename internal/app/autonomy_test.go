@@ -87,6 +87,13 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 		t.Fatal("nonportable data exported")
 	}
 	must(os.WriteFile(tpl, bytes.ReplaceAll(output.Bytes(), []byte("6h"), []byte("4h")), 0600))
+	portable, e := ExportSchedule(file)
+	must(e)
+	preview, apply, e := PreviewSchedule(file, strings.ReplaceAll(portable, "6h", "8h"))
+	must(e)
+	if !strings.Contains(preview, "8h") {
+		t.Fatal("missing preview")
+	}
 	must(run("template", "import", tpl))
 	check, e := readConfig(file)
 	must(e)
@@ -94,6 +101,25 @@ func TestAutonomyAndIndependentRecovery(t *testing.T) {
 		t.Fatal("preview edited config")
 	}
 	must(run("template", "import", tpl, "--apply"))
+	if apply() == nil {
+		t.Fatal("stale clipboard preview replaced an updated schedule")
+	}
+	state, e := ReadDesktopPlan(file)
+	must(e)
+	source := state.Sources[0]
+	if SaveSourceExclusions(file, source, []string{"../bad"}) == nil {
+		t.Fatal("accepted invalid exclusion")
+	}
+	must(SaveSourceExclusions(file, source, []string{"**/*.tmp"}))
+	if SaveSourceExclusions(file, source, nil) == nil {
+		t.Fatal("stale editor could clear exclusions")
+	}
+	state, e = ReadDesktopPlan(file)
+	must(e)
+	if len(state.Sources[0].Exclude) != 1 || state.Sources[0].Exclude[0] != "**/*.tmp" {
+		t.Fatal("missing exclusion")
+	}
+	must(SaveSourceExclusions(file, state.Sources[0], nil))
 	check, e = readConfig(file)
 	must(e)
 	if check.BackupInterval != "4h" || check.LocalVault != c.LocalVault {

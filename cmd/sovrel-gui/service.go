@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	"sovrel.local/sovrel/internal/app"
@@ -31,6 +32,8 @@ type Service struct {
 	mu                    sync.Mutex
 	planName              atomic.Pointer[string]
 	operationMu           sync.Mutex
+	mountDone             chan struct{}
+	shuttingDown          bool
 	operationStop         context.CancelFunc
 	onLine                func(string)
 	onProgress            func(app.OperationProgress)
@@ -202,10 +205,46 @@ func (s *Service) runAt(ctx context.Context, config string, args ...string) (str
 	return result, nil
 }
 
+// Do not leave a filesystem helper running after Quit. The window can still
+// close to the tray without interrupting an active read-only volume.
+func (s *Service) shutdown() {
+	s.operationMu.Lock()
+	s.shuttingDown = true
+	if s.operationStop != nil {
+		s.operationStop()
+	}
+	done := s.mountDone
+	s.operationMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(12 * time.Second):
+		}
+	}
+}
+func (s *Service) mountContext() (context.Context, func()) {
+	ctx, finish := s.operationContext(context.Background())
+	s.operationMu.Lock()
+	done := make(chan struct{})
+	s.mountDone = done
+	s.operationMu.Unlock()
+	return ctx, func() {
+		finish()
+		s.operationMu.Lock()
+		close(done)
+		if s.mountDone == done {
+			s.mountDone = nil
+		}
+		s.operationMu.Unlock()
+	}
+}
 func (s *Service) operationContext(ctx context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	s.operationMu.Lock()
 	s.operationStop = cancel
+	if s.shuttingDown {
+		cancel()
+	}
 	s.operationMu.Unlock()
 	if s.onProgress != nil {
 		ctx = app.WithOperationProgress(ctx, s.onProgress)

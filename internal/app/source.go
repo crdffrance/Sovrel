@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -138,6 +139,65 @@ func sourceContains(root, path string) bool {
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// SaveSourceExclusions updates one source, preserving other roots and
+// rejecting stale editor state or an ambiguous source.
+func SaveSourceExclusions(configPath string, source DesktopSource, patterns []string) error {
+	for _, pattern := range patterns {
+		if !fs.ValidPath(pattern) || pattern == "." || !ds.ValidatePattern(pattern) {
+			return fmt.Errorf("invalid relative exclusion pattern %q", pattern)
+		}
+	}
+	return editConfigYAML(configPath, func(config *yaml.Node) error {
+		jobs := yamlField(config, "backups")
+		if jobs == nil || jobs.Kind != yaml.SequenceNode {
+			return errors.New("backups must be a YAML list")
+		}
+		var matches []*yaml.Node
+		for _, job := range jobs.Content {
+			if field := yamlField(job, "path"); field != nil && filepath.Clean(field.Value) == filepath.Clean(source.Path) {
+				matches = append(matches, job)
+				continue
+			}
+			if name := yamlField(job, "name"); name == nil || name.Value != source.Job {
+				continue
+			}
+			roots := yamlField(job, "roots")
+			if roots == nil || roots.Kind != yaml.SequenceNode {
+				continue
+			}
+			for _, root := range roots.Content {
+				name, field := yamlField(root, "name"), yamlField(root, "path")
+				if name != nil && name.Value == source.Root && field != nil && filepath.Clean(field.Value) == filepath.Clean(source.Path) {
+					matches = append(matches, root)
+				}
+			}
+		}
+		if len(matches) != 1 {
+			return errors.New("source changed while editing; retry")
+		}
+		target := matches[0]
+		var prior []string
+		if old := yamlField(target, "exclude"); old != nil {
+			if old.Kind != yaml.SequenceNode || old.Decode(&prior) != nil {
+				return errors.New("source exclusions must be a YAML list")
+			}
+		}
+		if !slices.Equal(prior, source.Exclude) {
+			return errors.New("exclusions changed while editing; reopen the plan")
+		}
+		removeConfigField(target, "exclude")
+		if len(patterns) == 0 {
+			return nil
+		}
+		seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		for _, p := range patterns {
+			seq.Content = append(seq.Content, yamlScalar(p))
+		}
+		target.Content = append(target.Content, yamlScalar("exclude"), seq)
+		return nil
+	})
+}
+
 func excludeSource(configPath string, args []string, out, log io.Writer) error {
 	pattern := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -202,49 +262,7 @@ func excludeSource(configPath string, args []string, out, log io.Writer) error {
 			return nil
 		}
 	}
-	if err := editConfigYAML(configPath, func(config *yaml.Node) error {
-		jobs := yamlField(config, "backups")
-		if jobs == nil || jobs.Kind != yaml.SequenceNode {
-			return errors.New("backups must be a YAML list")
-		}
-		for _, job := range jobs.Content {
-			if field := yamlField(job, "path"); field != nil && filepath.Clean(field.Value) == filepath.Clean(selected.path) {
-				excludes := yamlField(job, "exclude")
-				if excludes == nil {
-					excludes = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-					job.Content = append(job.Content, yamlScalar("exclude"), excludes)
-				}
-				if excludes.Kind != yaml.SequenceNode {
-					return errors.New("source exclusions must be a YAML list")
-				}
-				excludes.Content = append(excludes.Content, yamlScalar(pattern))
-				return nil
-			}
-			if name := yamlField(job, "name"); name == nil || name.Value != selected.job {
-				continue
-			}
-			roots := yamlField(job, "roots")
-			if roots == nil || roots.Kind != yaml.SequenceNode {
-				return errors.New("selected job has no YAML roots list")
-			}
-			for _, root := range roots.Content {
-				if name := yamlField(root, "name"); name == nil || name.Value != selected.root {
-					continue
-				}
-				excludes := yamlField(root, "exclude")
-				if excludes == nil {
-					excludes = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-					root.Content = append(root.Content, yamlScalar("exclude"), excludes)
-				}
-				if excludes.Kind != yaml.SequenceNode {
-					return errors.New("source exclusions must be a YAML list")
-				}
-				excludes.Content = append(excludes.Content, yamlScalar(pattern))
-				return nil
-			}
-		}
-		return errors.New("source changed while editing; retry")
-	}); err != nil {
+	if err := SaveSourceExclusions(configPath, DesktopSource{Job: selected.job, Root: selected.root, Path: selected.path, Exclude: selected.excluded}, append(slices.Clone(selected.excluded), pattern)); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Excluded %s from %s/%s.\n", pattern, selected.job, selected.root)
