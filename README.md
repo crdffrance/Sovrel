@@ -24,7 +24,11 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 | Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
 | Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
 
-## What’s new in 0.2.5
+## What’s new in 0.2.6
+
+**Automatic backups at boot.** The installed agent starts with the machine, even when the desktop window is closed. New Linux desktop plans can start before sign-in under their owner's account. New DSM installations register a boot service when systemd is available. [Check your setup, including older profiles and manual DSM tasks](docs/cli.md#agent-startup).
+
+### Windows plan setup in 0.2.5
 
 On Windows, **New plan** checks permissions before asking for folders and credentials. If an older profile needs protection, Sovrel offers a separate administrator review. [Check the migration steps](docs/cli.md) before restarting Windows and enabling automatic backups.
 
@@ -149,7 +153,7 @@ On Linux without a working tray icon, closing the window during a backup or rest
 The screenshots are rendered from the desktop interface using sample data. [See the setup, settings, schedule and dark-mode gallery](docs/screenshots/README.md).
 
 
-New plans default to daily backups. New Linux and macOS installations start a protected system agent as `root`. Windows uses `LocalSystem`. On Synology DSM, schedule the installed task as `root`. **On macOS, plans created in the desktop app run under the signed-in desktop account.** Use `sudo sovrel setup` on Linux or `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' setup` on macOS to create a separate system plan. Personal plans keep their own credentials, permissions and recovery kits. macOS protected folders may require Full Disk Access for the protected Sovrel CLI used by the relevant agent; root alone does not bypass macOS privacy controls. [Check which account runs your backups](docs/cli.md#system-and-personal-plans).
+New plans default to daily backups. New Linux and macOS installations start a protected system agent as `root`. Windows uses `LocalSystem`. New Synology DSM installations use a root boot service when systemd is available. Otherwise, use DSM Task Scheduler. **On macOS, plans created in the desktop app run under the signed-in desktop account.** Use `sudo sovrel setup` on Linux or `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' setup` on macOS to create a separate system plan. Personal plans keep their own credentials, permissions and recovery kits. macOS protected folders may require Full Disk Access for the protected Sovrel CLI used by the relevant agent; root alone does not bypass macOS privacy controls. [Check which account runs your backups](docs/cli.md#system-and-personal-plans).
 
 ## Command line
 

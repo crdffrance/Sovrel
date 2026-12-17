@@ -103,9 +103,11 @@ If the original vault exists but `/etc/sovrel/config.yaml` or `/etc/sovrel/secre
 
 Choose `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` from the [latest stable release](https://github.com/crdffrance/Sovrel/releases/latest). Run `sudo ./install.sh` or `sudo ./install.sh --config ./config.yaml --init`. Before upgrading a non-root installation, review existing ownership and task scripts. The installer refuses an unsafe administration tree.
 
-The standard layout is `/volume1/sovrel-admin`, with the CLI in `bin/sovrel`, settings in `config.yaml`, and the offline identity in `recovery-kit`. Copy the kit and fingerprint away from the NAS. Run a backup and test a restore as the task account before enabling automation.
+The standard layout is `/volume1/sovrel-admin`, with the CLI in `bin/sovrel`, settings in `config.yaml`, and the offline identity in `recovery-kit`. Copy the kit and fingerprint away from the NAS. Run a backup and test a restore as the task account.
 
-In DSM Task Scheduler, create one triggered user-defined script at boot as `root`. Use `/volume1/sovrel-admin/daemon-task.sh`. Run it once from the scheduler and check `sudo /volume1/sovrel-admin/bin/sovrel agent status`. Schedule `/volume1/sovrel-admin/update-task.sh` daily as `root` for verified updates. If you use the supplied daily `backup-task.sh` instead, disable the boot-up daemon task. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
+On a fresh installation with systemd, Sovrel enables `sovrel-dsm.service` and starts it immediately. Check `sudo systemctl is-enabled sovrel-dsm.service` and `sudo systemctl is-active sovrel-dsm.service`. The service waits for the volume and supervises all initialized plans. Do not create a second backup task. On an older installation, wait for current jobs to finish and remove the previous DSM backup and daemon tasks before running `sudo /volume1/sovrel-admin/bin/sovrel agent enable`.
+
+If the installer reports that automatic registration is unavailable and there is no existing agent, use DSM Task Scheduler. Create one triggered user-defined script at boot as `root`. Use `/volume1/sovrel-admin/daemon-task.sh`. Run it once from the scheduler and check `sudo /volume1/sovrel-admin/bin/sovrel agent status`. Schedule `/volume1/sovrel-admin/update-task.sh` daily as `root` for verified updates. If you use the supplied daily `backup-task.sh` instead, disable the boot-up daemon task. [Synology Task Scheduler](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/system_taskscheduler)
 
 ## Verify a download
 
@@ -377,7 +379,21 @@ Run `sovrel secret convert` as an authorized backup administrator to convert a 3
 
 Generate the offline identity in a private directory on a trusted device with `sovrel keygen --private recovery-private.json --public recovery-public.json`. Place only the public key at the configured `recovery_public_key` path. Set `local_vault`, `secret_file` and an absolute `cache_dir` outside the source trees. For file mode, create exactly 32 random bytes, for example `(umask 077; set -C; head -c 32 /dev/urandom > /path/to/secret)`. For phrase mode, use a private file containing the phrase and set `secret_mode: phrase`. Give only the backup account access to the secret using `0600` or `0400`. Run `sovrel init` as that account, then record the printed fingerprint with the offline private identity.
 
-The system agent starts during installation and can run with the desktop window closed. Reinstalling with retained data restores a missing service. To pause a single plan, use `agent schedule --backup off` for that plan. To pause the machine's agent across reinstalls, use `agent disable`; `agent enable` resumes it. On Debian, the system agent runs as root by default. Choose `sudo sovrel agent enable --user sovrel` if you want to limit it to the dedicated backup account. Linux desktop-only plans use the signed-in account's systemd user service.
+### Agent startup
+
+On new installations the agent starts immediately and at machine boot. It waits for a configured plan. A scheduled plan runs when due, even with the desktop window closed. Starting the graphical interface at sign-in is a separate preference. An encrypted home directory or a network source must be available before the agent can read it.
+
+| Installation | Boot registration | Account |
+| --- | --- | --- |
+| Windows | `SovrelAgent` task, triggered at boot, including on battery | LocalSystem |
+| macOS | `com.sovrel.system-agent` and `com.sovrel.agent` in LaunchDaemons | root for system plans, desktop owner for personal plans |
+| Linux with systemd | `sovrel-daemon.service` | root by default, or the existing service account |
+| Linux desktop with the installed service template | `sovrel-personal@UID.service` | numeric UID of the plan owner |
+| Synology DSM with systemd | `sovrel-dsm.service` | root |
+
+Run `sovrel agent status` for the relevant profile. Check the next backup time after adding a plan. Use `agent schedule --backup off` to pause a plan. For an installed system agent, `agent disable` preserves the choice across reinstallations and `agent enable` resumes it. On Debian, `sudo sovrel agent enable --user sovrel` restricts access to the dedicated account. Windows legacy profiles still require administrator review, a restart and explicit activation after migration.
+
+On Linux, approve service registration when enabling the first personal schedule. Check `systemctl status "sovrel-personal@$(id -u).service"`. Existing session services retain their previous behavior to avoid duplicate jobs. To switch, install the new package, wait for active jobs to finish, then stop and start the personal agent from the app. A standalone binary without the service template uses the session service. On DSM without systemd, follow the Task Scheduler instructions above.
 
 ### Windows agent stuck in the task queue
 

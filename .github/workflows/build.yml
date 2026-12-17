@@ -213,6 +213,16 @@ jobs:
           sudo /usr/local/bin/sovrel update --automatic-policy=off
           systemctl is-enabled --quiet sovrel-daemon.service
           systemctl is-active --quiet sovrel-daemon.service
+          personal="sovrel-personal@$(id -u).service"
+          sudo systemctl enable --now "$personal"
+          systemctl is-enabled --quiet "$personal"
+          sleep 2
+          systemctl is-active --quiet "$personal"
+          pid=$(systemctl show -p MainPID --value "$personal")
+          test "$pid" -gt 1
+          test "$(stat -c %u "/proc/$pid")" = "$(id -u)"
+          tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fx "$HOME/.local/share/sovrel/config.yaml"
+          sudo systemctl disable --now "$personal"
           go test -mod=readonly -c -o "$RUNNER_TEMP/sovrel-agent.test" ./internal/app
           sudo "$RUNNER_TEMP/sovrel-agent.test" -test.v -test.run '^TestLinuxMigration' -test.timeout 1m
           test "$(systemctl show -p User --value sovrel-daemon.service)" = root
@@ -237,6 +247,29 @@ jobs:
           test ! -e /usr/local/bin/sovrel.update-policy
           test ! -e /usr/local/bin/sovrel-gui
           test ! -e /usr/local/share/applications/sovrel.desktop
+      - name: Test DSM service registration under systemd on an empty test volume
+        shell: bash
+        env:
+          VERSION_TAG: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test ! -e /volume1
+          sudo mkdir /volume1
+          package="$RUNNER_TEMP/smoke/sovrel-$VERSION_TAG-dsm-$ARCH"
+          sudo "$package/install.sh" --no-setup
+          systemctl is-enabled --quiet sovrel-dsm.service
+          sleep 2
+          systemctl is-active --quiet sovrel-dsm.service
+          test "$(systemctl show -p User --value sovrel-dsm.service)" = root
+          sudo /volume1/sovrel-admin/bin/sovrel agent disable
+          sudo "$package/install.sh" --no-setup
+          if systemctl is-enabled --quiet sovrel-dsm.service || systemctl is-active --quiet sovrel-dsm.service; then
+            exit 1
+          fi
+          sudo /volume1/sovrel-admin/bin/sovrel agent enable
+          sudo /volume1/sovrel-admin/uninstall.sh
+          test ! -e /etc/systemd/system/sovrel-dsm.service
       - name: Test packaged Linux CLI backup and restore
         shell: bash
         env:

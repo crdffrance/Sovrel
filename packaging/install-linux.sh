@@ -261,6 +261,39 @@ install -d -m 0755 /usr/local/share/applications /usr/local/share/icons/hicolor/
 install -m 0644 "$package_dir/desktop/sovrel.desktop" /usr/local/share/applications/sovrel.desktop
 install -m 0644 "$package_dir/desktop/sovrel.png" /usr/local/share/icons/hicolor/1024x1024/apps/sovrel.png
 install -m 0755 "$package_dir/uninstall.sh" "$uninstall_dest"
+# A personal plan runs as its numeric desktop UID, even before sign-in.
+# Registration is requested by the GUI when enabling scheduled backups.
+personal_unit=/etc/systemd/system/sovrel-personal@.service
+no_link "$personal_unit"
+if [ -e "$personal_unit" ]; then
+  regular "$personal_unit"
+  grep -Fxq '# Managed by Sovrel. Personal backup agent.' "$personal_unit" ||
+    fail "Refusing to overwrite an unmanaged personal service."
+fi
+personal_tmp=$(mktemp /etc/systemd/system/.sovrel-personal.XXXXXXXX)
+cat > "$personal_tmp" <<'UNIT'
+# Managed by Sovrel. Personal backup agent.
+[Unit]
+Description=CRDF Sovrel personal backup agent for UID %i
+Wants=network-online.target
+After=network-online.target local-fs.target
+
+[Service]
+Type=simple
+User=%i
+UMask=0077
+NoNewPrivileges=true
+ExecCondition=/usr/bin/test %i -gt 0
+ExecStart=/usr/local/bin/sovrel --config ${HOME}/.local/share/sovrel/config.yaml agent run --all
+Restart=always
+RestartSec=15s
+TimeoutStopSec=180s
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+chmod 0644 "$personal_tmp"
+mv -f "$personal_tmp" "$personal_unit"
 install -m 0644 "$package_dir/systemd/sovrel-backup.service" /etc/systemd/system/sovrel-backup.service
 install -m 0644 "$package_dir/systemd/sovrel-backup.timer" /etc/systemd/system/sovrel-backup.timer
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then

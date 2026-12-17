@@ -11,7 +11,7 @@ Usage: ./install.sh [--config FILE] [--public-key FILE]
                     [--recovery-kit DIR] [--secret FILE]
                     [--aws-credentials FILE] [--init] [--recover] [--no-setup]
 
-Install as root and select root in DSM Task Scheduler. Existing files
+Install as root. New systemd installations start the agent at boot. Existing files
 are kept. Without a supplied public key, a recovery kit is created at
 /volume1/sovrel-admin/recovery-kit. Copy it off the NAS.
 EOF
@@ -55,7 +55,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-[ "$(id -u)" -eq 0 ] || fail 'Run sudo ./install.sh and choose root in DSM Task Scheduler.'
+[ "$(id -u)" -eq 0 ] || fail 'Run sudo ./install.sh.'
 [ -x "$binary" ] || fail "Package is missing the executable sovrel binary."
 regular "$config_source"
 regular "$package_dir/uninstall.sh"
@@ -70,6 +70,11 @@ secret_dest=$admin/secret
 credentials_dest=$admin/aws-credentials
 vault_dest=$admin/vault.json
 binary_dest=$admin/bin/sovrel
+unit=/etc/systemd/system/sovrel-dsm.service
+legacy_task=0
+if [ -e "$admin/daemon-task.sh" ] || [ -e "$admin/backup-task.sh" ]; then
+  legacy_task=1
+fi
 for target in "$admin" "$admin/bin" "$admin/cache" "$config_dest" "$public_dest" \
   "$secret_dest" "$credentials_dest" "$vault_dest" "$binary_dest" "$binary_dest.previous" \
   "$binary_dest.update-policy" "$admin/uninstall.sh" "$admin/backup-task.sh" "$admin/daemon-task.sh" "$admin/update-task.sh"; do
@@ -287,6 +292,20 @@ if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
     printf '  %s --config %s init\n' "$binary_dest" "$config_dest"
   fi
 fi
-printf 'In DSM Task Scheduler, run %s/daemon-task.sh at boot as root.\n' "$admin"
-printf 'For a daily scheduled task instead, use %s/backup-task.sh. Enable only one.\n' "$admin"
-printf 'Remove the DSM scheduled task before running %s/uninstall.sh.\n' "$admin"
+if [ -e "$config_dest.agent-disabled" ]; then
+  printf 'Keeping the backup agent disabled.\n'
+elif [ -d /run/systemd/system ] && [ -x /usr/bin/systemctl ] && [ -d /etc/systemd/system ] &&
+  { [ "$legacy_task" -eq 0 ] || [ -e "$unit" ]; }; then
+  if [ ! -e "$unit" ] || /usr/bin/systemctl is-enabled --quiet sovrel-dsm.service; then
+    "$binary_dest" --config "$config_dest" agent enable
+  else
+    printf 'Keeping the DSM system service disabled. Run sudo %s agent enable to resume.\n' "$binary_dest"
+  fi
+elif [ -e "$unit" ]; then
+  fail "Cannot check the installed DSM boot service. Check systemd before enabling another task."
+else
+  printf 'Automatic registration unavailable or legacy tasks detected. Check DSM Task Scheduler.\n'
+  printf 'In DSM Task Scheduler, run %s/daemon-task.sh at boot as root.\n' "$admin"
+  printf 'For a daily scheduled task instead, use %s/backup-task.sh. Enable only one.\n' "$admin"
+  printf 'Remove the DSM scheduled task before running %s/uninstall.sh.\n' "$admin"
+fi

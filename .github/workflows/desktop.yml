@@ -351,6 +351,11 @@ jobs:
               throw 'Installed Apps version does not match the release tag'
             }
           }
+          $bootAgent = Get-ScheduledTask -TaskPath '\' -TaskName 'SovrelAgent'
+          $bootTriggers = @($bootAgent.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $_.Enabled })
+          if ($bootAgent.State -ne 'Running' -or $bootTriggers.Count -ne 1 -or $bootAgent.Settings.DisallowStartIfOnBatteries) {
+            throw 'The installed Windows agent must run now and at boot, including on battery'
+          }
           $firstStatus = & (Join-Path $installed 'sovrel.exe') agent status
           if ($LASTEXITCODE -ne 0 -or $firstStatus -notcontains 'daemon=unconfigured') { throw 'New installation did not report that it needs a plan' }
           $privateKey = Join-Path $env:ProgramData 'Sovrel-Recovery-Kit\private.json'
@@ -595,7 +600,12 @@ jobs:
           test "$(readlink /usr/local/bin/sovrel)" = "$cli"
           test "$(cat "$RUNNER_TEMP/hostile-presentation/keep")" = 'outside data stays intact'
           test -x "$cli" && test -x "$gui"
-          sudo launchctl print system/com.sovrel.agent >/dev/null
+          for label in com.sovrel.agent com.sovrel.system-agent; do
+            plist="/Library/LaunchDaemons/$label.plist"
+            test "$(sudo plutil -extract RunAtLoad raw "$plist")" = true
+            test "$(sudo plutil -extract KeepAlive raw "$plist")" = true
+            sudo launchctl print "system/$label" >/dev/null
+          done
           sudo launchctl print system/com.sovrel.update >/dev/null
           test "$(cat "$cli.update-policy")" = stable
           grep -Fq "$gui" /Library/LaunchDaemons/com.sovrel.update.plist

@@ -25,6 +25,20 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 [ "$(id -u)" -eq 0 ] || fail "Run as root."
+personal_unit=/etc/systemd/system/sovrel-personal@.service
+if [ -f "$personal_unit" ] && [ ! -L "$personal_unit" ] &&
+  grep -Fxq '# Managed by Sovrel. Personal backup agent.' "$personal_unit"; then
+  if [ -d /run/systemd/system ]; then
+    # Cover both enabled instances and services still running after disable.
+    systemctl stop 'sovrel-personal@*.service'
+    for link in /etc/systemd/system/multi-user.target.wants/sovrel-personal@*.service; do
+      [ -L "$link" ] || continue
+      systemctl disable "${link##*/}"
+    done
+  fi
+  rm -f "$personal_unit"
+fi
+
 if [ "$keep_data" -eq 0 ]; then
   for path in /etc/sovrel /var/lib/sovrel /root/sovrel-recovery-kit; do
     [ ! -L "$path" ] || fail "Refusing to remove a symbolic link at $path."

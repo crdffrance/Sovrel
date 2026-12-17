@@ -46,5 +46,33 @@ test -s /tmp/unchanged
 "$admin/uninstall.sh"
 test ! -e "$admin"
 sha256sum --quiet -c /tmp/unchanged
+# Simulate DSM's service manager in the isolated container. Exercise the
+# actual Linux installer and CLI, including an explicit opt-out on upgrade.
+mkdir -p /run/systemd/system /etc/systemd/system
+cat > /usr/bin/systemctl <<'CTL'
+#!/bin/sh
+set -eu
+case "$*" in
+  daemon-reload) ;;
+  "enable --now sovrel-dsm.service") touch /tmp/enabled ;;
+  "disable --now sovrel-dsm.service") rm -f /tmp/enabled ;;
+  "is-enabled --quiet sovrel-dsm.service") test -f /tmp/enabled ;;
+  *) exit 1 ;;
+esac
+CTL
+chmod 0755 /usr/bin/systemctl
+unit=/etc/systemd/system/sovrel-dsm.service
+/package/install.sh --no-setup
+test -f /tmp/enabled
+grep -Fx "ExecStart=$cli --config $admin/config.yaml agent run --all" "$unit"
+grep -Fx 'WantedBy=multi-user.target' "$unit"
+"$cli" agent disable
+/package/install.sh --no-setup
+test ! -e /tmp/enabled
+"$cli" agent enable
+test -f /tmp/enabled
+"$admin/uninstall.sh"
+test ! -e "$unit"
+test ! -e /tmp/enabled
 echo 'DSM package lifecycle passed in Linux container'
 GUEST

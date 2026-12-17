@@ -13,9 +13,6 @@ func privilegedAgent(action string) (string, error) {
 	if action != "enable" && action != "disable" {
 		return "", errors.New("invalid agent action")
 	}
-	if err := exec.Command("systemctl", "--user", "show-environment").Run(); err != nil {
-		return "", desktopSessionError{}
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -26,6 +23,30 @@ func privilegedAgent(action string) (string, error) {
 	}
 	unitDir := filepath.Join(base, "systemd", "user")
 	unit := filepath.Join(unitDir, "sovrel-agent.service")
+	// Never start two supervisors for the same plans. Existing user units
+	// retain their session scope until explicitly disabled and re-enabled.
+	if _, err := os.Lstat(unit); errors.Is(err, os.ErrNotExist) {
+		binary, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		if binary == "/usr/local/bin/sovrel-gui" && os.Geteuid() > 0 {
+			const template = "/etc/systemd/system/sovrel-personal@.service"
+			if info, statErr := os.Lstat(template); statErr == nil && info.Mode().IsRegular() {
+				name := fmt.Sprintf("sovrel-personal@%d.service", os.Geteuid())
+				output, err := exec.Command("/usr/bin/systemctl", "--system", action, "--now", name).CombinedOutput()
+				if err != nil {
+					return "", fmt.Errorf("systemctl %s %s: %s: %w", action, name, strings.TrimSpace(string(output)), err)
+				}
+				return "Sovrel personal boot agent " + action + "d.", nil
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return "", errors.New("cannot use the installed personal backup service")
+			}
+		}
+	}
+	if err := exec.Command("systemctl", "--user", "show-environment").Run(); err != nil {
+		return "", desktopSessionError{}
+	}
 	if action == "enable" {
 		binary, err := os.Executable()
 		if err != nil {

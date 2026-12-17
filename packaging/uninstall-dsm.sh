@@ -31,6 +31,14 @@ admin=/volume1/sovrel-admin
 if [ "$keep_data" -eq 0 ]; then
   [ ! -L /volume1/sovrel-repository ] || fail "Refusing a symbolic link at /volume1/sovrel-repository"
 fi
+unit=/etc/systemd/system/sovrel-dsm.service
+if [ -e "$unit" ] || [ -L "$unit" ]; then
+  [ -f "$unit" ] && [ ! -L "$unit" ] && grep -Fxq '# Managed by Sovrel. DSM boot service.' "$unit" ||
+    fail "Refusing to remove an unmanaged DSM service."
+  /usr/bin/systemctl disable --now sovrel-dsm.service
+  rm -f "$unit"
+  /usr/bin/systemctl daemon-reload
+fi
 rm -f "$admin/bin/sovrel" "$admin/bin/sovrel.previous" \
   "$admin/bin/sovrel.update.lock" "$admin/backup-task.sh" \
   "$admin/daemon-task.sh" "$admin/update-task.sh" "$admin/uninstall.sh"

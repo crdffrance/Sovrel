@@ -14,7 +14,15 @@ import (
 // The installed system service runs as root. Its configuration and state
 // must not be controlled by the account used by older Sovrel services.
 func checkSystemAgentPlanAccess(defaultConfig, planConfig string) error {
-	if os.Geteuid() != 0 || filepath.Clean(defaultConfig) != "/etc/sovrel/config.yaml" {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	binary := "/usr/local/bin/sovrel"
+	switch filepath.Clean(defaultConfig) {
+	case dsmConfig:
+		binary = dsmCLI
+	case "/etc/sovrel/config.yaml":
+	default:
 		return nil
 	}
 	if planConfig == "" {
@@ -24,7 +32,7 @@ func checkSystemAgentPlanAccess(defaultConfig, planConfig string) error {
 		}{
 			{filepath.Dir(defaultConfig), true},
 			{plansRoot(defaultConfig), true},
-			{"/usr/local/bin/sovrel", false},
+			{binary, false},
 		} {
 			if err := checkRootControlledPath(item.path, item.directory); err != nil {
 				return err

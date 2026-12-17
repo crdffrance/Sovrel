@@ -14,6 +14,13 @@ import (
 	"sovrel.local/sovrel/internal/update"
 )
 
+const (
+	dsmCLI     = "/volume1/sovrel-admin/bin/sovrel"
+	dsmConfig  = "/volume1/sovrel-admin/config.yaml"
+	dsmService = "sovrel-dsm.service"
+	dsmUnit    = "/etc/systemd/system/" + dsmService
+)
+
 // Task Scheduler and the Linux user service restart the agent after a nonzero exit.
 var errAgentRestart = errors.New("agent restarting to load the updated executable")
 
@@ -122,6 +129,10 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	var initialUnit os.FileInfo
 	if runtime.GOOS == "linux" && executable == "/usr/local/bin/sovrel" && defaultConfig == "/etc/sovrel/config.yaml" {
 		unitPath = "/etc/systemd/system/sovrel-daemon.service"
+	} else if runtime.GOOS == "linux" && executable == dsmCLI && defaultConfig == dsmConfig {
+		unitPath = dsmUnit
+	}
+	if unitPath != "" {
 		initialUnit = agentBinaryInfo(unitPath)
 	}
 	windowsInstalled := false
@@ -220,7 +231,7 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if (windowsInstalled || linuxUserAgent || executable == "/usr/local/bin/sovrel" || runtime.GOOS == "darwin" && executable == macProtectedCLI) && agentBinaryReplaced(executable, initialBinary) ||
+			if (windowsInstalled || linuxUserAgent || executable == "/usr/local/bin/sovrel" || unitPath == dsmUnit && initialUnit != nil || runtime.GOOS == "darwin" && executable == macProtectedCLI) && agentBinaryReplaced(executable, initialBinary) ||
 				initialUnit != nil && agentBinaryReplaced(unitPath, initialUnit) {
 				journal.info("Installed binary or service changed. Finishing active operations before restarting the agent.")
 				restarting = true
