@@ -224,6 +224,9 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	if len(workers) == 0 {
 		journal.info("Waiting for a backup plan.")
 	}
+	watch, stop := context.WithCancel(ctx)
+	defer stop()
+	go monitorConsole(watch, defaultConfig, log)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {

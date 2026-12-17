@@ -4,12 +4,15 @@ package model
 import (
 	"context"
 	"io"
+	"os"
 	"time"
 )
 
 type Root struct {
-	Name string `yaml:"name"`
-	Path string `yaml:"path"`
+	// CheckSource binds a delegated directory to its locally approved filesystem.
+	CheckSource func(string, os.FileInfo) bool `yaml:"-" json:"-"`
+	Name        string                         `yaml:"name"`
+	Path        string                         `yaml:"path"`
 	// OriginalPath is the logical source path when Path points to a read-only OS snapshot.
 	OriginalPath string   `yaml:"-"`
 	Include      []string `yaml:"include"`

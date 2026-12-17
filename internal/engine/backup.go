@@ -632,7 +632,11 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	var verifySource func(context.Context) error
 	if job.Database == nil && job.Capture == nil {
 		b.snap.SourceConsistency = "live"
-		if opt.SourceSnapshots == "vss" || opt.SourceSnapshots == "vss-required" {
+		// Managed folders use the locally pinned live filesystem identity.
+		if len(job.Roots) > 0 && job.Roots[0].CheckSource != nil && opt.SourceSnapshots == "vss-required" {
+			return model.Snapshot{}, b.stats, errors.New("delegated source cannot use required VSS")
+		}
+		if (opt.SourceSnapshots == "vss" || opt.SourceSnapshots == "vss-required") && (len(job.Roots) == 0 || job.Roots[0].CheckSource == nil) {
 			frozen, verify, release, err := snapshotSources(ctx, job.Roots)
 			if err != nil {
 				if ctx.Err() != nil {

@@ -234,6 +234,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	if e != nil {
 		return unavailableRoot{fmt.Errorf("%s: %w", r.Name, e)}
 	}
+	if r.CheckSource != nil && real != filepath.Clean(r.Path) {
+		return fmt.Errorf("delegated source redirected")
+	}
 	root, e := retrySourceLock(ctx, func() (*os.Root, error) { return os.OpenRoot(real) })
 	if e != nil {
 		return unavailableRoot{fmt.Errorf("open source %s: %w", r.Name, e)}
@@ -242,6 +245,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	start, e := retrySourceLock(ctx, func() (os.FileInfo, error) { return root.Stat(".") })
 	if e != nil {
 		return unavailableRoot{fmt.Errorf("inspect source %s: %w", r.Name, e)}
+	}
+	if r.CheckSource != nil && !r.CheckSource(logical, start) {
+		return fmt.Errorf("delegated root changed")
 	}
 	if w.protected.contains(logical, start) {
 		return fmt.Errorf("root %s is reserved for local secrets or cache", r.Name)
@@ -340,6 +346,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 				return nil
 			}
 			return e
+		}
+		if r.CheckSource != nil && !r.CheckSource(abs, info) {
+			return fmt.Errorf("delegated source boundary changed")
 		}
 		if w.protected.contains(abs, info) {
 			if w.note != nil {

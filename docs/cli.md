@@ -379,6 +379,10 @@ Run `sovrel secret convert` as an authorized backup administrator to convert a 3
 
 Generate the offline identity in a private directory on a trusted device with `sovrel keygen --private recovery-private.json --public recovery-public.json`. Place only the public key at the configured `recovery_public_key` path. Set `local_vault`, `secret_file` and an absolute `cache_dir` outside the source trees. For file mode, create exactly 32 random bytes, for example `(umask 077; set -C; head -c 32 /dev/urandom > /path/to/secret)`. For phrase mode, use a private file containing the phrase and set `secret_mode: phrase`. Give only the backup account access to the secret using `0600` or `0400`. Run `sovrel init` as that account, then record the printed fingerprint with the offline private identity.
 
+### Console pairing
+
+Use `sovrel agent pair` to connect selected plans in monitoring mode. Paste the complete invitation at the hidden prompt and confirm the matching code. Run `sovrel agent connection --test` to check authentication and `sovrel agent permissions` to review access. [Pairing, optional management and revocation](agent-console.md).
+
 ### Agent startup
 
 On new installations the agent starts immediately and at machine boot. It waits for a configured plan. A scheduled plan runs when due, even with the desktop window closed. Starting the graphical interface at sign-in is a separate preference. An encrypted home directory or a network source must be available before the agent can read it.

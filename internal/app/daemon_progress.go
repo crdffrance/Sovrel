@@ -36,18 +36,26 @@ func (p AgentBackupProgress) Operation() OperationProgress {
 }
 
 func observeDaemonBackup(ctx context.Context, cache string, state *daemonState, journal *runLog) context.Context {
+	state.cycleUploaded = 0
+	state.cyclePointCount = 0
+	state.cyclePoints = nil
 	var rate TransferRate
 	var lastWrite time.Time
 	var writeFailed bool
 	return WithOperationProgress(ctx, func(p OperationProgress) {
 		now := time.Now()
 		rate.Update(p, now)
+		if p.Phase == PhaseSaved {
+			state.cycleUploaded += p.Stats.UploadedBytes
+			state.recordConsolePoint(p)
+		}
 		previous := state.BackupProgress
 		if previous == nil || p.Phase != previous.Phase || p.Job != previous.Job || now.Sub(lastWrite) >= time.Second {
 			lastWrite = now
 			done := p.Done
 			if p.Phase == PhaseSaved {
 				done = p.Stats.ProcessedBytes
+
 			}
 			state.BackupProgress = &AgentBackupProgress{
 				Phase: p.Phase, Job: p.Job, Files: p.Stats.Files, Done: done, Total: p.Total,
