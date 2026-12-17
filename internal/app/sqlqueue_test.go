@@ -130,13 +130,16 @@ func TestSQLQueueCounters(t *testing.T) {
 }
 
 func TestSQLCompressionMonitorCancellation(t *testing.T) {
-	sampling := make(chan struct{})
-	width, stop := compressionBudget(t.Context(), 4, func(ctx context.Context, n int) int {
-		close(sampling)
+	sampling := make(chan int, 1)
+	width, stop := compressionBudget(t.Context(), int(^uint(0)>>1), func(ctx context.Context, n int) int {
+		sampling <- n
 		<-ctx.Done()
 		return n
 	})
-	<-sampling
+	if n := <-sampling; n != 4 {
+		stop()
+		t.Fatalf("unexpected compression ceiling %d", n)
+	}
 	if width() != 1 {
 		t.Fatal("should begin conservatively")
 	}

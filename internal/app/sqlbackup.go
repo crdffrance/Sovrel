@@ -89,7 +89,7 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 			stage.Stored = func(n int) { meter.staged.Add(int64(n)) }
 			// Never delay an explicitly locked export for load sampling.
 			if job.Database.Consistency == model.SQLBestEffort && opt.Workers > 1 {
-				budget, stop := compressionBudget(ctx, min(4, opt.Workers), cpuBudget)
+				budget, stop := compressionBudget(ctx, opt.Workers, cpuBudget)
 				defer stop()
 				stage.CompressionWorkers = budget
 			}
@@ -145,8 +145,10 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 // a database connection. Downshift promptly, ramp up one slot per sample.
 func compressionBudget(ctx context.Context, limit int, probe func(context.Context, int) int) (func() int, func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	var width atomic.Int32
+	limit = max(1, min(4, limit))
+	var width atomic.Value
 	width.Store(1)
+	current := func() int { return width.Load().(int) }
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -154,7 +156,7 @@ func compressionBudget(ctx context.Context, limit int, probe func(context.Contex
 		defer ticker.Stop()
 		for {
 			n := max(1, min(limit, probe(ctx, limit)))
-			width.Store(int32(min(n, int(width.Load())+1)))
+			width.Store(min(n, current()+1))
 			select {
 			case <-ctx.Done():
 				return
@@ -162,5 +164,5 @@ func compressionBudget(ctx context.Context, limit int, probe func(context.Contex
 			}
 		}
 	}()
-	return func() int { return int(width.Load()) }, func() { cancel(); <-done }
+	return current, func() { cancel(); <-done }
 }
