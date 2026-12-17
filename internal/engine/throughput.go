@@ -107,3 +107,55 @@ func highEntropy(data []byte) bool {
 	}
 	return true
 }
+
+// Overlap decryption, decompression and splitting of an authenticated SQL
+// stage with hashing and deduplication. Only the consumer touches the cache.
+// Two reusable buffers bound read-ahead independently of the dump size.
+func (b *writer) readStagedSQL(r io.Reader) ([]string, int64, error) {
+	free := make(chan []byte, 2)
+	for range cap(free) {
+		free <- make([]byte, 0, maxChunk)
+	}
+	chunks := make(chan []byte)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var readErr error
+	go func() {
+		defer close(done)
+		defer close(chunks)
+		split := newSplitter(r)
+		for {
+			var buf []byte
+			select {
+			case <-stop:
+				return
+			case buf = <-free:
+			}
+			c, err := split.Next(buf[:0])
+			if err != nil {
+				if err != io.EOF {
+					readErr = err
+				}
+				return
+			}
+			select {
+			case <-stop:
+				return
+			case chunks <- c.Data:
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	var ids []string
+	var total int64
+	for data := range chunks {
+		id, err := b.chunk(data, false)
+		if err != nil {
+			return nil, total, err
+		}
+		total += int64(len(data))
+		ids = append(ids, id)
+		free <- data
+	}
+	return ids, total, readErr
+}

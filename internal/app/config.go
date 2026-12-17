@@ -45,6 +45,7 @@ type Config struct {
 	Host                string                `yaml:"host"`
 	Repository          store.Config          `yaml:"repository"`
 	Replica             *store.Config         `yaml:"replica"`
+	SQLExportLock       string                `yaml:"sql_export_lock,omitempty"`
 	CacheDir            string                `yaml:"cache_dir"`
 	LocalVault          string                `yaml:"local_vault"`
 	SecretFile          string                `yaml:"secret_file"`
@@ -419,5 +420,5 @@ func (c Config) options(configPath string) model.Options {
 			paths = append(paths, abs)
 		}
 	}
-	return model.Options{ExtendedMetadata: c.ExtendedMetadata, StreamManifest: true, Host: c.Host, CacheDir: c.CacheDir, Compression: c.Compression, SourceSnapshots: c.SourceSnapshots, StrictLockedFiles: !c.skipLockedFiles(), ExcludePaths: paths}
+	return model.Options{SQLExportLock: c.SQLExportLock, SQLCache: c.CacheDir, ExtendedMetadata: c.ExtendedMetadata, StreamManifest: true, Host: c.Host, CacheDir: c.CacheDir, Compression: c.Compression, SourceSnapshots: c.SourceSnapshots, StrictLockedFiles: !c.skipLockedFiles(), ExcludePaths: paths}
 }

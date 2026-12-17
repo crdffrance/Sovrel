@@ -454,6 +454,31 @@ Look for `Snapshot saved` and the job name in the snapshot list. A completed exp
 
 The agent uses the saved settings for scheduled runs. `sovrel backup --all` includes SQL jobs, while `sovrel backup files --all` only backs up directories. See [the Debian YAML example](../examples/debian.yaml) and [agent scheduling](#schedule-and-monitor).
 
+### Monitor and coordinate SQL exports
+
+Since 0.2.2, a live database backup can show a line like this.
+
+```text
+[==>       ] SQL 21% 16.9 GiB 17.0 MiB/s ETA ~1h2m | S3 41.6 MiB (4.2 MiB/s) | "items" ~1.2 GiB 1m12s
+```
+
+* **SQL** measures bytes from the dump client over elapsed export time. The percentage and ETA use the previous successful dump size. They are estimates for this phase only. They are unavailable on a first run or when the size estimate is exhausted.
+* **Processing** tracks the repository reader if it is still processing the encrypted stage after export. The final upload, verification and commit may take additional time. Wait for `Snapshot saved`.
+* **S3** shows successful write bytes divided by time with one or more writes in flight. Parallel writes share one clock. Other destinations and replicated jobs use the label `upload`. A dash means no rate is available yet. Deduplication and compression can greatly reduce the volume sent.
+* MySQL and MariaDB announce each table. The log shows elapsed time and approximate bytes between announcements. Client buffering can move some bytes across boundaries. Sovrel never counts rows or scans the source tables to predict this figure.
+
+Manual and scheduled exports sharing a cache directory coordinate through `sql-export.lock`. The usual repository lock still applies first. To serialize **different plans or external tools** on one host, set the same top-level option in each config. On Linux, have the external exporter take an exclusive `flock` on this same local file for the duration of its export.
+
+```yaml
+sql_export_lock: /run/backup-queue/dump.lock
+```
+
+Provision this regular file before starting jobs, including at boot for volatile storage. Use a protected directory and a file readable by each exporter, for example root-owned mode 0640 with an appropriate group. Never replace the file while in use. Remove any wrapper that would acquire the same lock again inside the client. A missing or unsafe configured file stops the export. Install the new version on every reader of the config before adding this option.
+
+Sovrel waits before the SQL engine check and reports the wait every minute. Ctrl+C cancels the wait. The queue is a local file lock. It does not change SQL consistency or issue SQL lock statements. Completed staged exports can resume without taking the queue again. A slow upload does not hold the queue after the encrypted capture is complete.
+
+For a **dedicated** MySQL or MariaDB instance with a coordinated baseline, see [incremental binary log archives](automation-and-recovery.md#recover-mysql-or-mariadb-to-an-event-cutoff). Subsequent runs reuse unchanged baseline data and validated closed logs. Each snapshot can restore independently. A logical dump without matching coordinates cannot serve as that baseline. Binary logs can contain other databases, and the active log is excluded. On a shared instance, keep the per-database logical export unless you have an isolated recovery design. Sovrel does not enable binary logging or rotate the server logs.
+
 ### Existing jobs and upgrades
 
 Upgrading does not change existing jobs. If a local socket job stops with `non-InnoDB tables (MYISAM, MEMORY)`, it is still using `transaction`. To allow mixed engines without a global read lock, change the existing job once. Replace `application-db` with its name from `sovrel database list`.

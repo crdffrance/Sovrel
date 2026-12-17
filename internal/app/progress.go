@@ -59,6 +59,8 @@ func reportOperation(ctx context.Context, event OperationProgress) {
 }
 
 type backupProgress struct {
+	sql   *sqlMeter
+	sink  string
 	out   io.Writer
 	job   string
 	start time.Time
@@ -163,6 +165,9 @@ func shortPath(path string, width int) string {
 }
 
 func (p *backupProgress) update(st model.Stats) {
+	if p.sql != nil {
+		p.sql.latest = st
+	}
 	interval := 30 * time.Second
 	if p.terminal {
 		interval = 250 * time.Millisecond
@@ -182,6 +187,10 @@ func (p *backupProgress) update(st model.Stats) {
 		} else {
 			progress += " / " + readableBytes(p.bytes)
 		}
+	}
+	if p.sql != nil && !p.sql.start.IsZero() {
+		p.renderSQL(st)
+		return
 	}
 	files := fmt.Sprintf("%d file%s", st.Files, pluralSuffix(st.Files))
 	if p.files > 0 {

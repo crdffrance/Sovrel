@@ -32,7 +32,7 @@ type fixture struct {
 	job    model.Job
 }
 
-func setup(t *testing.T) *fixture {
+func setup(t testing.TB) *fixture {
 	t.Helper()
 	dir := t.TempDir()
 	s, e := store.New(t.Context(), store.Config{LocalPath: filepath.Join(dir, "repo")})

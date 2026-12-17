@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -37,7 +38,11 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 		if time.Since(cutoff) > 24*time.Hour {
 			journal.warn("The last binary log closed over 24 hours ago. Check log rotation before relying on this recovery point.")
 		}
-		return engine.Backup(ctx, s, v, opt, job)
+		snap, stats, err := engine.Backup(ctx, s, v, opt, job)
+		if err == nil {
+			journal.info("Incremental SQL archive: %d closed logs, %s read, %s reused, %s new content. The restore point includes the baseline.", len(archive)-1, readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.NewBytes))
+		}
+		return snap, stats, err
 	}
 	var stage *sqlbackup.Stage
 	if stagesSQL(job) {
@@ -63,7 +68,7 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 		}
 	}
 	var chunks []int
-	if !resume && job.Database.Consistency == model.SQLBestEffort && opt.Workers > 1 {
+	if stage != nil && opt.Workers > 1 && (resume || job.Database.Consistency == model.SQLBestEffort) {
 		opt.SQLChunks = &chunks
 	}
 	opt.Dump = func(ctx context.Context, job model.Job, consume func(io.Reader, time.Time) error) error {
@@ -73,8 +78,20 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 				return consume(r, captured)
 			})
 		}
-		progress := sqlbackup.Progress{Overlap: opt.SQLChunks != nil,
+		release, err := waitSQLSlot(ctx, cmp.Or(opt.SQLCache, opt.CacheDir), opt.SQLExportLock, journal)
+		if err != nil {
+			return fmt.Errorf("SQL export queue: %w", err)
+		}
+		defer release()
+		meter := &sqlMeter{job: job.Name, log: journal}
+		journal.mu.Lock()
+		if journal.progress != nil {
+			journal.progress.sql = meter
+		}
+		journal.mu.Unlock()
+		progress := sqlbackup.Progress{Bytes: meter.add, Overlap: opt.SQLChunks != nil,
 			Started: func() {
+				meter.begin()
 				switch job.Database.Consistency {
 				case model.SQLLocked:
 					journal.info("Exporting database %q with a global SQL read lock.", job.Database.Name)
@@ -84,9 +101,11 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 					journal.info("Exporting database %q in a consistent transaction.", job.Database.Name)
 				}
 			},
-			Table: func(table string) { journal.info("Exporting %s table %q...", job.Name, table) },
+			Table: meter.next,
 			Exported: func(elapsed time.Duration) {
-				journal.success("Database export complete for %s in %s.", job.Name, elapsed.Round(time.Millisecond))
+				release()
+				meter.complete()
+				journal.success("Database export complete for %s in %s (%s, %s).", job.Name, elapsed.Round(time.Millisecond), readableBytes(meter.bytes.Load()), sqlRate(meter.bytes.Load(), elapsed))
 			},
 		}
 		if opt.SQLChunks != nil {

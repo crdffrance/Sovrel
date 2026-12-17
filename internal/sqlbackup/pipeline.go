@@ -13,12 +13,13 @@ import (
 // complete authenticated stage resumable. Only the producer can publish it.
 func (s *Stage) pipeline(ctx context.Context, start time.Time, export func(io.Writer) error, consume func(io.Reader, time.Time) error, exported func()) error {
 	ready := make(chan *os.File, 1)
+	written := make(chan struct{}, 1)
 	done := make(chan struct{})
 	var captureErr error
 	go func() {
 		defer close(done)
 		defer close(ready)
-		captureErr = s.captureTo(ctx, start, export, func(out *os.File) error {
+		captureErr = s.captureTo(ctx, start, export, written, func(out *os.File) error {
 			in, err := s.dir.Open(s.name + ".tmp")
 			if err != nil {
 				return err
@@ -39,7 +40,7 @@ func (s *Stage) pipeline(ctx context.Context, start time.Time, export func(io.Wr
 	var transferErr error
 	if in := <-ready; in != nil {
 		defer in.Close()
-		stream := &growingFile{ctx: ctx, f: in, done: done}
+		stream := &growingFile{ctx: ctx, f: in, done: done, written: written}
 		transferErr = s.decode(ctx, stream, consume, false)
 	}
 	<-done
@@ -47,9 +48,10 @@ func (s *Stage) pipeline(ctx context.Context, start time.Time, export func(io.Wr
 }
 
 type growingFile struct {
-	ctx  context.Context
-	f    *os.File
-	done <-chan struct{}
+	ctx     context.Context
+	f       *os.File
+	done    <-chan struct{}
+	written <-chan struct{}
 }
 
 func (r *growingFile) Read(p []byte) (int, error) {
@@ -64,7 +66,7 @@ func (r *growingFile) Read(p []byte) (int, error) {
 		case <-r.done:
 			// Publication could have raced with the previous EOF.
 			return r.f.Read(p)
-		case <-time.After(20 * time.Millisecond):
+		case <-r.written:
 		}
 	}
 }
