@@ -1,11 +1,13 @@
 package fleet
 
 import (
+	"context"
 	"crypto/mldsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"time"
+	"net"
+	"sync/atomic"
 )
 
 func TLS() *tls.Config {
@@ -25,23 +27,58 @@ func Peer(s tls.ConnectionState) error {
 	return nil
 }
 
-// Enrollment sends the root as the last certificate. The invitation pins
-// its exact DER hash. Verify the chain, name and EKU before sending any HTTP.
-func Pinned(host, pin string) *tls.Config {
+// The console includes its private CA in the TLS chain. The invitation
+// carries its SHA-256 digest, not a PEM blob. Bootstrap with no trusted
+// roots, client identity or HTTP request. Only the exact pinned CA can be
+// used to establish a second, normally verified TLS connection.
+var cachedAuthority atomic.Pointer[x509.Certificate]
+
+func pinnedAuthority(ctx context.Context, address, host, pin string) (*x509.Certificate, error) {
+	if cached := cachedAuthority.Load(); cached != nil && Hash(cached.Raw) == pin {
+		return cached, nil
+	}
+	probe := TLS()
+	probe.ServerName = host
+	probe.RootCAs = x509.NewCertPool()
+	dialer := tls.Dialer{Config: probe}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err == nil {
+		conn.Close()
+		return nil, errors.New("unexpected successful TLS connection with empty trust store")
+	}
+	var rejected *tls.CertificateVerificationError
+	if !errors.As(err, &rejected) {
+		return nil, err
+	}
+	chain := rejected.UnverifiedCertificates
+	if len(chain) != 2 || !chain[1].IsCA || Hash(chain[1].Raw) != pin {
+		return nil, errors.New("unexpected Sovrel authority")
+	}
+	cachedAuthority.Store(chain[1])
+	return chain[1], nil
+}
+
+func Pinned(ctx context.Context, address, pin string) (*tls.Config, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || host == "" || len(pin) != 64 {
+		return nil, errors.New("invalid console address or fingerprint")
+	}
+	root, err := pinnedAuthority(ctx, address, host, pin)
+	if err != nil {
+		return nil, err
+	}
 	c := TLS()
 	c.ServerName = host
-	c.InsecureSkipVerify = true // Fall back to neither a public CA nor trust on first use.
+	c.RootCAs = x509.NewCertPool()
+	c.RootCAs.AddCert(root)
 	c.VerifyConnection = func(s tls.ConnectionState) error {
 		if err := Peer(s); err != nil {
 			return err
 		}
-		if len(s.PeerCertificates) != 2 || Hash(s.PeerCertificates[1].Raw) != pin || !s.PeerCertificates[1].IsCA {
+		if len(s.PeerCertificates) != 2 || Hash(s.PeerCertificates[1].Raw) != pin || len(s.VerifiedChains) == 0 {
 			return errors.New("unexpected Sovrel authority")
 		}
-		roots := x509.NewCertPool()
-		roots.AddCert(s.PeerCertificates[1])
-		_, err := s.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: roots, DNSName: host, CurrentTime: time.Now()})
-		return err
+		return nil
 	}
-	return c
+	return c, nil
 }

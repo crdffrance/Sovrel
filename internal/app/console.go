@@ -55,35 +55,55 @@ func readConnection(base string) (connection, error) {
 	}
 	return a, nil
 }
-func (a connection) client(enroll bool) (*http.Client, error) {
-	u, e := url.Parse(a.Server)
-	if e != nil || !validEndpoint(a.Server, u, a.Pin) {
+func (a connection) serverURL() (*url.URL, error) {
+	u, err := url.Parse(a.Server)
+	if err != nil || !validEndpoint(a.Server, u, a.Pin) {
 		return nil, errors.New("expected https://HOST:9444 and SHA-256 pin")
 	}
-	cfg := fleet.Pinned(u.Hostname(), a.Pin)
-	if !enroll {
-		key, e := mldsa.NewPrivateKey(mldsa.MLDSA65(), a.Seed)
-		if e != nil {
-			return nil, e
-		}
-		cert, e := x509.ParseCertificate(a.Certificate)
-		if e != nil || !validClientIdentity(cert, a.ID, key, time.Now()) {
-			return nil, errPolicy
-		}
-		cfg.Certificates = []tls.Certificate{{Certificate: [][]byte{a.Certificate}, PrivateKey: key}}
-	}
-	return &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errPolicy }, Transport: &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true, MaxResponseHeaderBytes: 16384}}, nil
+	return u, nil
 }
+
+func (a connection) clientIdentity() (tls.Certificate, error) {
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), a.Seed)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	cert, err := x509.ParseCertificate(a.Certificate)
+	if err != nil || !validClientIdentity(cert, a.ID, key, time.Now()) {
+		return tls.Certificate{}, errPolicy
+	}
+	return tls.Certificate{Certificate: [][]byte{a.Certificate}, PrivateKey: key}, nil
+}
+
 func (a connection) exchange(ctx context.Context, enroll bool, in, out any) (bool, error) {
-	client, e := a.client(enroll)
+	u, e := a.serverURL()
 	if e != nil {
 		return false, e
 	}
-	endpoint := a.Server + "/v1/sync"
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	var identity []tls.Certificate
 	if enroll {
-		u, _ := url.Parse(a.Server)
-		endpoint = "https://" + net.JoinHostPort(u.Hostname(), "9445") + "/v1/enroll"
+		u.Host = net.JoinHostPort(u.Hostname(), "9445")
+		u.Path = "/v1/enroll"
+	} else {
+		cert, err := a.clientIdentity()
+		if err != nil {
+			return false, err
+		}
+		identity = []tls.Certificate{cert}
+		u.Path = "/v1/sync"
 	}
+	cfg, e := fleet.Pinned(ctx, u.Host, a.Pin)
+	if e != nil {
+		return false, e
+	}
+	cfg.Certificates = identity
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return errPolicy },
+		Transport:     &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true, MaxResponseHeaderBytes: 16384},
+	}
+	endpoint := u.String()
 	b, e := json.Marshal(in)
 	if e != nil {
 		return false, e
@@ -315,7 +335,7 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 		case <-time.After(2 * time.Second):
 		}
 	}
-	if _, e = a.client(false); e != nil {
+	if _, e = a.clientIdentity(); e != nil {
 		return e
 	}
 	if _, e = mldsa.NewPublicKey(mldsa.MLDSA65(), a.Signer); e != nil {
@@ -425,7 +445,7 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 	}
 	if len(reply.Certificate) > 0 {
 		a.Certificate = reply.Certificate
-		if _, e := a.client(false); e != nil {
+		if _, e := a.clientIdentity(); e != nil {
 			return false, e
 		}
 	}

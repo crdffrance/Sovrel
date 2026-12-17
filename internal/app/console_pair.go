@@ -119,7 +119,7 @@ func pairingInput(a *connection, args []string, reader *bufio.Reader, input io.R
 	}
 	a.ObserveOnly = !manage
 	a.Pin = strings.ToLower(a.Pin)
-	if _, err := a.client(true); err != nil {
+	if _, err := a.serverURL(); err != nil {
 		return "", errInvitation
 	}
 	if *invite == "" {
