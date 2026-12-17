@@ -96,30 +96,37 @@ func installDaemonUnit(account string) (bool, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
+	if err := writeDaemonUnit(unit); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func writeDaemonUnit(unit []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(daemonUnitPath), ".sovrel-daemon-*")
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	if err := tmp.Chmod(0644); err != nil {
 		tmp.Close()
-		return false, err
+		return err
 	}
 	if _, err := tmp.Write(unit); err != nil {
 		tmp.Close()
-		return false, err
+		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return false, err
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return false, err
+		return err
 	}
 	if err := os.Rename(tmp.Name(), daemonUnitPath); err != nil {
-		return false, err
+		return err
 	}
-	return true, nil
+	return nil
 }
 
 func checkAgentAccountAccess(ctx context.Context, c Config, configPath, account string) error {
@@ -203,7 +210,7 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 		}
 		for _, plan := range plans {
 			if err := checkSystemAgentPlanAccess(configPath, plan.Config); err != nil {
-				return fmt.Errorf("cannot run plan %s as root: %w", plan.Name, err)
+				return fmt.Errorf("cannot run plan %s as root: %w. For a legacy installation, preview sudo sovrel agent migrate", plan.Name, err)
 			}
 		}
 	}

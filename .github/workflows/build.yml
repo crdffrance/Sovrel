@@ -214,6 +214,7 @@ jobs:
           systemctl is-enabled --quiet sovrel-daemon.service
           systemctl is-active --quiet sovrel-daemon.service
           go test -mod=readonly -c -o "$RUNNER_TEMP/sovrel-agent.test" ./internal/app
+          sudo "$RUNNER_TEMP/sovrel-agent.test" -test.v -test.run '^TestLinuxMigration' -test.timeout 1m
           test "$(systemctl show -p User --value sovrel-daemon.service)" = root
           sudo env SOVREL_AGENT_TEST_ACCOUNT=root SOVREL_AGENT_TEST_CONFIG=/etc/sovrel/config.yaml SOVREL_AGENT_TEST_CLI=/usr/local/bin/sovrel \
             "$RUNNER_TEMP/sovrel-agent.test" -test.v -test.run '^TestInstalledAgentBackupRestore$' -test.timeout 4m
