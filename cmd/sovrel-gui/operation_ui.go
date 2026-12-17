@@ -489,7 +489,11 @@ func progressPresentation(progress app.OperationProgress) (string, float64, bool
 	}
 	switch progress.Phase {
 	case app.PhaseBackup, app.PhaseSaved:
-		text += " · " + countLabel(progress.Stats.Files, "file") + " · " + displayBytes(progress.Stats.ProcessedBytes)
+		if n := progress.Stats.SQLExportedBytes; n > 0 {
+			text += " · " + tr("SQL export %s", displayBytes(n))
+		} else {
+			text += " · " + countLabel(progress.Stats.Files, "file") + " · " + displayBytes(progress.Stats.ProcessedBytes)
+		}
 		if progress.Estimated && progress.Total > 0 {
 			text += " " + tr("of about %s", displayBytes(progress.Total))
 		}

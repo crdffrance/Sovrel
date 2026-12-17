@@ -10,20 +10,28 @@ import (
 // AgentBackupProgress is the small, displayable part of the current backup.
 // The state file never needs individual file paths or snapshot contents.
 type AgentBackupProgress struct {
-	Phase     OperationPhase `json:"phase"`
-	Job       string         `json:"job,omitempty"`
-	Files     int64          `json:"files"`
-	Done      int64          `json:"bytes_done"`
-	Total     int64          `json:"bytes_total"`
-	Uploaded  int64          `json:"bytes_uploaded"`
-	Estimated bool           `json:"estimated,omitempty"`
-	Speed     TransferSpeed  `json:"speed"`
+	Phase        OperationPhase `json:"phase"`
+	Job          string         `json:"job,omitempty"`
+	Files        int64          `json:"files"`
+	Done         int64          `json:"bytes_done"`
+	Total        int64          `json:"bytes_total"`
+	PendingPacks int64          `json:"pending_pack_bytes,omitempty"`
+	SQLExported  int64          `json:"sql_exported,omitempty"`
+	Reused       int64          `json:"bytes_reused,omitempty"`
+	Saved        int64          `json:"compression_saved,omitempty"`
+	Uploaded     int64          `json:"bytes_uploaded"`
+	Estimated    bool           `json:"estimated,omitempty"`
+	Speed        TransferSpeed  `json:"speed"`
 }
 
 func (p AgentBackupProgress) Operation() OperationProgress {
 	return OperationProgress{
 		Phase: p.Phase, Job: p.Job, Done: p.Done, Total: p.Total, Estimated: p.Estimated,
-		Stats: model.Stats{Files: p.Files, ProcessedBytes: p.Done, UploadedBytes: p.Uploaded},
+		Stats: model.Stats{
+			Files: p.Files, ProcessedBytes: p.Done, UploadedBytes: p.Uploaded,
+			PendingPackBytes: p.PendingPacks, SQLExportedBytes: p.SQLExported,
+			ReusedBytes: p.Reused, SavedBytes: p.Saved,
+		},
 	}
 }
 
@@ -43,7 +51,8 @@ func observeDaemonBackup(ctx context.Context, cache string, state *daemonState, 
 			}
 			state.BackupProgress = &AgentBackupProgress{
 				Phase: p.Phase, Job: p.Job, Files: p.Stats.Files, Done: done, Total: p.Total,
-				Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated, Speed: rate.Speed(),
+				SQLExported: p.Stats.SQLExportedBytes, Reused: p.Stats.ReusedBytes, Saved: p.Stats.SavedBytes,
+				PendingPacks: p.Stats.PendingPackBytes, Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated, Speed: rate.Speed(),
 			}
 			err := saveDaemonState(cache, *state)
 			if err != nil && !writeFailed {

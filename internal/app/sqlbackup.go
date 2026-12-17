@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"sovrel.local/sovrel/internal/engine"
@@ -84,6 +85,15 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 		}
 		defer release()
 		meter := &sqlMeter{job: job.Name, log: journal}
+		if stage != nil {
+			stage.Stored = func(n int) { meter.staged.Add(int64(n)) }
+			// Never delay an explicitly locked export for load sampling.
+			if job.Database.Consistency == model.SQLBestEffort && opt.Workers > 1 {
+				budget, stop := compressionBudget(ctx, opt.Workers, cpuBudget)
+				defer stop()
+				stage.CompressionWorkers = budget
+			}
+		}
 		journal.mu.Lock()
 		if journal.progress != nil {
 			journal.progress.sql = meter
@@ -105,6 +115,9 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 			Exported: func(elapsed time.Duration) {
 				release()
 				meter.complete()
+				if stored := meter.staged.Load(); stored > 0 {
+					journal.info("Encrypted SQL staging file for %s: %s on disk.", job.Name, readableBytes(stored))
+				}
 				journal.success("Database export complete for %s in %s (%s, %s).", job.Name, elapsed.Round(time.Millisecond), readableBytes(meter.bytes.Load()), sqlRate(meter.bytes.Load(), elapsed))
 			},
 		}
@@ -126,4 +139,30 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 		}
 	}
 	return snap, stats, err
+}
+
+// Probe outside the SQL writer. A power or load query must never block
+// a database connection. Downshift promptly, ramp up one slot per sample.
+func compressionBudget(ctx context.Context, limit int, probe func(context.Context, int) int) (func() int, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	limit = max(1, min(4, limit))
+	var width atomic.Value
+	width.Store(1)
+	current := func() int { return width.Load().(int) }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			n := max(1, min(limit, probe(ctx, limit)))
+			width.Store(min(n, current()+1))
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return current, func() { cancel(); <-done }
 }

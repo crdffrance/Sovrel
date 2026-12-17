@@ -1,4 +1,7 @@
 {
+  "SQL export %s": "SQL-export %s",
+  "%s queued": "%s in wachtrij",
+  "Compression saved %s": "Compressie · %s bespaard",
   "Choose a backup folder": "Kies een back-upmap",
   "Several backups found. Choose a folder to continue.": "Meerdere back-ups gevonden. Kies een map om door te gaan.",
   "Too many folders. Choose the exact backup folder.": "Te veel mappen. Kies de exacte back-upmap.",

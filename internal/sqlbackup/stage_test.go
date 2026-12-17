@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func testStage(t *testing.T, dir string) *Stage {
+func testStage(t testing.TB, dir string) *Stage {
 	t.Helper()
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {

@@ -59,14 +59,15 @@ func reportOperation(ctx context.Context, event OperationProgress) {
 }
 
 type backupProgress struct {
-	sql   *sqlMeter
-	sink  string
-	out   io.Writer
-	job   string
-	start time.Time
-	last  time.Time
-	files int64
-	bytes int64
+	sql    *sqlMeter
+	notify func(model.Stats)
+	sink   string
+	out    io.Writer
+	job    string
+	start  time.Time
+	last   time.Time
+	files  int64
+	bytes  int64
 	terminalMode
 	approx     bool
 	lineActive bool

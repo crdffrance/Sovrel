@@ -16,7 +16,7 @@ import (
 type sqlMeter struct {
 	job                    string
 	log                    *runLog
-	bytes                  atomic.Int64
+	bytes, staged          atomic.Int64
 	start, tableStart, end time.Time
 	table                  string
 	offset                 int64
@@ -40,9 +40,17 @@ func (m *sqlMeter) add(n int) {
 		return
 	}
 	m.log.mu.Lock()
-	defer m.log.mu.Unlock()
-	if p := m.log.progress; p != nil && !m.start.IsZero() {
-		p.update(m.latest)
+	p := m.log.progress
+	if p == nil || m.start.IsZero() {
+		m.log.mu.Unlock()
+		return
+	}
+	st := m.latest
+	st.SQLExportedBytes = total
+	p.update(st)
+	m.log.mu.Unlock()
+	if p.notify != nil {
+		p.notify(st)
 	}
 }
 
@@ -98,6 +106,13 @@ func (p *backupProgress) renderSQL(st model.Stats) {
 		percent = fmt.Sprintf("%d%%", min(99, int(100*float64(n)/float64(total))))
 	}
 	line := fmt.Sprintf("%s %s %s %s%s | %s %s (%s)", label, percent, readableBytes(n), sqlRate(n, elapsed), sqlETA(n, total, elapsed), p.sink, readableBytes(st.UploadedBytes), sqlRate(st.UploadedBytes, st.UploadTime))
+	// Source bytes still to split are distinct from compressed bytes sent.
+	st.SQLExportedBytes = m.bytes.Load()
+	queued := st.SQLQueuedBytes()
+	detail := fmt.Sprintf("reused %s | compression saved %s | queued %s", readableBytes(st.ReusedBytes), readableBytes(st.SavedBytes), readableBytes(queued))
+	if n := m.staged.Load(); n > 0 {
+		detail += " | staged " + readableBytes(n)
+	}
 	if m.table != "" {
 		name := m.table
 		if p.redact != nil {
@@ -105,7 +120,14 @@ func (p *backupProgress) renderSQL(st model.Stats) {
 		}
 		line += fmt.Sprintf(" | %q ~%s %s", shortPath(name, 24), readableBytes(n-m.offset), now.Sub(m.tableStart).Round(time.Second))
 	}
+	if !p.terminal {
+		line += " | " + detail
+	}
 	if p.terminal {
+		// Alternate views on one line so a long export never scrolls away.
+		if (elapsed/(4*time.Second))%2 == 1 {
+			line = label + " " + percent + " | " + detail
+		}
 		bar := "[<=>]"
 		if total > 0 {
 			filled := min(9, int(10*float64(n)/float64(total)))

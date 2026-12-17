@@ -168,6 +168,9 @@ func PlanArchive(ctx context.Context, db model.Database) ([]model.ArchiveFile, [
 		members = append(members, model.ArchiveFile{Path: p, Name: name, Scope: fmt.Sprintf("binlog-crc-v1:%d:%s:%d", server, name, idx.start(n)), Size: info.Size(), ModTime: info.ModTime(), Validate: func(ctx context.Context, r io.ReaderAt) error {
 			_, _, e := idx.inspect(ctx, r, info.Size(), n)
 			return e
+		}, ValidateStream: func(ctx context.Context, r io.Reader) error {
+			_, _, e := idx.inspectStream(ctx, r, info.Size(), n)
+			return e
 		}})
 	}
 	data, e := json.Marshal(idx)
@@ -184,12 +187,16 @@ func (i replayIndex) start(n int) int64 {
 // Scan events in bounded memory, including large row events. A position in
 // the middle of an event, truncated tail or foreign rotation fails closed.
 func (i replayIndex) inspect(ctx context.Context, f io.ReaderAt, size int64, n int) (uint32, uint32, error) {
+	return i.inspectStream(ctx, io.NewSectionReader(f, 0, size), size, n)
+}
+
+func (i replayIndex) inspectStream(ctx context.Context, f io.Reader, size int64, n int) (uint32, uint32, error) {
 	var first, last uint32
 	var magic [4]byte
-	if _, e := f.ReadAt(magic[:], 0); e != nil || string(magic[:]) != "\xfebin" {
+	if _, e := io.ReadFull(f, magic[:]); e != nil || string(magic[:]) != "\xfebin" {
 		return 0, 0, errors.New("invalid binlog magic")
 	}
-	r := bufio.NewReaderSize(io.NewSectionReader(f, 4, size-4), 128<<10)
+	r := bufio.NewReaderSize(io.LimitReader(f, size-4), 128<<10)
 	buf := make([]byte, 64<<10)
 	crc := crc32.NewIEEE()
 	var head [19]byte
@@ -288,4 +295,35 @@ func ArchiveCutoff(data []byte) (time.Time, error) {
 		return time.Time{}, errors.New("missing archive cutoff")
 	}
 	return time.Unix(int64(idx.ClosedAt), 0).UTC(), nil
+}
+
+// CheckArchive validates the coordinates, event boundaries and checksums
+// without writing to the destination or touching the live database.
+func CheckArchive(ctx context.Context, members []model.ArchiveFile) error {
+	if len(members) < 2 {
+		return errors.New("incomplete binlog archive")
+	}
+	for _, m := range members {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		f, st, err := regularFile(m.Path)
+		if err != nil {
+			return err
+		}
+		if st.Size() != m.Size || !st.ModTime().Equal(m.ModTime) || m.Validate == nil {
+			f.Close()
+			return fmt.Errorf("archive input changed: %s", m.Name)
+		}
+		err = m.Validate(ctx, f)
+		end, statErr := os.Lstat(m.Path)
+		f.Close()
+		if err != nil {
+			return fmt.Errorf("%s: %w", m.Name, err)
+		}
+		if statErr != nil || !os.SameFile(st, end) || end.Size() != st.Size() || !end.ModTime().Equal(st.ModTime()) {
+			return fmt.Errorf("archive input changed: %s", m.Name)
+		}
+	}
+	return ctx.Err()
 }

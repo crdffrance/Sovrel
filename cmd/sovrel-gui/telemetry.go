@@ -151,7 +151,10 @@ func (c *speedChart) update(p app.OperationProgress, now time.Time, rate float64
 		if c.sampled && p.Stats.UploadedBytes > 0 {
 			info = append(info, tr("%s/s uploaded", displayBytes(int64(c.send))))
 		}
-		if manual && p.Stats.ReusedBytes > 0 {
+		if p.Stats.SQLExportedBytes > 0 {
+			info = append(info, tr("%s queued", displayBytes(p.Stats.SQLQueuedBytes())), tr("Compression saved %s", displayBytes(p.Stats.SavedBytes)))
+		}
+		if (manual || p.Stats.SQLExportedBytes > 0) && p.Stats.ReusedBytes > 0 {
 			info = append(info, tr("%s reused", displayBytes(p.Stats.ReusedBytes)))
 		}
 	}
@@ -159,6 +162,10 @@ func (c *speedChart) update(p app.OperationProgress, now time.Time, rate float64
 		c.details.SetText(details)
 	}
 	if c.history.last != now.Unix() || c.view.Hidden {
+		// A staged export can have queued data before its first transfer.
+		if p.Stats.SQLExportedBytes > 0 && c.view.Hidden {
+			c.view.Show()
+		}
 		c.plot(now, rate)
 	}
 }

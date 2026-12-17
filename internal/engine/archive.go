@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -73,4 +74,23 @@ func (b *writer) archiveMember(f model.ArchiveFile, guard protectedPaths) error 
 		return b.writePage()
 	}
 	return nil
+}
+
+// Feed exactly the bytes being chunked to the CRC validator. Closing either
+// end unblocks the other even on early validation or repository errors.
+// Never save the cache stamp or publish the snapshot until both succeed.
+func (b *writer) readValidatedLog(src io.Reader, member model.ArchiveFile) ([]string, int64, error) {
+	r, w := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := member.ValidateStream(b.ctx, r)
+		r.CloseWithError(err)
+		done <- err
+	}()
+	ids, n, err := b.read(io.TeeReader(src, w), member.Size)
+	w.CloseWithError(err)
+	if validation := <-done; validation != nil {
+		return nil, n, errors.Join(validation, err)
+	}
+	return ids, n, err
 }

@@ -69,6 +69,7 @@ db "INSERT INTO billing.items VALUES(2,'first transaction')"
 if "$s" backup billing-history >error.log 2>&1; then exit 1;fi
 grep -F 'no closed binary logs' error.log
 db 'FLUSH BINARY LOGS'
+"$s" database check-binlogs billing-history
 "$s" backup billing-history
 id=$("$s" snapshots | awk 'NR==1 {print $1}')
 db "INSERT INTO billing.items VALUES(5,'prior to cutoff')"
@@ -76,7 +77,13 @@ sleep 2
 cutoff=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 sleep 1
 db "INSERT INTO billing.items VALUES(3,'second transaction'); FLUSH BINARY LOGS; INSERT INTO billing.items VALUES(4,'active log');"
-"$s" backup billing-history > second.json
+# A missing ordinary database would fail immediately if selected.
+"$s" database add --engine "$engine" --database nonexistent regular
+"$s" backup --binlogs --dry-run > selection
+grep -F billing-history selection
+if grep -F regular selection; then exit 1;fi
+if "$s" database check-binlogs regular;then exit 1;fi
+"$s" backup --binlogs > second.json
 cat second.json
 grep -E '"reused_bytes":[1-9]' second.json
 # A deduplicated full scan would also reuse chunks. Require the second
@@ -109,6 +116,8 @@ mkdir broken
 cp "chain/$first" "chain/$last" broken/
 cp "/var/lib/mysql/$(db 'SHOW BINARY LOGS' | tail -1 | cut -f1)" broken/
 "$s" database add --engine "$engine" --database billing --pitr-base "$PWD/original.sql" --binlog-dir "$PWD/broken" damaged
+if "$s" database check-binlogs damaged >check.log 2>&1;then exit 1;fi
+grep -F CRC32 check.log
 if "$s" backup damaged >failure.log 2>&1;then exit 1;fi
 grep -F CRC32 failure.log
 test "$("$s" snapshots | wc -l)" = 2
