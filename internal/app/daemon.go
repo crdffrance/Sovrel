@@ -864,11 +864,14 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 	if len(args) == 3 && args[0] == "enable" && args[1] == "--user" {
 		return enableAgentService(ctx, configPath, args[2], out)
 	}
+	if len(args) > 0 && args[0] == "migrate" {
+		return migrateAgent(ctx, configPath, args[1:], out)
+	}
 	if len(args) == 1 && args[0] == "secure" {
 		return secureAgentProfile(ctx, configPath, out)
 	}
 	if len(args) != 1 {
-		return errors.New("use agent run [--all], status, schedule, enable [--user sovrel|root], disable, or secure")
+		return errors.New("use agent run [--all], status, schedule, enable [--user sovrel|root], disable, migrate, or secure")
 	}
 	switch args[0] {
 	case "run":

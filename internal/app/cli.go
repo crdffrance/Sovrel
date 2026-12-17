@@ -28,7 +28,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.2.0"
+var Version = "0.2.1"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -109,6 +109,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
                                           back up without repository maintenance
   agent run [--all] | status | schedule | enable [--user sovrel|root] | disable | secure
                                           schedule backup, verification and retention
+  agent migrate [--dry-run | --apply]     preview or migrate a stopped Linux system agent to root
   daemon ...                            alias for agent
   snapshots                              list committed snapshots
   mount SNAPSHOT --to DIR                browse a read-only volume under DIR

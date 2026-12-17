@@ -24,7 +24,11 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 | Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
 | Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
 
-## What’s new in 0.2.0
+## What’s new in 0.2.1
+
+**Linux system agents.** If an older installation reports `system agent requires root ownership`, preview the changes with `sudo sovrel agent migrate`. Review the [migration guide](docs/cli.md#migrate-a-linux-system-agent-to-root) before stopping the service. Existing installations keep their current account until an administrator applies the migration.
+
+### Recovery in 0.2.0
 
 **Restore** makes failed recovery checks easier to diagnose. If a drive disappears, the Restore view clears the old selection and explains how to reconnect. If the latest point is incomplete, **Test my restore** tells you to review the omissions. An older complete backup stays available for manual recovery. [See the two warnings](docs/screenshots/README.md#recovery-warnings) or [read the test results](docs/beta-validation.md#beta-6-working-build).
 

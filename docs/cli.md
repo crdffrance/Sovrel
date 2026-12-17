@@ -66,6 +66,25 @@ Personal desktop plans on Linux and macOS run under their owner's account. On ma
 
 On an existing Debian server, inspect `systemctl cat sovrel-daemon.service` before changing accounts. A local override can pin a different user or command. Review it with the administrator. `sudo sovrel agent enable --user root` configures the next start. The current supervisor finishes work before reloading a replaced service file. Older agents may require a restart after work finishes. Verify the account again with `sudo sovrel agent status`. Check repository permissions and local SQL socket authentication before switching. Keep the existing identity for vault and repository recovery.
 
+### Migrate a Linux system agent to root
+
+Version 0.2.1 adds an offline migration for the standard systemd installation. The command operates on **all system plans** under `/etc/sovrel` and their state under `/var/lib/sovrel`. Use a recent Linux kernel with `openat2` support. The command leaves the repository format, encryption and backup schedules unchanged.
+
+1. Keep an offline recovery method and a protected backup of the two profile directories and the service definition. Review every source, destination and SQL credential file. A root service can read sensitive files. Only migrate a trusted profile. Check any local scripts or monitoring tasks that still run as `sovrel`.
+2. Run `sudo systemctl cat sovrel-daemon.service` and `sudo sovrel agent migrate`. This preview is also available as `--dry-run`. It lists plans and ownership counts without printing secrets. The command preserves local systemd drop-ins. If overrides are present, review them and ensure they select the root user and group before applying. Preserve local security controls. After editing a unit, run `sudo systemctl daemon-reload`.
+3. Wait for backups, restores, checks and maintenance to finish. Check `sudo -u sovrel sovrel agent status` for an existing legacy plan. Close other Sovrel processes and stop any external triggers for the maintenance window. **Only after the agent is idle**, run the following commands in order. Stop on any error.
+
+```sh
+sudo systemctl stop sovrel-daemon.service
+sudo sovrel agent migrate --apply
+sudo sovrel agent enable --user root
+sudo sovrel agent status
+```
+
+4. Confirm `daemon=running`, `agent_account=root` and the next scheduled times. Check access to any external local destination separately. Verify a restore to a fresh folder before relying on the new setup.
+
+The migration changes ownership and restricts permissions on legacy profile entries. It refuses unsafe links, unusual ownership, writable configuration and unsupported units. It checks each local vault with its corresponding secret. On a reported apply failure it attempts to restore changed permissions and the previous service definition. Review the error before restarting. A power loss can interrupt rollback. Keep your protected copy until validation is complete. The migration itself leaves the service stopped and never starts a backup.
+
 Before moving an existing Linux installation to root, review ownership and write permissions of `/etc/sovrel`, `/var/lib/sovrel`, its plan files, cache, vault, keys and SQL credentials. The root agent refuses paths that a less privileged account can replace. The installer preserves an older `sovrel` account profile until you have migrated these paths and checked its repository and sources; it does not change ownership during an active backup. A new root installation creates protected root-owned state.
 
 The privileged CLI also checks the system `config.yaml` and named system plan files before a manual backup, restore or verification. On Linux and macOS, it refuses a linked, non-root-owned or group/world-writable system configuration and writable ancestors. Finish active work, correct ownership and permissions as administrator, then retry. On Windows, it checks the installed profile ACL; use the `agent secure` migration above for an older desktop-writable profile. The installer and CLI do not silently elevate that profile.

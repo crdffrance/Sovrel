@@ -312,7 +312,7 @@ elif [ "$enable_timer" -eq 0 ] && [ "$recover_mode" -eq 0 ] && [ -d /run/systemd
   "$binary_dest" --config "$config_dest" agent enable --user "$state_owner"
 fi
 if [ "$state_owner" = sovrel ]; then
-  printf 'Existing Sovrel state is owned by the legacy service account. Automatic backups remain under sovrel until an administrator migrates the state to a root-only directory.\n' >&2
+  printf 'Existing Sovrel state is owned by the legacy service account. Automatic backups remain under sovrel until an administrator migrates the state to a root-only directory. Preview with sudo sovrel agent migrate.\n' >&2
 fi
 printf 'Installed Sovrel at %s.\n' "$binary_dest"
 if [ "$recover_mode" -eq 1 ]; then
