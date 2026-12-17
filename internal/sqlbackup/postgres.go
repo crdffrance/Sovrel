@@ -115,7 +115,7 @@ func dumpPostgres(ctx context.Context, db model.Database, progress Progress, con
 	if db.Table != "" && progress.Table != nil {
 		progress.Table(db.Table)
 	}
-	if err := consume(stream, start.UTC()); err != nil {
+	if err := consume(progress.monitor(stream), start.UTC()); err != nil {
 		cancel()
 		stream.Close()
 		_ = cmd.Wait()

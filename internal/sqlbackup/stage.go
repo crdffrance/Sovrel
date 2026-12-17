@@ -87,10 +87,10 @@ func (s *Stage) capture(
 	captured time.Time,
 	export func(io.Writer) error,
 ) error {
-	return s.captureTo(ctx, captured, export, nil)
+	return s.captureTo(ctx, captured, export, nil, nil)
 }
 
-func (s *Stage) captureTo(ctx context.Context, captured time.Time, export func(io.Writer) error, started func(*os.File) error) error {
+func (s *Stage) captureTo(ctx context.Context, captured time.Time, export func(io.Writer) error, written chan<- struct{}, started func(*os.File) error) error {
 	if err := space.Check(s.dir.Name(), stageBlock); err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func (s *Stage) captureTo(ctx context.Context, captured time.Time, export func(i
 	defer encoder.Close()
 	w := &stageWriter{
 		ctx: ctx, stageRecords: stageRecords{aead: s.aead},
-		dir: s.dir.Name(), out: f, encoder: encoder, buf: make([]byte, 0, stageBlock),
+		dir: s.dir.Name(), written: written, out: f, encoder: encoder, buf: make([]byte, 0, stageBlock),
 	}
 	if _, err := rand.Read(w.nonce[:16]); err != nil {
 		return err
@@ -264,6 +264,7 @@ type stageWriter struct {
 	packed  []byte
 	sealed  []byte
 	bytes   int64
+	written chan<- struct{}
 }
 
 func (w *stageWriter) Write(data []byte) (int, error) {
@@ -313,6 +314,14 @@ func (w *stageWriter) record(data []byte) error {
 		return err
 	}
 	_, err := w.out.Write(w.sealed)
+	// Wake a reader at EOF once per complete record. Notifications coalesce
+	// when the consumer is behind. A slow destination never stalls capture.
+	if err == nil && w.written != nil {
+		select {
+		case w.written <- struct{}{}:
+		default:
+		}
+	}
 	return err
 }
 

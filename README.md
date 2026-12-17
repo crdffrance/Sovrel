@@ -24,7 +24,11 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 | Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
 | Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
 
-## What’s new in 0.2.1
+## What’s new in 0.2.2
+
+**Large SQL backups.** Follow the current table, estimated export time remaining and actual upload throughput in the CLI. Manual and scheduled jobs can [share a queue with other exporters](docs/cli.md#monitor-and-coordinate-sql-exports). Large staged exports overlap decoding and deduplication with bounded memory. The repository and encrypted resume formats stay compatible.
+
+### Linux migration in 0.2.1
 
 **Linux system agents.** If an older installation reports `system agent requires root ownership`, preview the changes with `sudo sovrel agent migrate`. Review the [migration guide](docs/cli.md#migrate-a-linux-system-agent-to-root) before stopping the service. Existing installations keep their current account until an administrator applies the migration.
 

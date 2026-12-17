@@ -28,7 +28,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.2.1"
+var Version = "0.2.2"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -1228,6 +1228,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		var e error
 		progress := newBackupProgress(log, j.Name, count, total)
 		progress.approx = cachedEstimate
+		if c.Repository.Bucket != "" && c.Replica == nil {
+			progress.sink = "S3"
+		} else {
+			progress.sink = "upload"
+		}
 		progress.redact = journal.redact
 		progress.logLine = func(format string, args ...any) {
 			journal.writeLocked("INFO", cyan, format, args...)
@@ -1244,7 +1249,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		opt.Progress = func(stats model.Stats) {
 			journal.mu.Lock()
-			progress.update(stats)
+			if j.Database == nil || stats.ProcessedBytes > 0 || progress.sql != nil {
+				progress.update(stats)
+			}
 			journal.mu.Unlock()
 			if observer != nil && !committing && time.Since(lastSample) >= 500*time.Millisecond {
 				lastSample = time.Now()
@@ -1276,7 +1283,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
 		}
 		if j.Database != nil {
-			journal.info("Repository uploads for %s took %s (%s content, %s metadata).", j.Name, stats.UploadTime.Round(time.Millisecond), readableBytes(stats.UploadedBytes), readableBytes(stats.MetadataBytes))
+			journal.info("Repository uploads for %s took %s (%s content, %s metadata, %s active rate).", j.Name, stats.UploadTime.Round(time.Millisecond), readableBytes(stats.UploadedBytes), readableBytes(stats.MetadataBytes), sqlRate(stats.UploadedBytes+stats.MetadataBytes, stats.UploadTime))
 		}
 		journal.info("Snapshot saved: %s (%d file%s, %s read, %s reused, %s uploaded, %s verified).", snap.ID, stats.Files, pluralSuffix(stats.Files), readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.UploadedBytes), readableBytes(stats.VerifiedBytes))
 		if snap.OmittedEntries() > 0 {

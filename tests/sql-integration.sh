@@ -66,6 +66,7 @@ CONFIG
 "$sovrel" backup threatcenter 2>backup.log
 cat backup.log >&2
 grep -F 'Exporting threatcenter table "example"...' backup.log
+grep -F 'Exported threatcenter table "example" in ' backup.log
 grep -F 'Database export complete for threatcenter in ' backup.log
 grep -F 'Repository uploads for threatcenter took ' backup.log
 original=$("$sovrel" snapshots | cut -f1)
@@ -89,7 +90,23 @@ SQL
     "$sovrel" database add --engine "$engine" --database "$src" threatcenter
     grep -F 'consistency: best-effort' config.yaml
     db -e "SET GLOBAL log_output = 'TABLE'; TRUNCATE mysql.general_log; SET GLOBAL general_log = ON;"
-    if ! "$sovrel" backup threatcenter 2>mixed.log; then
+    # Stand in for a separate exporter, using its own process and inode.
+    if [ "$engine" = mariadb ]; then
+      printf '\nsql_export_lock: %s/export.lock\n' "$work" >>config.yaml
+      exec 9>export.lock
+      flock -x 9
+      "$sovrel" backup threatcenter 9>&- 2>mixed.log &
+      queued=$!
+      for attempt in $(seq 1 100); do
+        if grep -Fq 'Waiting for another SQL export' mixed.log; then break; fi
+        sleep 0.1
+      done
+      grep -F 'Waiting for another SQL export' mixed.log
+      test "$(db -e "SELECT COUNT(*) FROM mysql.general_log WHERE command_type = 'Query' AND argument LIKE 'SELECT DISTINCT COALESCE(UPPER(ENGINE)%'")" = 0
+      exec 9>&-
+      wait "$queued" || { cat mixed.log >&2; exit 1; }
+      grep -F 'SQL export queue wait' mixed.log
+    elif ! "$sovrel" backup threatcenter 2>mixed.log; then
       cat mixed.log >&2
       exit 1
     fi

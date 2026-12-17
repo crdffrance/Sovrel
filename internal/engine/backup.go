@@ -67,6 +67,7 @@ type uploadTiming struct {
 	active  int
 	start   time.Time
 	elapsed time.Duration
+	sent    int64
 }
 
 func (u *uploadTiming) PutNew(ctx context.Context, key string, data []byte) error {
@@ -80,6 +81,9 @@ func (u *uploadTiming) PutNew(ctx context.Context, key string, data []byte) erro
 	err := u.Store.PutNew(ctx, key, data)
 
 	u.mu.Lock()
+	if err == nil {
+		u.sent += int64(len(data))
+	}
 	u.active--
 	if u.active == 0 {
 		u.elapsed += time.Since(u.start)
@@ -95,7 +99,16 @@ type linkRecord struct {
 
 func (b *writer) report(force bool) {
 	if b.opt.Progress != nil && (force || time.Since(b.lastReport) >= time.Second) {
-		b.opt.Progress(b.stats)
+		sample := b.stats
+		if u, ok := b.s.(*uploadTiming); ok {
+			u.mu.Lock()
+			sample.UploadedBytes, sample.UploadTime = u.sent, u.elapsed
+			if u.active > 0 {
+				sample.UploadTime += time.Since(u.start)
+			}
+			u.mu.Unlock()
+		}
+		b.opt.Progress(sample)
 		b.lastReport = time.Now()
 	}
 }
@@ -241,6 +254,9 @@ func (b *writer) chunk(data []byte, owned bool) (string, error) {
 	}
 	if found {
 		b.stats.ReusedBytes += int64(len(data))
+		if b.opt.Dump != nil {
+			b.report(false)
+		}
 		return id, nil
 	}
 	if !owned {
@@ -278,8 +294,11 @@ func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err e
 		id, e := b.chunk(data, true)
 		return []string{id}, int64(len(data)), e
 	}
-	if size < 0 && b.opt.SQLChunks != nil && len(*b.opt.SQLChunks) > 0 {
-		return b.readPreparedSQL(r, *b.opt.SQLChunks)
+	if size < 0 && b.opt.SQLChunks != nil {
+		if len(*b.opt.SQLChunks) > 0 {
+			return b.readPreparedSQL(r, *b.opt.SQLChunks)
+		}
+		return b.readStagedSQL(r)
 	}
 	splitter := newSplitter(r)
 	var scratch []byte

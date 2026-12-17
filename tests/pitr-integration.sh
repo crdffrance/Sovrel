@@ -44,7 +44,7 @@ db(){ "$engine" -uroot -N -B -e "$1"; }
 umask 077
 mkdir /tmp/pitr
 cd /tmp/pitr
-db "CREATE DATABASE billing; CREATE TABLE billing.items(id INTEGER PRIMARY KEY, label VARCHAR(60)); INSERT INTO billing.items VALUES (1,'original');"
+db "CREATE DATABASE billing; CREATE TABLE billing.items(id INTEGER PRIMARY KEY, label VARCHAR(60)); INSERT INTO billing.items VALUES (1,'original'); CREATE TABLE billing.large_base (payload LONGTEXT); INSERT INTO billing.large_base VALUES(REPEAT('x', 2097152));"
 if [[ "$engine" = mysql ]]; then
   mysqldump -uroot --source-data=2 --single-transaction --set-gtid-purged=OFF --databases billing > original.sql
 else
@@ -79,6 +79,10 @@ db "INSERT INTO billing.items VALUES(3,'second transaction'); FLUSH BINARY LOGS;
 "$s" backup billing-history > second.json
 cat second.json
 grep -E '"reused_bytes":[1-9]' second.json
+# A deduplicated full scan would also reuse chunks. Require the second
+# archive to avoid reading the two-megabyte baseline through the engine.
+read_bytes=$(sed -n 's/.*"read_bytes":\([0-9][0-9]*\).*/\1/p' second.json)
+test "$read_bytes" -lt 2097152
 "$s" verify --full
 second=$("$s" snapshots | awk 'NR==1 {print $1}')
 test "$second" != "$id"
@@ -113,6 +117,7 @@ for sample in older timed latest; do
   docker exec "$dst" "$engine" -uroot -e "DROP DATABASE IF EXISTS billing"
   docker exec "$src" cat "/tmp/pitr/$sample.sql" | docker exec -i "$dst" "$engine" --binary-mode -uroot
   result=$(docker exec "$dst" "$engine" -uroot -N -B -e 'SELECT GROUP_CONCAT(id ORDER BY id) FROM billing.items')
+  test "$(docker exec "$dst" "$engine" -uroot -N -B -e "SELECT payload=REPEAT('x', 2097152) FROM billing.large_base")" = 1
   echo "$engine $sample rows $result"
   case "$sample" in
     older) test "$result" = '1,2';;

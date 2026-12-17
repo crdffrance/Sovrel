@@ -67,25 +67,26 @@ type ArchiveFile struct {
 	Validate          func(context.Context, io.ReaderAt) error
 }
 type Options struct {
-	InventorySchedule []byte
-	Archive           []ArchiveFile
-	ArchiveIndex      []byte
-	SQLChunks         *[]int
-	ExtendedMetadata  bool
-	StreamManifest    bool // publish bounded pages and return just the header for large jobs
-	Host              string
-	CacheDir          string
-	ExcludePaths      []string
-	Compression       string
-	SourceSnapshots   string // legacy auto, required, or off setting
-	StrictLockedFiles bool
-	Warning           func(string)
-	Workers           int // concurrent repository operations; zero uses the default
-	Progress          func(Stats)
-	PaceSource        func(context.Context, int) error
-	BeforeCommit      func()
-	Debug             func(string)
-	Dump              func(context.Context, Job, func(io.Reader, time.Time) error) error
+	InventorySchedule       []byte
+	Archive                 []ArchiveFile
+	ArchiveIndex            []byte
+	SQLChunks               *[]int
+	SQLExportLock, SQLCache string
+	ExtendedMetadata        bool
+	StreamManifest          bool // publish bounded pages and return just the header for large jobs
+	Host                    string
+	CacheDir                string
+	ExcludePaths            []string
+	Compression             string
+	SourceSnapshots         string // legacy auto, required, or off setting
+	StrictLockedFiles       bool
+	Warning                 func(string)
+	Workers                 int // concurrent repository operations; zero uses the default
+	Progress                func(Stats)
+	PaceSource              func(context.Context, int) error
+	BeforeCommit            func()
+	Debug                   func(string)
+	Dump                    func(context.Context, Job, func(io.Reader, time.Time) error) error
 }
 type Stats struct {
 	Files                int64  `json:"files"`

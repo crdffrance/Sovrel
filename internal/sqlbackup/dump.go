@@ -20,6 +20,7 @@ import (
 // Progress reports the dump client's activity. Table may run concurrently with
 // the reader of the SQL stream. Exported is called only after a successful dump.
 type Progress struct {
+	Bytes    func(int)
 	Overlap  bool
 	Prepare  func(io.Reader)
 	Started  func()
@@ -173,6 +174,9 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 				defer func() { writer.Close(); <-done }()
 				output = io.MultiWriter(output, writer)
 			}
+			if progress.Bytes != nil {
+				output = countedOutput{output, progress.Bytes}
+			}
 			cmd.Stdout, cmd.Stderr = output, stderr
 			if err := cmd.Run(); err != nil {
 				if ctx.Err() != nil {
@@ -209,7 +213,7 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	consumeErr := consume(r, start.UTC())
+	consumeErr := consume(progress.monitor(r), start.UTC())
 	if consumeErr != nil {
 		cancel()
 		r.Close()
@@ -223,4 +227,22 @@ func Dump(ctx context.Context, stage *Stage, job model.Job, progress Progress, c
 	}
 	exported()
 	return nil
+}
+
+// Observe raw stdout, independently of encrypted staging and repository speed.
+type countedOutput struct {
+	out io.Writer
+	add func(int)
+}
+
+func (w countedOutput) Write(p []byte) (int, error) {
+	n, err := w.out.Write(p)
+	w.add(n)
+	return n, err
+}
+func (p Progress) monitor(r io.Reader) io.Reader {
+	if p.Bytes == nil {
+		return r
+	}
+	return io.TeeReader(r, countedOutput{io.Discard, p.Bytes})
 }
