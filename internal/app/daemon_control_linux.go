@@ -19,6 +19,9 @@ import (
 //go:embed sovrel-daemon.service
 var daemonUnit []byte
 
+//go:embed sovrel-dsm.service
+var dsmDaemonUnit []byte
+
 const (
 	daemonUnitPath     = "/etc/systemd/system/sovrel-daemon.service"
 	linuxSystemctlPath = "/usr/bin/systemctl"
@@ -79,11 +82,15 @@ func installDaemonUnit(account string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if info, err := os.Lstat(daemonUnitPath); err == nil {
+	return installManagedUnit(daemonUnitPath, unit)
+}
+
+func installManagedUnit(unitPath string, unit []byte) (bool, error) {
+	if info, err := os.Lstat(unitPath); err == nil {
 		if !info.Mode().IsRegular() {
-			return false, fmt.Errorf("refusing non-regular systemd unit %s", daemonUnitPath)
+			return false, fmt.Errorf("refusing non-regular systemd unit %s", unitPath)
 		}
-		current, err := os.ReadFile(daemonUnitPath)
+		current, err := os.ReadFile(unitPath)
 		if err != nil {
 			return false, err
 		}
@@ -91,19 +98,23 @@ func installDaemonUnit(account string) (bool, error) {
 			return false, nil
 		}
 		if !bytes.HasPrefix(current, []byte("# Managed by Sovrel.")) {
-			return false, fmt.Errorf("existing %s was not installed by Sovrel", daemonUnitPath)
+			return false, fmt.Errorf("existing %s was not installed by Sovrel", unitPath)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	if err := writeDaemonUnit(unit); err != nil {
+	if err := writeManagedUnit(unitPath, unit); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
 func writeDaemonUnit(unit []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(daemonUnitPath), ".sovrel-daemon-*")
+	return writeManagedUnit(daemonUnitPath, unit)
+}
+
+func writeManagedUnit(unitPath string, unit []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(unitPath), ".sovrel-daemon-*")
 	if err != nil {
 		return err
 	}
@@ -123,7 +134,7 @@ func writeDaemonUnit(unit []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), daemonUnitPath); err != nil {
+	if err := os.Rename(tmp.Name(), unitPath); err != nil {
 		return err
 	}
 	return nil
@@ -193,7 +204,11 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 	if err != nil {
 		return err
 	}
-	if executable != "/usr/local/bin/sovrel" || filepath.Clean(configPath) != "/etc/sovrel/config.yaml" {
+	dsm := executable == dsmCLI && filepath.Clean(configPath) == dsmConfig
+	if dsm && account != "root" {
+		return errors.New("the installed DSM agent requires root")
+	}
+	if !dsm && (executable != "/usr/local/bin/sovrel" || filepath.Clean(configPath) != "/etc/sovrel/config.yaml") {
 		return errors.New("daemon enable requires the standard Debian installation and /etc/sovrel/config.yaml")
 	}
 	c, activeConfig, err := agentEnableConfig(configPath)
@@ -227,6 +242,22 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 		if err := checkAgentAccountAccess(ctx, c, activeConfig, account); err != nil {
 			return err
 		}
+	}
+	if dsm {
+		if err := checkRootControlledPath(dsmUnit, false); err != nil {
+			return err
+		}
+		if _, err := installManagedUnit(dsmUnit, dsmDaemonUnit); err != nil {
+			return err
+		}
+		if err := systemctl(ctx, "daemon-reload"); err != nil {
+			return err
+		}
+		if err := systemctl(ctx, "enable", "--now", dsmService); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Sovrel DSM agent enabled at boot. Do not schedule a second backup task in DSM.")
+		return nil
 	}
 	// A local drop-in may pin a different account. Check it before
 	// changing the managed unit, so a failed migration leaves it intact.
@@ -277,7 +308,18 @@ func disableDaemon(ctx context.Context, configPath string, out io.Writer) error 
 	if err := requireDaemonSystemd(); err != nil {
 		return err
 	}
-	if err := systemctl(ctx, "disable", "--now", "sovrel-daemon.service"); err != nil {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	service := "sovrel-daemon.service"
+	if executable == dsmCLI || filepath.Clean(configPath) == dsmConfig {
+		if executable != dsmCLI || filepath.Clean(configPath) != dsmConfig {
+			return errors.New("use the installed DSM CLI and its standard config to disable the DSM agent")
+		}
+		service = dsmService
+	}
+	if err := systemctl(ctx, "disable", "--now", service); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "Sovrel daemon disabled. Existing backups and configuration were kept.")

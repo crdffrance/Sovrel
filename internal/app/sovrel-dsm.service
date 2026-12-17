@@ -1,0 +1,20 @@
+# Managed by Sovrel. DSM boot service.
+[Unit]
+Description=CRDF Sovrel DSM backup agent
+RequiresMountsFor=/volume1/sovrel-admin
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+Environment=AWS_SHARED_CREDENTIALS_FILE=/volume1/sovrel-admin/aws-credentials
+ExecStart=/volume1/sovrel-admin/bin/sovrel --config /volume1/sovrel-admin/config.yaml agent run --all
+Restart=always
+RestartSec=15s
+TimeoutStopSec=180s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

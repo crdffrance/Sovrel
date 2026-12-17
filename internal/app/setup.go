@@ -938,7 +938,7 @@ func runSetupMode(ctx context.Context, input io.Reader, out io.Writer, layout se
 		}
 		fmt.Fprintf(out, "Run a manual backup: sudo /usr/local/bin/sovrel%s backup --all\n", planFlag)
 	} else if runtime.GOOS == "linux" {
-		fmt.Fprintln(out, "In DSM Task Scheduler, run /volume1/sovrel-admin/daemon-task.sh at boot as root.")
+		fmt.Fprintln(out, "Check the DSM agent with sudo /volume1/sovrel-admin/bin/sovrel agent status. Use only one scheduler.")
 	} else {
 		planFlag := ""
 		if layout.plan {

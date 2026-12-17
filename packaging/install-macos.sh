@@ -227,7 +227,9 @@ if [ "$recover" -eq 1 ]; then
   printf 'Existing vault detected with missing local setup. Open CRDF Sovrel and choose Recover, or run sovrel setup --recover with the original kit.\n'
   exit 0
 fi
-if [ ! -e "$admin/config.yaml.agent-disabled" ] && [ ! -e /Library/LaunchDaemons/com.sovrel.agent.plist ]; then
+if [ ! -e "$admin/config.yaml.agent-disabled" ] &&
+  { [ ! -e /Library/LaunchDaemons/com.sovrel.agent.plist ] ||
+    ! /bin/launchctl print system/com.sovrel.agent >/dev/null 2>&1; }; then
   # Registration needs root, while the service itself runs as the owner of
   # this desktop profile. Never run its user-writable plans as root.
   "$cli" --config "$admin/config.yaml" agent enable --user "$account"
