@@ -89,7 +89,7 @@ func CheckKeyDirectory(path string, info os.FileInfo) error {
 	if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return fmt.Errorf("key directory is a reparse point: %s", path)
 	}
-	if installedSystemProfilePath(path) || installedProgramPath(path) {
+	if IsInstalledWindowsPath(path) {
 		return checkACL(path)
 	}
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
@@ -229,11 +229,11 @@ func Restrict(path string, mode os.FileMode) error {
 		}
 	}
 	principal := "(A;" + flags + ";FA;;;" + user.User.Sid.String() + ")"
-	if installedSystemProfilePath(path) || installedProgramPath(path) {
+	if IsInstalledWindowsPath(path) {
 		// The scheduled agent runs as LocalSystem. A normal desktop token must
 		// never be allowed to change a plan that LocalSystem will execute.
 		if !token.IsElevated() {
-			return errors.New("editing the installed Sovrel profile requires administrator approval")
+			return ErrProfileApproval
 		}
 		principal = ""
 	}
@@ -292,9 +292,9 @@ func restrictOpen(file *os.File, mode os.FileMode, systemRepository bool) error 
 	if err != nil {
 		return err
 	}
-	installed := systemRepository || installedSystemProfilePath(file.Name()) || installedProgramPath(file.Name())
+	installed := systemRepository || IsInstalledWindowsPath(file.Name())
 	if installed && !current.IsElevated() {
-		return errors.New("editing the installed Sovrel profile requires administrator approval")
+		return ErrProfileApproval
 	}
 	name, err := windows.UTF16PtrFromString(file.Name())
 	if err != nil {
@@ -368,6 +368,11 @@ func restrictOpen(file *os.File, mode os.FileMode, systemRepository bool) error 
 		}
 	}
 	return nil
+}
+
+// IsInstalledWindowsPath includes both the system profile and installation.
+func IsInstalledWindowsPath(path string) bool {
+	return installedSystemProfilePath(path) || installedProgramPath(path)
 }
 
 func installedSystemProfilePath(path string) bool {

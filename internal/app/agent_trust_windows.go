@@ -19,6 +19,10 @@ const (
 	windowsAdminsSID = "S-1-5-32-544"
 )
 
+// ErrWindowsProfileACL marks a profile that needs explicit administrator review.
+// Missing files, links and pending reboot seals must not trigger migration.
+var ErrWindowsProfileACL = errors.New("Windows profile permissions require review")
+
 // ValidateWindowsDesktopProfile must succeed in the elevated desktop process.
 // An unelevated caller may be unable to inspect even the profile directory.
 func ValidateWindowsDesktopProfile() error {
@@ -204,7 +208,7 @@ func checkWindowsAgentPath(path string, directory, optional bool) error {
 		return err
 	}
 	if err := checkWindowsSystemDescriptor(sd); err != nil {
-		return fmt.Errorf("the LocalSystem agent cannot use %s: %w. Review the plan as administrator and protect its profile before re-enabling the agent", path, err)
+		return fmt.Errorf("the LocalSystem agent cannot use %s: %w: %w. Review the plan as administrator and protect its profile before re-enabling the agent", path, ErrWindowsProfileACL, err)
 	}
 	return nil
 }

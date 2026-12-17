@@ -49,8 +49,10 @@ Look for `daemon=running` and `agent_account=root`. Check `last_success` after t
 
 **Upgrading a desktop-writable Windows profile.** Check access to `%ProgramData%\Sovrel` even if the application has already been updated. A profile inherited from a previous installation can still grant a desktop user write access. In this case the LocalSystem agent cannot use it safely.
 
+**New plan** checks permissions before asking for folders or credentials. If Windows requests administrator approval, the installed app rechecks the profile. A legacy profile opens a separate review window. Cancelling leaves the profile unchanged. You can still restore from a readable legacy plan without granting it system privileges.
+
 1. Store the recovery kit offline and wait for the backup to finish. Use an elevated terminal to run `sovrel agent disable` with the currently installed CLI. If an older CLI reports that the task cannot be found, confirm in Task Scheduler that `SovrelAgent` is absent before proceeding. Sovrel accepts repeated disable requests after confirming that the task is absent.
-2. Install the new version and run `sovrel agent secure` as administrator. Review **each** source, destination and configuration hash before enabling the agent. Restart Windows to close any handles left open under the old permissions.
+2. Install the new version. Select **Secure profile** in the administrator review window or run `sovrel agent secure` as administrator. Review **each** source, destination and configuration hash before enabling the agent. Restart Windows to close any handles left open under the old permissions.
 3. Run `sovrel agent enable --user root` and `sovrel agent status`. Check for `daemon=running` and `agent_account=LocalSystem`. If a previous attempt failed, check `next_backup` for the retry time.
 4. Restore a file from an earlier point into a new private folder. After a scheduled backup, check `last_success` and restore a file from that new point too.
 

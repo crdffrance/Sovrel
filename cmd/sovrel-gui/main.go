@@ -176,6 +176,15 @@ func main() {
 		}
 		go ui.monitorUpdates(ctx, afterUpdate == "")
 		ui.refresh()
+		if runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "--new-plan" {
+			fyne.Do(func() {
+				if ui.privacy.locked {
+					ui.pendingNewPlan = true
+					return
+				}
+				ui.startNewPlan()
+			})
+		}
 	} else {
 		// Keep the smoke test independent of network and user preferences.
 		time.AfterFunc(250*time.Millisecond, func() {

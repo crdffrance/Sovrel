@@ -21,6 +21,21 @@ const (
 	windowsTrustedInstallerSID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 )
 
+// TrustedWindowsDesktopTargets verifies both installed programs even for
+// a standard desktop token, before asking UAC to open the plan editor.
+func TrustedWindowsDesktopTargets() (DesktopTargets, error) {
+	targets, err := InstalledDesktopTargets()
+	if err != nil {
+		return DesktopTargets{}, err
+	}
+	for _, path := range []string{targets.CLI, targets.GUI} {
+		if err := requireTrustedWindowsDesktopFile(path); err != nil {
+			return DesktopTargets{}, err
+		}
+	}
+	return targets, nil
+}
+
 // checkDesktopPair executes each candidate for its version, including during
 // rollback. An elevated update must never execute a user-replaceable .previous
 // or staged binary. Test fixtures outside the installed directory are ignored

@@ -29,7 +29,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.2.4"
+var Version = "0.2.5"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {

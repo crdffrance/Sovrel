@@ -193,6 +193,9 @@ func (u *desktopUI) lockDesktop() {
 				if pending := u.pendingSource; pending != "" {
 					u.pendingSource = ""
 					u.fileRequest(pending)
+				} else if u.pendingNewPlan {
+					u.pendingNewPlan = false
+					u.startNewPlan()
 				}
 			})
 		}()

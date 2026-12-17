@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,8 +53,8 @@ func TestWindowsAgentPathRejectsDesktopWritableConfig(t *testing.T) {
 	if err := windows.SetNamedSecurityInfo(file, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkWindowsAgentPath(file, false, false); err == nil {
-		t.Fatal("LocalSystem accepted a desktop-owned configuration")
+	if err := checkWindowsAgentPath(file, false, false); !errors.Is(err, ErrWindowsProfileACL) {
+		t.Fatalf("desktop-owned configuration did not require a profile review: %v", err)
 	}
 }
 

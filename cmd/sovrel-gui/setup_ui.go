@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"sovrel.local/sovrel/internal/app"
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -316,6 +317,9 @@ type setupWizard struct {
 
 func (u *desktopUI) startNewPlan() {
 	if u.busy || u.wizard != nil || u.recoveryWizard != nil {
+		return
+	}
+	if !u.canCreatePlan() {
 		return
 	}
 	defaultConfig := app.DefaultConfigPath()
@@ -692,6 +696,9 @@ func destinationHelp(err error) string {
 }
 
 func destinationError(request app.DesktopSetup, err error) string {
+	if errors.Is(err, privatefile.ErrProfileApproval) {
+		return tr("Open the installed CRDF Sovrel app as administrator to create a backup plan.")
+	}
 	message := err.Error()
 	for _, secret := range []string{request.AccessKeyID, request.SecretAccessKey, request.SMBPassword, request.Phrase} {
 		if secret != "" {
