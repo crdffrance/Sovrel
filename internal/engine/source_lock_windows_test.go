@@ -150,3 +150,32 @@ func TestWindowsSourceLockRetry(t *testing.T) {
 		t.Fatalf("retry returned %q after %d attempts: %v", buf[:n], attempts, err)
 	}
 }
+
+func TestChangedFileLockedOnRetry(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		f := setup(t)
+		file := filepath.Join(f.source, "locked.txt")
+		write(t, file, []byte("original"))
+		changed := false
+		f.opt.StrictLockedFiles = strict
+		f.opt.Progress = func(st model.Stats) {
+			if st.CurrentPath == "root/locked.txt" && !changed {
+				changed = true
+				write(t, file, []byte("replacement"))
+			}
+		}
+		f.opt.Info = func(msg string) {
+			if strings.HasPrefix(msg, "Retrying") {
+				lockSourceFile(t, file)
+			}
+		}
+		point, _, err := Backup(t.Context(), f.store, f.vault, f.opt, f.job)
+		if strict {
+			if !errors.Is(err, ErrSourceFileLocked) || point.ID != "" {
+				t.Fatal("expected a strict lock failure", err)
+			}
+		} else if err != nil || point.SkippedLockedFiles != 1 || point.SkippedSourceEntries != 0 {
+			t.Fatalf("unexpected omission: %+v %v", point, err)
+		}
+	}
+}

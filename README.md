@@ -24,7 +24,11 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 | Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
 | Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
 
-## What’s new in 0.2.2
+## What’s new in 0.2.3
+
+**Files that change during backup.** Sovrel finishes scanning the source folder and then retries files that changed or disappeared during the read. The log shows how many files were recovered. If a file is still changing, Sovrel saves the other files and marks the restore point **Partial**. [Read about retries and omissions](docs/repositories.md#files-that-change-during-backup).
+
+### SQL backups in 0.2.2
 
 **Large SQL backups.** Follow the current table, estimated export time remaining and actual upload throughput in the CLI. Manual and scheduled jobs can [share a queue with other exporters](docs/cli.md#monitor-and-coordinate-sql-exports). Large staged exports overlap decoding and deduplication with bounded memory. The repository and encrypted resume formats stay compatible.
 

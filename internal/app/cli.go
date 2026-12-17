@@ -28,7 +28,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.2.2"
+var Version = "0.2.3"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -725,6 +725,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			opt.StrictLockedFiles = !skipLockedFiles
 		}
 	})
+	opt.Info = func(message string) { journal.info("%s", message) }
 	opt.Warning = func(message string) { journal.warn("%s", message) }
 	if parallelCommand {
 		if quietBackup(ctx, c, cmd, time.Now(), &opt) {
