@@ -403,7 +403,10 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			return entry, e
 		}
 	}
-	chunks, n, e := b.read(sourceReader{ctx: b.ctx, file: f}, i.Info.Size())
+	// Do not chase an actively growing file indefinitely. One extra
+	// byte suffices to detect an append, even before the final stat.
+	reader := io.LimitReader(sourceReader{ctx: b.ctx, file: f}, entry.Size+1)
+	chunks, n, e := b.read(reader, entry.Size)
 	if e != nil {
 		return entry, e
 	}
@@ -488,8 +491,12 @@ func (b *writer) entry(i sourceItem) error {
 			b.changes.random = false
 			b.changes.sampled = false
 		}
+		processed := b.stats.ProcessedBytes
 		entry, e = b.regular(i)
 		if e != nil {
+			// The logical total counts only accepted entries. Keep the actual
+			// I/O and transfer counters, including any discarded read attempts.
+			b.stats.ProcessedBytes = processed
 			return fmt.Errorf("%s: %w", i.Entry.Path, e)
 		}
 		if entry.Kind == "file" && hardlinkCount(i.Info) > 1 {
@@ -684,7 +691,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		var p protectedPaths
 		p, e = protect(append(append([]string{}, opt.ExcludePaths...), opt.CacheDir))
 		if e == nil {
-			w := walker{protected: p, emit: b.entry}
+			w := walker{protected: p, emit: b.entry, retryChanged: true, info: opt.Info}
 			if !c.cold {
 				w.prefetch = b.prefetchFiles
 			}

@@ -151,7 +151,15 @@ type sourceItem struct {
 	Frozen   bool
 	Cloud    bool
 }
+
+func sourceEntry(name string, info os.FileInfo) model.Entry {
+	uid, gid := sourceOwner(info)
+	return model.Entry{Path: name, Mode: uint32(info.Mode()), Mtime: info.ModTime().UTC(), UID: uid, GID: gid}
+}
+
 type walker struct {
+	retryChanged    bool
+	info            func(string)
 	prefetch        func(string, []fs.DirEntry) error
 	protected       protectedPaths
 	emit            func(sourceItem) error
@@ -251,6 +259,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			return fmt.Errorf("marker must be a regular file: %s", r.Marker)
 		}
 	}
+	var changed changedFiles
 	w.dirs = nil
 	e = fs.WalkDir(sourceDirectoryFS{FS: root.FS(), ctx: ctx, batch: w.prefetch != nil && !r.Cautious}, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -370,8 +379,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 			return fmt.Errorf("%s: %w", name, errOfflineSource)
 		}
-		uid, gid := sourceOwner(info)
-		entry := model.Entry{Path: name, Mode: uint32(info.Mode()), Mtime: info.ModTime().UTC(), UID: uid, GID: gid}
+		entry := sourceEntry(name, info)
 		switch {
 		case info.IsDir():
 			entry.Kind = "dir"
@@ -422,6 +430,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 		w.dirs = nil
 		err := w.emit(item)
+		if err != nil && w.retryChanged && entry.Kind == "file" && !item.Frozen && !item.Cloud && changed.deferRead(rel, err) {
+			return nil
+		}
 		if entry.Kind == "file" && w.skipSourceIssue(name, err) {
 			return nil
 		}
@@ -429,6 +440,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	})
 	if e != nil {
 		return fmt.Errorf("scan %s: %w", r.Name, e)
+	}
+	if e = w.retryFiles(ctx, root, r, real, changed); e != nil {
+		return fmt.Errorf("retry %s: %w", r.Name, e)
 	}
 	end, e := retrySourceLock(ctx, func() (os.FileInfo, error) { return os.Stat(r.Path) })
 	if e != nil {

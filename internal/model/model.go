@@ -80,6 +80,7 @@ type Options struct {
 	Compression             string
 	SourceSnapshots         string // legacy auto, required, or off setting
 	StrictLockedFiles       bool
+	Info                    func(string)
 	Warning                 func(string)
 	Workers                 int // concurrent repository operations; zero uses the default
 	Progress                func(Stats)
