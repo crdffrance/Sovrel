@@ -24,7 +24,11 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 | Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
 | Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
 
-## What’s new in 0.2.6
+## What’s new in 0.2.7
+
+**Optional Sovrel Console pairing.** Run `sovrel agent pair` and paste the invitation into the hidden prompt. New associations monitor only the plans you choose. To verify the connection, run `sovrel agent connection --test`. [Review what the agent shares and how to delegate management](docs/agent-console.md).
+
+### Automatic startup in 0.2.6
 
 **Automatic backups at boot.** The installed agent starts with the machine, even when the desktop window is closed. New Linux desktop plans can start before sign-in under their owner's account. New DSM installations register a boot service when systemd is available. [Check your setup, including older profiles and manual DSM tasks](docs/cli.md#agent-startup).
 

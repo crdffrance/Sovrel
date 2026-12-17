@@ -114,6 +114,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	if err != nil {
 		return DesktopPlanState{}, err
 	}
+	c = effectiveSchedule(config, c)
 	result := DesktopPlanState{HasReplica: c.Replica != nil, PauseUntil: c.PauseUntil, ChangeAlert: pendingAlert(c), RestoreDrill: c.RestoreDrill, SourceSnapshots: c.SourceSnapshots,
 		DisplayName: desktopPlanLabel(c.LocalVault), Destination: planDestination(c), DestinationLabel: planDestinationLabel(c),
 		BackupInterval: backupScheduleLabel(c), BackupTime: c.BackupTime, ProtectionMaxAge: c.ProtectionMaxAge,

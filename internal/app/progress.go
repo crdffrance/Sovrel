@@ -43,6 +43,7 @@ type OperationProgress struct {
 	BytesDone, BytesTotal int64
 	Estimated             bool
 	Snapshot              model.Snapshot
+	sourceKind            string
 	Notice                string
 }
 

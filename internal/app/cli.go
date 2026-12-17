@@ -29,7 +29,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.2.6"
+var Version = "0.2.7"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -110,6 +110,8 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
   backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
+  agent pair [--manage]                 paste the console invitation privately (monitoring by default)
+  agent connection [--test] | permissions | unpair
   agent run [--all] | status | schedule | enable [--user sovrel|root] | disable | secure
                                           schedule backup, verification and retention
   agent migrate [--dry-run | --apply]     preview or migrate a stopped Linux system agent to root
@@ -411,6 +413,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if *identity != "" || *fingerprint != "" || *phraseFile != "" {
 			return errors.New("daemon commands use the local installed repository identity")
 		}
+		if *planName != "default" && len(args) > 0 {
+			switch args[0] {
+			case "pair", "connection", "permissions", "unpair":
+				return errors.New("console pairing belongs to the agent profile. Omit --plan and select plans during pairing")
+			}
+		}
 		return runDaemonCommand(ctx, *file, args, out, log)
 	case "init":
 		if *planName != "default" {
@@ -699,6 +707,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 					return err
 				}
 				break
+			}
+		}
+	}
+	var skippedDelegated int64
+	if cmd == "backup" && isScheduledTask(ctx) && all && !filesOnly {
+		if m, e := managed(*file, c); e == nil && len(m.Active.Folders) > 0 {
+			extra, _, e := m.sources(*file, c, m.Active.Folders, m.IDs)
+			if e == nil {
+				c.Jobs = append(c.Jobs, extra...)
+			} else {
+				skippedDelegated = int64(len(m.Active.Folders))
+				journal.warn("Unsafe managed source. Only local sources will be backed up.")
 			}
 		}
 	}
@@ -1202,7 +1222,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return maint.PruneWithPolicy(ctx, s, v, c.Host, retention, false, out, workers)
 	}
 	var failures []error
-	var partial PartialBackupError
+	partial := PartialBackupError{SkippedSourceEntries: skippedDelegated}
 	observer, _ := ctx.Value(progressObserverKey{}).(func(OperationProgress))
 	for _, j := range jobs {
 		if ctx.Err() != nil {
@@ -1333,7 +1353,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			journal.warn("Snapshot %s is partial. Omitted source entries: %d.", snap.ID, snap.OmittedEntries())
 		}
 		snap.Entries, snap.Pages, snap.Packs = nil, nil, nil
-		reportOperation(ctx, OperationProgress{Phase: PhaseSaved, Job: j.Name, Stats: stats, Snapshot: snap})
+		reportOperation(ctx, OperationProgress{Phase: PhaseSaved, Job: j.Name, Stats: stats, Snapshot: snap, sourceKind: consoleKind(j)})
 		if e = json.NewEncoder(out).Encode(struct {
 			Job, Snapshot string
 			Stats         model.Stats

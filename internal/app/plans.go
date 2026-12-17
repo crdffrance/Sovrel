@@ -67,6 +67,7 @@ func ListPlanInfo(defaultConfig string) ([]PlanInfo, error) {
 				info.Sources += len(job.Roots)
 			}
 		}
+		config = effectiveSchedule(plan.Config, config)
 		info.Schedule = backupScheduleLabel(config)
 		info.Running, _ = daemonRunning(config.CacheDir)
 		state, err := readDaemonState(config.CacheDir)

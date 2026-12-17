@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sovrel.local/sovrel/internal/filelock"
+	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/privatefile"
 )
 
@@ -37,8 +38,12 @@ func agentIdentity() string {
 }
 
 type daemonState struct {
-	WatchCursor    string    `json:"watch_cursor,omitempty"`
-	PendingChanges time.Time `json:"pending_changes,omitempty"`
+	cyclePoints     []fleet.Point
+	cyclePointCount int
+	cycleUploaded   int64         // bytes across completed jobs in the current scheduled backup
+	ConsoleEvents   []fleet.Event `json:"console_events,omitempty"`
+	WatchCursor     string        `json:"watch_cursor,omitempty"`
+	PendingChanges  time.Time     `json:"pending_changes,omitempty"`
 	// A manual partial point updates the displayed result only. Preserve the
 	// previous agent cadence, including any retry already due.
 	beforeManualPartial  *time.Time
@@ -307,7 +312,11 @@ func plannedBackup(now time.Time, state daemonState, c Config) time.Time {
 		return time.Time{}
 	}
 	if c.BackupInterval == "" || c.BackupInterval == "daily" {
-		return nextDaemonBackup(now, state, c.BackupTime)
+		next := nextDaemonBackup(now, state, c.BackupTime)
+		if next.Before(c.consoleNotBefore) {
+			return c.consoleNotBefore
+		}
+		return next
 	}
 	interval, _ := parseScheduleInterval(c.BackupInterval) // validated by readConfig
 	last := state.lastHandledBackup()
@@ -512,7 +521,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 		} else if updated.CacheDir != c.CacheDir {
 			return errors.New("cache_dir changed; restart the daemon to use the new state directory")
 		} else {
-			c = updated
+			c = effectiveSchedule(configPath, updated)
 			journal.protect(c)
 			now := time.Now()
 			if c.BackupInterval == "off" {
@@ -634,8 +643,16 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			if runErr != nil && ctx.Err() != nil {
 				return nil
 			}
-			state.Running, state.BackupID, state.BackupProgress = "", "", nil
 			finished := time.Now()
+			if _, e := os.Lstat(configPath + ".console"); e == nil {
+				rememberCycle(&state, task, now, finished, runErr)
+				if runErr == nil && !forced && (task == "backup" || task == "verify") {
+					if e = promoteAfterSuccess(configPath, task, now, finished); e != nil {
+						journal.warn("Console change not applied. Check local permissions.")
+					}
+				}
+			}
+			state.Running, state.BackupID, state.BackupProgress = "", "", nil
 			nextReport = time.Time{}
 			if task == "backup" && runErr == nil {
 				state.WatchCursor = watchCursor
@@ -790,6 +807,7 @@ func daemonStatus(configPath string, out io.Writer) error {
 	if pendingAlert(c) != "" {
 		fmt.Fprintln(out, "cleanup_paused_for_review=true")
 	}
+	c = effectiveSchedule(configPath, c)
 	fmt.Fprintf(out, "backup_time=%s\n", c.BackupTime)
 	fmt.Fprintf(out, "backup_interval=%s\nverify_interval=%s\nprune_interval=%s\n", backupScheduleLabel(c), maintenanceScheduleLabel(c.VerifyInterval), maintenanceScheduleLabel(c.PruneInterval))
 	if next, retry := scheduledBackupStatus(time.Now(), state, c); ready && !next.IsZero() {
@@ -855,6 +873,12 @@ func enableAgentService(ctx context.Context, configPath, account string, out io.
 }
 
 func runDaemonCommand(ctx context.Context, configPath string, args []string, out, log io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "pair", "permissions", "connection", "unpair":
+			return consoleCommand(ctx, configPath, args, os.Stdin, out)
+		}
+	}
 	if len(args) > 0 && args[0] == "schedule" {
 		return runDaemonSchedule(configPath, args[1:], out, log)
 	}
@@ -879,6 +903,9 @@ func runDaemonCommand(ctx context.Context, configPath string, args []string, out
 			runtime.GOOS == "darwin" && filepath.Clean(configPath) == "/Library/Application Support/Sovrel/config.yaml" {
 			return runPlanSupervisor(ctx, configPath, out, log)
 		}
+		watch, stop := context.WithCancel(ctx)
+		defer stop()
+		go monitorConsole(watch, configPath, log)
 		return runDaemon(ctx, configPath, out, log)
 	case "status":
 		return daemonStatus(configPath, out)
