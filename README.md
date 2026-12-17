@@ -24,7 +24,11 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 | Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
 | Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
 
-## What’s new in 0.2.4
+## What’s new in 0.2.5
+
+On Windows, **New plan** checks permissions before asking for folders and credentials. If an older profile needs protection, Sovrel offers a separate administrator review. [Check the migration steps](docs/cli.md) before restarting Windows and enabling automatic backups.
+
+### SQL and S3 improvements in 0.2.4
 
 Sovrel adjusts compression to available CPU and memory during local best-effort SQL exports. The terminal and desktop distinguish exported data, reused bytes, compression savings, pending work and uploads. [Read the progress counters](docs/cli.md#monitor-and-coordinate-sql-exports).
 

@@ -59,6 +59,9 @@ type DesktopSetup struct {
 }
 
 func SetupDesktop(ctx context.Context, request DesktopSetup) (string, error) {
+	if err := CheckDesktopSetupAccess(); err != nil {
+		return "", err
+	}
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return "", errors.New("desktop setup is unavailable on this platform")
 	}
@@ -193,6 +196,9 @@ func desktopSetupMarker(vaultPath string) string {
 }
 
 func ResumeDesktopSetup(ctx context.Context, plan string) (string, error) {
+	if err := CheckDesktopSetupAccess(); err != nil {
+		return "", err
+	}
 	layout, _, err := desktopSetupLayout()
 	if err != nil {
 		return "", err

@@ -153,6 +153,9 @@ func ensureDesktopElevation(args []string) (bool, error) {
 	}
 	prompt, err := desktopApproval(windows.GetCurrentProcessToken().IsElevated(), sovrelapp.ValidateWindowsDesktopProfile())
 	if err != nil {
+		if errors.Is(err, sovrelapp.ErrWindowsProfileACL) && windows.GetCurrentProcessToken().IsElevated() {
+			return true, reviewWindowsProfile()
+		}
 		showDesktopAccessError("Cannot open the system backup profile.\n\n" + err.Error())
 		return false, err
 	}

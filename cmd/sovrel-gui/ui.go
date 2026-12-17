@@ -27,6 +27,7 @@ const (
 
 type desktopUI struct {
 	pendingSource                 string
+	pendingNewPlan                bool
 	privacy                       privacyScreen
 	policyReader                  func() (string, error)
 	fx                            visualState

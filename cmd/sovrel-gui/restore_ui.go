@@ -972,6 +972,9 @@ func (u *desktopUI) protectRestoredFolder(destination string) {
 	if u.wizard != nil || u.recoveryWizard != nil {
 		return
 	}
+	if !u.canCreatePlan() {
+		return
+	}
 	name := ""
 	if needed, reconnect := setupState(config); needed && !app.PlanRemoved(config) {
 		if _, err := os.Lstat(config); reconnect || !errors.Is(err, os.ErrNotExist) {
