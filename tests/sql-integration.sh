@@ -89,6 +89,9 @@ SQL
     "$sovrel" database remove threatcenter
     "$sovrel" database add --engine "$engine" --database "$src" threatcenter
     grep -F 'consistency: best-effort' config.yaml
+    if [ "$engine" = mariadb ]; then
+      db "$src" -e "CREATE TABLE batch_test (id INT PRIMARY KEY, payload MEDIUMTEXT) ENGINE=InnoDB; INSERT INTO batch_test SELECT seq,REPEAT(SHA2(seq,256),2048) FROM seq_1_to_128"
+    fi
     db -e "SET GLOBAL log_output = 'TABLE'; TRUNCATE mysql.general_log; SET GLOBAL general_log = ON;"
     # Stand in for a separate exporter, using its own process and inode.
     if [ "$engine" = mariadb ]; then
@@ -113,6 +116,8 @@ SQL
     db -e "SET GLOBAL general_log = OFF;"
     test "$(db -e "SELECT COUNT(*) FROM mysql.general_log WHERE command_type = 'Query' AND UPPER(argument) REGEXP '^([[:space:]]*FLUSH|[[:space:]]*LOCK[[:space:]]+TABLES)'")" = 0
     grep -F 'without a global SQL read lock' mixed.log
+    grep -F 'Encrypted SQL staging file for threatcenter' mixed.log
+    grep -F 'SQL data for threatcenter' mixed.log
   else
     "$sovrel" database set --consistency locked --lock-timeout 30s threatcenter
     "$sovrel" backup threatcenter 2>mixed.log
@@ -128,6 +133,9 @@ fi
 snapshot=$("$sovrel" snapshots | sed -n '1s/[[:space:]].*//p')
 "$sovrel" restore "$snapshot" --to "$work/files"
 db "$restored" < "$work/files/threatcenter.sql"
+if [ "$tables" = mixed-unlocked ] && [ "$engine" = mariadb ]; then
+  test "$(db "$restored" -e 'SELECT COUNT(*) FROM batch_test WHERE BINARY payload=BINARY REPEAT(SHA2(id,256),2048)')" = 128
+fi
 test "$(db "$restored" -e 'SELECT GROUP_CONCAT(HEX(payload) ORDER BY id) FROM example')" = '0001FF80,DEADBEEF'
 test "$(db "$restored" -e 'CALL count_rows()')" = 2
 test "$(db "$restored" -e 'SELECT COUNT(*) FROM visible')" = 2

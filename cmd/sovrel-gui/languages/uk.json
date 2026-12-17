@@ -1,4 +1,7 @@
 {
+  "SQL export %s": "Експорт SQL %s",
+  "%s queued": "%s у черзі",
+  "Compression saved %s": "Стиснення · заощаджено %s",
   "Choose a backup folder": "Виберіть папку резервної копії",
   "Several backups found. Choose a folder to continue.": "Знайдено кілька резервних копій. Виберіть папку, щоб продовжити.",
   "Too many folders. Choose the exact backup folder.": "Забагато папок. Вкажіть точну папку резервної копії.",

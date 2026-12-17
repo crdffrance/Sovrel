@@ -65,6 +65,8 @@ type ArchiveFile struct {
 	Size              int64
 	ModTime           time.Time
 	Validate          func(context.Context, io.ReaderAt) error
+	// Optional single-pass equivalent for sequential archive members.
+	ValidateStream func(context.Context, io.Reader) error
 }
 type Options struct {
 	InventorySchedule       []byte
@@ -93,6 +95,8 @@ type Stats struct {
 	Files                int64  `json:"files"`
 	SkippedLockedFiles   int64  `json:"skipped_locked_files,omitempty"`
 	SkippedSourceEntries int64  `json:"skipped_source_entries,omitempty"`
+	PendingPackBytes     int64  `json:"-"`
+	SQLExportedBytes     int64  `json:"-"`
 	ProcessedBytes       int64  `json:"-"` // bytes visited, including files reused without reading
 	CurrentPath          string `json:"-"`
 	ReadBytes            int64  `json:"read_bytes"`
@@ -105,6 +109,14 @@ type Stats struct {
 
 	UploadTime time.Duration `json:"-"`
 }
+
+// SQLQueuedBytes is expressed in source bytes. Never subtract compressed
+// transfer bytes from the amount exported. A pack remains pending through
+// remote verification and index registration.
+func (s Stats) SQLQueuedBytes() int64 {
+	return max(0, s.SQLExportedBytes-s.ProcessedBytes) + s.PendingPackBytes
+}
+
 type Snapshot struct {
 	ChangeAlert          string    `json:"change_alert,omitempty"`
 	Pages                []string  `json:"pages,omitempty"`

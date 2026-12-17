@@ -69,7 +69,7 @@ func quietBackup(ctx context.Context, c Config, cmd string, now time.Time, opt *
 	return true
 }
 
-func adaptiveWorkers(ctx context.Context, c Config, limit int) int {
+func cpuBudget(ctx context.Context, limit int) int {
 	cores := runtime.GOMAXPROCS(0)
 	n := min(limit, max(1, cores-1), max(1, int(parallel.MemoryBudget()/(128<<20))))
 	var load string
@@ -102,6 +102,11 @@ func adaptiveWorkers(ctx context.Context, c Config, limit int) int {
 			return 1
 		}
 	}
+	return n
+}
+
+func adaptiveWorkers(ctx context.Context, c Config, limit int) int {
+	n := cpuBudget(ctx, limit)
 	if state, e := readDaemonState(c.CacheDir); e == nil && state.LastError != "" {
 		n = min(n, 2)
 	}

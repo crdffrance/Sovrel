@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 
 	"sovrel.local/sovrel/internal/durable"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/space"
 )
@@ -30,6 +31,9 @@ type Stage struct {
 	name  string
 	aead  cipher.AEAD
 	Ready bool
+	// CompressionWorkers returns the current CPU budget, sampled between batches.
+	CompressionWorkers func() int
+	Stored             func(int)
 }
 
 // NewStage opens the job's encrypted staging area. The caller must hold
@@ -115,12 +119,21 @@ func (s *Stage) captureTo(ctx context.Context, captured time.Time, export func(i
 	w := &stageWriter{
 		ctx: ctx, stageRecords: stageRecords{aead: s.aead},
 		dir: s.dir.Name(), written: written, out: f, encoder: encoder, buf: make([]byte, 0, stageBlock),
+		stored: s.Stored, budget: s.CompressionWorkers, width: 1,
 	}
+	defer func() {
+		if w.compact != nil {
+			w.compact.Close()
+		}
+	}()
 	if _, err := rand.Read(w.nonce[:16]); err != nil {
 		return err
 	}
 	if _, err := f.Write(append([]byte(stageMagic), w.nonce[:16]...)); err != nil {
 		return err
+	}
+	if w.stored != nil {
+		w.stored(len(stageMagic) + 16)
 	}
 	date, err := captured.UTC().MarshalBinary()
 	if err != nil {
@@ -261,7 +274,11 @@ type stageWriter struct {
 	out     io.Writer
 	encoder *zstd.Encoder
 	buf     []byte
-	packed  []byte
+	packed  [4][]byte
+	compact *zstd.Encoder
+	stored  func(int)
+	budget  func() int
+	width   int
 	sealed  []byte
 	bytes   int64
 	written chan<- struct{}
@@ -273,12 +290,12 @@ func (w *stageWriter) Write(data []byte) (int, error) {
 		if err := w.ctx.Err(); err != nil {
 			return n, err
 		}
-		chunk := min(len(data), stageBlock-len(w.buf))
+		chunk := min(len(data), w.width*stageBlock-len(w.buf))
 		w.buf = append(w.buf, data[:chunk]...)
 		w.bytes += int64(chunk)
 		n += chunk
 		data = data[chunk:]
-		if len(w.buf) == stageBlock {
+		if len(w.buf) == w.width*stageBlock {
 			if err := w.flush(); err != nil {
 				return n, err
 			}
@@ -291,29 +308,66 @@ func (w *stageWriter) flush() error {
 	if len(w.buf) == 0 {
 		return nil
 	}
-	if err := space.Check(w.dir, uint64(len(w.buf))+128); err != nil {
+	if err := w.ctx.Err(); err != nil {
 		return err
 	}
-	w.packed = w.encoder.EncodeAll(w.buf, append(w.packed[:0], 1))
-	payload := w.packed
-	if len(w.packed) >= len(w.buf)+1 {
-		payload = append(w.packed[:0], 0)
-		payload = append(payload, w.buf...)
+	count := (len(w.buf) + stageBlock - 1) / stageBlock
+	if err := space.Check(w.dir, uint64(len(w.buf))+uint64(count)*128); err != nil {
+		return err
 	}
-	err := w.record(payload)
+	enc := w.encoder
+	if w.width > 1 {
+		if w.compact == nil {
+			var err error
+			w.compact, err = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression), zstd.WithEncoderConcurrency(len(w.packed)), zstd.WithWindowSize(stageBlock))
+			if err != nil {
+				return err
+			}
+		}
+		enc = w.compact
+	}
+	// EncodeAll supports concurrent calls. Keep the existing 1 MiB format.
+	// Only the ordered visitor touches the nonce, file and notification channel.
+	err := parallel.Each(w.ctx, count, count, func(_ context.Context, i int) ([]byte, error) {
+		raw := w.buf[i*stageBlock : min(len(w.buf), (i+1)*stageBlock)]
+		packed := enc.EncodeAll(raw, append(w.packed[i][:0], 1))
+		if len(packed) >= len(raw)+1 {
+			packed = append(append(packed[:0], 0), raw...)
+		}
+		w.packed[i] = packed
+		return packed, nil
+	}, func(_ int, payload []byte) error { return w.record(payload) })
+	if err != nil {
+		return err
+	}
+	// Send the very first block immediately. Bound memory and avoid an
+	// unbounded queue even if the input is much faster than the disk.
+	w.width = 1
+	if w.budget != nil {
+		w.width = max(1, min(len(w.packed), w.budget()))
+	}
 	w.buf = w.buf[:0]
-	return err
+	if cap(w.buf) < w.width*stageBlock {
+		w.buf = make([]byte, 0, w.width*stageBlock)
+	}
+	return nil
 }
 
 func (w *stageWriter) record(data []byte) error {
-	w.sealed = w.aead.Seal(w.sealed[:0], w.nonce[:], data, nil)
-	w.advance()
-	var length [4]byte
-	binary.BigEndian.PutUint32(length[:], uint32(len(w.sealed)))
-	if _, err := w.out.Write(length[:]); err != nil {
-		return err
+	size := 4 + len(data) + w.aead.Overhead()
+	if cap(w.sealed) < size {
+		w.sealed = make([]byte, 4, size)
 	}
-	_, err := w.out.Write(w.sealed)
+	w.sealed = w.aead.Seal(w.sealed[:4], w.nonce[:], data, nil)
+	w.advance()
+	binary.BigEndian.PutUint32(w.sealed[:4], uint32(len(w.sealed)-4))
+	n, err := w.out.Write(w.sealed)
+	if err == nil && n != len(w.sealed) {
+		return io.ErrShortWrite
+	}
+	if err == nil && w.stored != nil {
+		w.stored(n)
+	}
 	// Wake a reader at EOF once per complete record. Notifications coalesce
 	// when the consumer is behind. A slow destination never stalls capture.
 	if err == nil && w.written != nil {

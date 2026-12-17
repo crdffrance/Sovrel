@@ -1,4 +1,7 @@
 {
+  "SQL export %s": "Esportazione SQL %s",
+  "%s queued": "%s in coda",
+  "Compression saved %s": "Compressione · %s risparmiati",
   "Choose a backup folder": "Scegli una cartella di backup",
   "Several backups found. Choose a folder to continue.": "Sono stati trovati più backup. Scegli una cartella per continuare.",
   "Too many folders. Choose the exact backup folder.": "Troppe cartelle. Scegli la cartella esatta del backup.",

@@ -105,3 +105,52 @@ func TestSQLMeterUsesSeparateClocks(t *testing.T) {
 		t.Fatal("bogus ETA")
 	}
 }
+
+func TestSQLQueueCounters(t *testing.T) {
+	var buf bytes.Buffer
+	l := newRunLog(&buf)
+	p := newBackupProgress(&buf, "db", 0, 0)
+	l.progress = p
+	m := &sqlMeter{job: "db", log: l}
+	p.sql = m
+	m.begin()
+	m.staged.Store(2 << 20)
+	m.latest = model.Stats{ProcessedBytes: 6 << 20, PendingPackBytes: 1 << 20, ReusedBytes: 4 << 20, SavedBytes: 1 << 20}
+	var event model.Stats
+	p.notify = func(s model.Stats) { event = s }
+	m.add(9 << 20)
+	if event.SQLExportedBytes != 9<<20 {
+		t.Fatal(event)
+	}
+	for _, label := range []string{"queued 4.0 MiB", "reused 4.0 MiB", "compression saved 1.0 MiB", "staged 2.0 MiB"} {
+		if !strings.Contains(buf.String(), label) {
+			t.Fatal(label, buf.String())
+		}
+	}
+}
+
+func TestSQLCompressionMonitorCancellation(t *testing.T) {
+	sampling := make(chan struct{})
+	width, stop := compressionBudget(t.Context(), 4, func(ctx context.Context, n int) int {
+		close(sampling)
+		<-ctx.Done()
+		return n
+	})
+	<-sampling
+	if width() != 1 {
+		t.Fatal("should begin conservatively")
+	}
+	stop()
+	if width() != 2 {
+		t.Fatal("unexpected ramp", width())
+	}
+}
+
+func TestRejectBinlogFlagsBeforeSideEffects(t *testing.T) {
+	for _, arg := range [][]string{{"--all"}, {"--resume-sql"}, {"--path", t.TempDir()}, {"ordinary"}, {"--configure"}} {
+		args := append([]string{"backup", "--binlogs"}, arg...)
+		if err := Run(t.Context(), args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "--binlogs alone") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}

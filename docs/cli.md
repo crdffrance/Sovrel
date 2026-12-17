@@ -291,7 +291,7 @@ sovrel agent status
 | `pause_until` | RFC 3339 timestamp. Defers scheduled backup, verification and cleanup. Manual actions remain available. |
 | `backup_on_reconnect` | Watch for a missing local repository header to reappear. The agent checks about every ten seconds while idle. It authenticates the repository before backup. |
 | `watch_changes` | Use filesystem notifications to trigger an additional whole-plan run. Changes are grouped for a minute and extra runs are spaced at least 15 minutes apart. The agent can watch up to 4,096 directories, subject to OS limits. |
-| `adaptive_workers` | Reduce default concurrency when on battery or under load. Explicit worker counts take precedence. After a transient error, limit new concurrent requests for one minute. |
+| `adaptive_workers` | Reduce default concurrency when on battery or under load. Explicit worker counts take precedence. For S3 backups, adjust concurrency using substantial transfers and slow down after transient errors. See [SQL progress and transfer control](#monitor-and-coordinate-sql-exports). |
 | `transfer_mib_per_second` | Average combined transfer target for backup and restore, from 1 to 10,000 MiB/s. Zero disables pacing. Individual object transfers can burst above the target. |
 
 A triggered backup also runs database jobs in that plan. Separate file and SQL plans when they need different frequencies. Change notifications are best effort and may require folder permissions. They never qualify a file for reuse. Every scheduled scan still checks sources. If monitoring is incomplete, a warning is recorded and scheduled scans continue. The agent remembers a pending scan after it observes a change. Individual file events are local and cannot be replayed after an agent restart.
@@ -467,6 +467,15 @@ Since 0.2.2, a live database backup can show a line like this.
 * **S3** shows successful write bytes divided by time with one or more writes in flight. Parallel writes share one clock. Other destinations and replicated jobs use the label `upload`. A dash means no rate is available yet. Deduplication and compression can greatly reduce the volume sent.
 * MySQL and MariaDB announce each table. The log shows elapsed time and approximate bytes between announcements. Client buffering can move some bytes across boundaries. Sovrel never counts rows or scans the source tables to predict this figure.
 
+During a live SQL export, the terminal alternates the table and transfer view with a second view every four seconds. Logs record both together. The desktop reports these counters for manual and scheduled jobs.
+
+* **Reused** counts source data already available through deduplication. A healthy backup may send no new content to S3.
+* **Compression saved** counts bytes saved by compressing new content in confirmed packs.
+* **Queued** counts exported bytes still awaiting processing plus unique source bytes in packs awaiting upload or confirmation. These are uncompressed sizes. An upload can finish while its verification is still pending.
+* **Staged** in the terminal shows the actual size written to the encrypted temporary file, including its record headers.
+
+S3 backups that include SQL jobs or use `adaptive_workers` start with at most two concurrent requests. Stable uploads of at least 256 KiB allow growth up to the worker limit. Three consecutive slow samples in one direction or a temporary network failure halve the window. Growth pauses for 15 seconds after a reduction. The configured transfer cap still applies. Use `--workers 1` to force serial transfers.
+
 Manual and scheduled exports sharing a cache directory coordinate through `sql-export.lock`. The usual repository lock still applies first. To serialize **different plans or external tools** on one host, set the same top-level option in each config. On Linux, have the external exporter take an exclusive `flock` on this same local file for the duration of its export.
 
 ```yaml
@@ -515,7 +524,11 @@ On Unix, the backup account should own the file with mode `0600` or `0400`. Gran
 
 ### Staging and resuming SQL exports
 
-Both `best-effort` and `locked` use a private, compressed and encrypted staging file under `cache_dir`. Allow enough space for the uncompressed dump. The SQL connection closes before upload. A failed export leaves previous snapshots available. Other table engines require a consistent external dump.
+Both `best-effort` and `locked` use a private, compressed and encrypted staging file under `cache_dir`. Allow enough space for the uncompressed dump and record overhead. With at least two workers, best-effort jobs on Linux and macOS can upload while the client is exporting. Windows, single-worker jobs and locked exports complete staging first.
+
+Best-effort exports can compress up to four 1 MiB blocks in parallel within the configured worker limit. Sovrel samples CPU load, power and memory every 15 seconds and adjusts the next batch. It writes each authenticated record in order with a single write. Existing completed exports stay resumable. Compression of temporary blocks is independent of the repository compression profile.
+
+A failed export leaves previous snapshots available. Other table engines require a consistent external dump.
 
 If a locked or best-effort SQL backup reports that the export is staged after a repository error, run `sovrel backup application-db --resume-sql` with the same plan configuration and cache. This transfers the completed export without opening another SQL connection. The restore point keeps the original capture time, which the CLI displays when resuming. After successful publication, Sovrel takes the export out of the resume queue before deleting its encrypted temporary file. If retirement fails, the agent reports an error with the saved snapshot ID. If only deletion fails, the next export retries cleanup before capturing fresh data. The agent automatically retries a pending completed export on the next scheduled backup. A manual backup without the resume flag starts a fresh export. Resuming requires a complete, authenticated local export.
 

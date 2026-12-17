@@ -1,4 +1,7 @@
 {
+  "SQL export %s": "SQL-export %s",
+  "%s queued": "%s i kö",
+  "Compression saved %s": "Komprimering sparade %s",
   "Choose a backup folder": "Välj mapp för säkerhetskopian",
   "Several backups found. Choose a folder to continue.": "Flera säkerhetskopior hittades. Välj en mapp för att fortsätta.",
   "Too many folders. Choose the exact backup folder.": "För många mappar. Välj den exakta mappen för säkerhetskopian.",

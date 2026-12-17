@@ -24,7 +24,13 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 | Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
 | Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
 
-## What’s new in 0.2.3
+## What’s new in 0.2.4
+
+Sovrel adjusts compression to available CPU and memory during local best-effort SQL exports. The terminal and desktop distinguish exported data, reused bytes, compression savings, pending work and uploads. [Read the progress counters](docs/cli.md#monitor-and-coordinate-sql-exports).
+
+On a dedicated MySQL or MariaDB instance with a coordinated baseline, run `sovrel database check-binlogs JOB` to check the recovery chain locally. Use `sovrel backup --binlogs` to process only configured binary log archives. [Prepare and test recovery](docs/automation-and-recovery.md#recover-mysql-or-mariadb-to-an-event-cutoff).
+
+### Retry changing files in 0.2.3
 
 **Files that change during backup.** Sovrel finishes scanning the source folder and then retries files that changed or disappeared during the read. The log shows how many files were recovered. If a file is still changing, Sovrel saves the other files and marks the restore point **Partial**. [Read about retries and omissions](docs/repositories.md#files-that-change-during-backup).
 

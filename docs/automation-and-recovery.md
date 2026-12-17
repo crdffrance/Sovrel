@@ -140,12 +140,18 @@ In **Edit plan → Sources → Databases**, select MySQL or MariaDB, enable **Po
 
 ```sh
 sovrel database add --engine mariadb --database billing --pitr-base /private/billing.sql --binlog-dir /srv/binlogs billing-history
-sovrel backup billing-history
+sovrel database check-binlogs billing-history
+sovrel backup --binlogs --dry-run
+sovrel backup --binlogs
 sovrel restore SNAPSHOT_ID --to /private/chain
 sovrel database replay --from /private/chain --until 2026-01-31T12:30:00Z --to /private/recovery.sql
 ```
 
-Each point includes the baseline and all closed logs needed for recovery. Unchanged content is reusable. The highest numbered log is treated as active. The first run needs at least one rotation. **The time of the last included rotation can be earlier than the backup time.** Check the time in the activity log. A gap or a damaged event fails the archive. Keep independent copies of the baseline and earlier backups.
+`database check-binlogs JOB` checks the local baseline coordinates and footer, log sequence, event boundaries, server IDs and CRC32 checksums. It reads all closed logs without contacting the database or the destination. It cannot prove the origin of the baseline or replace an import test.
+
+`backup --binlogs --dry-run` lists only configured archive jobs. `backup --binlogs` saves those jobs without starting a dump or delaying the plan’s next full schedule. `backup billing-history` selects a single archive. Scheduled `backup --all` continues to include all configured jobs. For more frequent archive runs, create a separate archive-only plan with a shorter interval. A conventional SQL job continues to export the database until you explicitly change your setup.
+
+Each point includes the baseline and all closed logs needed for recovery. New logs are validated while they are read for backup. A failed validation prevents publication. Keep the local baseline and the full sequence of logs available, including logs already uploaded. Ensure your log expiry policy leaves enough time to refresh the baseline. Unchanged content is reusable. The highest numbered log is treated as active. The first run needs at least one rotation. **The time of the last included rotation can be earlier than the backup time.** Check the time in the activity log. A gap or a damaged event fails the archive. Keep independent copies of the baseline and earlier backups.
 
 After a complete restore, select **Prepare SQL**. Include all closed logs (`--latest-closed`), or choose a whole second with an explicit time zone (`--until`). Install the matching [MySQL decoder](https://dev.mysql.com/doc/refman/8.4/en/mysqlbinlog.html) or [MariaDB decoder](https://mariadb.com/docs/server/clients-and-utilities/logging-tools/mariadb-binlog/mariadb-binlog-options) on the recovery machine. The cutoff excludes events from that second onwards. Event time can differ from transaction commit time. Check long transactions and application consistency in a fresh, isolated instance before using the recovered state. Replay writes a new private SQL file only. It never imports into a running database. Keep enough free space for both the restored chain and the generated SQL, on a volume supporting hard links.
 

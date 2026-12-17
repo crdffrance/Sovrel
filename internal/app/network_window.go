@@ -16,6 +16,10 @@ type networkWindow struct {
 	limit, active, good int
 	changed             chan struct{}
 	up, down            rateSamples
+	// S3 growth follows sustained payload transfers, never metadata calls.
+	payloadOnly bool
+	ceiling     int
+	holdUntil   time.Time
 }
 
 type rateSamples struct {
@@ -27,6 +31,13 @@ func newNetworkWindow() *networkWindow {
 	return &networkWindow{limit: parallel.DefaultWorkers, changed: make(chan struct{})}
 }
 
+func newS3Window(workers int) *networkWindow {
+	w := newNetworkWindow()
+	w.payloadOnly = true
+	w.ceiling = max(1, min(workers, parallel.MaxWorkers))
+	w.limit = min(2, w.ceiling)
+	return w
+}
 func (w *networkWindow) acquire(ctx context.Context) error {
 	if w == nil {
 		return ctx.Err()
@@ -53,6 +64,9 @@ func (w *networkWindow) acquire(ctx context.Context) error {
 func (w *networkWindow) decrease() {
 	w.limit = max(1, w.limit/2)
 	w.good = 0
+	if w.payloadOnly {
+		w.holdUntil = time.Now().Add(15 * time.Second)
+	}
 	w.up, w.down = rateSamples{}, rateSamples{}
 }
 func (w *networkWindow) finish(err error) {
@@ -64,7 +78,7 @@ func (w *networkWindow) finish(err error) {
 	w.active--
 	if store.Transient(err) {
 		w.decrease()
-	} else if err == nil {
+	} else if err == nil && !w.payloadOnly {
 		w.good++
 		if w.good >= max(8, w.limit*3) && w.limit < parallel.MaxWorkers {
 			w.good = 0
@@ -94,7 +108,10 @@ func (w *networkWindow) sample(upload bool, size int, elapsed time.Duration) {
 		samples.baseline = speed
 		return
 	}
-	if speed*4 < samples.baseline && elapsed >= 200*time.Millisecond {
+	if (speed*4 < samples.baseline || w.payloadOnly && speed*2 < samples.baseline) && elapsed >= 200*time.Millisecond {
+		if w.payloadOnly {
+			w.good = 0
+		}
 		samples.slow++
 		if samples.slow >= 3 {
 			w.decrease()
@@ -103,4 +120,12 @@ func (w *networkWindow) sample(upload bool, size int, elapsed time.Duration) {
 	}
 	samples.slow = 0
 	samples.baseline = samples.baseline*0.875 + speed*0.125
+	if w.payloadOnly && upload && w.limit < w.ceiling && time.Now().After(w.holdUntil) {
+		w.good++
+		if w.good >= max(4, w.limit*2) {
+			w.limit++
+			w.good = 0
+			// finish wakes blocked attempts once this request has returned.
+		}
+	}
 }

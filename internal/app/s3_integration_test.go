@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -229,4 +230,40 @@ func TestS3Recovery(t *testing.T) {
 	}
 	mustRun(append(rescue, "verify", "--full")...)
 	mustRun("--config", file, "prune", "--dry-run")
+
+	// A non-privileged, synthetic SQL client supplies enough incompressible
+	// data for several concurrent packs. The real database runs separately
+	// in the isolated SQL integration test.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		stream := make([]byte, 48<<20)
+		if _, err := rand.Read(stream); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(tmp, "fixture.dump")
+		if err := os.WriteFile(path, stream, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for name, script := range map[string]string{"mariadb": "exit 0", "mariadb-dump": "cat \"$SOVREL_TEST_SQL_DUMP\""} {
+			if err := os.WriteFile(filepath.Join(tmp, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("SOVREL_TEST_SQL_DUMP", path)
+		t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
+		mustRun("--config", file, "database", "add", "--engine", "mariadb", "--database", "test_sql", "sql")
+		backup := func() string { return mustRun("--config", file, "backup", "sql", "--workers", "4") }
+		cold := decodeBackup(backup())
+		warm := decodeBackup(backup())
+		if cold.Stats.UploadedBytes == 0 || warm.Stats.UploadedBytes != 0 || warm.Stats.ReusedBytes != int64(len(stream)) {
+			t.Fatalf("SQL stream not fully reused: %+v %+v", cold.Stats, warm.Stats)
+		}
+		mustRun("--config", file, "verify", "--full")
+		dest := filepath.Join(tmp, "recovered-db")
+		mustRun(append(rescue, "restore", warm.Snapshot, "--to", dest)...)
+		got, err := os.ReadFile(filepath.Join(dest, "sql.sql"))
+		if err != nil || !bytes.Equal(got, stream) {
+			t.Fatal("SQL stream changed after S3 round trip", err)
+		}
+		t.Log("verified 48 MiB SQL stream after cold and fully deduplicated backups")
+	}
 }

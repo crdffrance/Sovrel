@@ -194,3 +194,20 @@ func TestMotionWizard(t *testing.T) {
 		t.Fatal("active bars remained after close")
 	}
 }
+
+func TestScheduledSQLProgressDetails(t *testing.T) {
+	testDesktop(t)
+	c := newSpeedChart()
+	p := app.AgentBackupProgress{Phase: app.PhaseBackup, Job: "billing", SQLExported: 12 << 20, Done: 9 << 20, Reused: 4 << 20, Saved: 2 << 20, Uploaded: 3 << 20}
+	ev := p.Operation()
+	text, _, _ := progressPresentation(ev)
+	if !strings.Contains(text, "SQL export 12") || strings.Contains(text, "0 files") {
+		t.Fatal(text)
+	}
+	c.update(ev, time.Now(), 0, false)
+	for _, key := range []string{"queued", "reused", "Compression saved"} {
+		if !strings.Contains(c.details.Text, key) || c.view.Hidden {
+			t.Fatal(c.details.Text)
+		}
+	}
+}

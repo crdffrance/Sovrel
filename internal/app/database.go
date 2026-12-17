@@ -397,3 +397,41 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 		return fmt.Errorf("unknown database command %q", strings.TrimSpace(args[0]))
 	}
 }
+
+// checkBinlogs opens only local archive inputs. Never contact the database,
+// acquire a repository lock or write a recovery point for this diagnostic.
+func checkBinlogs(ctx context.Context, configPath string, args []string, out io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("use database check-binlogs JOB")
+	}
+	c, err := readConfig(configPath)
+	if err != nil {
+		return err
+	}
+	for _, job := range c.Jobs {
+		if job.Name != args[0] {
+			continue
+		}
+		if job.Database == nil || job.Database.PITRBase == "" {
+			return errors.New("this job has no coordinated baseline and binlog directory; a normal SQL export cannot establish a recovery position")
+		}
+		members, index, err := sqlbackup.PlanArchive(ctx, *job.Database)
+		if err != nil {
+			return err
+		}
+		cutoff, err := sqlbackup.ArchiveCutoff(index)
+		if err != nil {
+			return err
+		}
+		if err := sqlbackup.CheckArchive(ctx, members); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Checked %s baseline coordinates and %d closed logs (%s through %s), CRC32 valid. Recovery cutoff %s. Active log excluded.\n", job.Name, len(members)-1, members[1].Name, members[len(members)-1].Name, cutoff.Format(time.RFC3339))
+		fmt.Fprintln(out, "Binary logs cover the entire server. Confirm the baseline came from the same dedicated instance and test a restore before relying on it.")
+		if time.Since(cutoff) > 24*time.Hour {
+			fmt.Fprintln(out, "Warning: the last closed log is more than 24 hours old.")
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown backup job %q", args[0])
+}

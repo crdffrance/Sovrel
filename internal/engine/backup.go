@@ -180,7 +180,8 @@ func (b *writer) registerPack(result packResult) error {
 	if err := b.cache.register(b.ctx, result.id, result.index); err != nil {
 		return err
 	}
-	for key := range result.index {
+	for key, size := range result.index {
+		b.stats.PendingPackBytes -= size
 		delete(b.queued, key)
 	}
 	b.packs++
@@ -264,6 +265,7 @@ func (b *writer) chunk(data []byte, owned bool) (string, error) {
 	}
 	b.pending[id] = data
 	b.pendingBytes += len(data)
+	b.stats.PendingPackBytes += int64(len(data))
 	b.stats.NewBytes += int64(len(data))
 	if b.pendingBytes >= targetPack || len(b.pending) >= maxItems {
 		if e := b.flush(); e != nil {
@@ -398,7 +400,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			return entry, e
 		}
 	}
-	if i.Archive != nil {
+	if i.Archive != nil && i.Archive.ValidateStream == nil {
 		if e := i.Archive.Validate(b.ctx, f); e != nil {
 			return entry, e
 		}
@@ -406,7 +408,13 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	// Do not chase an actively growing file indefinitely. One extra
 	// byte suffices to detect an append, even before the final stat.
 	reader := io.LimitReader(sourceReader{ctx: b.ctx, file: f}, entry.Size+1)
-	chunks, n, e := b.read(reader, entry.Size)
+	var chunks []string
+	var n int64
+	if i.Archive != nil && i.Archive.ValidateStream != nil {
+		chunks, n, e = b.readValidatedLog(reader, *i.Archive)
+	} else {
+		chunks, n, e = b.read(reader, entry.Size)
+	}
 	if e != nil {
 		return entry, e
 	}

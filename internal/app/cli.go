@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -28,7 +29,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.2.3"
+var Version = "0.2.4"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -102,6 +103,8 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   capture add NAME KIND [SOURCE] | list | remove NAME  inventory, image, docker-volume or proxmox-vm
   database replay --from DIR --until RFC3339 --to FILE  build offline point-in-time SQL
   database discover ENGINE              list local application databases
+  database check-binlogs JOB            check a recovery chain locally without exporting
+  backup --binlogs [--dry-run]          archive closed binlogs for PITR jobs only
   database list | add [OPTIONS] NAME | set [OPTIONS] NAME | remove NAME  manage SQL jobs
   backup list | backup add DIR | backup remove DIR  manage backup paths
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
@@ -390,6 +393,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if len(args) > 0 && args[0] == "replay" {
 			return runReplay(ctx, args[1:], out, log)
 		}
+		if len(args) > 0 && args[0] == "check-binlogs" {
+			return checkBinlogs(ctx, *file, args[1:], out)
+		}
 		return runDatabase(*file, args, out, log)
 	case "mount":
 		if *identity != "" || *fingerprint != "" || *phraseFile != "" || len(args) != 3 || args[1] != "--to" {
@@ -528,7 +534,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var repairPreview, repair, disaster, secondCopy bool
 	var all, dry, full, apply, latest, configure, estimate bool
-	var skipLockedFiles, resumeSQL, restoreTest bool
+	var skipLockedFiles, resumeSQL, restoreTest, binlogsOnly bool
 	var drill, sqlDrill, restoreMetadata, keepBoth bool
 	var saveAs string
 	workers := parallel.DefaultWorkers
@@ -548,6 +554,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "backup":
 		flags.BoolVar(&all, "all", false, "all configured jobs")
 		flags.BoolVar(&dry, "dry-run", false, "preview source selection without S3")
+		flags.BoolVar(&binlogsOnly, "binlogs", false, "only configured point-in-time recovery jobs, without a new SQL export")
 		flags.BoolVar(&resumeSQL, "resume-sql", false, "transfer a completed staged SQL export without exporting again")
 		flags.BoolVar(&estimate, "estimate", false, "scan files first for a fresh progress estimate")
 		flags.BoolVar(&skipLockedFiles, "skip-locked-files", true, "continue after a source file stays locked")
@@ -603,6 +610,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return errors.New("choose one backup job")
 		}
 		pos = backupJob
+	}
+	if binlogsOnly && (all || pos != "" || resumeSQL || filesOnly || configure || len(backupPaths) > 0 || estimate) {
+		return errors.New("use backup --binlogs alone or with --dry-run and --workers")
 	}
 	if resumeSQL && (all || dry || configure || filesOnly || len(backupPaths) > 0 || pos == "") {
 		return errors.New("--resume-sql requires one configured locked or best-effort SQL backup")
@@ -747,6 +757,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			selected[name] = true
 		}
 		for _, j := range c.Jobs {
+			if binlogsOnly && (j.Database == nil || j.Database.PITRBase == "") {
+				continue
+			}
 			if (all && (!filesOnly || j.Database == nil && j.Capture == nil)) || j.Name == pos || selected[j.Name] {
 				if filesOnly && (j.Database != nil || j.Capture != nil) {
 					continue
@@ -755,6 +768,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 		}
 		if len(jobs) == 0 {
+			if binlogsOnly {
+				return errors.New("no binlog archive configured; use database add with --pitr-base and --binlog-dir on a dedicated server")
+			}
 			return fmt.Errorf("no configured job matches %q", pos)
 		}
 		if resumeSQL && !stagesSQL(jobs[0]) {
@@ -918,11 +934,19 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if (cmd == "backup" || cmd == "restore") && (c.Repository.LocalPath == "" || replica != nil || c.RateMiB > 0) {
 		transfers := newTransferStore(s, c, lock, v, journal)
+		if cmd == "backup" && c.Repository.Bucket != "" {
+			for _, j := range jobs {
+				if c.Adaptive || j.Database != nil {
+					transfers.window = newS3Window(workers)
+					break
+				}
+			}
+		}
 		defer transfers.close()
 		s = transfers
 	}
 	started := time.Now()
-	recordCompleteBackup := cmd == "backup" && all && len(jobs) == len(c.Jobs) && !offlineRecovery && !isScheduledTask(ctx)
+	recordCompleteBackup := cmd == "backup" && all && !binlogsOnly && len(jobs) == len(c.Jobs) && !offlineRecovery && !isScheduledTask(ctx)
 	defer func() {
 		if !offlineRecovery && (cmd == "backup" || cmd == "verify" || cmd == "restore" || cmd == "prune" && apply) {
 			action := cmd
@@ -1248,16 +1272,29 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			committing = true
 			reportOperation(ctx, OperationProgress{Phase: PhaseCommit, Job: j.Name})
 		}
+		// SQL capture and repository processing can report concurrently.
+		// Never re-enter the observer or wait on it while holding the log lock.
+		var samples sync.Mutex
+		progress.notify = func(stats model.Stats) {
+			if observer == nil || !samples.TryLock() {
+				return
+			}
+			defer samples.Unlock()
+			if !committing && time.Since(lastSample) >= 500*time.Millisecond {
+				lastSample = time.Now()
+				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
+			}
+		}
 		opt.Progress = func(stats model.Stats) {
 			journal.mu.Lock()
+			if progress.sql != nil {
+				stats.SQLExportedBytes = progress.sql.bytes.Load()
+			}
 			if j.Database == nil || stats.ProcessedBytes > 0 || progress.sql != nil {
 				progress.update(stats)
 			}
 			journal.mu.Unlock()
-			if observer != nil && !committing && time.Since(lastSample) >= 500*time.Millisecond {
-				lastSample = time.Now()
-				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
-			}
+			progress.notify(stats)
 		}
 		if j.Database != nil {
 			snap, stats, e = runSQLBackup(ctx, s, v, opt, j, resumeSQL, journal)
@@ -1284,6 +1321,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
 		}
 		if j.Database != nil {
+			if j.Database.PITRBase == "" {
+				journal.info("SQL data for %s: %s processed, %s reused, %s new, %s saved by compression.", j.Name, readableBytes(stats.ProcessedBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.NewBytes), readableBytes(stats.SavedBytes))
+			}
 			journal.info("Repository uploads for %s took %s (%s content, %s metadata, %s active rate).", j.Name, stats.UploadTime.Round(time.Millisecond), readableBytes(stats.UploadedBytes), readableBytes(stats.MetadataBytes), sqlRate(stats.UploadedBytes+stats.MetadataBytes, stats.UploadTime))
 		}
 		journal.info("Snapshot saved: %s (%d file%s, %s read, %s reused, %s uploaded, %s verified).", snap.ID, stats.Files, pluralSuffix(stats.Files), readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.UploadedBytes), readableBytes(stats.VerifiedBytes))
