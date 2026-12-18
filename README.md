@@ -21,7 +21,7 @@
 
 ## Sovrel Console
 
-See which devices are online, when each last completed a backup and what runs next. Open an agent to inspect its jobs, request a backup or review its schedule. **Alerts** helps you find incomplete and overdue backups. **Agents → Updates** lets administrators roll out signed updates in waves. An active backup or restore takes priority.
+See which devices are online, when each last completed a backup and what runs next. Open a server to review 30 days of activity by source, run selected jobs or prepare a local restore. [Optional catalog access](docs/agent-console.md#optional-private-metadata) lets administrators browse permitted folders, SQL names and archived paths. **Alerts** helps you find incomplete and overdue backups. **Servers → Updates** lets administrators roll out signed updates in waves. An active backup or restore takes priority.
 
 ![Sovrel Console showing the last complete point and next backup for three example Linux, macOS and Windows devices](docs/screenshots/console.png)
 
@@ -29,7 +29,7 @@ See which devices are online, when each last completed a backup and what runs ne
 
 ### Connect your first device
 
-1. Create a local plan and [test a restore](#first-backup-and-restore). In your organization’s console, go to **Agents → Pair an agent** and copy the single-use invitation.
+1. Create a local plan and [test a restore](#first-backup-and-restore). In your organization’s console, go to **Servers → Pair an agent** and copy the single-use invitation.
 2. On that device, run **`sovrel agent pair`** as the plan owner. Paste the invitation at the hidden prompt to keep it out of shell history. Check the server and fingerprint with your administrator, select plans and compare the 12-character code before approval. [Commands for Windows, macOS and Linux](docs/agent-console.md#pair-an-installed-agent)
 3. Run `sovrel agent connection --test` and `sovrel agent permissions`. Confirm the device appears online and check the plans it reports.
 

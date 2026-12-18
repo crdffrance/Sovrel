@@ -25,6 +25,8 @@ type liveSelection struct {
 	Check, Hold  bool
 }
 type localControls struct {
+	Names                 bool   `json:",omitempty"`
+	Explore               string `json:",omitempty"`
 	Agent, Grant          string
 	Tables                bool   `json:",omitempty"`
 	Updates               string `json:",omitempty"`
@@ -54,6 +56,8 @@ func (g localControls) describe(out io.Writer) {
 	fmt.Fprintf(out, "schedules=%t immediate=%t\n", g.Schedules, g.Grant != "")
 	fmt.Fprintf(out, "discovery=%t protection=%t\n", g.Discovery, g.Protection)
 	fmt.Fprintf(out, "updates=%t\n", g.Updates != "")
+	fmt.Fprintf(out, "names=%t\n", g.Names)
+	fmt.Fprintf(out, "explore=%t\n", g.Explore != "")
 	fmt.Fprintf(out, "tables=%t\n", g.Tables)
 }
 
@@ -63,14 +67,25 @@ func controlCommand(base string, a connection, args []string, out io.Writer) err
 		return labelCommand(base, a, args[1:], out)
 	}
 	if len(args) != 0 {
-		if len(args) != 2 || (args[0] != "all" && args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates" && args[0] != "tables") || (args[1] != "on" && args[1] != "off") {
-			return errors.New("agent control [all|schedules|immediate|discovery|protection|updates|tables on|off]")
+		if len(args) != 2 || (args[0] != "all" && args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates" && args[0] != "names" && args[0] != "explore" && args[0] != "tables") || (args[1] != "on" && args[1] != "off") {
+			return errors.New("agent control [all|schedules|immediate|discovery|protection|updates|tables|names|explore on|off]")
 		}
 		on := args[1] == "on"
 		if args[0] == "all" {
-			tables := g.Tables
+			tables, explore, names := g.Tables, g.Explore, g.Names
 			g = pairingControls(connection{ID: a.ID, ObserveOnly: !on})
 			g.Tables = on && tables
+			g.Names = on && names
+			if on {
+				g.Explore = explore
+			}
+		} else if args[0] == "names" {
+			g.Names = on && !a.ObserveOnly
+		} else if args[0] == "explore" {
+			g.Explore = ""
+			if on && !a.ObserveOnly {
+				g.Explore = rand.Text()
+			}
 		} else if args[0] == "tables" {
 			g.Tables = on
 		} else if args[0] == "updates" {

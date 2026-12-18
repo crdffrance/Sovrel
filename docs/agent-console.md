@@ -9,7 +9,7 @@ Use this guide if your organization already runs Sovrel Console. The desktop and
 ## Pair an installed agent
 
 1. Use the current stable CLI and background agent. The instructions below assume v0.4.3 or later. Let any active backup finish before restarting an older agent. Check `sovrel version`, `sovrel agent status` and `sovrel plan list` for the profile you want to monitor.
-2. Sign in to your trusted Sovrel Console and choose **Agents → Pair an agent**. Copy the full command for this device. The invitation expires after five minutes and can be used once. Keep it private.
+2. Sign in to your trusted Sovrel Console and choose **Servers → Pair an agent**. Copy the full command for this device. The invitation expires after five minutes and can be used once. Keep it private.
 3. Run **only the short command** from the table below. Paste the invitation command at Sovrel's hidden prompt, then clear the clipboard. Sovrel parses the invitation without executing it. Running the invitation directly in a shell can expose the token in command history and process listings.
 4. Check the displayed server address and the agent CA's SHA-256 fingerprint with your administrator over an independent channel. Cancel if they do not match. Review the displayed permissions and approve only the initialized plans you want to share.
 5. Compare the 12 characters shown on the device and in the console before approving the request. The running agent detects the association automatically. Check the connection on the device.
@@ -37,9 +37,24 @@ The agent makes outbound HTTPS connections on TCP 9445 for enrollment and 9444 f
 
 If contact fails, check the device clock, server address, access rules, certificate expiry and revocation status. Retries back off from 10 seconds to five minutes. Local scheduling continues. For an expired or compromised identity, revoke it, unpair locally and request a new invitation.
 
+## Console 2.0
+
+**Overview** shows online servers, recent points, transfers over 30 UTC days and alerts. Upload totals count bytes sent. They do not measure storage consumed. **Servers → Open** lists jobs and the last reported point per source. Select several jobs to request a single signed backup or create a schedule. Select a colored day for run details. Grey means there is no report for that source on that UTC date. An orange or red day can include a later successful retry.
+
+**History** lists reported points for up to 90 days. Check availability on the device because retention can remove a point. Choose **Review → Prepare local restore** to copy a command, review the path and use a new empty directory. The console never executes the restore. **Settings** on the server page groups scheduling, logs, storage, diagnostics, security and updates.
+
+### Optional private metadata
+
+Upgrade the console first. Both controls below are off by default and remain off after `agent control all on` unless previously enabled. They apply across the managed paired plans. A monitoring-only connection cannot grant them. Run only the command you need on the device, as its plan owner.
+
+- `sovrel agent control names on` shares folder basenames and database names with administrators. If names might disclose confidential information, keep this off and label individual jobs instead.
+- `sovrel agent control explore on` allows administrators to request listings of delegated folders, local SQL databases and tables, and file names and sizes inside reported snapshots of current jobs. A listing can reveal sensitive names. SQL discovery uses local socket clients and simple identifiers. PostgreSQL table discovery covers the public schema. No file content, query results from application tables, arbitrary shell commands or repository keys are exchanged.
+
+Use `off` in place of `on` to revoke either control. The agent checks signed requests against the plan, permission and a 90-second deadline. Administrators can prepare SQL jobs or file jobs with exclusions in **Add source**. Review and run the generated commands locally. A selected table becomes its own job. Select the entire database for a single export. Delegated folder proposals can be sent directly to the agent. A proposed frequency applies to the whole plan.
+
 ## Check your first backup
 
-Open **Agents → Devices**, find your computer and choose **Open**. Check the last contact, plan names and next run against the local agent. An online device can still have an overdue or partial backup.
+Open **Servers → Devices**, find your computer and choose **Open**. Check the last contact, plan names and next run against the local agent. An online device can still have an overdue or partial backup.
 
 | What you see | Next step |
 | --- | --- |
@@ -65,7 +80,7 @@ Use `sovrel agent control tables off` to stop sharing. This cannot retract previ
 
 ### Partial backup alerts
 
-Open **Agents → Open → Plan alerts** as a console administrator, or use **Plan alerts** on a partial backup alert. **Mute partial backup alerts** applies to everyone monitoring that plan. It leaves the restore point marked partial and keeps skipped item counts in history. Failed jobs, missed schedules and maximum age targets for **complete** points still apply. The plan status and the same all-jobs run no longer produce duplicate partial alerts.
+Open **Servers → Open → Plan alerts** as a console administrator, or use **Plan alerts** on a partial backup alert. **Mute partial backup alerts** applies to everyone monitoring that plan. It leaves the restore point marked partial and keeps skipped item counts in history. Failed jobs, missed schedules and maximum age targets for **complete** points still apply. The plan status and the same all-jobs run no longer produce duplicate partial alerts.
 
 ## Agent updates
 
@@ -81,7 +96,7 @@ On an existing device without update permission, run the matching command locall
 
 Use `agent control updates off` to revoke this permission. Local scheduled updates remain independent. A local grant permits checking for the newest compatible signed release on the existing channel. The console cannot supply an executable, address, release tag or shell command.
 
-In **Agents**, open the machine and choose **Update**, or open **Agents → Updates → Update all agents** to select a project and machines. Choose the number per wave, a local start time and a window from 5 minutes to 24 hours. An administrator with a recent login confirms with a fresh authenticator code. Scheduled requests survive sign-out. Cancel pending requests in the console to stop future launches.
+In **Servers**, open the machine and choose **Settings → Update**, or open **Servers → Updates → Update all agents** to select a project and machines. Choose the number per wave, a local start time and a window from 5 minutes to 24 hours. An administrator with a recent login confirms with a fresh authenticator code. Scheduled requests survive sign-out. Cancel pending requests in the console to stop future launches.
 
 The window limits when an idle agent can accept an update. A running installation can finish later. Each wave waits for the preceding agents to report an up-to-date installation or reconnect on the new version. Failures and missing confirmations stop later waves. Review the history and resolve the problem before scheduling a new rollout. Existing backups and restores take priority. Failed executable health checks trigger local rollback. A missing heartbeat alone does not trigger a downgrade. An open desktop app uses the installed version on its next launch.
 
@@ -107,6 +122,6 @@ With `--monitor` the agent rejects plan edits and starts with all five controls 
 
 To also delegate specific directories, use `sovrel agent pair --manage` locally before pasting an invitation. The console can propose schedules and subfolders beneath explicitly authorized directory aliases. Leave the list blank to grant no additional directories. Choose dedicated roots that exclude secrets. The console can see granted aliases and the relative paths of delegated folders. The agent checks signed proposals against local permissions and waits for a successful scheduled cycle before activating changes. A locally disabled task stays disabled.
 
-For example, authorize `media=/srv/media` at pairing. In **Agents → Open → Add folder**, choose `media` and enter `photos/2026`. Submit the proposal and check `sovrel agent permissions` on the server. Once applied, the folder joins the **next** scheduled full-plan backup. Check `sovrel list files` for its active job name. Confirm that it has a restore point with [the server CLI](cli.md#browse-and-restore-a-folder).
+For example, authorize `media=/srv/media` at pairing. In **Servers → Open → Add source → Folders**, choose `media` and enter `photos/2026`. Submit the proposal and check `sovrel agent permissions` on the server. Once applied, the folder joins the **next** scheduled full-plan backup. Check `sovrel list files` for its active job name. Confirm that it has a restore point with [the server CLI](cli.md#browse-and-restore-a-folder).
 
 Changing modes requires a new pairing. Revoking a certificate stops future communication. Unpair locally as well to block activation of pending changes. Previously applied schedules and folders stay active. Review them before removing any delegated coverage.

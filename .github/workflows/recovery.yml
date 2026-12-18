@@ -58,6 +58,9 @@ jobs:
           flags="-X sovrel.local/sovrel/internal/app.Version=$version"
           CGO_ENABLED=0 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel
           CGO_ENABLED=1 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel-gui
+      - name: Verify console permissions, delegated sources and legacy restores
+        shell: bash
+        run: go test -mod=readonly -count=1 -timeout=5m -v -run '^Test(CatalogConsent|CatalogInquiry|SourceMetadataBoundary|ConsoleBoundaries|LegacySnapshotsRemainRestorableAfterAutomaticMigration|DelegatedRestoreCatalogAfterSourceLoss|SimpleBackupAndRestorePaths)$' ./internal/app ./internal/fleet
       - name: Resume a terminated restore and compare the original contents
         shell: bash
         run: |
