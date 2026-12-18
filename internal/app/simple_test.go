@@ -485,6 +485,13 @@ func TestLegacySnapshotsRemainRestorableAfterAutomaticMigration(t *testing.T) {
 	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Mode bits alone do not install the protected Windows ACL required
+	// by both the original and the migrated configuration.
+	for _, path := range []string{secret, configFile} {
+		if err := privatefile.Restrict(path, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var out, log bytes.Buffer
 	run := func(args ...string) error {
 		out.Reset()
