@@ -1,13 +1,15 @@
 # Connect an agent to Sovrel Console
 
-Console pairing is optional. Local schedules and backups work without a console. An upgrade does not enroll a new device. Existing pairings keep their permissions, including individual refusals.
+[Getting started](../README.md#sovrel-console) · [Test the connection](#check-the-connection) · [Permissions](#local-controls) · [Updates](#agent-updates)
 
-**New connections in this source tree** enable all five agent controls and allow schedule proposals for the plans you select. Use `sovrel agent pair --monitor` for a read-only connection. No new folder is delegated automatically. The agent still checks local policy before applying a request. Released versions through v0.4.2 default to monitoring.
+Use this guide if your organization already runs Sovrel Console. The desktop and CLI packages include the agent. Console pairing is optional. Local schedules and backups work without a console. An upgrade does not enroll a new device. Existing pairings keep their permissions, including individual refusals.
+
+**New standard connections from v0.4.3 onward** enable all five agent controls and allow schedule proposals for the plans you select. Use `sovrel agent pair --monitor` for a read-only connection. No new folder is delegated automatically. The agent still checks local policy before applying a request. Released versions through v0.4.2 default to monitoring.
 
 ## Pair an installed agent
 
-1. Update the CLI and the background agent to v0.2.7 or later. Let any active backup finish before restarting an older agent. Check `sovrel version`, `sovrel agent status` and `sovrel plan list` for the profile you want to monitor.
-2. Sign in to your trusted Sovrel Console and choose **Pair an agent**. Copy the full command for this device. The invitation expires after five minutes and can be used once. Keep it private.
+1. Use the current stable CLI and background agent. The instructions below assume v0.4.3 or later. Let any active backup finish before restarting an older agent. Check `sovrel version`, `sovrel agent status` and `sovrel plan list` for the profile you want to monitor.
+2. Sign in to your trusted Sovrel Console and choose **Agents → Pair an agent**. Copy the full command for this device. The invitation expires after five minutes and can be used once. Keep it private.
 3. Run **only the short command** from the table below. Paste the invitation command at Sovrel's hidden prompt, then clear the clipboard. Sovrel parses the invitation without executing it. Running the invitation directly in a shell can expose the token in command history and process listings.
 4. Check the displayed server address and the agent CA's SHA-256 fingerprint with your administrator over an independent channel. Cancel if they do not match. Review the displayed permissions and approve only the initialized plans you want to share.
 5. Compare the 12 characters shown on the device and in the console before approving the request. The running agent detects the association automatically. Check the connection on the device.
@@ -35,6 +37,20 @@ The agent makes outbound HTTPS connections on TCP 9445 for enrollment and 9444 f
 
 If contact fails, check the device clock, server address, access rules, certificate expiry and revocation status. Retries back off from 10 seconds to five minutes. Local scheduling continues. For an expired or compromised identity, revoke it, unpair locally and request a new invitation.
 
+## Check your first backup
+
+Open **Agents → Devices**, find your computer and choose **Open**. Check the last contact, plan names and next run against the local agent. An online device can still have an overdue or partial backup.
+
+| What you see | Next step |
+| --- | --- |
+| The device is missing | Check the profile, pending approval and matching code. Run `sovrel agent connection --test` under the plan owner’s account. |
+| The device is online but has no complete point | Check the schedule and last result. Start a backup locally, or use **Back up now** with the appropriate permission. |
+| A backup is partial | Inspect omitted files locally. Correct access, rerun and check for a newer complete point. |
+| A control is missing | Check your console role and `sovrel agent permissions` on the device. Only grant the action you need. |
+| An update is pending | Check the rollout window and local update policy. Let active operations finish. |
+
+Review **Alerts** after the next scheduled run. Clearing an alert does not recover an omitted file. Confirm recovery by [restoring a file](../README.md#first-backup-and-restore) on the device.
+
 ## What the console receives
 
 The agent reports device and plan names, platform, version, schedule, protection and retention information, activity counters, restore point identifiers and limited task history. Backup contents, repository credentials, private recovery keys, database names and raw logs stay off the console. Use non-sensitive plan names.
@@ -55,7 +71,7 @@ On an existing device without update permission, run the matching command locall
 
 Use `agent control updates off` to revoke this permission. Local scheduled updates remain independent. A local grant permits checking for the newest compatible signed release on the existing channel. The console cannot supply an executable, address, release tag or shell command.
 
-In **Agents**, open the machine and choose **Update**, or open **Updates → Update all agents** to select a project and machines. Choose the number per wave, a local start time and a window from 5 minutes to 24 hours. An administrator with a recent login confirms with a fresh authenticator code. Scheduled requests survive sign-out. Cancel pending requests in the console to stop future launches.
+In **Agents**, open the machine and choose **Update**, or open **Agents → Updates → Update all agents** to select a project and machines. Choose the number per wave, a local start time and a window from 5 minutes to 24 hours. An administrator with a recent login confirms with a fresh authenticator code. Scheduled requests survive sign-out. Cancel pending requests in the console to stop future launches.
 
 The window limits when an idle agent can accept an update. A running installation can finish later. Each wave waits for the preceding agents to report an up-to-date installation or reconnect on the new version. Failures and missing confirmations stop later waves. Review the history and resolve the problem before scheduling a new rollout. Existing backups and restores take priority. Failed executable health checks trigger local rollback. A missing heartbeat alone does not trigger a downgrade. An open desktop app uses the installed version on its next launch.
 

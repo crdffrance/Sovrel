@@ -210,6 +210,10 @@ func TestSourceAddPreservesInlineCredentials(t *testing.T) {
 	if err := os.WriteFile(file, []byte(config), 0640); err != nil {
 		t.Fatal(err)
 	}
+	// Set the exact fixture permissions even with a restrictive umask.
+	if err := os.Chmod(file, 0640); err != nil {
+		t.Fatal(err)
+	}
 	var output bytes.Buffer
 	if err := Run(context.Background(), []string{"--config", file, "source", "add", source}, &output, io.Discard); err != nil {
 		t.Fatal(err)
@@ -259,6 +263,10 @@ func TestInlineS3CredentialsRequireProtectedConfig(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "config.yaml")
 	config := []byte("host: test\nrepository: {bucket: test, access_key_id: access, secret_access_key: secret}\ncache_dir: /tmp/sovrel-cache\nbackups: []\n")
 	if err := os.WriteFile(file, config, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Set the exact fixture permissions even with a restrictive umask.
+	if err := os.Chmod(file, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readConfig(file); err == nil {
