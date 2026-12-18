@@ -49,3 +49,30 @@ func TestConsoleInventoryProjection(t *testing.T) {
 		t.Fatal("heartbeat exceeded cap or local state altered")
 	}
 }
+
+func TestConsoleLatestPartialCounters(t *testing.T) {
+	dir := t.TempDir()
+	file := dir + "/agent.yaml"
+	c := Config{CacheDir: dir, Jobs: []model.Job{{Name: "files", Path: dir}}}
+	m := managedPlan{Plan: "default", Active: fleet.Settings{Backup: "daily"}}
+	a := connection{ID: "test", ObserveOnly: true}
+	now := time.Now()
+	old := now.Add(-time.Hour)
+	if err := saveDaemonState(dir, daemonState{PID: 1, LastPartial: old, LastSuccess: old, SkippedSourceEntries: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveManualPartial(dir, now, PartialBackupError{SkippedSourceEntries: 1}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := collectStatus(file, file, c, m, a)
+	if err != nil || p.Live == nil || p.Live.Ops == nil || p.Issue != "partial" || p.Live.Ops.Skipped != 1 || !p.LastPartial.Equal(now) {
+		t.Fatal("different manual result and counters", err)
+	}
+	if err := saveManualBackup(dir, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	p, err = collectStatus(file, file, c, m, a)
+	if err != nil || p.Live == nil || p.Live.Ops == nil || p.Issue == "partial" || p.Live.Ops.Skipped != 0 {
+		t.Fatal("stale omission count", err)
+	}
+}

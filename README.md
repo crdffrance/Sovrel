@@ -24,7 +24,11 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 | Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
 | Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
 
-## What’s new in 0.2.7
+## What’s new in 0.4.0
+
+**Follow agent activity in Sovrel Console.** Paired plans report live progress, skipped files, cache space and restore test results. Administrators can grant separate permissions for signed schedules and immediate backups of selected jobs. Run `sovrel agent control` to review the permissions on this device. [See the controls and shared data](docs/agent-console.md#local-controls).
+
+### Console pairing in 0.2.7
 
 **Optional Sovrel Console pairing.** Run `sovrel agent pair` and paste the invitation into the hidden prompt. New associations monitor only the plans you choose. To verify the connection, run `sovrel agent connection --test`. [Review what the agent shares and how to delegate management](docs/agent-console.md).
 

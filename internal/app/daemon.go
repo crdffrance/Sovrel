@@ -38,6 +38,10 @@ func agentIdentity() string {
 }
 
 type daemonState struct {
+	ActiveRun       *fleet.Run `json:"active_run,omitempty"`
+	traceJobs       map[string]string
+	terminal        cliTarget
+	Live            liveState `json:"console_live,omitzero"`
 	cyclePoints     []fleet.Point
 	cyclePointCount int
 	cycleUploaded   int64         // bytes across completed jobs in the current scheduled backup
@@ -326,7 +330,11 @@ func plannedBackup(now time.Time, state daemonState, c Config) time.Time {
 	if last.IsZero() {
 		return now
 	}
-	return last.Add(interval)
+	next := last.Add(interval)
+	if next.Before(c.consoleNotBefore) {
+		return c.consoleNotBefore
+	}
+	return next
 }
 
 // Compute against the current configuration even if the agent has not yet
@@ -419,6 +427,8 @@ func waitDaemonConfig(ctx context.Context, drain <-chan struct{}, path string, p
 			return
 		case <-drain:
 			return
+		case <-liveSignal(path):
+			return
 		case <-timer.C:
 			return
 		case <-poll.C:
@@ -465,6 +475,21 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 	if err != nil {
 		return err
 	}
+	base, _ := ctx.Value(liveProfileKey{}).(string)
+	if base == "" {
+		base = configPath
+	}
+	unregister := registerLive(configPath)
+	defer unregister()
+	var live liveRunner
+	defer live.stop()
+	if state.Live.Result == "running" {
+		state.Live.Result = "interrupted"
+	}
+	if state.ActiveRun != nil && state.Running != "" {
+		rememberCycle(&state, state.Running, state.ActiveRun.At, time.Now(), context.Canceled)
+	}
+	state.Live.Origin, state.Live.Source = "", ""
 	state.Account = agentIdentity()
 	state.PID, state.Started, state.Version = os.Getpid(), time.Now(), Version
 	state.Running, state.BackupID, state.BackupProgress = "", "", nil
@@ -571,6 +596,15 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 		if forced {
 			task, next = "backup", now
 		}
+		if task == "" || next.After(now) {
+			ran, err := live.poll(ctx, drain, slots, base, configPath, updated, &state, out, log, journal)
+			if err != nil {
+				return err
+			}
+			if ran {
+				continue
+			}
+		}
 		if task != "" && !next.After(now) {
 			select {
 			case <-drain:
@@ -601,6 +635,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				continue
 			}
 			state.Running = task
+			state.beginReport(base, configPath, updated, task, now, len(updated.Jobs), 0)
 			switch task {
 			case "backup":
 				triggers.consume()
@@ -637,6 +672,9 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				journal.info("Starting scheduled retention cleanup...")
 				command = []string{"--config", configPath, "prune", "--apply"}
 			}
+			if task != "backup" && state.ActiveRun != nil {
+				taskCtx = observeDaemonBackup(taskCtx, c.CacheDir, &state, journal)
+			}
 			runErr := Run(context.WithValue(taskCtx, scheduledTaskKey{}, true), command, out, log)
 			cancelled := errors.Is(runErr, context.Canceled) && errors.Is(context.Cause(taskCtx), errScheduledBackupCancelled)
 			finishTask()
@@ -644,8 +682,8 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				return nil
 			}
 			finished := time.Now()
-			if _, e := os.Lstat(configPath + ".console"); e == nil {
-				rememberCycle(&state, task, now, finished, runErr)
+			rememberCycle(&state, task, now, finished, runErr)
+			if _, e := os.Lstat(readRecordPath(configPath + ".console")); e == nil {
 				if runErr == nil && !forced && (task == "backup" || task == "verify") {
 					if e = promoteAfterSuccess(configPath, task, now, finished); e != nil {
 						journal.warn("Console change not applied. Check local permissions.")
@@ -710,6 +748,9 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 		}
 		if c.OnReconnect || c.WatchChanges {
 			wait = min(wait, 10*time.Second)
+		}
+		if live.revision > 0 {
+			wait = min(wait, 2*time.Second)
 		}
 		if wait <= 0 {
 			continue
@@ -875,7 +916,7 @@ func enableAgentService(ctx context.Context, configPath, account string, out io.
 func runDaemonCommand(ctx context.Context, configPath string, args []string, out, log io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
-		case "pair", "permissions", "connection", "unpair":
+		case "pair", "permissions", "connection", "unpair", "control":
 			return consoleCommand(ctx, configPath, args, os.Stdin, out)
 		}
 	}

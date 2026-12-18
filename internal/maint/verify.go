@@ -118,13 +118,13 @@ func writeVerificationFile(dir, path string, b []byte) error {
 // Verify authenticates the complete metadata graph and a deterministic share
 // of remaining packs. A full pass alone clears a repository-wide corruption latch.
 func Verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, workerLimit ...int) error {
-	return verify(ctx, s, v, cacheDir, days, full, nil, nil, workerLimit...)
+	return verify(ctx, s, v, cacheDir, days, full, nil, nil, nil, workerLimit...)
 }
 
 // VerifyWithProgress reports authenticated pack reads after metadata checks.
 // The callback runs serially, outside repository worker goroutines.
 func VerifyWithProgress(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), workerLimit ...int) error {
-	return verify(ctx, s, v, cacheDir, days, full, progress, nil, workerLimit...)
+	return verify(ctx, s, v, cacheDir, days, full, progress, nil, nil, workerLimit...)
 }
 
 // VerifyWithRestoreTest also exercises writing and re-reading local data.
@@ -133,10 +133,19 @@ func VerifyWithRestoreTest(ctx context.Context, s store.Store, v *vault.Vault, c
 	if report == nil {
 		report = func(RestoreTestResult) {}
 	}
-	return verify(ctx, s, v, cacheDir, days, full, progress, report, workers)
+	return verify(ctx, s, v, cacheDir, days, full, progress, report, nil, workers)
 }
 
-func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), test func(RestoreTestResult), workerLimit ...int) (err error) {
+// CheckSnapshots samples only the newly committed snapshots supplied by
+// the local backup loop. It does not advance the scheduled verification cycle.
+func CheckSnapshots(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, targets map[string]bool, report func(RestoreTestResult), workers int) error {
+	if len(targets) == 0 || report == nil {
+		return errors.New("missing snapshot selection")
+	}
+	return verify(ctx, s, v, cacheDir, days, false, nil, report, targets, workers)
+}
+
+func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, full bool, progress func(done, total int), test func(RestoreTestResult), targets map[string]bool, workerLimit ...int) (err error) {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
@@ -170,7 +179,7 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	samples := make(map[sampleKey]sample)
 	if err := scanSnapshots(ctx, s, v, c, workers, func(snap model.Snapshot) error {
 		committed[snap.ID] = true
-		if test != nil {
+		if test != nil && (targets == nil || targets[snap.ID]) {
 			chooseSample(samples, snap, c, now.Unix()/86400)
 		}
 		return nil
@@ -193,6 +202,9 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 		if err := testRestoreSamples(ctx, s, v, cacheDir, c, workers, samples, test); err != nil {
 			return fmt.Errorf("restore test: %w", err)
 		}
+	}
+	if targets != nil {
+		return nil
 	}
 	state.Committed = committed
 	state.Days = days

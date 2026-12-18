@@ -383,6 +383,8 @@ Generate the offline identity in a private directory on a trusted device with `s
 
 Use `sovrel agent pair` to connect selected plans in monitoring mode. Paste the complete invitation at the hidden prompt and confirm the matching code. Run `sovrel agent connection --test` to check authentication and `sovrel agent permissions` to review access. [Pairing, optional management and revocation](agent-console.md).
 
+Use `sovrel agent control` on a paired device to see the current grants and local job numbers. For example, `sovrel agent control immediate on` allows signed backup requests for paired plans. Use `sovrel agent control immediate off` to withdraw that grant. [Review all controls](agent-console.md#local-controls) before enabling access.
+
 ### Agent startup
 
 On new installations the agent starts immediately and at machine boot. It waits for a configured plan. A scheduled plan runs when due, even with the desktop window closed. Starting the graphical interface at sign-in is a separate preference. An encrypted home directory or a network source must be available before the agent can read it.

@@ -25,7 +25,7 @@ import (
 )
 
 type Config struct {
-	consoleNotBefore    time.Time             // local guard for changes to a daily schedule
+	consoleNotBefore    time.Time             // local guard for changes to the backup cadence
 	AutoRepair          bool                  `yaml:"auto_repair,omitempty"`
 	CheckRecoveryPhrase bool                  `yaml:"check_recovery_phrase,omitempty"`
 	Alerts              *AlertSettings        `yaml:"alerts,omitempty"`
@@ -393,7 +393,10 @@ func readConfig(path string) (Config, error) {
 func (c Config) skipLockedFiles() bool { return c.SkipLockedFiles == nil || *c.SkipLockedFiles }
 
 func (c Config) options(configPath string) model.Options {
-	exclude := []string{configPath + ".connection-status", configPath + ".connection", configPath + ".console", configPath, c.CacheDir, c.LocalVault, c.SecretFile, c.PublicKey, c.Repository.LocalPath}
+	exclude := []string{configPath + ".labels", configPath + ".controls", configPath + ".last-start", configPath + ".timetable", configPath + ".connection-status", configPath + ".connection", configPath + ".console", configPath, c.CacheDir, c.LocalVault, c.SecretFile, c.PublicKey, c.Repository.LocalPath}
+	if systemRecord(configPath+".console") != configPath+".console" {
+		exclude = append(exclude, consoleStateDir)
+	}
 	if c.Replica != nil {
 		exclude = append(exclude, c.Replica.LocalPath)
 		if c.Replica.Remote != nil {

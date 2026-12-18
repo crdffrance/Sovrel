@@ -29,7 +29,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.2.7"
+var Version = "0.4.0"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -110,6 +110,8 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
   backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
+  agent control [schedules|immediate|discovery|protection on|off]  inspect or change local grants
+  agent control label PLAN NUMBER LABEL|--clear  set or remove a shared display label
   agent pair [--manage]                 paste the console invitation privately (monitoring by default)
   agent connection [--test] | permissions | unpair
   agent run [--all] | status | schedule | enable [--user sovrel|root] | disable | secure
@@ -152,6 +154,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	defer prepareTerminal(out)()
 	defer prepareTerminal(log)()
 	journal := newRunLog(log)
+	journal.feed = attachCLI(ctx)
+	if journal.feed != nil {
+		defer func() { journal.feed.finish(err) }()
+	}
 	defer func() {
 		switch err.(type) {
 		case PartialBackupError, maint.PartialRestoreError:
@@ -415,7 +421,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		if *planName != "default" && len(args) > 0 {
 			switch args[0] {
-			case "pair", "connection", "permissions", "unpair":
+			case "pair", "connection", "permissions", "unpair", "control":
 				return errors.New("console pairing belongs to the agent profile. Omit --plan and select plans during pairing")
 			}
 		}
@@ -711,7 +717,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 	}
 	var skippedDelegated int64
-	if cmd == "backup" && isScheduledTask(ctx) && all && !filesOnly {
+	livePick, liveBackup := ctx.Value(liveSelectionKey{}).(liveSelection)
+	if liveBackup && livePick.Binding != binding(c) {
+		return errPolicy
+	}
+	if cmd == "backup" && isScheduledTask(ctx) && all && !filesOnly && livePick.Job == "" && livePick.Jobs == nil {
 		if m, e := managed(*file, c); e == nil && len(m.Active.Folders) > 0 {
 			extra, _, e := m.sources(*file, c, m.Active.Folders, m.IDs)
 			if e == nil {
@@ -777,6 +787,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			selected[name] = true
 		}
 		for _, j := range c.Jobs {
+			if (livePick.Jobs != nil && !livePick.Jobs[j.Name]) || livePick.Job != "" && j.Name != livePick.Job {
+				continue
+			}
 			if binlogsOnly && (j.Database == nil || j.Database.PITRBase == "") {
 				continue
 			}
@@ -786,6 +799,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				}
 				jobs = append(jobs, j)
 			}
+		}
+		if livePick.Jobs != nil && len(jobs) != len(livePick.Jobs) {
+			return errPolicy
 		}
 		if len(jobs) == 0 {
 			if binlogsOnly {
@@ -1019,6 +1035,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		return maint.VerifyWithRestoreTest(ctx, repo, v, cache, c.VerifyDays, full, progress, func(result maint.RestoreTestResult) {
 			if result.Skipped {
+				observation(ctx, result.Job, "empty", 0, false)
 				journal.info("Restore test skipped for %q. No nonempty files.", result.Job)
 				return
 			}
@@ -1028,6 +1045,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 			if !offlineRecovery {
 				recordDrill(c, result.Snapshot, result.Job, kind, 0)
+				observation(ctx, result.Job, checkKind(kind), result.Bytes, false)
 			}
 			journal.success("Restore test passed for %q (%s, %d bytes, snapshot %s).", result.Job, kind, result.Bytes, result.Snapshot)
 		}, workers)
@@ -1083,6 +1101,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 					kind = "Full restore + SQL drill"
 				}
 				recordDrill(c, id, job, kind, elapsed)
+				observation(ctx, job, checkKind(kind), 0, false)
 			}
 			journal.success("Restore drill passed for %q in %s (snapshot %s).", job, elapsed.Round(time.Millisecond), id)
 		})
@@ -1222,7 +1241,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return maint.PruneWithPolicy(ctx, s, v, c.Host, retention, false, out, workers)
 	}
 	var failures []error
+	targets := map[string]bool{}
 	partial := PartialBackupError{SkippedSourceEntries: skippedDelegated}
+	if skippedDelegated > 0 {
+		observation(ctx, "", "skipped", skippedDelegated, false)
+	}
 	observer, _ := ctx.Value(progressObserverKey{}).(func(OperationProgress))
 	for _, j := range jobs {
 		if ctx.Err() != nil {
@@ -1231,7 +1254,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		jobStarted := time.Now()
 		var count, total int64
 		var cachedEstimate bool
-		reportOperation(ctx, OperationProgress{Phase: PhasePrepare, Job: j.Name})
+		reportOperation(ctx, OperationProgress{Phase: PhasePrepare, Job: j.Name, consoleTotal: len(jobs)})
 		if j.Capture != nil {
 			journal.info("Preparing %s for %s...", j.Capture.Kind, j.Name)
 			if j.Capture.Kind == "inventory" {
@@ -1261,6 +1284,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				var estimateErr error
 				count, total, estimateErr = engine.Estimate(ctx, opt, j)
 				if estimateErr != nil {
+					observation(ctx, j.Name, "estimate", 0, false)
 					journal.warn("Size estimate unavailable: %v", estimateErr)
 				} else {
 					journal.info("Index complete: %d file%s, about %s.", count, pluralSuffix(count), readableBytes(total))
@@ -1273,6 +1297,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		var e error
 		progress := newBackupProgress(log, j.Name, count, total)
 		progress.approx = cachedEstimate
+		progress.feed = journal.feed
 		if c.Repository.Bucket != "" && c.Replica == nil {
 			progress.sink = "S3"
 		} else {
@@ -1326,6 +1351,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		journal.progress = nil
 		journal.mu.Unlock()
 		if e != nil {
+			observation(ctx, j.Name, faultCode(e), 0, true)
 			msg := fmt.Errorf("%s: %w", j.Name, e)
 			journal.warn("Backup %s stopped: %v", j.Name, e)
 			failures = append(failures, msg)
@@ -1333,6 +1359,17 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				break // The session could not be recovered safely.
 			}
 			continue
+		}
+		if livePick.Check {
+			targets[snap.ID] = true
+		}
+		if livePick.Hold {
+			if pinErr := protectPoint(c, snap.ID, time.Now()); pinErr != nil {
+				observation(ctx, j.Name, "hold-failed", 0, false)
+				failures = append(failures, pinErr)
+			} else {
+				observation(ctx, j.Name, "protected", 24, false)
+			}
 		}
 		if e := recordBackup(c, snap, stats); e != nil {
 			journal.warn("Could not save local protection history: %v", e)
@@ -1366,6 +1403,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if partial.OmittedEntries() > 0 {
 		return partial
+	}
+	if livePick.Check {
+		return checkNewPoints(ctx, c, targets, func(report func(maint.RestoreTestResult)) error {
+			return maint.CheckSnapshots(ctx, s, v, cache, c.VerifyDays, targets, report, workers)
+		})
 	}
 	journal.success("Backup completed successfully. Run verify and prune separately.")
 	return nil

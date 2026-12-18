@@ -18,6 +18,7 @@ type runLog struct {
 	debug    bool
 	secrets  []string
 	progress *backupProgress
+	feed     *cliFeed
 }
 
 func newRunLog(out io.Writer) *runLog {
@@ -66,6 +67,7 @@ func (l *runLog) write(level, style, format string, args ...any) {
 }
 
 func (l *runLog) writeLocked(level, style, format string, args ...any) {
+	l.feed.capture(level, format, args...)
 	message := l.redact(fmt.Sprintf(format, args...))
 	message = strings.ReplaceAll(message, "\r", "\\r")
 	message = strings.ReplaceAll(message, "\x1b", "\\x1b")
