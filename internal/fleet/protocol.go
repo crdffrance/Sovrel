@@ -63,6 +63,8 @@ type Point struct {
 const MaxPoints = 16
 
 type SourceSummary struct {
+	Paths []string `json:",omitempty"`
+	Table string   `json:",omitempty"`
 	Names []string
 	Total int
 }

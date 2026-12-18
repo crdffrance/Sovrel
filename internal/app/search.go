@@ -175,5 +175,10 @@ func searchPlan(ctx context.Context, base string, plan Plan, needle string, limi
 	}
 	op, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	return (DesktopHistory{ConfigPath: plan.Config}).SearchRestoreFiles(op, needle, limit)
+	op, observer := startCLIReport(op, base, plan.Config, c, "search", nil, newRunLog(io.Discard))
+	hits, err := (DesktopHistory{ConfigPath: plan.Config}).SearchRestoreFiles(op, needle, limit)
+	if observer != nil {
+		observer.finish(err)
+	}
+	return hits, err
 }

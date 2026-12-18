@@ -45,12 +45,13 @@ If contact fails, check the device clock, server address, access rules, certific
 
 ### Optional private metadata
 
-Upgrade the console first. Both controls below are off by default and remain off after `agent control all on` unless previously enabled. They apply across the managed paired plans. A monitoring-only connection cannot grant them. Run only the command you need on the device, as its plan owner.
+Upgrade the console first. These controls are off by default and remain off after `agent control all on` unless previously enabled. They apply across the managed paired plans. A monitoring-only connection cannot grant them. Run only the command you need on the device, as its plan owner.
 
 - `sovrel agent control names on` shares folder basenames and database names with administrators. If names might disclose confidential information, keep this off and label individual jobs instead.
+- `sovrel agent control names full` shows absolute source paths such as `/var/www` together with database names and engines. For a table-specific backup, enable `sovrel agent control tables on` too to display the table. Use `names on` to return to short names or `names off` to hide both. Existing permissions never expand on upgrade. This setting grants no additional folder access.
 - `sovrel agent control explore on` allows administrators to request listings of delegated folders, local SQL databases and tables, and file names and sizes inside reported snapshots of current jobs. A listing can reveal sensitive names. SQL discovery uses local socket clients and simple identifiers. PostgreSQL table discovery covers the public schema. No file content, query results from application tables, arbitrary shell commands or repository keys are exchanged.
 
-Use `off` in place of `on` to revoke either control. The agent checks signed requests against the plan, permission and a 90-second deadline. Administrators can prepare SQL jobs or file jobs with exclusions in **Add source**. Review and run the generated commands locally. A selected table becomes its own job. Select the entire database for a single export. Delegated folder proposals can be sent directly to the agent. A proposed frequency applies to the whole plan.
+Use `off` to revoke a control. Shared source details are available to administrators for up to five minutes after the last report. They can appear in terminal copies or exports. A legacy console may show only short names. The agent checks signed requests against the plan, permission and a 90-second deadline. Administrators can prepare SQL jobs or file jobs with exclusions in **Add source**. Review and run the generated commands locally. A selected table becomes its own job. Select the entire database for a single export. Delegated folder proposals can be sent directly to the agent. A proposed frequency applies to the whole plan.
 
 ## Check your first backup
 
@@ -68,13 +69,23 @@ Review **Alerts** after the next scheduled run. Clearing an alert does not recov
 
 ## What the console receives
 
-The agent reports device and plan names, platform, version, schedule, protection and retention information, activity counters, restore point identifiers and limited task history. Backup contents, repository credentials, private recovery keys, database names and raw logs stay off the console. Use non-sensitive plan names.
+The agent reports device and plan names, platform, version, schedule, protection and retention information, activity counters, restore point identifiers and limited task history. Backup contents, repository credentials, private recovery keys and raw logs stay off the console. Use non-sensitive plan names.
 
 From v0.4.0, use a console that supports live agent reports. Reports include job types and opaque identifiers, optional labels, operation stages, transfer statistics, skipped item counts, failure categories, restore test results, cache disk space, time zone offsets and certificate expiry. The live feed sends selected events with validated values. It cannot run shell commands. Choose labels that reveal no private information.
 
+### Follow a CLI operation
+
+Run the updated console, a paired background agent and the matching CLI. From the same local profile and plan, run `sovrel backup --all` or `sovrel backup JOB`, including over SSH. Open **Servers → Open** and select **Live CLI** as an administrator. The origin is **CLI**. Automatic jobs and requests signed by the console keep their own origin. There is no remote shell.
+
+The same view covers `restore`, `verify`, `prune`, backup and cleanup previews, `snapshots`, `status` and file searches. It shows the current source, phase, available counters, throughput and estimated time when the total and rate are known. Estimates can change. Restore points are counted only after commit. A preview is not a successful backup or deletion. A manual operation does not fulfill a scheduled request.
+
+The agent normally reports every two seconds. A short job may appear only in history. If the service stops or loses connectivity, the CLI continues locally. Recent results are replayed when the service reconnects, not the entire terminal stream. The journal keeps 16 recent results per slot, with up to four concurrent invocations, and a heartbeat carries up to 32 recent results per plan. One operation per plan can be shown live at a time. An abandoned operation is marked interrupted when the agent observes its released process lock.
+
+Only paired plan operations are shared. Offline recovery with a separate identity or phrase file, setup commands, shell input, CLI arguments, search terms, restore destinations and raw error text are excluded. Grant source and table visibility separately on the device. Install the console before upgrading agents. Older consoles can omit newer operation types.
+
 ### Live SQL table names
 
-Upgrade the console first. Table names are hidden by default. To share them for subsequent **agent-run** SQL backups, run `sovrel agent control tables on` on the device. Administrators can see simple identifiers (up to 64 letters, digits, underscores or hyphens) in the live terminal. Other identifiers remain masked. This does not send rows or queries. Names can reveal internal information and may appear in copies and exports of the terminal.
+Upgrade the console first. Table names are hidden by default. To share them for subsequent SQL backups started by the agent or the CLI, run `sovrel agent control tables on` on the device. Administrators can see simple identifiers (up to 64 letters, digits, underscores or hyphens) in the live terminal. Other identifiers remain masked. This does not send rows or queries. Names can reveal internal information and may appear in copies and exports of the terminal.
 
 Use `sovrel agent control tables off` to stop sharing. This cannot retract previously delivered lines. The `all on` command leaves this privacy choice unchanged, and `all off` revokes it.
 

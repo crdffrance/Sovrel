@@ -63,6 +63,14 @@ var displayName = regexp.MustCompile("^[\\p{L}\\p{N}][\\p{L}\\p{N} _()-]{0,39}$"
 
 func DisplayName(v string) bool { return displayName.MatchString(v) && strings.TrimSpace(v) == v }
 func JobID(s string) bool       { return len(s) == 32 && strings.Trim(s, "0123456789abcdef") == "" }
+func ValidTask(task string) bool {
+	switch task {
+	case "backup", "restore", "prune", "verify", "dry-run", "status", "preview", "snapshots", "search":
+		return true
+	}
+	return false
+}
+
 func (r *Run) Valid() bool {
 	if r == nil {
 		return true
@@ -78,9 +86,7 @@ func (r *Run) Valid() bool {
 			return false
 		}
 	}
-	switch r.Task {
-	case "backup", "verify", "prune":
-	default:
+	if !ValidTask(r.Task) {
 		return false
 	}
 	for _, line := range r.Lines {
@@ -88,7 +94,7 @@ func (r *Run) Valid() bool {
 			return false
 		}
 		switch line.Code {
-		case "start", "connect", "prepare", "transfer", "commit", "saved", "locked", "skipped", "changes", "io", "denied", "missing", "busy", "network", "timeout", "space", "readonly", "dns", "certificate", "sql-exit", "quota", "failed", "interrupted", "partial", "complete", "verify", "sample", "chunk", "full", "sql", "empty", "protected", "prune", "unchecked", "inspection", "hold-failed", "estimate":
+		case "start", "restore", "destination", "retention", "connect", "prepare", "transfer", "commit", "saved", "locked", "skipped", "changes", "io", "denied", "missing", "busy", "network", "timeout", "space", "readonly", "dns", "certificate", "sql-exit", "quota", "failed", "interrupted", "partial", "complete", "verify", "sample", "chunk", "full", "sql", "empty", "protected", "prune", "unchecked", "inspection", "hold-failed", "estimate":
 		default:
 			return false
 		}
