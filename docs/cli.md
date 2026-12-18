@@ -132,11 +132,13 @@ With the GitHub CLI you can also verify provenance using `gh attestation verify 
 | Preview a folder | `sovrel backup files --path /srv/photos --dry-run` |
 | Save and back up a folder | `sovrel backup files --path /srv/photos --name photos` |
 | Save a folder for a later run | `sovrel backup files --path /srv/photos --configure` |
-| List configured folders | `sovrel list files` |
+| List local and active delegated folders | `sovrel list files` |
 | Stop scheduling a folder | `sovrel delete files --name photos` or `sovrel delete files --path /srv/photos` |
 | Back up all folders | `sovrel backup files --all` |
 | Back up all folders and database jobs | `sovrel backup --all` |
 | List committed restore points by date | `sovrel restore list` |
+| Browse the newest point for a job | `sovrel restore browse latest --job photos` |
+| Inspect an archived folder recursively | `sovrel restore browse FULL_ID --path photos/Album --recursive` |
 | Restore the most recent point for a source | `sovrel restore files --name photos --path /tmp/sovrel-restore --latest` |
 | Restore part of a specific point | `sovrel restore FULL_ID --to /tmp/sovrel-restore --path photos/Album` |
 | Restore several paths in one resumable operation | `sovrel restore FULL_ID --to /tmp/sovrel-restore --paths-json '["photos/a.txt","photos/b.txt"]'` |
@@ -144,6 +146,20 @@ With the GitHub CLI you can also verify provenance using `gh attestation verify 
 | Run a rolling or full integrity check | `sovrel verify` or `sovrel verify --full` |
 | Keep daily, weekly and monthly points | `sovrel retention set --daily 7 --weekly 4 --monthly 12` |
 | Preview or apply retention | `sovrel prune --dry-run` or `sovrel prune --apply` |
+
+### Browse and restore a folder
+
+Run these commands on the server as the backup account. For another plan, insert `--plan NAME` immediately after `sovrel`. Replace `FULL_ID` with the complete identifier from the dated list. Browse the archive one directory at a time and use the exact archived path, including the root name.
+
+```sh
+sovrel list files
+sovrel restore list
+sovrel restore browse FULL_ID
+sovrel restore browse FULL_ID --path photos
+sovrel restore FULL_ID --path "photos/Family album" --to /tmp/photos-recovered
+```
+
+Browsing reads the snapshot metadata. It works even after the source has been removed. The output shows entry types, byte sizes and quoted paths. Check the warning on partial points. A missing file may exist in an earlier point. Use `sovrel search TEXT` to find versions. Use `--recursive` for all descendants. Without an ID, the newest matching point is chosen. An absolute path such as `--path /srv/photos` requires a current source mapping. Using the same explicit ID for browsing and restoring avoids selecting a newer version by accident.
 
 Use a new restore destination. Sovrel preserves existing files at the destination. In a restore request, an original absolute file path is resolved from the configured source. A path within an explicit snapshot starts with its source alias. Removing a source stops future backups and leaves its existing restore points in the repository.
 
@@ -381,7 +397,7 @@ Generate the offline identity in a private directory on a trusted device with `s
 
 ### Console pairing
 
-Use `sovrel agent pair` for all five controls and plan scheduling, or `sovrel agent pair --monitor` for monitoring alone. These defaults apply only to new connections in this source tree. Versions through v0.4.2 default to monitoring. Paste the complete invitation at the hidden prompt and confirm the matching code. Run `sovrel agent connection --test` to check authentication and `sovrel agent permissions` to review access. [Pairing, optional management and revocation](agent-console.md).
+Use `sovrel agent pair` for all five controls and plan scheduling, or `sovrel agent pair --monitor` for monitoring alone. These defaults apply only to new connections from v0.4.3 onward. Versions through v0.4.2 default to monitoring. Paste the complete invitation at the hidden prompt and confirm the matching code. Run `sovrel agent connection --test` to check authentication and `sovrel agent permissions` to review access. [Pairing, optional management and revocation](agent-console.md).
 
 Use `sovrel agent control` on a paired device to see the current grants and local job numbers. Use `sovrel agent control all on` or `sovrel agent control all off` to change the five controls without changing the pairing mode. For example, `sovrel agent control immediate on` allows signed backup requests for paired plans. Use `sovrel agent control immediate off` to withdraw that grant. [Review all controls](agent-console.md#local-controls) before enabling access.
 

@@ -177,7 +177,14 @@ jobs:
       - name: Test packaged Windows CLI backup and restore
         if: matrix.platform == 'windows'
         shell: pwsh
-        run: ./tests/cli-windows-e2e.ps1 -Binary (Resolve-Path stage/sovrel.exe).Path
+        run: |
+          $env:SOVREL_TEST_MATRIX_CLI = (Resolve-Path stage/sovrel.exe).Path
+          ./tests/cli-windows-e2e.ps1 -Binary $env:SOVREL_TEST_MATRIX_CLI
+          go test -mod=readonly -count=1 -timeout=5m -v -run '^TestPackagedRecovery$' ./internal/app
+      - name: Check Windows console pairing, permissions and signed requests
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: go test -mod=readonly -count=1 -run '^Test(Console|Live|Terminal|PinnedTLS|SignedPolicies|ClosedProtocol)' ./internal/app ./internal/fleet
       - name: Reject a writable legacy Windows install tree
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -479,7 +486,10 @@ jobs:
       - name: Test packaged macOS CLI backup and restore
         if: matrix.platform == 'macos' && matrix.arch == 'amd64'
         shell: bash
-        run: bash tests/cli-platform-e2e.sh "$PWD/stage/sovrel"
+        run: |
+          export SOVREL_TEST_MATRIX_CLI="$PWD/stage/sovrel"
+          bash tests/cli-platform-e2e.sh "$SOVREL_TEST_MATRIX_CLI"
+          go test -mod=readonly -count=1 -timeout=5m -v -run '^TestPackagedRecovery$' ./internal/app
       - name: Smoke test macOS installation and removal
         if: matrix.platform == 'macos' && matrix.arch == 'amd64'
         shell: bash

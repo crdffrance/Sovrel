@@ -78,3 +78,24 @@ func TestConsoleCapacityAndAliases(t *testing.T) {
 		t.Fatal("valid display name")
 	}
 }
+
+func TestTableDisclosureIsExplicit(t *testing.T) {
+	base := t.TempDir() + "/test"
+	a := connection{ID: "test"}
+	for _, step := range []struct {
+		key, val string
+		want     bool
+	}{{"all", "on", false}, {"tables", "on", true}, {"tables", "off", false}, {"tables", "on", true}, {"all", "off", false}} {
+		if err := controlCommand(base, a, []string{step.key, step.val}, io.Discard); err != nil || controls(base, a).Tables != step.want {
+			t.Fatal(step, err)
+		}
+	}
+	f := &cliFeed{target: cliTarget{tables: true, at: time.Now(), jobs: map[string]string{"db": strings.Repeat("a", 32)}}, queue: make(chan fleet.TerminalLine, 4)}
+	for _, name := range []string{"orders_2026", "données", "../key", "user\nhidden", strings.Repeat("X", 65)} {
+		f.capture("INFO", "Exporting %s table %q...", "db", name)
+		l := <-f.queue
+		if strings.Contains(l.Render(), name) != (name == "orders_2026" || name == "données") {
+			t.Fatal(l)
+		}
+	}
+}

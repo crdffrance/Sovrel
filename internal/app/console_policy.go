@@ -280,7 +280,7 @@ func (m managedPlan) sources(path string, c Config, folders []string, pinned map
 			}
 		}
 		ids[v] = id
-		name := "console-" + fleet.Hash([]byte(dir))[:24]
+		name := delegatedJobName(dir)
 		for _, j := range c.Jobs {
 			if j.Name == name {
 				return nil, nil, errPolicy

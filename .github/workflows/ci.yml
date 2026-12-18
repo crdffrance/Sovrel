@@ -28,7 +28,7 @@ jobs:
       version: main-${{ github.sha }}
 
   recovery:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Read-only jobs on pull requests. Publication remains main-only.
     uses: ./.github/workflows/recovery.yml
 
   publish-main:

@@ -40,7 +40,7 @@ func (s *daemonState) beginReport(base, path string, c Config, task string, at t
 		if task != "backup" {
 			count = 0
 		}
-		s.terminal = cliTarget{base: base, owner: a.ID, plan: plan, at: at, task: task, jobs: s.traceJobs}
+		s.terminal = cliTarget{tables: controls(base, a).Tables, base: base, owner: a.ID, plan: plan, at: at, task: task, jobs: s.traceJobs}
 		s.ActiveRun = &fleet.Run{Task: task, At: at.UTC(), Total: count, Number: request}
 		s.ActiveRun.Add(at, "start", "", 0)
 		return

@@ -402,8 +402,6 @@ func collectStatus(base, path string, c Config, m managedPlan, a connection) (fl
 		p.Issue = "stopped"
 	case s.LastError != "":
 		p.Issue = "failed"
-	case s.LastPartial.After(s.LastComplete):
-		p.Issue = "partial"
 	case s.Verify.LastError != "":
 		p.Issue = "verification"
 	case s.Prune.LastError != "":
@@ -414,6 +412,8 @@ func collectStatus(base, path string, c Config, m managedPlan, a connection) (fl
 		p.Issue = "policy"
 	case c.CleanupPaused:
 		p.Issue = "hold"
+	case s.LastPartial.After(s.LastComplete):
+		p.Issue = "partial"
 	}
 	if m.Status == "pending" && !m.Expires.After(time.Now()) {
 		p.State = "rejected"

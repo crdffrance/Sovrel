@@ -6,6 +6,42 @@ Use the Go version in [go.mod](../go.mod). For a Linux build with UI tests, inst
 
 To rerun a failed tagged release, rerun its existing Actions job. To dispatch the workflow again, select the version tag itself with `gh workflow run release.yml --ref vX.Y.Z`. The builds use the commit selected by the GitHub event. The release workflow checks that the tag points to that commit and is reachable from `main`.
 
+## What runs on a pull request
+
+| Check | Coverage |
+| --- | --- |
+| [Linux packages](../.github/workflows/build.yml) and [desktop packages](../.github/workflows/desktop.yml) | The actual CLI on Linux amd64 and arm64, Windows amd64 and arm64, and Intel macOS. The macOS arm64 package is cross-built on Intel. |
+| [Packaged recovery](../internal/app/packaged_recovery_test.go) | Three independent repositories using AES-256-GCM, XChaCha20-Poly1305 and encryption off. Check a dry run, two versions, added and deleted empty files, a Unicode name, full verification, a temporary restore and retention preview. |
+| Disaster recovery | Remove the local secret and vault. Use a fresh cache and a kit with no cipher in the rescue profile. Reject a wrong fingerprint, compare restored bytes and check that corrupt data fails both verification and restore. Repair the fixture and verify again. |
+| Console client | Check signed requests, pairing defaults, identity, replay prevention, reporting, revocation and update permissions. The Windows workflow explicitly includes these tests alongside the Linux and macOS package suites. |
+| [Recovery and upgrades](#recovery-release-checks) | Exercise interrupted restores, previous releases, SMB, S3 and SQL on disposable systems. |
+
+Use an **absolute path** to a trusted CLI. Each subtest creates its own temporary repository. Without the variable the packaged test skips, so check that all three cases ran.
+
+```sh
+SOVREL_TEST_MATRIX_CLI="$PWD/stage/sovrel" go test -count=1 -timeout=5m -v -run '^TestPackagedRecovery$' ./internal/app
+```
+
+```powershell
+$env:SOVREL_TEST_MATRIX_CLI = (Resolve-Path .\stage\sovrel.exe).Path
+go test -count=1 -timeout=5m -v -run '^TestPackagedRecovery$' ./internal/app
+```
+
+## Console acceptance check
+
+Public CI tests the client and protocol without console credentials. Test a separately deployed console in an isolated environment before rollout. Use synthetic files, disposable invitations and a dedicated account.
+
+1. [Pair the agent](agent-console.md) and check the approval code, device version, permissions and selected plans. Repeat with a separate monitoring-only profile and confirm remote requests are unavailable.
+2. Run a scheduled backup, restore an older file and compare hashes. Check what happens when contact is lost and restored. Verify the last complete point separately from the last contact.
+3. Issue a signed update request while a test backup is active. Check that the installer waits, then confirm the reported version and restore both the older and newer files.
+4. Test alerts and acknowledgement with administrator and viewer roles. Revoke the agent, check that authentication fails and unpair the disposable profile.
+
+## Windows Subsystem for Linux
+
+Run the Linux CLI for the distribution’s architecture in a private directory on its Linux filesystem. Keep the keys, source, cache and repository there. A Windows-mounted drive such as `/mnt/c` has different permission semantics. Run `bash tests/cli-platform-e2e.sh /absolute/path/to/sovrel` and the packaged recovery test above. These checks are separate from native Windows CI.
+
+On WSL 1 the CLI can back up and restore locally. Linux delegation of extra folders requires mount IDs from `statx`. Where unavailable, the agent refuses those folders. Configure sources locally. For automatic backups of Windows data, use the installed Windows agent. A manual run inside WSL does not test startup, systemd or VSS.
+
 ## DSM installer in a disposable container
 
 Run `bash tests/dsm-package.sh /path/to/extracted-dsm-directory` with Docker and a matching native architecture. Preload `debian:bookworm-slim`. CI uses a fresh container from the Debian 12 Go image already downloaded for the build. The test never pulls an image. Only the package is mounted, read-only. The test uses a container-local `/volume1`, disables networking, backs up a Unicode filename, checks a keep-data reinstall and verifies that the external repository survives full removal. This test does not run Synology Task Scheduler.
@@ -148,7 +184,7 @@ The recovery workflow runs a process interruption test using the candidate CLI o
 
 The test backs up 64 MiB of random data, interrupts an offline restore partway through the file, creates a newer point and resumes with `latest`. It checks the original SHA-256, unchanged source, removal of temporary plaintext, informational progress and a full verification with a restore drill. Separate tests in `internal/maint` simulate a write split inside a chunk, two partial files left by repeated interruptions, an interruption after publication and altered data.
 
-The [recovery workflow](../.github/workflows/recovery.yml) runs twice a week, on demand and before main prereleases and tagged releases. On Linux, macOS and Windows it verifies signed archives for the two most recent stable versions, creates temporary backups, replaces the CLI and desktop pair, verifies and restores the data, compares the bytes and rolls back both executables. This checks the update mechanism separately from the native installers.
+The [recovery workflow](../.github/workflows/recovery.yml) runs on pull requests, twice a week, on demand and before main prereleases and tagged releases. On Linux, macOS and Windows it verifies signed archives for the two most recent stable versions, creates temporary backups, replaces the CLI and desktop pair, verifies and restores the data, compares the bytes and rolls back both executables. This checks the update mechanism separately from the native installers.
 
 The Windows job exercises an interrupted SMB connection and a VSS backup of a locked file with DACL restoration. The Linux job uses disposable RustFS buckets for a dropped S3 upload and governance retention, then imports valid and invalid MariaDB dumps without networking. Run these tests only on isolated fixtures. A passing MariaDB test does not certify every MySQL variant or application schema.
 
