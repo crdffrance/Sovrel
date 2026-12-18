@@ -1087,10 +1087,16 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	opt.CacheDir = cache
 	verifyRepository := func(repo store.Store, label string) error {
 		progress := fileProgressLog(ctx, journal, PhaseVerify, label, "packs")
-		if !isScheduledTask(ctx) && !restoreTest {
-			return maint.VerifyWithProgress(ctx, repo, v, cache, c.VerifyDays, full, progress, workers)
+		// Respect the locally approved console schedule. Applied cleanups also
+		// check packs and can be the only scheduled visits to this repository.
+		interval := cadence(effectiveSchedule(*file, c).VerifyInterval)
+		if prune := cadence(c.PruneInterval); !c.CleanupPaused && prune > 0 && (interval == 0 || prune < interval) {
+			interval = prune
 		}
-		return maint.VerifyWithRestoreTest(ctx, repo, v, cache, c.VerifyDays, full, progress, func(result maint.RestoreTestResult) {
+		if !isScheduledTask(ctx) && !restoreTest {
+			return maint.VerifyAtInterval(ctx, repo, v, cache, c.VerifyDays, interval, full, progress, nil, workers)
+		}
+		return maint.VerifyAtInterval(ctx, repo, v, cache, c.VerifyDays, interval, full, progress, func(result maint.RestoreTestResult) {
 			if result.Skipped {
 				observation(ctx, result.Job, "empty", 0, false)
 				journal.info("Restore test skipped for %q. No nonempty files.", result.Job)

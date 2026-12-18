@@ -1,7 +1,11 @@
 package update
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,8 +14,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"sovrel.local/sovrel/internal/privatefile"
+	"sovrel.local/sovrel/internal/vault"
 )
 
 // Exercise the production pair swap, health check and rollback using two real
@@ -133,15 +139,80 @@ func TestRecentDesktopUpgrades(t *testing.T) {
 				t.Fatal(err)
 			}
 			run("verify", "--full", "--restore-drill")
-			run("restore", id, "--to", path("restored"))
-			restored, err := os.ReadFile(path("restored/docs/file"))
-			if err != nil || string(restored) != release.Tag {
-				t.Fatal("restore after upgrade", err)
+			restore := func(name string) {
+				t.Helper()
+				run("restore", id, "--to", path(name))
+				restored, err := os.ReadFile(path(name + "/docs/file"))
+				if err != nil || sha256.Sum256(restored) != sha256.Sum256([]byte(release.Tag)) {
+					t.Fatal("restore SHA-256 mismatch", name, err)
+				}
+			}
+			restore("restored")
+			// A full check alone would conceal an unreadable local ledger.
+			// Force the candidate to checkpoint a large, in-progress cycle.
+			n := checkpointUpgradeLedger(t, dir, id, run)
+			if !strings.Contains(run("status"), fmt.Sprintf("cycle_verified_packs=%d", n)) {
+				t.Fatal("candidate lost verification progress")
 			}
 			if version, err = RollbackDesktopPair(ctx, old); err != nil || version != release.Tag {
 				t.Fatal("rollback", version, err)
 			}
+			status := run("status")
+			if strings.Contains(status, "last_complete_verification=never") {
+				t.Fatal("rollback lost the last complete verification")
+			}
+			run("verify")
+			restore("restored-rollback")
 			run("verify", "--full")
 		})
 	}
+}
+
+// Feed the candidate a sealed checkpoint from an early build that compressed
+// the entire JSON. A normal check on the same UTC day must preserve the set of
+// verified packs and rewrite the ledger in a rollback-readable representation.
+func checkpointUpgradeLedger(t *testing.T, dir, id string, run func(...string) string) int {
+	t.Helper()
+	v, err := vault.Load(filepath.Join(dir, "vault"), filepath.Join(dir, "secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "cache", v.Fingerprint(), "verification-"+v.ID("local/cache", nil)+".bin")
+	const domain = "local/verification-cycle/v1"
+	count := 20000
+	if os.Getenv("SOVREL_LARGE_TEST") == "1" {
+		count = 950000 // The uncompressed set exceeds the v1 64 MiB limit.
+	}
+	for range 2 { // An upgrade test may straddle UTC midnight.
+		now := time.Now().UTC()
+		var buf bytes.Buffer
+		z := gzip.NewWriter(&buf)
+		fmt.Fprintf(z, `{"days":30,"committed":{%q:true},"start":%q,"last_complete":%q,"last_run":%q,"checked":{`,
+			id, now.Format(time.RFC3339), now.Add(-24*time.Hour).Format(time.RFC3339), now.Format(time.DateOnly))
+		for i := range count {
+			if i != 0 {
+				z.Write([]byte(","))
+			}
+			fmt.Fprintf(z, `"%064x":true`, i)
+		}
+		if _, err := z.Write([]byte("}}")); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := v.Seal(domain, buf.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(file, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		run("verify")
+		if now.Format(time.DateOnly) == time.Now().UTC().Format(time.DateOnly) {
+			return count
+		}
+	}
+	t.Fatal("unstable test clock")
+	return 0
 }

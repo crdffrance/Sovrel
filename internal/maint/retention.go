@@ -121,6 +121,15 @@ func (s *retentionSelection) observe(host string, snap model.Snapshot) bool {
 		s.points = append(s.points, p)
 		return true
 	}
+	// An anomalous timestamp is protected separately. It cannot displace
+	// the latest point or latest complete point on the corrected clock.
+	if p.date.After(s.now) {
+		if p.kept == "" {
+			p.kept = "future timestamp"
+		}
+		s.points = append(s.points, p)
+		return true
+	}
 	if newerPoint(p, s.latest[p.job]) {
 		s.latest[p.job] = p
 	}
@@ -128,10 +137,6 @@ func (s *retentionSelection) observe(host string, snap model.Snapshot) bool {
 		s.complete[p.job] = p
 	}
 	switch {
-	case p.date.After(s.now):
-		if p.kept == "" {
-			p.kept = "future timestamp"
-		}
 	case s.policy.Tiers != nil && s.policy.TieredJobs[p.job]:
 		day, week, month := retentionPeriods(p.date)
 		for i, start := range [3]time.Time{day, week, month} {

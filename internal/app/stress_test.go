@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +20,13 @@ import (
 
 // Set SOVREL_STRESS_TEST=1 for a full CLI round trip with thousands of files.
 func TestThousandsOfFilesRoundTrip(t *testing.T) {
-	if os.Getenv("SOVREL_STRESS_TEST") != "1" {
+	// Keep the full-volume run opt-in for machines with limited disk space.
+	directories := 32
+	switch os.Getenv("SOVREL_STRESS_TEST") {
+	case "200000":
+		directories = 2000
+	case "1":
+	default:
 		t.Skip("set SOVREL_STRESS_TEST=1 for the large file-tree test")
 	}
 	dir := t.TempDir()
@@ -28,7 +35,7 @@ func TestThousandsOfFilesRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := make(map[string]string)
-	for d := 0; d < 32; d++ {
+	for d := 0; d < directories; d++ {
 		folder := fmt.Sprintf("d%02d", d)
 		if err := os.Mkdir(filepath.Join(source, folder), 0750); err != nil {
 			t.Fatal(err)
@@ -144,9 +151,10 @@ func TestThousandsOfFilesRoundTrip(t *testing.T) {
 		{secondID, filepath.Join(dir, "restore-second"), expected},
 	} {
 		run("restore", generation.id, "--to", generation.dest, "--workers", "8")
+		t.Logf("Checking SHA-256 for %d files in %s", len(generation.files), generation.id)
 		for name, want := range generation.files {
 			got, err := os.ReadFile(filepath.Join(generation.dest, "source", name))
-			if err != nil || string(got) != want {
+			if err != nil || sha256.Sum256(got) != sha256.Sum256([]byte(want)) {
 				t.Fatalf("%s in %s: %q, %v", name, generation.id, got, err)
 			}
 		}

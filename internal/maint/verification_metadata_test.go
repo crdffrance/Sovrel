@@ -178,7 +178,7 @@ func TestLedgerBeyondLegacyLimit(t *testing.T) {
 	}
 	r := setup(t)
 	const count = 950000
-	state := cycle{Checked: make(map[string]bool, count)}
+	state := cycle{Checked: make(map[string]bool, count), Committed: map[string]bool{strings.Repeat("a", 64): true}}
 	for i := range count {
 		state.Checked[fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprint(i))))] = true
 	}
@@ -193,6 +193,10 @@ func TestLedgerBeyondLegacyLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("ledger records=%d size=%d", count, st.Size())
+	old := readRollbackLedger(t, r)
+	if len(old.Committed) != 1 || !old.Committed[strings.Repeat("a", 64)] || len(old.Checked) != 0 {
+		t.Fatal("legacy reader must retain complete history and conservatively recheck packs")
+	}
 	got, err := loadCycle(r.dir, r.v)
 	if err != nil || len(got.Checked) != count {
 		t.Fatal(err, len(got.Checked))
@@ -201,5 +205,13 @@ func TestLedgerBeyondLegacyLimit(t *testing.T) {
 		if !got.Checked[key] {
 			t.Fatal("lost ledger entry")
 		}
+	}
+	// The v1 schema has no compact representation for known commits.
+	// An update must fail explicitly instead of dropping those witnesses.
+	if err := saveCycle(r.dir, r.v, cycle{Committed: state.Checked}); err == nil || !strings.Contains(err.Error(), "rollback limit") {
+		t.Fatal("oversized commit history was not refused", err)
+	}
+	if !readRollbackLedger(t, r).Committed[strings.Repeat("a", 64)] {
+		t.Fatal("oversized commit history replaced the last good ledger")
 	}
 }

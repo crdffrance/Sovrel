@@ -433,14 +433,25 @@ func nextDaemonTask(state daemonState) (string, time.Time) {
 	return name, next
 }
 
+// Only the local scheduler retries a busy repository. Keep a deferred
+// attempt out of the completed event stream, also after a daemon restart.
+// A CLI or console-triggered one-shot operation still reports its failure.
+func finishScheduledCycle(state *daemonState, task string, started, finished time.Time, err error) {
+	if errors.Is(err, ErrRepositoryBusy) {
+		state.ActiveRun = nil
+		return
+	}
+	rememberCycle(state, task, started, finished, err)
+}
+
 func recordDaemonDeferral(state *daemonState, task string, when time.Time, reason string) {
 	switch task {
 	case "backup":
-		state.LastAttempt, state.LastError, state.BackupDeferred = when, "", reason
+		state.LastAttempt, state.BackupDeferred = when, reason
 	case "verify":
-		state.Verify.LastAttempt, state.Verify.LastError = when, ""
+		state.Verify.LastAttempt = when
 	case "prune":
-		state.Prune.LastAttempt, state.Prune.LastError = when, ""
+		state.Prune.LastAttempt = when
 	}
 }
 
@@ -728,7 +739,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				return nil
 			}
 			finished := time.Now()
-			rememberCycle(&state, task, now, finished, runErr)
+			finishScheduledCycle(&state, task, now, finished, runErr)
 			if _, e := os.Lstat(readRecordPath(configPath + ".console")); e == nil {
 				if runErr == nil && !forced && (task == "backup" || task == "verify") {
 					if e = promoteAfterSuccess(configPath, task, now, finished); e != nil {

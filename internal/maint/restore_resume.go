@@ -3,6 +3,7 @@ package maint
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +59,31 @@ func removeSame(root *os.Root, name string, info os.FileInfo) error {
 		return fmt.Errorf("restore state changed at %q", name)
 	}
 	return root.Remove(name)
+}
+
+// Even ordinary files are published with a hard link so a concurrent file
+// cannot be overwritten. Probe the actual destination before reading packs,
+// including on resume if there are still files or hard links to publish.
+func checkRestorePublication(root *os.Root, link func(string, string) error) (err error) {
+	name := ".sovrel-link-test-" + rand.Text()
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("check restore destination %q: %w", root.Name(), err)
+	}
+	info, statErr := f.Stat()
+	closeErr := f.Close()
+	if statErr != nil {
+		return errors.Join(statErr, closeErr, root.Remove(name))
+	}
+	defer func() { err = errors.Join(err, removeSame(root, name, info)) }()
+	if closeErr != nil {
+		return closeErr
+	}
+	alias := name + ".link"
+	if err := link(name, alias); err != nil {
+		return fmt.Errorf("cannot safely restore files in %q: choose a writable destination that supports hard links: %w", root.Name(), err)
+	}
+	return removeSame(root, alias, info)
 }
 
 // HasRestoreMarker is only a UI hint. The engine authenticates the marker
@@ -193,6 +219,7 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 		return nil
 	}
 	var required int64
+	var needsPublication bool
 	first := make(map[string]os.FileInfo)
 	var scratch []byte
 	var lastCheck time.Time
@@ -230,6 +257,7 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 				}
 			}
 		case "file", "hardlink":
+			needsPublication = needsPublication || !exists
 			canonical := original
 			if e.Kind == "hardlink" {
 				canonical = e.Target
@@ -290,6 +318,11 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 	}
 	if err := space.Check(root.Name(), uint64(required)+4096); err != nil {
 		return nil, err
+	}
+	if needsPublication {
+		if err := checkRestorePublication(root, root.Link); err != nil {
+			return nil, err
+		}
 	}
 	if !s.resuming {
 		f, err := root.OpenFile(restoreMarker, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
@@ -432,7 +465,7 @@ func (s *restoreState) copyPartial(ctx context.Context, r *blockReader, name str
 	if err = errors.Join(err, f.Close()); err != nil {
 		return 0, err
 	}
-	if file, ok := out.(*os.File); ok {
+	if file, ok := out.(interface{ Sync() error }); ok {
 		if err := file.Sync(); err != nil {
 			return 0, err
 		}
@@ -440,7 +473,13 @@ func (s *restoreState) copyPartial(ctx context.Context, r *blockReader, name str
 	return n, removeSame(s.root, name, info)
 }
 
-func (s *restoreState) write(ctx context.Context, r *blockReader, out *os.File, stage *restoreStage, output string, e model.Entry, progress *restoreProgress) error {
+type restoreOutput interface {
+	io.Writer
+	Stat() (os.FileInfo, error)
+	Sync() error
+}
+
+func (s *restoreState) write(ctx context.Context, r *blockReader, out restoreOutput, stage *restoreStage, output string, e model.Entry, progress *restoreProgress) error {
 	if stage.info != nil {
 		n, err := s.copyPartial(ctx, r, stage.previous, stage.info, e, out, progress)
 		if err != nil {

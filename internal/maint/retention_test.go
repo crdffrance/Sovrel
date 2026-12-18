@@ -2,7 +2,9 @@ package maint
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -125,5 +127,46 @@ func TestCalendarRetentionPreviewAndApplyPreserveRestores(t *testing.T) {
 		if err != nil || string(body) != expected {
 			t.Errorf("restore of %s: %q, %v", id, body, err)
 		}
+	}
+}
+
+// A corrected clock must not let an anomalous timestamp displace either safety point.
+func TestRetentionPreservesSafetyPointsAfterClockCorrection(t *testing.T) {
+	for _, tiered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tiered=%t", tiered), func(t *testing.T) {
+			r := setup(t)
+			r.chunks(t, "old", "complete", "partial", "future")
+			old := r.snapshot(t, "host", "docs", 50, []model.Entry{r.file("file.txt", "old")})
+			complete := r.snapshot(t, "host", "docs", 45, []model.Entry{r.file("file.txt", "complete")})
+			partial := r.commitSnapshot(t, model.Snapshot{Version: 1, Host: "host", Job: "docs", Created: time.Now().UTC().AddDate(0, 0, -40), SkippedLockedFiles: 1, Entries: []model.Entry{r.file("file.txt", "partial")}})
+			future := r.snapshot(t, "host", "docs", -5, []model.Entry{r.file("file.txt", "future")})
+			policy := RetentionPolicy{Days: map[string]int{"docs": 30}}
+			if tiered {
+				policy.Tiers = &RetentionTiers{Daily: 3}
+				policy.TieredJobs = map[string]bool{"docs": true}
+			}
+			for _, apply := range []bool{false, true, true} {
+				var out strings.Builder
+				if err := PruneWithPolicy(t.Context(), r.s, r.v, "host", policy, apply, &out); err != nil {
+					t.Fatal(err)
+				}
+				if !apply && (strings.Count(out.String(), "expire snapshot ") != 1 || !strings.Contains(out.String(), "expire snapshot "+old)) {
+					t.Fatal(out.String())
+				}
+			}
+			if _, err := engine.ReadSnapshot(t.Context(), r.s, r.v, old); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("obsolete point retained: %v", err)
+			}
+			for id, body := range map[string]string{complete: "complete", partial: "partial", future: "future"} {
+				dst := t.TempDir()
+				if err := Restore(t.Context(), r.s, r.v, id, "", dst); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(filepath.Join(dst, "file.txt"))
+				if err != nil || sha256.Sum256(got) != sha256.Sum256([]byte(body)) {
+					t.Fatalf("bad recovery of %s: %v", body, err)
+				}
+			}
+		})
 	}
 }

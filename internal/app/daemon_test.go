@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -753,5 +754,35 @@ func TestCleanupDoesNotMaskRecovery(t *testing.T) {
 		if state.Verify.LastError == "" || !state.Verify.LastSuccess.IsZero() {
 			t.Fatal("cleanup masked verification failure")
 		}
+	}
+}
+
+func TestScheduledRepositoryBusyDefersWithoutHidingFailures(t *testing.T) {
+	now := time.Now()
+	for _, task := range []string{"backup", "verify", "prune"} {
+		t.Run(task, func(t *testing.T) {
+			state := daemonState{LastError: "backup failed", Verify: taskState{LastError: "verification failed"}, Prune: taskState{LastError: "cleanup failed"}}
+			rememberCycle(&state, "backup", now.Add(-time.Hour), now.Add(-time.Minute), nil)
+			state.ActiveRun = &fleet.Run{Task: task, At: now}
+			err := fmt.Errorf("scheduled task: %w", ErrRepositoryBusy)
+			finishScheduledCycle(&state, task, now, now, err)
+			recordDaemonDeferral(&state, task, now, "repository in use")
+			if len(state.ConsoleEvents) != 1 || state.ConsoleEvents[0].Result != "complete" || state.ActiveRun != nil {
+				t.Fatalf("false failure or active run: %+v", state)
+			}
+			if state.Verify.LastError != "verification failed" || state.LastError != "backup failed" || state.Prune.LastError != "cleanup failed" {
+				t.Fatal("deferral erased previous failure")
+			}
+			if task == "verify" {
+				state.recordCleanup(Config{RestoreDrill: "sample"}, now.Add(time.Minute))
+				if !state.Verify.LastSuccess.IsZero() || !plannedMaintenance(now, state.Verify, "7d").Next.Equal(now.Add(daemonRetry)) {
+					t.Fatal("cleanup replaced retry")
+				}
+			}
+			finishScheduledCycle(&state, task, now, now, errors.New("real failure"))
+			if len(state.ConsoleEvents) != 2 || state.ConsoleEvents[1].Result != "failed" {
+				t.Fatal("missing failure")
+			}
+		})
 	}
 }

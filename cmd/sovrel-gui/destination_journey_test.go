@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"io"
 	"os"
 	"path/filepath"
@@ -97,7 +98,7 @@ func testDestinationJourney(t *testing.T, destination, cipher string) {
 	}
 	read := func(name, want string) {
 		t.Helper()
-		if got, err := os.ReadFile(path(name)); err != nil || string(got) != want {
+		if got, err := os.ReadFile(path(name)); err != nil || sha256.Sum256(got) != sha256.Sum256([]byte(want)) {
 			t.Fatalf("%s: got %q, want %q (%v)", name, got, want, err)
 		}
 	}
