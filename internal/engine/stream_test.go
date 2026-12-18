@@ -35,6 +35,14 @@ func TestStreamCommittedDirectory(t *testing.T) {
 	if err := publish(ctx, b.s, b.v, &b.snap, &b.stats, "auto"); err != nil {
 		t.Fatal(err)
 	}
+	for _, scope := range [][2]string{{"host", ""}, {"other", "docs"}, {"host", "other"}} {
+		if err := VisitSourceEntries(ctx, f.store, f.vault, b.snap.ID, scope[0], scope[1], func([]model.Entry) error {
+			t.Fatal("cross-source entry disclosed")
+			return nil
+		}); err == nil {
+			t.Fatal("unexpected access")
+		}
+	}
 	count := 0
 	runtime.GC()
 	start := time.Now()

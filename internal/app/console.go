@@ -123,8 +123,15 @@ func (a connection) exchange(ctx context.Context, enroll bool, in, out any) (boo
 		return false, nil
 	}
 	// An older console strictly rejects unknown fields. Retry the original
-	// reporting protocol without advertising update capabilities.
+	// reporting protocol in stages without optional metadata and grants.
 	if r.StatusCode == http.StatusBadRequest && !enroll {
+		if report, ok := in.(fleet.Report); ok && report.Explore != "" {
+			report.Explore, report.Page = "", nil
+			return a.exchange(ctx, false, report, out)
+		}
+		if report, ok := in.(fleet.Report); ok && stripSourceMetadata(&report) {
+			return a.exchange(ctx, false, report, out)
+		}
 		if report, ok := in.(fleet.Report); ok && report.Update != nil {
 			report.Update = nil
 			return a.exchange(ctx, false, report, out)
@@ -431,6 +438,9 @@ func collectStatus(base, path string, c Config, m managedPlan, a connection) (fl
 	// Use the same state (including manual backup results) for the phase,
 	// omission counters and timestamps, even when a cycle changes mid-poll.
 	liveReport(base, a, c, s, &p)
+	if !a.ObserveOnly && controls(base, a).Names {
+		p.SourceNames = displaySources(p.Live, c.Jobs)
+	}
 	return p, nil
 }
 func syncConsole(ctx context.Context, base string, a connection) (bool, error) {
@@ -470,7 +480,11 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 	if slots, _ := ctx.Value(updateSlots{}).(chan struct{}); apply && slots != nil {
 		report.Update = updateStatus(base, a, running || len(slots) > 0)
 	}
+	limitSourceMetadata(&report)
 	boundConsoleReport(&report)
+	if apply && !a.ObserveOnly {
+		advertiseCatalog(base, a, &report)
+	}
 	var reply fleet.Answer
 	if _, e := a.exchange(ctx, false, report, &reply); e != nil {
 		return false, e
@@ -489,6 +503,9 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 	}
 	now := time.Now()
 	if apply {
+		if reply.Inquiry != nil && !current.ObserveOnly && report.Explore != "" {
+			queueCatalog(ctx, base, current, *reply.Inquiry)
+		}
 		if !running && reply.Immediate == nil && report.CanUpdate() {
 			deliverUpdate(ctx, base, current, reply.Update)
 		}

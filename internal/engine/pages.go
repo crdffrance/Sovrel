@@ -91,9 +91,24 @@ func loadPages(ctx context.Context, s store.Store, v *vault.Vault, snap *model.S
 // snapshot. Search and tree views can discard chunk lists one page at a time.
 // It is not a substitute for full verification when a caller stops early.
 func VisitSnapshotEntries(ctx context.Context, s store.Store, v *vault.Vault, id string, visit func([]model.Entry) error) error {
+	return visitScoped(ctx, s, v, id, "", "", visit)
+}
+
+// VisitSourceEntries checks the authenticated manifest before exposing any
+// metadata to a reader that is limited to one host and one configured job.
+func VisitSourceEntries(ctx context.Context, s store.Store, v *vault.Vault, id, host, job string, visit func([]model.Entry) error) error {
+	if host == "" || job == "" {
+		return errors.New("source required")
+	}
+	return visitScoped(ctx, s, v, id, host, job, visit)
+}
+func visitScoped(ctx context.Context, s store.Store, v *vault.Vault, id, host, job string, visit func([]model.Entry) error) error {
 	snap, err := readSnapshot(ctx, s, v, id, false)
 	if err != nil {
 		return err
+	}
+	if job != "" && (snap.Host != host || snap.Job != job) {
+		return errors.New("snapshot outside source")
 	}
 	if err = ctx.Err(); err != nil {
 		return err

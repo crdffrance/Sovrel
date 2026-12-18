@@ -35,6 +35,8 @@ type Policy struct {
 }
 type Signed struct{ Payload, Signature []byte }
 type Report struct {
+	Explore                 string        `json:",omitempty"`
+	Page                    *CatalogPage  `json:",omitempty"`
 	Update                  *UpdateStatus `json:",omitempty"`
 	Host, Platform, Version string
 	Plans                   []Status
@@ -60,9 +62,14 @@ type Point struct {
 
 const MaxPoints = 16
 
+type SourceSummary struct {
+	Names []string
+	Total int
+}
 type Status struct {
-	Live      *LiveStatus `json:",omitempty"`
-	Inventory *Inventory  `json:",omitempty"`
+	SourceNames map[string]SourceSummary `json:",omitempty"`
+	Live        *LiveStatus              `json:",omitempty"`
+	Inventory   *Inventory               `json:",omitempty"`
 
 	Name, Zone, Task, Issue                     string
 	Settings                                    Settings
@@ -86,6 +93,7 @@ type Event struct {
 	DurationMS, Uploaded int64
 }
 type Answer struct {
+	Inquiry     *Signed  `json:",omitempty"`
 	Update      *Signed  `json:",omitempty"`
 	Automation  []Signed `json:",omitempty"`
 	Immediate   *Signed  `json:",omitempty"`
