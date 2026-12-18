@@ -28,6 +28,10 @@ const (
 var stableVersion = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 var previewVersion = regexp.MustCompile(`^(v?[0-9]+\.[0-9]+\.[0-9]+)-(alpha|beta|rc)\.([1-9][0-9]*)$`)
 
+// Console pilots identify the installed build by a 12-digit Git prefix.
+// This syntax is never accepted for remote tags or asset names.
+var installedConsolePilot = regexp.MustCompile(`^(v?[0-9]+\.[0-9]+\.[0-9]+)-console\.[a-f0-9]{12}$`)
+
 type version [3]uint64
 
 func parseVersion(value string) (version, error) {
@@ -47,12 +51,8 @@ func parseVersion(value string) (version, error) {
 }
 
 func parseInstalledVersion(value string) (version, bool, error) {
-	if match := previewVersion.FindStringSubmatch(value); match != nil {
-		v, err := parseVersion(match[1])
-		return v, true, err
-	}
-	v, err := parseVersion(value)
-	return v, false, err
+	order, err := orderInstalled(value)
+	return order.core, err == nil && order.stage != stageStable, err
 }
 
 func (v version) newerThan(other version) bool {
@@ -186,16 +186,34 @@ type releaseMetadata struct {
 	Prerelease bool   `json:"prerelease"`
 }
 
+const (
+	stageAlpha = iota
+	stageBeta
+	stageRC
+	stagePilot
+	stageStable
+)
+
 type releaseOrder struct {
 	core   version
 	stage  int
 	number uint64
 }
 
+// For the same core version, only a stable release supersedes a pilot.
+// Keep all comparisons against downloaded metadata on the strict public parser.
+func orderInstalled(value string) (releaseOrder, error) {
+	if m := installedConsolePilot.FindStringSubmatch(value); m != nil {
+		core, err := parseVersion(m[1])
+		return releaseOrder{core: core, stage: stagePilot}, err
+	}
+	return orderRelease(value)
+}
+
 func orderRelease(tag string) (releaseOrder, error) {
 	if stableVersion.MatchString(tag) {
 		core, err := parseVersion(tag)
-		return releaseOrder{core: core, stage: 3}, err
+		return releaseOrder{core: core, stage: stageStable}, err
 	}
 	match := previewVersion.FindStringSubmatch(tag)
 	if match == nil {
@@ -209,7 +227,7 @@ func orderRelease(tag string) (releaseOrder, error) {
 	if err != nil {
 		return releaseOrder{}, err
 	}
-	stage := map[string]int{"alpha": 0, "beta": 1, "rc": 2}[match[2]]
+	stage := map[string]int{"alpha": stageAlpha, "beta": stageBeta, "rc": stageRC}[match[2]]
 	return releaseOrder{core: core, stage: stage, number: number}, nil
 }
 
@@ -231,7 +249,7 @@ func chooseRelease(releases []releaseMetadata, installed releaseOrder, channel s
 			continue
 		}
 		order, err := orderRelease(release.Tag)
-		if err != nil || release.Prerelease != (order.stage != 3) || channel == "stable" && order.stage != 3 {
+		if err != nil || release.Prerelease != (order.stage != stageStable) || channel == "stable" && order.stage != stageStable {
 			continue
 		}
 		if order.newerThan(installed) && (selected.Tag == "" || order.newerThan(newest)) {
@@ -250,7 +268,7 @@ func (c *Client) CheckForPlatformChannel(ctx context.Context, current, platform,
 	if channel != "stable" && channel != "preview" {
 		return nil, errors.New("update channel must be stable or preview")
 	}
-	installed, err := orderRelease(current)
+	installed, err := orderInstalled(current)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +287,7 @@ func (c *Client) CheckForPlatformChannel(ctx context.Context, current, platform,
 			return nil, err
 		}
 		order, err := orderRelease(release.Tag)
-		if err != nil || !strings.HasPrefix(release.Tag, "v") || release.Draft || release.Prerelease || order.stage != 3 {
+		if err != nil || !strings.HasPrefix(release.Tag, "v") || release.Draft || release.Prerelease || order.stage != stageStable {
 			return nil, errors.New("latest GitHub release is not a stable version")
 		}
 		releases = []releaseMetadata{release}

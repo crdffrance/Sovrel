@@ -322,7 +322,7 @@ func (c *Client) Apply(ctx context.Context, candidate *Candidate, target string)
 	if err != nil {
 		return err
 	}
-	oldVersion, err := orderRelease(current)
+	oldVersion, err := orderInstalled(current)
 	if err != nil {
 		return err
 	}

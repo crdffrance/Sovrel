@@ -24,7 +24,11 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 | Can I recover a single document? | Select a file under **Restore → Explore…**. Choose [Save a copy…](docs/screenshots/save-copy.png), check the date and choose a folder. Rename the copy if needed. Sovrel keeps existing files. Select **Open folder** in the confirmation to find your copy. |
 | Can I keep older versions during an incident? | Pause cleanup and investigate any alerts before resuming retention. Keep a second copy with separate access controls. |
 
-## What’s new in 0.4.0
+## What’s new in 0.4.1
+
+**Console pilots can move to stable.** Starting with this updater, an installed console pilot can accept a signed stable release with the same version number or a later one. Older pilots that report `unsupported version` need a [one-time upgrade](docs/cli.md#moving-from-a-console-pilot).
+
+### Live agent reports in 0.4.0
 
 **Follow agent activity in Sovrel Console.** Paired plans report live progress, skipped files, cache space and restore test results. Administrators can grant separate permissions for signed schedules and immediate backups of selected jobs. Run `sovrel agent control` to review the permissions on this device. [See the controls and shared data](docs/agent-console.md#local-controls).
 
