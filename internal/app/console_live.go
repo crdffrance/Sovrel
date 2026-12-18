@@ -26,6 +26,7 @@ type liveSelection struct {
 }
 type localControls struct {
 	Agent, Grant          string
+	Updates               string `json:",omitempty"`
 	Schedules             bool
 	Discovery, Protection bool `json:",omitempty"`
 }
@@ -42,6 +43,7 @@ func controls(base string, a connection) localControls {
 func (g localControls) describe(out io.Writer) {
 	fmt.Fprintf(out, "schedules=%t immediate=%t\n", g.Schedules, g.Grant != "")
 	fmt.Fprintf(out, "discovery=%t protection=%t\n", g.Discovery, g.Protection)
+	fmt.Fprintf(out, "updates=%t\n", g.Updates != "")
 }
 
 func controlCommand(base string, a connection, args []string, out io.Writer) error {
@@ -50,11 +52,16 @@ func controlCommand(base string, a connection, args []string, out io.Writer) err
 		return labelCommand(base, a, args[1:], out)
 	}
 	if len(args) != 0 {
-		if len(args) != 2 || (args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection") || (args[1] != "on" && args[1] != "off") {
-			return errors.New("agent control [schedules|immediate|discovery|protection on|off]")
+		if len(args) != 2 || (args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates") || (args[1] != "on" && args[1] != "off") {
+			return errors.New("agent control [schedules|immediate|discovery|protection|updates on|off]")
 		}
 		on := args[1] == "on"
-		if args[0] == "discovery" {
+		if args[0] == "updates" {
+			g.Updates = ""
+			if on {
+				g.Updates = rand.Text()
+			}
+		} else if args[0] == "discovery" {
 			g.Discovery = on
 		} else if args[0] == "protection" {
 			g.Protection = on

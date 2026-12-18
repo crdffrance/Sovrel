@@ -425,6 +425,9 @@ func (c *Client) applyDesktopPair(ctx context.Context, candidate *Candidate, tar
 			return err
 		}
 	}
+	if err = c.preflight(ctx, staged.CLI); err != nil {
+		return err
+	}
 	return replaceDesktopPair(ctx, targets, staged, candidate.Tag)
 }
 

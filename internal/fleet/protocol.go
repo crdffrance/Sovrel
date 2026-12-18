@@ -35,6 +35,7 @@ type Policy struct {
 }
 type Signed struct{ Payload, Signature []byte }
 type Report struct {
+	Update                  *UpdateStatus `json:",omitempty"`
 	Host, Platform, Version string
 	Plans                   []Status
 }
@@ -85,6 +86,7 @@ type Event struct {
 	DurationMS, Uploaded int64
 }
 type Answer struct {
+	Update      *Signed  `json:",omitempty"`
 	Automation  []Signed `json:",omitempty"`
 	Immediate   *Signed  `json:",omitempty"`
 	Policies    []Signed

@@ -155,6 +155,10 @@ jobs:
             fi
           else
             cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## Console-managed updates
+
+          Upgrade each system agent once, then opt in locally with \`sovrel agent control updates on\`. Administrators can schedule waves, monitor confirmations and cancel pending requests. [Permissions and rollout guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/docs/agent-console.md#agent-updates)
+
           ## Linux system agent migration
 
           If a legacy installation reports a root ownership error, run \`sudo sovrel agent migrate\` for a preview. Review the plans, wait for active operations to finish and follow the [migration guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$SOURCE_REF/docs/cli.md#migrate-a-linux-system-agent-to-root) before applying changes. Migration verifies local vaults, preserves systemd overrides and leaves the agent stopped until you enable it. Existing installations retain their current account on update.

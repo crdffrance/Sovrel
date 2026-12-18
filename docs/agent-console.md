@@ -39,12 +39,31 @@ The agent reports device and plan names, platform, version, schedule, protection
 
 From v0.4.0, use a console that supports live agent reports. Reports include job types and opaque identifiers, optional labels, operation stages, transfer statistics, skipped item counts, failure categories, restore test results, cache disk space, time zone offsets and certificate expiry. The live feed sends selected events with validated values. It cannot run shell commands. Choose labels that reveal no private information.
 
+## Agent updates
+
+Install v0.4.2 or newer using the existing local updater or the full native installer. Older agents cannot receive remote update requests. Use the installed system profile, pair it, and keep the system agent running. Check the [machine update policy](cli.md#automatic-updates). A disabled policy, missing updater or personal profile cannot be overridden by the console.
+
+Run the appropriate command locally as administrator to allow update requests.
+
+| Platform | Command |
+| --- | --- |
+| Windows, elevated PowerShell | `& "$env:ProgramFiles\Sovrel\sovrel.exe" agent control updates on` |
+| macOS | `sudo "/Library/Application Support/Sovrel-System/bin/sovrel" agent control updates on` |
+| Linux with systemd | `sudo sovrel agent control updates on` |
+
+Use `agent control updates off` to revoke this permission. It defaults to off, including for managed pairings. Local scheduled updates remain independent. A local grant permits checking for the newest compatible signed release on the existing channel. The console cannot supply an executable, address, release tag or shell command.
+
+In **Servers**, select the agent's **Update** action for an immediate check, or **Update all agents** to select a project and machines. Choose the number per wave, a local start time and a window from 5 minutes to 24 hours. An administrator with a recent login confirms with a fresh authenticator code. Scheduled requests survive sign-out. Cancel pending requests in the console to stop future launches.
+
+The window limits when an idle agent can accept an update. A running installation can finish later. Each wave waits for the preceding agents to report an up-to-date installation or reconnect on the new version. Failures and missing confirmations stop later waves. Review the history and resolve the problem before scheduling a new rollout. Existing backups and restores take priority. Failed executable health checks trigger local rollback. A missing heartbeat alone does not trigger a downgrade. An open desktop app uses the installed version on its next launch.
+
 ## Local controls
 
 Run `sovrel agent control` on the paired device. It lists the grants for this profile and the local job numbers within each selected plan. Use `sovrel agent control FEATURE on` to grant access and `sovrel agent control FEATURE off` to withdraw it. Each grant applies across the paired plans. A running operation can finish after you withdraw permission.
 
 | Feature | What it allows | Default |
 | --- | --- | --- |
+| `updates` | Request a signed update on the installed system channel. | Off |
 | `schedules` | Signed per-job schedules and file change triggers, separate from plan edits. | Off for monitoring, on for managed pairings |
 | `immediate` | Signed, short-lived backup requests for existing jobs, optionally followed by restore sampling. | Off |
 | `protection` | With immediate access, protect newly created points from local cleanup for 24 hours. | Off |

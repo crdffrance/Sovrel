@@ -121,6 +121,14 @@ func (a connection) exchange(ctx context.Context, enroll bool, in, out any) (boo
 	if enroll && r.StatusCode == 202 {
 		return false, nil
 	}
+	// An older console strictly rejects unknown fields. Retry the original
+	// reporting protocol without advertising update capabilities.
+	if r.StatusCode == http.StatusBadRequest && !enroll {
+		if report, ok := in.(fleet.Report); ok && report.Update != nil {
+			report.Update = nil
+			return a.exchange(ctx, false, report, out)
+		}
+	}
 	if r.StatusCode != 200 {
 		if r.StatusCode == http.StatusForbidden {
 			if enroll {
@@ -377,7 +385,7 @@ func collectStatus(base, path string, c Config, m managedPlan, a connection) (fl
 		p.Roots = append(p.Roots, alias)
 	}
 	slices.Sort(p.Roots)
-	// Do not transmit paths, job names, credentials or raw errors.
+	// Never transmit full paths, job keys, credentials or raw errors.
 	switch {
 	case s.PID == 0:
 		p.Issue = "stopped"
@@ -448,6 +456,9 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 		}
 		report.Plans = append(report.Plans, status)
 	}
+	if slots, _ := ctx.Value(updateSlots{}).(chan struct{}); apply && slots != nil {
+		report.Update = updateStatus(base, a, running || len(slots) > 0)
+	}
 	boundConsoleReport(&report)
 	var reply fleet.Answer
 	if _, e := a.exchange(ctx, false, report, &reply); e != nil {
@@ -467,6 +478,9 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 	}
 	now := time.Now()
 	if apply {
+		if !running && reply.Immediate == nil && report.CanUpdate() {
+			deliverUpdate(ctx, base, current, reply.Update)
+		}
 		if err := deliverLive(base, current, reply, now); err != nil {
 			return false, err
 		}

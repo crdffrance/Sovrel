@@ -65,10 +65,12 @@ func (v version) newerThan(other version) bool {
 }
 
 type Client struct {
-	HTTP       *http.Client
-	LatestURL  string
-	PreviewURL string
-	ReleaseURL string
+	paired        bool
+	beforeInstall func() error
+	HTTP          *http.Client
+	LatestURL     string
+	PreviewURL    string
+	ReleaseURL    string
 }
 
 func NewClient() *Client {

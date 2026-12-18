@@ -22,7 +22,7 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 		if args[0] == "--scheduled" {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 			defer cancel()
-			return update.RunAutomatic(ctx, Version, out)
+			return scheduledUpdate(ctx, out)
 		}
 		if policy, ok := strings.CutPrefix(args[0], "--automatic-policy="); ok {
 			return update.SetAutomaticPolicy(policy)

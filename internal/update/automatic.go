@@ -147,47 +147,48 @@ func SetAutomaticPolicy(policy string) error {
 
 // RunAutomatic checks the same signed release manifests as the manual updater.
 func RunAutomatic(ctx context.Context, version string, out io.Writer) error {
+	_, err := NewClient().runAutomatic(ctx, version, out, nil)
+	return err
+}
+
+func (client *Client) runAutomatic(ctx context.Context, version string, out io.Writer, check func() error) (string, error) {
 	targets, err := elevatedAutomaticTarget()
 	if err != nil {
-		return err
+		return "", err
 	}
 	policy, err := readAutomaticPolicy(targets.CLI + ".update-policy")
 	if err != nil || policy == "" || policy == "off" {
-		return err
+		return "", err
 	}
-	client := NewClient()
+	client.beforeInstall = policyCheck(targets.CLI+".update-policy", policy, check)
 	candidate, err := client.CheckForPlatformChannel(ctx, version, runtime.GOOS, runtime.GOARCH, policy)
 	if err != nil || candidate == nil {
-		return err
+		return "", err
 	}
 	if targets.GUI == "" || (runtime.GOOS == "linux" && errors.Is(regularFile(targets.GUI), os.ErrNotExist)) {
-		return client.Apply(ctx, candidate, targets.CLI)
+		if err = client.Apply(ctx, candidate, targets.CLI); err != nil {
+			return "", err
+		}
+		return candidate.Tag, nil
 	}
 	lock, err := lockUpdate(targets.CLI)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlockUpdate(lock)
 	// Honor a change made during the release check, before staging or swapping.
-	current, err := readAutomaticPolicy(targets.CLI + ".update-policy")
-	if err != nil || current != policy {
-		return err
+	if err = policyCheck(targets.CLI+".update-policy", policy, nil)(); err != nil {
+		return "", err
 	}
-	applyErr := client.applyDesktopPair(ctx, candidate, targets, func() error {
-		current, err := readAutomaticPolicy(targets.CLI + ".update-policy")
-		if err != nil {
-			return err
-		}
-		if current != policy {
-			return errors.New("automatic update policy changed")
-		}
-		return nil
-	})
+	applyErr := client.applyDesktopPair(ctx, candidate, targets, nil)
 	status := DesktopUpdateStatus{State: "complete", Version: candidate.Tag, Time: time.Now().UTC()}
 	status.Message = "Sovrel was updated to " + candidate.Tag + "."
 	if applyErr != nil {
 		status.State, status.Message = "failed", applyErr.Error()
 	}
 	fmt.Fprintln(out, status.Message)
-	return errors.Join(applyErr, writeDesktopUpdateStatus(targets.CLI, status))
+	if err = errors.Join(applyErr, writeDesktopUpdateStatus(targets.CLI, status)); err != nil {
+		return "", err
+	}
+	return candidate.Tag, nil
 }

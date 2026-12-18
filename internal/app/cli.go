@@ -25,11 +25,12 @@ import (
 	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/space"
 	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/update"
 	"sovrel.local/sovrel/internal/vault"
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.4.1"
+var Version = "0.4.2"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -110,7 +111,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
   backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
-  agent control [schedules|immediate|discovery|protection on|off]  inspect or change local grants
+  agent control [schedules|immediate|discovery|protection|updates on|off]  inspect or change local grants
   agent control label PLAN NUMBER LABEL|--clear  set or remove a shared display label
   agent pair [--manage]                 paste the console invitation privately (monitoring by default)
   agent connection [--test] | permissions | unpair
@@ -170,6 +171,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}()
 	global := flag.NewFlagSet("sovrel", flag.ContinueOnError)
 	global.SetOutput(log)
+	if len(args) == 1 && args[0] == "--console-protocol" {
+		fmt.Fprintln(out, update.AgentProtocol)
+		return nil
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		fmt.Fprintf(out, "sovrel %s\n", Version)
 		return nil
@@ -681,6 +686,16 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if err := validateRootOperationState(c); err != nil {
 		return err
+	}
+	switch cmd {
+	case "backup", "restore", "verify", "prune":
+		gate, e := beginPlanOperation(ctx, *file)
+		if e != nil {
+			return fmt.Errorf("coordinate with installed updater: %w", e)
+		}
+		if gate != nil {
+			defer gate.Close()
+		}
 	}
 	if secondCopy && !disaster || disaster && (repair || repairPreview || full || restoreTest || drill || sqlDrill) || repairPreview && (repair || full || restoreTest || drill || sqlDrill) || offlineRecovery && (repair || repairPreview) {
 		return errors.New("choose one verification or recovery mode; repair requires the local vault")

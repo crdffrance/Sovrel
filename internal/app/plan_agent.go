@@ -227,7 +227,7 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	}
 	watch, stop := context.WithCancel(ctx)
 	defer stop()
-	go monitorConsole(watch, defaultConfig, log)
+	go monitorConsole(context.WithValue(watch, updateSlots{}, slots), defaultConfig, log)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -239,7 +239,16 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 				initialUnit != nil && agentBinaryReplaced(unitPath, initialUnit) {
 				journal.info("Installed binary or service changed. Finishing active operations before restarting the agent.")
 				restarting = true
+				stop()
 				close(drain)
+				// An update worker may still be health-checking the new
+				// executables. Wait for the worker and its receipt before
+				// the OS restarts this service and terminates its children.
+				select {
+				case slots <- struct{}{}:
+					<-slots
+				case <-ctx.Done():
+				}
 				if windowsInstalled || linuxUserAgent {
 					return errAgentRestart
 				}
