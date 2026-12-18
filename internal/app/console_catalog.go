@@ -239,10 +239,10 @@ func readCatalog(ctx context.Context, base string, a connection, q fleet.Inquiry
 
 var labelPart = regexp.MustCompile("^[\\p{L}\\p{M}\\p{N} ._()-]+$")
 
-// Only share a basename or SQL name when separately authorized. No roots,
+// Only share configured source paths with explicit permission. No capture
 // commands, DSNs or configuration fields are serialized as display labels.
-func displaySources(l *fleet.LiveStatus, jobs []model.Job) map[string]fleet.SourceSummary {
-	if l == nil || len(l.Jobs) != len(jobs) {
+func displaySources(l *fleet.LiveStatus, jobs []model.Job, grant localControls) map[string]fleet.SourceSummary {
+	if !grant.Names || l == nil || len(l.Jobs) != len(jobs) {
 		return nil
 	}
 	result := map[string]fleet.SourceSummary{}
@@ -254,21 +254,52 @@ func displaySources(l *fleet.LiveStatus, jobs []model.Job) map[string]fleet.Sour
 				summary.Names = append(summary.Names, s)
 			}
 		}
-		if j.Database != nil {
-			add(j.Database.Name)
-		} else if j.Capture == nil {
-			if len(j.Roots) == 0 && j.Path != "" {
-				add(filepath.Base(j.Path))
-			}
-			for _, r := range j.Roots {
-				add(filepath.Base(r.Path))
+		directory := func(path string) {
+			path = filepath.Clean(path)
+			add(filepath.Base(path))
+			if grant.FullPaths && filepath.IsAbs(path) && len(summary.Paths) < 16 && fleet.ValidSourcePath(path) {
+				summary.Paths = append(summary.Paths, path)
 			}
 		}
-		if len(summary.Names) > 0 {
+		if j.Database != nil {
+			add(j.Database.Name)
+			if grant.Tables && fleet.ValidTableName(j.Database.Table) {
+				summary.Table = j.Database.Table
+			}
+		} else if j.Capture == nil {
+			if len(j.Roots) == 0 && j.Path != "" {
+				directory(j.Path)
+			}
+			for _, r := range j.Roots {
+				directory(r.Path)
+			}
+		}
+		if len(summary.Names) > 0 || len(summary.Paths) > 0 {
 			result[l.Jobs[i].ID] = summary
 		}
 	}
 	return result
+}
+
+// Retry on older consoles with basenames, preserving the exploration grant.
+func stripSourceDetails(r *fleet.Report) bool {
+	changed := false
+	for _, p := range r.Plans {
+		for id, item := range p.SourceNames {
+			if len(item.Paths) == 0 && item.Table == "" {
+				continue
+			}
+			changed = true
+			item.Paths = nil
+			item.Table = ""
+			if len(item.Names) == 0 {
+				delete(p.SourceNames, id)
+			} else {
+				p.SourceNames[id] = item
+			}
+		}
+	}
+	return changed
 }
 func stripSourceMetadata(r *fleet.Report) bool {
 	found := false
@@ -291,6 +322,10 @@ func limitSourceMetadata(r *fleet.Report) {
 	}
 	raw, _ := json.Marshal(r)
 	if size > 64<<10 || len(raw) > 1<<20 {
+		if stripSourceDetails(r) {
+			limitSourceMetadata(r)
+			return
+		}
 		stripSourceMetadata(r)
 	}
 }

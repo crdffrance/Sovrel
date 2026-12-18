@@ -125,6 +125,9 @@ func (a connection) exchange(ctx context.Context, enroll bool, in, out any) (boo
 	// An older console strictly rejects unknown fields. Retry the original
 	// reporting protocol in stages without optional metadata and grants.
 	if r.StatusCode == http.StatusBadRequest && !enroll {
+		if report, ok := in.(fleet.Report); ok && stripSourceDetails(&report) {
+			return a.exchange(ctx, false, report, out)
+		}
 		if report, ok := in.(fleet.Report); ok && report.Explore != "" {
 			report.Explore, report.Page = "", nil
 			return a.exchange(ctx, false, report, out)
@@ -438,8 +441,8 @@ func collectStatus(base, path string, c Config, m managedPlan, a connection) (fl
 	// Use the same state (including manual backup results) for the phase,
 	// omission counters and timestamps, even when a cycle changes mid-poll.
 	liveReport(base, a, c, s, &p)
-	if !a.ObserveOnly && controls(base, a).Names {
-		p.SourceNames = displaySources(p.Live, c.Jobs)
+	if g := controls(base, a); !a.ObserveOnly && g.Names {
+		p.SourceNames = displaySources(p.Live, c.Jobs, g)
 	}
 	return p, nil
 }

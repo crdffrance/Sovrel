@@ -25,6 +25,7 @@ type liveSelection struct {
 	Check, Hold  bool
 }
 type localControls struct {
+	FullPaths             bool   `json:",omitempty"`
 	Names                 bool   `json:",omitempty"`
 	Explore               string `json:",omitempty"`
 	Agent, Grant          string
@@ -56,7 +57,7 @@ func (g localControls) describe(out io.Writer) {
 	fmt.Fprintf(out, "schedules=%t immediate=%t\n", g.Schedules, g.Grant != "")
 	fmt.Fprintf(out, "discovery=%t protection=%t\n", g.Discovery, g.Protection)
 	fmt.Fprintf(out, "updates=%t\n", g.Updates != "")
-	fmt.Fprintf(out, "names=%t\n", g.Names)
+	fmt.Fprintf(out, "names=%t\nfull_paths=%t\n", g.Names, g.Names && g.FullPaths)
 	fmt.Fprintf(out, "explore=%t\n", g.Explore != "")
 	fmt.Fprintf(out, "tables=%t\n", g.Tables)
 }
@@ -67,20 +68,26 @@ func controlCommand(base string, a connection, args []string, out io.Writer) err
 		return labelCommand(base, a, args[1:], out)
 	}
 	if len(args) != 0 {
-		if len(args) != 2 || (args[0] != "all" && args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates" && args[0] != "names" && args[0] != "explore" && args[0] != "tables") || (args[1] != "on" && args[1] != "off") {
-			return errors.New("agent control [all|schedules|immediate|discovery|protection|updates|tables|names|explore on|off]")
+		full := len(args) == 2 && args[0] == "names" && args[1] == "full"
+		if len(args) != 2 || (args[0] != "all" && args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates" && args[0] != "names" && args[0] != "explore" && args[0] != "tables") || (args[1] != "on" && args[1] != "off" && !full) {
+			return errors.New("agent control [all|schedules|immediate|discovery|protection|updates|tables|names|explore on|off] or agent control names full")
 		}
 		on := args[1] == "on"
 		if args[0] == "all" {
-			tables, explore, names := g.Tables, g.Explore, g.Names
+			tables, explore, names, paths := g.Tables, g.Explore, g.Names, g.FullPaths
 			g = pairingControls(connection{ID: a.ID, ObserveOnly: !on})
 			g.Tables = on && tables
 			g.Names = on && names
+			g.FullPaths = g.Names && paths
 			if on {
 				g.Explore = explore
 			}
 		} else if args[0] == "names" {
-			g.Names = on && !a.ObserveOnly
+			if (on || full) && a.ObserveOnly {
+				return errors.New("source details require a managed console connection")
+			}
+			g.Names = on || full
+			g.FullPaths = full
 		} else if args[0] == "explore" {
 			g.Explore = ""
 			if on && !a.ObserveOnly {

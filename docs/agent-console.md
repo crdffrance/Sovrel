@@ -45,12 +45,13 @@ If contact fails, check the device clock, server address, access rules, certific
 
 ### Optional private metadata
 
-Upgrade the console first. Both controls below are off by default and remain off after `agent control all on` unless previously enabled. They apply across the managed paired plans. A monitoring-only connection cannot grant them. Run only the command you need on the device, as its plan owner.
+Upgrade the console first. These controls are off by default and remain off after `agent control all on` unless previously enabled. They apply across the managed paired plans. A monitoring-only connection cannot grant them. Run only the command you need on the device, as its plan owner.
 
 - `sovrel agent control names on` shares folder basenames and database names with administrators. If names might disclose confidential information, keep this off and label individual jobs instead.
+- `sovrel agent control names full` shows absolute source paths such as `/var/www` together with database names and engines. For a table-specific backup, enable `sovrel agent control tables on` too to display the table. Use `names on` to return to short names or `names off` to hide both. Existing permissions never expand on upgrade. This setting grants no additional folder access.
 - `sovrel agent control explore on` allows administrators to request listings of delegated folders, local SQL databases and tables, and file names and sizes inside reported snapshots of current jobs. A listing can reveal sensitive names. SQL discovery uses local socket clients and simple identifiers. PostgreSQL table discovery covers the public schema. No file content, query results from application tables, arbitrary shell commands or repository keys are exchanged.
 
-Use `off` in place of `on` to revoke either control. The agent checks signed requests against the plan, permission and a 90-second deadline. Administrators can prepare SQL jobs or file jobs with exclusions in **Add source**. Review and run the generated commands locally. A selected table becomes its own job. Select the entire database for a single export. Delegated folder proposals can be sent directly to the agent. A proposed frequency applies to the whole plan.
+Use `off` to revoke a control. Shared source details are available to administrators for up to five minutes after the last report. They can appear in terminal copies or exports. A legacy console may show only short names. The agent checks signed requests against the plan, permission and a 90-second deadline. Administrators can prepare SQL jobs or file jobs with exclusions in **Add source**. Review and run the generated commands locally. A selected table becomes its own job. Select the entire database for a single export. Delegated folder proposals can be sent directly to the agent. A proposed frequency applies to the whole plan.
 
 ## Check your first backup
 
@@ -68,7 +69,7 @@ Review **Alerts** after the next scheduled run. Clearing an alert does not recov
 
 ## What the console receives
 
-The agent reports device and plan names, platform, version, schedule, protection and retention information, activity counters, restore point identifiers and limited task history. Backup contents, repository credentials, private recovery keys, database names and raw logs stay off the console. Use non-sensitive plan names.
+The agent reports device and plan names, platform, version, schedule, protection and retention information, activity counters, restore point identifiers and limited task history. Backup contents, repository credentials, private recovery keys and raw logs stay off the console. Use non-sensitive plan names.
 
 From v0.4.0, use a console that supports live agent reports. Reports include job types and opaque identifiers, optional labels, operation stages, transfer statistics, skipped item counts, failure categories, restore test results, cache disk space, time zone offsets and certificate expiry. The live feed sends selected events with validated values. It cannot run shell commands. Choose labels that reveal no private information.
 
