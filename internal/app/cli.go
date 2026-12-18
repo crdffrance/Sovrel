@@ -111,7 +111,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
   backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
-  agent control [all|schedules|immediate|discovery|protection|updates on|off]  inspect or change local grants
+  agent control [all|schedules|immediate|discovery|protection|updates|tables on|off]  inspect or change local grants
   agent control label PLAN NUMBER LABEL|--clear  set or remove a shared display label
   agent pair [--monitor | --manage]     enable controls by default, monitor only or add folder aliases
   agent connection [--test] | permissions | unpair
@@ -126,6 +126,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   restore SNAPSHOT --to DIR --paths-json '["a","b"]' restore selected paths together
   restore ID --path FILE --save-as ABSOLUTE_FILE [--keep-both]  save a single file safely
   restore list                          list available snapshots
+  restore browse [ID|latest] [--job NAME] [--path DIR] [--recursive]  inspect archived files and folders
   restore ID --to DIR --restore-metadata  apply captured access rules and extended attributes
   verify --repair-preview | --repair      preview or repair from the second copy
   verify --disaster-drill [--second-copy] restore without the local vault or cache
@@ -272,7 +273,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return runSource(*file, args, out, log)
 		}
 	}
-	if cmd == "restore" && len(args) > 0 && args[0] == "list" {
+	browse := cmd == "restore" && len(args) > 0 && args[0] == "browse"
+	var recursive bool
+	if browse || cmd == "restore" && len(args) > 0 && args[0] == "list" {
 		cmd, args = "snapshots", args[1:]
 	} else if cmd == "restore" && len(args) > 0 && isFilesCommand(args[0]) {
 		restoreFilesMode = true
@@ -544,7 +547,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	// Accept both 'backup NAME --dry-run' and 'backup --dry-run NAME'.
 	pos := ""
-	if (cmd == "backup" || cmd == "restore") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+	if (browse || cmd == "backup" || cmd == "restore") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		pos = args[0]
 		args = args[1:]
 	}
@@ -607,13 +610,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	case "unlock":
 		flags.StringVar(&token, "token", "", "abandoned owner token")
 	case "init", "status", "snapshots":
+		if browse {
+			flags.StringVar(&selection, "path", "", "directory inside the archive or configured absolute path")
+			flags.StringVar(&restoreJob, "job", "", "backup name")
+			flags.BoolVar(&recursive, "recursive", false, "include descendants")
+		}
 	default:
 		return fmt.Errorf("unknown command %q; run sovrel help", cmd)
 	}
 	if err = flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() == 1 && pos == "" && (cmd == "backup" || cmd == "restore") {
+	if flags.NArg() == 1 && pos == "" && (browse || cmd == "backup" || cmd == "restore") {
 		pos = flags.Arg(0)
 	} else if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
@@ -655,6 +663,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		dest = saveAs
 	} else if keepBoth {
 		return errors.New("--keep-both requires --save-as")
+	}
+	if browse && pos != "" && pos != "latest" && !validSnapshotID(pos) {
+		return errors.New("use a full snapshot ID or latest with restore browse")
 	}
 	if cmd == "restore" && dest == "" {
 		return errors.New("restore requires --to DIR; use restore list to see snapshots")
@@ -699,6 +710,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if secondCopy && !disaster || disaster && (repair || repairPreview || full || restoreTest || drill || sqlDrill) || repairPreview && (repair || full || restoreTest || drill || sqlDrill) || offlineRecovery && (repair || repairPreview) {
 		return errors.New("choose one verification or recovery mode; repair requires the local vault")
+	}
+	if (cmd == "restore" || browse) && !offlineRecovery {
+		c.Jobs = restoreCatalog(*file, c)
 	}
 	if cmd == "restore" && restoreFilesMode && selection != "" {
 		if restoreJob == "" {
@@ -1200,6 +1214,31 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if cmd == "status" {
 		return maint.Status(ctx, s, v, cache, out, workers)
+	}
+	if browse {
+		dir, job, e := resolveRestorePath(c, selection, restoreJob)
+		if e != nil {
+			return e
+		}
+		if pos == "" || pos == "latest" {
+			chosen, e := findLatestSnapshot(ctx, s, v, c.Host, offlineRecovery, job, dir, workers)
+			if e != nil {
+				return e
+			}
+			pos = chosen.ID
+		}
+		snap, e := engine.ReadSnapshot(ctx, s, v, pos)
+		if e != nil {
+			return e
+		}
+		if job != "" && snap.Job != job {
+			return fmt.Errorf("snapshot %s belongs to backup %q, not %q", pos, snap.Job, job)
+		}
+		if e = release(); e != nil {
+			return e
+		}
+		release = func() error { return nil }
+		return printArchive(out, snap, dir, recursive)
 	}
 	if cmd == "snapshots" {
 		snaps, e := engine.ListSnapshots(ctx, s, v, workers)

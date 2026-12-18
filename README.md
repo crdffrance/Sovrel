@@ -92,8 +92,11 @@ After setup, run these as the backup account. Replace the source and restore pat
 sovrel backup files --path /srv/photos --name photos
 sovrel agent status
 sovrel restore list
+sovrel restore browse latest --job photos
 sovrel restore files --name photos --path /tmp/sovrel-restore --latest
 ```
+
+[Browse and restore a specific folder on the server](docs/cli.md#browse-and-restore-a-folder) or [manage alerts and live SQL details](docs/agent-console.md#live-sql-table-names).
 
 Use `sovrel backup --all --dry-run` to preview all jobs, `sovrel backup --all` to run them and `sovrel prune --dry-run` to preview retention. [CLI reference](docs/cli.md) · [Scheduling and agent status](docs/cli.md#schedule-and-monitor)
 

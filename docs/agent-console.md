@@ -57,6 +57,16 @@ The agent reports device and plan names, platform, version, schedule, protection
 
 From v0.4.0, use a console that supports live agent reports. Reports include job types and opaque identifiers, optional labels, operation stages, transfer statistics, skipped item counts, failure categories, restore test results, cache disk space, time zone offsets and certificate expiry. The live feed sends selected events with validated values. It cannot run shell commands. Choose labels that reveal no private information.
 
+### Live SQL table names
+
+Upgrade the console first. Table names are hidden by default. To share them for subsequent **agent-run** SQL backups, run `sovrel agent control tables on` on the device. Administrators can see simple identifiers (up to 64 letters, digits, underscores or hyphens) in the live terminal. Other identifiers remain masked. This does not send rows or queries. Names can reveal internal information and may appear in copies and exports of the terminal.
+
+Use `sovrel agent control tables off` to stop sharing. This cannot retract previously delivered lines. The `all on` command leaves this privacy choice unchanged, and `all off` revokes it.
+
+### Partial backup alerts
+
+Open **Agents → Open → Plan alerts** as a console administrator, or use **Plan alerts** on a partial backup alert. **Mute partial backup alerts** applies to everyone monitoring that plan. It leaves the restore point marked partial and keeps skipped item counts in history. Failed jobs, missed schedules and maximum age targets for **complete** points still apply. The plan status and the same all-jobs run no longer produce duplicate partial alerts.
+
 ## Agent updates
 
 Install v0.4.2 or newer using the existing local updater or the full native installer. Older agents cannot receive remote update requests. Use the installed system profile, pair it, and keep the system agent running. Check the [machine update policy](cli.md#automatic-updates). A disabled policy, missing updater or personal profile cannot be overridden by the console.
@@ -96,5 +106,7 @@ For example, `sovrel agent control label default 1 Photos` shares the label **Ph
 With `--monitor` the agent rejects plan edits and starts with all five controls disabled. You can still grant individual controls locally.
 
 To also delegate specific directories, use `sovrel agent pair --manage` locally before pasting an invitation. The console can propose schedules and subfolders beneath explicitly authorized directory aliases. Leave the list blank to grant no additional directories. Choose dedicated roots that exclude secrets. The console can see granted aliases and the relative paths of delegated folders. The agent checks signed proposals against local permissions and waits for a successful scheduled cycle before activating changes. A locally disabled task stays disabled.
+
+For example, authorize `media=/srv/media` at pairing. In **Agents → Open → Add folder**, choose `media` and enter `photos/2026`. Submit the proposal and check `sovrel agent permissions` on the server. Once applied, the folder joins the **next** scheduled full-plan backup. Check `sovrel list files` for its active job name. Confirm that it has a restore point with [the server CLI](cli.md#browse-and-restore-a-folder).
 
 Changing modes requires a new pairing. Revoking a certificate stops future communication. Unpair locally as well to block activation of pending changes. Previously applied schedules and folders stay active. Review them before removing any delegated coverage.

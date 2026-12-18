@@ -11,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -98,6 +101,30 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 		if !strings.HasSuffix(hit.Path, specialFile) || hit.Snapshot.ID == "" {
 			t.Fatalf("unexpected search result: %+v", hit)
 		}
+	}
+	// Browse the authenticated archive without consulting the source tree.
+	point := hits[0].Snapshot.ID
+	archived := strings.TrimSuffix(hits[0].Path, "/"+specialFile)
+	if err := run("restore", "browse", point); err != nil || !strings.Contains(out.String(), "dir\t") || strings.Contains(out.String(), specialFolder) {
+		t.Fatalf("root listing: %v %s", err, out.String())
+	}
+	if err := run("restore", "browse", point, "--path", archived); err != nil || !strings.Contains(out.String(), strconv.Quote(hits[0].Path)) {
+		t.Fatalf("folder listing: %v %s", err, out.String())
+	}
+	if err := run("restore", "browse", "latest", "--path", first, "--recursive"); err != nil || !strings.Contains(out.String(), strconv.Quote(hits[0].Path)) {
+		t.Fatalf("absolute lookup: %v %s", err, out.String())
+	}
+	for _, opts := range [][]string{{point, "--path", hits[0].Path}, {point, "--path", "../other"}, {point, "--job", "wrong"}, {"invalid"}, {"--to", dir}} {
+		if err := run(append([]string{"restore", "browse"}, opts...)...); err == nil {
+			t.Fatalf("accepted %q", opts)
+		}
+	}
+	recovered := filepath.Join(dir, "archive-copy")
+	if err := run("restore", point, "--path", archived, "--to", recovered); err != nil {
+		t.Fatal(err)
+	}
+	if b, e := os.ReadFile(filepath.Join(recovered, filepath.FromSlash(hits[0].Path))); e != nil || string(b) != "literal filename contents" {
+		t.Fatalf("folder restore: %v", e)
 	}
 	// Match composed and decomposed accents in text searches, but a tree
 	// selection must not silently switch to a different archive path.
@@ -226,6 +253,57 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 	if err != nil || len(c.Jobs) != 1 || c.Jobs[0].Path != first {
 		t.Fatalf("removed source: %+v, %v", c.Jobs, err)
 	}
+	t.Run("delegated scheduled backup after policy approval", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(base, "reports")
+		if err = os.Mkdir(src, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(src, "report.csv"), []byte("verified"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		root, err := allowTree(configFile, c, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := managedPlan{Binding: binding(c), Plan: "default", Agent: "a", Active: localSettings(c), Roots: map[string]allowedTree{"data": root}}
+		settings := m.Active
+		settings.Folders = []string{"data/reports"}
+		now := time.Now()
+		proposal := fleet.Policy{Agent: "a", Plan: "default", Expires: now.Add(time.Hour), Revision: 1, Settings: settings}
+		if err = m.stage(configFile, c, proposal, now); err != nil {
+			t.Fatalf("stage %v: %v", settings, err)
+		}
+		if !m.promote(configFile, c, "backup", now.Add(time.Second), now.Add(time.Minute)) {
+			t.Fatal("not approved")
+		}
+		if err = privateWrite(configFile+".console", m); err != nil {
+			t.Fatal(err)
+		}
+		if err = run("list", "files"); err != nil || !strings.Contains(out.String(), src) {
+			t.Fatalf("missing source %s %v", out.String(), err)
+		}
+		ctx := context.WithValue(t.Context(), scheduledTaskKey{}, true)
+		if err = Run(ctx, []string{"--config", configFile, "backup", "--all"}, io.Discard, &log); err != nil {
+			t.Fatal(err, log.String())
+		}
+		if err = os.Rename(src, src+"-gone"); err != nil {
+			t.Fatal(err)
+		}
+		if err = run("restore", "browse", "latest", "--path", src); err != nil || !strings.Contains(out.String(), "report.csv") {
+			t.Fatal(err, out.String())
+		}
+		target := filepath.Join(dir, "recovered-reports")
+		if err = run("restore", "latest", "--path", src, "--to", target); err != nil {
+			t.Fatal(err)
+		}
+		if b, e := os.ReadFile(filepath.Join(target, delegatedJobName(src), "report.csv")); e != nil || string(b) != "verified" {
+			t.Fatalf("delegated restore %q %v", b, e)
+		}
+	})
 	if err := run("delete", "files", "--name", generatedBackupName(first)); err != nil {
 		t.Fatal(err)
 	}
@@ -440,5 +518,29 @@ func TestLegacySnapshotsRemainRestorableAfterAutomaticMigration(t *testing.T) {
 	restored, err := os.ReadFile(filepath.Join(to, "root", "note.txt"))
 	if err != nil || string(restored) != first {
 		t.Fatalf("legacy content changed: %q, %v", restored, err)
+	}
+}
+
+func TestDelegatedRestoreCatalogAfterSourceLoss(t *testing.T) {
+	base := t.TempDir()
+	config := filepath.Join(base, "config.yaml")
+	c := Config{Host: "test"}
+	m := managedPlan{Binding: binding(c), Roots: map[string]allowedTree{"data": {Path: base}}, IDs: map[string]string{"data/lost": "pin"}}
+	m.Active.Folders = []string{"data/lost", "data/unpinned"}
+	m.Proposed.Folders = []string{"data/pending"}
+	if err := privateWrite(config+".console", m); err != nil {
+		t.Fatal(err)
+	}
+	jobs := restoreCatalog(config, c)
+	if len(jobs) != 1 || jobs[0].Path != filepath.Join(base, "lost") || len(c.Jobs) != 0 {
+		t.Fatalf("catalog %#v", jobs)
+	}
+	path, job, err := resolveRestorePath(Config{Jobs: jobs}, filepath.Join(base, "lost", "child"), "")
+	if err != nil || job != delegatedJobName(filepath.Join(base, "lost")) || path != job+"/child" {
+		t.Fatal(path, job, err)
+	}
+	c.Host = "another"
+	if len(restoreCatalog(config, c)) != 0 {
+		t.Fatal("used unbound policy")
 	}
 }

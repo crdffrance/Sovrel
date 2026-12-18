@@ -124,7 +124,7 @@ func runListFiles(configPath string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(out, "BACKUP NAME\tPATH")
-	for _, job := range c.Jobs {
+	for _, job := range restoreCatalog(configPath, c) {
 		for _, root := range job.Roots {
 			fmt.Fprintf(out, "%s\t%s\n", job.Name, root.Path)
 		}

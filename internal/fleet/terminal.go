@@ -20,6 +20,7 @@ type TerminalLine struct {
 	Level   string
 	Elapsed int64
 	Code    string
+	Table   string   `json:",omitempty"`
 	Job     string   `json:",omitempty"`
 	Values  []string `json:",omitempty"`
 }
@@ -65,7 +66,15 @@ var terminalTemplates = map[string]string{
 }
 var metric = regexp.MustCompile(`^(?:~?[0-9]{1,20}(?:\.[0-9]{1,6})?(?:%| (?:B|KiB|MiB|GiB|TiB)(?:/s)?)?|(?:[0-9.]{1,20}(?:ms|µs|ns|s|m|h)){1,4}|--|—|denied|busy|missing|network|interrupted|io|timeout|space|readonly|dns|certificate|sql-exit|quota|integrity)$`)
 
+// Only simple SQL identifiers may appear in the two table progress frames.
+var sqlIdentifier = regexp.MustCompile("^[\\pL\\pN_-]{1,64}$")
+
+func ValidTableName(name string) bool { return sqlIdentifier.MatchString(name) }
+
 func (l TerminalLine) Valid() bool {
+	if l.Table != "" && (l.Job == "" || (l.Code != "sql-table" && l.Code != "sql-tabledone") || !ValidTableName(l.Table)) {
+		return false
+	}
 	f, ok := terminalTemplates[l.Code]
 	if !ok || l.Seq < 1 || l.At.IsZero() || l.Elapsed < 0 || len(l.Values) != strings.Count(f, "%s") || l.Job != "" && !JobID(l.Job) {
 		return false
@@ -88,7 +97,11 @@ func (l TerminalLine) Render() string {
 	for i, v := range l.Values {
 		args[i] = v
 	}
-	return fmt.Sprintf("%s[%04d] ", l.Level, l.Elapsed) + fmt.Sprintf(terminalTemplates[l.Code], args...)
+	text := fmt.Sprintf("%s[%04d] ", l.Level, l.Elapsed) + fmt.Sprintf(terminalTemplates[l.Code], args...)
+	if l.Table != "" {
+		text = strings.Replace(text, "table [masked]", "table "+l.Table, 1)
+	}
+	return text
 }
 func (b TerminalBatch) Valid(now time.Time) bool {
 	if len(b.Lines) < 1 || len(b.Lines) > 48 || b.Run.IsZero() || b.Run.After(now.Add(time.Minute)) || b.Run.Before(now.Add(-30*24*time.Hour)) {

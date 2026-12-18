@@ -19,6 +19,7 @@ import (
 
 type terminalKey struct{}
 type cliTarget struct {
+	tables                  bool
 	base, plan, owner, task string
 	at                      time.Time
 	jobs                    map[string]string
@@ -46,6 +47,9 @@ func attachCLI(ctx context.Context) *cliFeed {
 	return f
 }
 func (f *cliFeed) emit(level, code, job string, values ...string) {
+	f.emitLine(level, code, job, "", values...)
+}
+func (f *cliFeed) emitLine(level, code, job, table string, values ...string) {
 	if f == nil {
 		return
 	}
@@ -56,6 +60,9 @@ func (f *cliFeed) emit(level, code, job string, values ...string) {
 	}
 	now := time.Now()
 	l := fleet.TerminalLine{Seq: f.seq + 1, At: now.UTC(), Level: level, Code: code, Elapsed: max(0, int64(now.Sub(f.target.at).Seconds())), Job: f.target.jobs[job], Values: values}
+	if f.target.tables && l.Job != "" && fleet.ValidTableName(table) {
+		l.Table = table
+	}
 	if !l.Valid() {
 		return
 	}
@@ -140,9 +147,9 @@ func (f *cliFeed) capture(level, format string, a ...any) {
 	case "Previous SQL backup for %s: %s in %s. Using this size as an estimate.":
 		f.emit(level, "sql-estimate", job(), value(1), value(2))
 	case "Exporting %s table %q...":
-		f.emit(level, "sql-table", job())
+		f.emitLine(level, "sql-table", job(), value(1))
 	case "Exported %s table %q in %s (~%s).":
-		f.emit(level, "sql-tabledone", job(), value(2), value(3))
+		f.emitLine(level, "sql-tabledone", job(), value(1), value(2), value(3))
 	case "Exporting database %q with a global SQL read lock.":
 		f.emit(level, "sql-start", "")
 	case "Exporting database %q without a global SQL read lock. MyISAM and MEMORY tables may contain data from different instants.":
@@ -278,11 +285,15 @@ func (f *cliFeed) send(ctx context.Context) {
 		}
 		batch := fleet.TerminalBatch{Plan: f.target.plan, Run: f.target.at.UTC()}
 		// Keep the most recent burst and indicate gaps using sequence numbers.
+		shareTables := f.target.tables && controls(f.target.base, a).Tables
 		n := len(f.queue)
 		for i := 0; i < n; i++ {
 			select {
 			case line := <-f.queue:
 				if i >= n-48 {
+					if !shareTables {
+						line.Table = ""
+					}
 					batch.Lines = append(batch.Lines, line)
 				}
 			default:
