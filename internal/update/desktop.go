@@ -388,7 +388,7 @@ func (c *Client) applyDesktopPair(ctx context.Context, candidate *Candidate, tar
 	if err != nil {
 		return err
 	}
-	oldVersion, err := orderRelease(current)
+	oldVersion, err := orderInstalled(current)
 	if err != nil {
 		return err
 	}

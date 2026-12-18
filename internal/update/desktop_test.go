@@ -129,3 +129,24 @@ func TestDesktopBuildHealth(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopRollbackToConsolePilot(t *testing.T) {
+	const pilot = "0.4.0-console.92606d333243"
+	dir := t.TempDir()
+	makePair := func(prefix, version string) DesktopTargets {
+		pair := DesktopTargets{CLI: filepath.Join(dir, prefix+"-cli"), GUI: filepath.Join(dir, prefix+"-gui")}
+		desktopTestExecutable(t, pair.CLI, version, false)
+		desktopTestExecutable(t, pair.GUI, version, true)
+		return pair
+	}
+	targets := makePair("old", pilot)
+	if err := replaceDesktopPair(t.Context(), targets, makePair("new", "v0.4.0"), "v0.4.0"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := RollbackDesktopPair(t.Context(), targets); err != nil || got != pilot {
+		t.Fatalf("rollback to %q: %v", got, err)
+	}
+	if err := checkDesktopPair(t.Context(), targets, pilot); err != nil {
+		t.Fatal(err)
+	}
+}

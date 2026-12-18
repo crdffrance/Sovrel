@@ -38,7 +38,7 @@ func ReadAutomaticPolicy() (string, error) {
 // NewerVersion compares release versions using the updater's channel ordering.
 func NewerVersion(candidate, current string) bool {
 	newVersion, newErr := orderRelease(candidate)
-	oldVersion, oldErr := orderRelease(current)
+	oldVersion, oldErr := orderInstalled(current)
 	return newErr == nil && oldErr == nil && newVersion.newerThan(oldVersion)
 }
 

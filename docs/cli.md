@@ -424,6 +424,12 @@ Run `sudo sovrel update --check` to check for a release, then `sudo sovrel updat
 
 The Debian installer includes `sovrel-gui` even on servers without a graphical session. The terminal updater keeps both executables in sync without prompting you to close a window. An open window picks up the new version on its next launch. CLI-only installations and DSM continue updating just the CLI.
 
+### Moving from a console pilot
+
+The v0.4.1 updater and later recognize an installed build such as `0.4.0-console.92606d333243`. On the Stable channel, the next scheduled check can install v0.4.0 or a newer stable release. A lower version is never selected. The updater keeps your channel and respects disabled automatic updates. Console builds are never offered for download.
+
+An older updater that reports `unsupported version` fails before contacting GitHub. It cannot update itself. Wait for active work to finish, then run the [official installer](https://github.com/crdffrance/Sovrel/releases/latest) in place once. Preserve the existing profile, vault and pairing. Do not uninstall or initialize another repository. Check `sovrel version`, `sovrel update --check` and, on paired devices, `sovrel agent connection --test`.
+
 ## Automatic updates
 
 The full native installers register an operating-system update task on Windows, macOS and systemd Linux when the installation paths meet the platform's privilege checks. The installer selects Stable the first time it creates a machine update policy, including when upgrading an existing installation. Once set, that policy is kept on in-place upgrades. Install the full package once when moving from a build that only updated the executables. Use the desktop settings or an elevated terminal to change the machine policy. On macOS, the root updater uses the protected CLI and bundle under `/Library/Application Support/Sovrel-System`; the app in `/Applications` is only a presentation link.
