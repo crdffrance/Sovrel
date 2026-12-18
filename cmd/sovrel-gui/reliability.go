@@ -63,7 +63,7 @@ func protectionCounts(rows []protectionRow, now time.Time) (ok, waiting, attenti
 	for _, r := range rows {
 		s := r.state
 		switch {
-		case r.err != nil || len(r.info.Alerts) > 0 || s.ChangeAlert != "" || s.AgentError != "" || s.BackupError != "" || s.VerifyError != "" || s.PruneError != "" || s.LegacyAgent || s.LastPartial.After(s.LastComplete) || s.SkippedLockedFiles+s.SkippedSourceEntries > 0:
+		case r.err != nil || len(r.info.Alerts) > 0 || s.ChangeAlert != "" || s.AgentError != "" || s.BackupError != "" || s.VerifyError != "" || s.PruneError != "" || s.LegacyAgent || s.LastPartial.After(s.LastComplete) && s.LastPartial.After(s.LastCompletedRun) || s.SkippedLockedFiles+s.SkippedSourceEntries > 0:
 			attention++
 		case s.PauseUntil.After(now) || s.BackupInterval == "off":
 			waiting++

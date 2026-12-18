@@ -31,6 +31,9 @@ func TestOfflineSQLDrill(t *testing.T) {
 	if err := importDrillSQL(ctx, "mariadb", strings.NewReader("CREATE TABLE t(id INT PRIMARY KEY); INSERT INTO t VALUES (1);")); err != nil {
 		t.Fatal(err)
 	}
+	if err := importDrillSQL(ctx, "mariadb", strings.NewReader("CREATE DATABASE billing; USE billing; CREATE TABLE marker(id INT PRIMARY KEY); INSERT INTO marker VALUES (17); CREATE TABLE check_marker(n INT CHECK(n=1)); INSERT INTO check_marker SELECT COUNT(*) FROM marker WHERE id=17;")); err != nil {
+		t.Fatal(err)
+	}
 	if err := importDrillSQL(ctx, "mariadb", strings.NewReader("INSERT INTO missing VALUES (1);")); err == nil || !strings.Contains(err.Error(), "import restored dump") {
 		t.Fatal("expected SQL import failure", err)
 	}

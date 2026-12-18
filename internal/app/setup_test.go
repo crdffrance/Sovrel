@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -209,6 +210,9 @@ func TestRecoveryWizardRestoresMissingLocalFiles(t *testing.T) {
 	if err := os.WriteFile(layout.secret, secret, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := privatefile.Restrict(layout.secret, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := vault.Keygen(filepath.Join(kit, "private.json"), filepath.Join(kit, "public.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +237,9 @@ func TestRecoveryWizardRestoresMissingLocalFiles(t *testing.T) {
 	}
 	initialConfig := fmt.Sprintf("host: test-host\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackups:\n  - name: documents\n    path: %q\n", layout.localRepo, layout.cache, layout.vault, layout.secret, layout.public, source)
 	if err := os.WriteFile(layout.config, []byte(initialConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(layout.config, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run(ctx, []string{"--config", layout.config, "backup", "--all"}, io.Discard, io.Discard); err != nil {

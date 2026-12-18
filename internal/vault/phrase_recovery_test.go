@@ -23,8 +23,9 @@ func TestPhraseOnlyRecoveryAcrossEncryptionModes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer s.(interface{ Close() error }).Close()
 			phrase := []byte("correct horse with a unique, long backup phrase")
-			if err := os.WriteFile(path("secret"), append(bytes.Clone(phrase), '\n'), 0600); err != nil {
+			if err := writePrivateFixture(path("secret"), append(bytes.Clone(phrase), '\n'), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err := Keygen(path("private"), path("public")); err != nil {
@@ -67,8 +68,9 @@ func TestPhraseRecoveryEnrollmentAndModeTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.(interface{ Close() error }).Close()
 	phrase := []byte("one original phrase long enough for recovery")
-	if err := os.WriteFile(path("secret"), append(bytes.Clone(phrase), '\n'), 0600); err != nil {
+	if err := writePrivateFixture(path("secret"), append(bytes.Clone(phrase), '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Keygen(path("private"), path("public")); err != nil {

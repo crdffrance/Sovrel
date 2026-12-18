@@ -24,9 +24,21 @@ func NewMetadataCache(base Store, maxBytes int) *MetadataCache {
 }
 
 func cacheableMetadata(key string) bool {
-	return strings.HasPrefix(key, "indexes/") || strings.HasPrefix(key, "snapshots/") || strings.HasPrefix(key, "commits/")
+	return strings.HasPrefix(key, "pages/") || strings.HasPrefix(key, "indexes/") || strings.HasPrefix(key, "snapshots/") || strings.HasPrefix(key, "commits/")
 }
 
+// Versions exposes the underlying listing capability only during the
+// read-only verification phase before any cleanup writes.
+func (c *MetadataCache) Versions() (VersionedMetadata, bool) {
+	s, ok := c.base.(VersionedMetadata)
+	return s, ok
+}
+func (c *MetadataCache) RememberVerifiedRead(key string, data []byte) {
+	// PutNew and Delete advance the generation. Never seed after a mutation.
+	if cacheableMetadata(key) {
+		c.addObject(key, data, 0)
+	}
+}
 func (c *MetadataCache) reset() {
 	c.mu.Lock()
 	c.objects = make(map[string][]byte)
@@ -49,9 +61,7 @@ func (c *MetadataCache) addObject(key string, data []byte, generation uint64) {
 		return
 	}
 	if c.used+len(data) > c.max {
-		c.objects = make(map[string][]byte)
-		c.lists = make(map[string][]string)
-		c.used = 0
+		return
 	}
 	c.objects[key] = append([]byte(nil), data...)
 	c.used += len(data)

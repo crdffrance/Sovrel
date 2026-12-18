@@ -167,7 +167,11 @@ func TestThousandsOfFilesRoundTrip(t *testing.T) {
 		if err != nil || !os.SameFile(original, hardlink) {
 			t.Fatalf("hard link not restored: %v", err)
 		}
-		if runtime.GOOS != "windows" && original.Mode().Perm() != 0640 {
+		input, err := os.Stat(filepath.Join(source, "d00", "f000.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && original.Mode().Perm() != input.Mode().Perm() {
 			t.Fatalf("file mode changed: %v", original.Mode())
 		}
 	}

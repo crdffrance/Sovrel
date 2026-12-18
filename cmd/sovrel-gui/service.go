@@ -32,7 +32,7 @@ type Service struct {
 	mu                    sync.Mutex
 	planName              atomic.Pointer[string]
 	operationMu           sync.Mutex
-	mountDone             chan struct{}
+	operationDone         chan struct{}
 	shuttingDown          bool
 	operationStop         context.CancelFunc
 	onLine                func(string)
@@ -213,34 +213,23 @@ func (s *Service) shutdown() {
 	if s.operationStop != nil {
 		s.operationStop()
 	}
-	done := s.mountDone
+	done := s.operationDone
 	s.operationMu.Unlock()
 	if done != nil {
 		select {
 		case <-done:
-		case <-time.After(12 * time.Second):
+		case <-time.After(60 * time.Second):
 		}
 	}
 }
 func (s *Service) mountContext() (context.Context, func()) {
-	ctx, finish := s.operationContext(context.Background())
-	s.operationMu.Lock()
-	done := make(chan struct{})
-	s.mountDone = done
-	s.operationMu.Unlock()
-	return ctx, func() {
-		finish()
-		s.operationMu.Lock()
-		close(done)
-		if s.mountDone == done {
-			s.mountDone = nil
-		}
-		s.operationMu.Unlock()
-	}
+	return s.operationContext(context.Background())
 }
 func (s *Service) operationContext(ctx context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	s.operationMu.Lock()
+	done := make(chan struct{})
+	s.operationDone = done
 	s.operationStop = cancel
 	if s.shuttingDown {
 		cancel()
@@ -251,7 +240,11 @@ func (s *Service) operationContext(ctx context.Context) (context.Context, func()
 	}
 	return ctx, func() {
 		s.operationMu.Lock()
-		s.operationStop = nil
+		close(done)
+		if s.operationDone == done {
+			s.operationDone = nil
+			s.operationStop = nil
+		}
 		s.operationMu.Unlock()
 		cancel()
 	}

@@ -803,6 +803,10 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 			if uploads != nil {
 				b.stats.UploadTime = uploads.elapsed
 			}
+			// Evict disposable hints only after the new restore point is committed.
+			if _, e := c.db.ExecContext(ctx, "DELETE FROM files WHERE id IN (SELECT id FROM files WHERE saved<unixepoch()-90*86400 ORDER BY saved LIMIT 4096)"); e != nil && opt.Warning != nil {
+				opt.Warning("Could not expire old local file hints: " + e.Error())
+			}
 			if err := b.saveChanges(); err != nil && opt.Warning != nil {
 				opt.Warning("Could not save change baseline: " + err.Error())
 			}

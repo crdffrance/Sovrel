@@ -537,6 +537,8 @@ func (r *liveRunner) poll(ctx context.Context, drain <-chan struct{}, slots chan
 	task = context.WithValue(task, liveSelectionKey{}, pick)
 	task = observeDaemonBackup(task, c.CacheDir, state, journal)
 	journal.info("Starting additional backup (%s).", origin)
+	var captured time.Time
+	task = context.WithValue(task, captureKey{}, &captured)
 	err = Run(task, []string{"--config", path, "backup", "--all"}, out, log)
 	finished := time.Now()
 	rememberCycle(state, "backup", now, finished, err)
@@ -546,7 +548,7 @@ func (r *liveRunner) poll(ctx context.Context, drain <-chan struct{}, slots chan
 		s.Result = event.Result
 	}
 	if job == "" && err == nil {
-		state.LastComplete = finished
+		state.complete(finished, captured)
 	}
 	s.Started, s.Source, s.Origin = time.Time{}, "", ""
 	state.Running, state.BackupProgress = "", nil

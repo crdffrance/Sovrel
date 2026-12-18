@@ -1,6 +1,8 @@
 package maint
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,6 +73,20 @@ func loadCycle(dir string, v *vault.Vault) (cycle, error) {
 	if err != nil {
 		return state, fmt.Errorf("invalid verification ledger: %w", err)
 	}
+	if bytes.HasPrefix(b, []byte{0x1f, 0x8b}) {
+		reader, e := gzip.NewReader(bytes.NewReader(b))
+		if e != nil {
+			return state, e
+		}
+		defer reader.Close()
+		b, e = io.ReadAll(io.LimitReader(reader, 4*maxCycleLedgerSize+1))
+		if e != nil {
+			return state, e
+		}
+		if len(b) > 4*maxCycleLedgerSize {
+			return state, errors.New("verification ledger expands beyond its size limit")
+		}
+	}
 	if err := json.Unmarshal(b, &state); err != nil {
 		return state, err
 	}
@@ -85,7 +101,24 @@ func saveCycle(dir string, v *vault.Vault, state cycle) error {
 	if err != nil {
 		return err
 	}
+	if len(b) > 4*maxCycleLedgerSize {
+		return errors.New("verification ledger exceeds expanded limit")
+	}
+	if len(b) > 1<<20 {
+		var buf bytes.Buffer
+		writer, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if _, err = writer.Write(b); err != nil {
+			return err
+		}
+		if err = writer.Close(); err != nil {
+			return err
+		}
+		b = buf.Bytes()
+	}
 	b, err = v.Seal(ledgerDomain, b)
+	if len(b) > maxCycleLedgerSize {
+		return errors.New("verification ledger exceeds its size limit")
+	}
 	if err != nil {
 		return err
 	}
@@ -243,7 +276,7 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 		if progress != nil && i+1 < quota {
 			progress(i+1, quota)
 		}
-		if (i+1)%64 == 0 {
+		if (i+1)%max(64, (quota+63)/64) == 0 {
 			ledgerErr = saveCycle(cacheDir, v, state)
 			return ledgerErr
 		}

@@ -162,8 +162,11 @@ func (client *Client) runAutomatic(ctx context.Context, version string, out io.W
 	}
 	client.beforeInstall = policyCheck(targets.CLI+".update-policy", policy, check)
 	candidate, err := client.CheckForPlatformChannel(ctx, version, runtime.GOOS, runtime.GOARCH, policy)
-	if err != nil || candidate == nil {
+	if err != nil {
 		return "", err
+	}
+	if candidate == nil {
+		return "", CheckInstalledPair(ctx, version)
 	}
 	if targets.GUI == "" || (runtime.GOOS == "linux" && errors.Is(regularFile(targets.GUI), os.ErrNotExist)) {
 		if err = client.Apply(ctx, candidate, targets.CLI); err != nil {

@@ -101,8 +101,16 @@ type agentNoticeState struct {
 	maintenanceNotice string
 }
 
+func scheduled(intervals ...string) bool {
+	for _, v := range intervals {
+		if v != "" && v != "off" {
+			return true
+		}
+	}
+	return false
+}
 func missingScheduledAgent(state app.DesktopPlanState, now time.Time) bool {
-	return !state.AgentRunning && state.BackupInterval != "off" && state.BackupInterval != "" && !state.PauseUntil.After(now)
+	return !state.AgentRunning && (scheduled(state.VerifyInterval, state.PruneInterval) || scheduled(state.BackupInterval) && !state.PauseUntil.After(now))
 }
 
 func overduePlan(state app.DesktopPlanState, now time.Time) bool {

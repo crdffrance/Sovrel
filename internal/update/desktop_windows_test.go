@@ -15,6 +15,9 @@ import (
 
 func buildDesktopFixture(t *testing.T, dir, version string) string {
 	t.Helper()
+	if root := os.Getenv("SOVREL_TEST_WINDOWS_FIXTURES"); root != "" {
+		return filepath.Join(root, "fixture-"+version+".exe")
+	}
 	source := filepath.Join(dir, "fixture-"+version+".go")
 	code := fmt.Sprintf(`package main
 import ("fmt"; "io"; "os")

@@ -98,6 +98,12 @@ func TestRetentionPreservesLastCompleteBackup(t *testing.T) {
 		Version: 1, Host: "host", Job: "files", Created: time.Now().UTC().Add(-time.Hour),
 		Entries: []model.Entry{r.file("current.txt", "current data")}, SkippedLockedFiles: 1, SkippedLockedPaths: []string{"complete.txt"},
 	})
+	var omitted int64
+	ctx := WithRestoreWarning(t.Context(), func(n int64) { omitted += n })
+	if err := Restore(ctx, r.s, r.v, partial, "", t.TempDir()); err != nil || omitted != 1 {
+		t.Fatal("restore by ID", err, omitted)
+	}
+
 	retention := map[string]int{"files": 30}
 	if err := Prune(t.Context(), r.s, r.v, "host", retention, true, io.Discard); err != nil {
 		t.Fatal(err)

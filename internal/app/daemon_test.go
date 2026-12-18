@@ -707,3 +707,51 @@ func TestAgentRunsScheduledVerifyAndPrune(t *testing.T) {
 		t.Fatalf("prune lost the retained snapshot: %v", err)
 	}
 }
+
+func TestCaptureAgeAfterRestart(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		dir := t.TempDir()
+		now := time.Now().UTC()
+		var captured time.Time
+		ctx := context.WithValue(t.Context(), captureKey{}, &captured)
+		recordCapture(ctx, now.Add(-72*time.Hour))
+		recordCapture(ctx, now.Add(-time.Hour))
+		var state daemonState
+		if manual {
+			if e := saveManualCapture(dir, now, captured); e != nil {
+				t.Fatal(e)
+			}
+			state = state.withManualBackup(dir)
+		} else {
+			state.LastSuccess = now
+			state.complete(now, captured)
+			if e := saveDaemonState(dir, state); e != nil {
+				t.Fatal(e)
+			}
+			var e error
+			state, e = readDaemonState(dir)
+			if e != nil {
+				t.Fatal(e)
+			}
+		}
+		if !state.LastSuccess.Equal(now) || !state.LastComplete.Equal(captured) || !ProtectionOverdue(now, "daily", "48h", state.LastComplete, time.Time{}) {
+			t.Fatal(state)
+		}
+	}
+}
+
+func TestCleanupDoesNotMaskRecovery(t *testing.T) {
+	for _, c := range []Config{{RestoreDrill: "sample", CheckRecoveryPhrase: true}, {RestoreDrill: "full"}, {RestoreDrill: "sample"}} {
+		var state daemonState
+		now := time.Now()
+		state.recordCleanup(c, now)
+		if !state.Prune.LastSuccess.Equal(now) || state.Verify.LastSuccess.IsZero() != (c.CheckRecoveryPhrase || c.RestoreDrill != "sample") {
+			t.Fatal(c)
+		}
+		state.Verify = taskState{LastError: "failed"}
+		state.recordCleanup(c, now)
+		if state.Verify.LastError == "" || !state.Verify.LastSuccess.IsZero() {
+			t.Fatal("cleanup masked verification failure")
+		}
+	}
+}
