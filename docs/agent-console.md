@@ -1,6 +1,6 @@
 # Connect an agent to Sovrel Console
 
-Console pairing is optional. Local schedules and backups work without a console. An upgrade does not enroll a new device. Existing pilot pairings retain the permissions you granted.
+Console pairing is optional. Local schedules and backups work without a console. An upgrade does not enroll a new device. Review existing managed pairings after updating. They allow per-job schedules by default. Immediate backups require a separate local grant.
 
 ## Pair an installed agent
 
@@ -37,9 +37,24 @@ If contact fails, check the device clock, server address, access rules, certific
 
 The agent reports device and plan names, platform, version, schedule, protection and retention information, activity counters, restore point identifiers and limited task history. Backup contents, repository credentials, private recovery keys, database names and raw logs stay off the console. Use non-sensitive plan names.
 
+From v0.4.0, use a console that supports live agent reports. Reports include job types and opaque identifiers, optional labels, operation stages, transfer statistics, skipped item counts, failure categories, restore test results, cache disk space, time zone offsets and certificate expiry. The live feed sends selected events with validated values. It cannot run shell commands. Choose labels that reveal no private information.
+
+## Local controls
+
+Run `sovrel agent control` on the paired device. It lists the grants for this profile and the local job numbers within each selected plan. Use `sovrel agent control FEATURE on` to grant access and `sovrel agent control FEATURE off` to withdraw it. Each grant applies across the paired plans. A running operation can finish after you withdraw permission.
+
+| Feature | What it allows | Default |
+| --- | --- | --- |
+| `schedules` | Signed per-job schedules and file change triggers, separate from plan edits. | Off for monitoring, on for managed pairings |
+| `immediate` | Signed, short-lived backup requests for existing jobs, optionally followed by restore sampling. | Off |
+| `protection` | With immediate access, protect newly created points from local cleanup for 24 hours. | Off |
+| `discovery` | Report hints about installed services based on known local paths. | Off |
+
+For example, `sovrel agent control label default 1 Photos` shares the label **Photos** for job 1 of the default plan. Use `sovrel agent control label default 1 --clear` to remove it. Check the job number before assigning a label. Review both plan editing rights and grants with `sovrel agent permissions`.
+
 ## Optional management
 
-New associations default to monitoring only. In this mode the agent ignores signed change proposals, even if the console offers editing controls.
+New associations default to monitoring only. In this mode the agent rejects edits to the plan. You can still grant the individual controls above locally.
 
 To delegate management, use `sovrel agent pair --manage` locally before pasting an invitation. The console can propose schedules and subfolders beneath explicitly authorized directory aliases. Leave the list blank to grant no additional directories. Choose dedicated roots that exclude secrets. The console can see granted aliases and the relative paths of delegated folders. The agent checks signed proposals against local permissions and waits for a successful scheduled cycle before activating changes. A locally disabled task stays disabled.
 

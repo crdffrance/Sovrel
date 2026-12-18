@@ -88,7 +88,7 @@ func (s *daemonState) recordConsolePoint(p OperationProgress) {
 	if len(s.cyclePoints) >= fleet.MaxPoints {
 		return
 	}
-	s.cyclePoints = append(s.cyclePoints, fleet.Point{ID: snap.ID, Kind: p.sourceKind, Created: snap.Created.UTC(), Files: st.Files, Bytes: st.ProcessedBytes, Uploaded: st.UploadedBytes, Reused: st.ReusedBytes, Saved: max(0, st.SavedBytes), Skipped: snap.OmittedEntries(), Alert: snap.ChangeAlert != ""})
+	s.cyclePoints = append(s.cyclePoints, fleet.Point{Source: s.traceJobs[p.Job], ID: snap.ID, Kind: p.sourceKind, Created: snap.Created.UTC(), Files: st.Files, Bytes: st.ProcessedBytes, Uploaded: st.UploadedBytes, Reused: st.ReusedBytes, Saved: max(0, st.SavedBytes), Skipped: snap.OmittedEntries(), Alert: snap.ChangeAlert != ""})
 }
 
 // Never let detailed history crowd out heartbeats or mutate the local history.
@@ -101,6 +101,7 @@ func boundConsoleReport(r *fleet.Report) {
 		p.Events = slices.Clone(p.Events)
 		for j := range p.Events {
 			p.Events[j].Points = nil
+			p.Events[j].Trace = nil
 		}
 	}
 }

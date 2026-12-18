@@ -36,6 +36,10 @@ const (
 // Counts refer to the current phase and job. A zero total is indeterminate.
 // Restore additionally reports bytes to track progress within each file.
 type OperationProgress struct {
+	consoleCode           string
+	consoleCount          int64
+	consoleFailure        bool
+	consoleTotal          int
 	Phase                 OperationPhase
 	Job                   string
 	Stats                 model.Stats
@@ -60,6 +64,7 @@ func reportOperation(ctx context.Context, event OperationProgress) {
 }
 
 type backupProgress struct {
+	feed   *cliFeed
 	sql    *sqlMeter
 	notify func(model.Stats)
 	sink   string
@@ -167,6 +172,7 @@ func shortPath(path string, width int) string {
 }
 
 func (p *backupProgress) update(st model.Stats) {
+	p.feed.progress(p, st)
 	if p.sql != nil {
 		p.sql.latest = st
 	}

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,8 +19,8 @@ import (
 	"sovrel.local/sovrel/internal/privatefile"
 )
 
-// No network goroutine writes config.yaml or touches a repository. The local
-// scheduler is the sole component allowed to promote a staged change.
+// No network goroutine writes config.yaml or touches a repository.
+// Serialize policy publication with the scheduler and durable receipts.
 var policyLock sync.Mutex
 var errPolicy = errors.New("console request outside local permissions")
 
@@ -49,7 +50,47 @@ func (m *managedPlan) audit(now time.Time) {
 		m.History = m.History[len(m.History)-128:]
 	}
 }
+
+// The Linux system unit mounts /etc read-only. Keep its credentials and
+// locally granted permissions there. Only mutable, non-secret state belongs
+// on the service's existing writable volume. Never redirect a custom profile.
+const consoleStateDir = "/var/lib/sovrel/console"
+
+func systemRecord(path string) string {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return path
+	}
+	if filepath.Clean(path) != path {
+		return path
+	}
+	suffix := filepath.Ext(path)
+	switch suffix {
+	case ".connection-status", ".last-start", ".console", ".timetable":
+	default:
+		return path
+	}
+	config := strings.TrimSuffix(path, suffix)
+	const base = "/etc/sovrel/config.yaml"
+	name := "default"
+	if config != base {
+		name = filepath.Base(filepath.Dir(config))
+		if name == "default" || !validPlanName(name) || config != filepath.Join(plansRoot(base), name, "config.yaml") {
+			return path
+		}
+	}
+	return filepath.Join(consoleStateDir, name+suffix)
+}
+func readRecordPath(path string) string {
+	target := systemRecord(path)
+	if target != path {
+		if _, err := os.Lstat(target); os.IsNotExist(err) {
+			return path
+		}
+	}
+	return target
+}
 func privateRead(path string, dst any) error {
+	path = readRecordPath(path)
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -67,6 +108,20 @@ func privateRead(path string, dst any) error {
 	return fleet.Decode(bytes.NewReader(b), dst)
 }
 func privateWrite(path string, value any) error {
+	target := systemRecord(path)
+	if target != path {
+		if err := privatefile.CheckRootPathForWrite(consoleStateDir); err != nil {
+			return err
+		}
+		if err := os.Mkdir(consoleStateDir, 0700); err != nil && !os.IsExist(err) {
+			return err
+		}
+		info, err := os.Lstat(consoleStateDir)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			return errPolicy
+		}
+		path = target
+	}
 	dir := filepath.Dir(path)
 	if e := privatefile.CheckRootPathForWrite(dir); e != nil {
 		return e
@@ -308,7 +363,7 @@ func (m *managedPlan) promote(path string, c Config, task string, start, finish 
 func promoteAfterSuccess(path, task string, start, finish time.Time) error {
 	policyLock.Lock()
 	defer policyLock.Unlock()
-	if _, e := os.Lstat(path + ".console"); os.IsNotExist(e) {
+	if _, e := os.Lstat(readRecordPath(path + ".console")); os.IsNotExist(e) {
 		return nil
 	}
 	c, e := readConfig(path)

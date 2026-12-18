@@ -51,6 +51,13 @@ func readLockedRetention(path string, original Config) (Config, error) {
 		!reflect.DeepEqual(current.Replica, original.Replica) || current.LocalVault != original.LocalVault {
 		return current, errors.New("repository configuration changed; retry")
 	}
+	pins, err := maintenancePins(current, time.Now())
+	if err != nil {
+		return current, errors.New("maintenance protection state unavailable, refusing cleanup")
+	}
+	for id := range pins {
+		current.PinnedSnapshots = append(current.PinnedSnapshots, id)
+	}
 	return current, nil
 }
 

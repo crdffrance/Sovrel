@@ -36,6 +36,9 @@ func (p AgentBackupProgress) Operation() OperationProgress {
 }
 
 func observeDaemonBackup(ctx context.Context, cache string, state *daemonState, journal *runLog) context.Context {
+	if state.ActiveRun != nil {
+		ctx = context.WithValue(ctx, terminalKey{}, state.terminal)
+	}
 	state.cycleUploaded = 0
 	state.cyclePointCount = 0
 	state.cyclePoints = nil
@@ -44,6 +47,16 @@ func observeDaemonBackup(ctx context.Context, cache string, state *daemonState, 
 	var writeFailed bool
 	return WithOperationProgress(ctx, func(p OperationProgress) {
 		now := time.Now()
+		state.traceProgress(p, now)
+		if p.consoleCode != "" {
+			if state.ActiveRun != nil && !writeFailed {
+				if err := saveDaemonState(cache, *state); err != nil {
+					writeFailed = true
+					journal.warn("Could not publish operation event.")
+				}
+			}
+			return
+		}
 		rate.Update(p, now)
 		if p.Phase == PhaseSaved {
 			state.cycleUploaded += p.Stats.UploadedBytes

@@ -173,6 +173,9 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 		if err != nil {
 			return err
 		}
+		if args[0] == "control" {
+			return controlCommand(base, a, args[1:], out)
+		}
 		if args[0] == "connection" && len(args) == 2 && args[1] == "--test" {
 			if _, err = syncReport(ctx, base, a, false); err != nil {
 				return fmt.Errorf("console connection test: %w", err)
@@ -189,8 +192,11 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 			if err = os.Remove(path); err != nil {
 				return err
 			}
-			if err = os.Remove(base + ".connection-status"); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("disconnected, remove stale receipt: %w", err)
+			old := base + ".connection-status"
+			for _, receipt := range slices.Compact([]string{systemRecord(old), old}) {
+				if err = os.Remove(receipt); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("disconnected, remove stale receipt: %w", err)
+				}
 			}
 			fmt.Fprintln(out, "Disconnected. Active settings retained. Revoke the certificate in the console.")
 			return nil
@@ -204,9 +210,10 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 			fmt.Fprintf(out, "certificate_expires=%s\n", leaf.NotAfter.Format(time.RFC3339))
 		}
 		if args[0] == "permissions" {
+			controls(base, a).describe(out)
 			for _, name := range a.Plans {
 				if a.ObserveOnly {
-					fmt.Fprintf(out, "plan=%s monitoring only\n", name)
+					fmt.Fprintf(out, "plan=%s no delegated plan edits\n", name)
 					continue
 				}
 				p, e := PlanConfigPath(base, name)
@@ -357,7 +364,7 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 	return nil
 }
 
-func collectStatus(path string, c Config, m managedPlan) (fleet.Status, error) {
+func collectStatus(base, path string, c Config, m managedPlan, a connection) (fleet.Status, error) {
 	s, e := readDaemonState(c.CacheDir)
 	if e != nil {
 		return fleet.Status{}, e
@@ -402,6 +409,9 @@ func collectStatus(path string, c Config, m managedPlan) (fleet.Status, error) {
 		p.Total = b.Total
 		p.Uploaded = b.Uploaded
 	}
+	// Use the same state (including manual backup results) for the phase,
+	// omission counters and timestamps, even when a cycle changes mid-poll.
+	liveReport(base, a, c, s, &p)
 	return p, nil
 }
 func syncConsole(ctx context.Context, base string, a connection) (bool, error) {
@@ -423,11 +433,11 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 				if a.ObserveOnly {
 					// Do not export paths or grants left by another pairing.
 					m := managedPlan{Plan: name, Active: localSettings(effectiveSchedule(path, c)), Status: "local"}
-					if p, e := collectStatus(path, c, m); e == nil {
+					if p, e := collectStatus(base, path, c, m, a); e == nil {
 						status = p
 					}
 				} else if m, e := managed(path, c); e == nil && m.Agent == a.ID {
-					if p, e := collectStatus(path, c, m); e == nil {
+					if p, e := collectStatus(base, path, c, m, a); e == nil {
 						status = p
 					}
 				}
@@ -456,6 +466,11 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 		return false, errPolicy
 	}
 	now := time.Now()
+	if apply {
+		if err := deliverLive(base, current, reply, now); err != nil {
+			return false, err
+		}
+	}
 	if !apply || a.ObserveOnly || current.ObserveOnly {
 		reply.Policies = nil
 	}
@@ -476,38 +491,40 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 		if e != nil || m.Agent != a.ID || p.Revision <= m.Revision {
 			continue
 		}
-		_ = m.stage(path, c, p, now)
+		if m.stage(path, c, p, now) == nil && m.Status == "pending" && slices.Equal(m.Active.Folders, p.Settings.Folders) {
+			// A timing-only change must never repin a moved delegated directory.
+			// Preserve the successful-cycle barrier for folder and verification changes.
+			if m.BackupPending {
+				m.Active.Backup, m.Active.DailyTime = p.Settings.Backup, p.Settings.DailyTime
+				m.BackupPending = false
+				m.NotBefore = now.Add(time.Hour)
+				if st, e := readDaemonState(c.CacheDir); e == nil && !st.Next.IsZero() && st.Next.Before(m.NotBefore) {
+					m.NotBefore = st.Next
+				}
+				if !m.VerifyPending {
+					m.Status = "applied"
+				}
+			}
+		}
 		m.audit(now)
 		if e = privateWrite(path+".console", m); e != nil {
 			return false, e
 		}
+		notifyLive(path, nil)
 	}
 	// A concurrent status check must not roll back a renewed certificate.
 	if len(reply.Certificate) == 0 {
 		a.Certificate = current.Certificate
 	}
+	// Do not force a disk sync for every heartbeat.
+	if len(reply.Certificate) == 0 && now.Sub(current.LastSync) >= 0 && now.Sub(current.LastSync) < 30*time.Second {
+		return running, nil
+	}
 	a.LastSync = now
 	return running, privateWrite(base+".connection-status", consoleReceipt{a.ID, now, a.Certificate})
 }
-func hasActiveCycle(base string, a connection) bool {
-	for _, name := range a.Plans {
-		p, e := PlanConfigPath(base, name)
-		if e != nil || checkSystemAgentPlanAccess(base, p) != nil {
-			continue
-		}
-		c, e := readConfig(p)
-		if e != nil {
-			continue
-		}
-		st, e := readDaemonState(c.CacheDir)
-		if e == nil && st.Running != "" {
-			return true
-		}
-	}
-	return false
-}
 func monitorConsole(ctx context.Context, base string, log io.Writer) {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	var next time.Time
 	var identity string
@@ -531,10 +548,10 @@ func monitorConsole(ctx context.Context, base string, log io.Writer) {
 			next = time.Time{}
 			retry = 0
 		}
-		if time.Now().Before(next) && (retry > 0 || !hasActiveCycle(base, a)) {
+		if time.Now().Before(next) {
 			continue
 		}
-		active, e := syncConsole(ctx, base, a)
+		_, e = syncConsole(ctx, base, a)
 		if e != nil && ctx.Err() == nil {
 			if retry == 0 {
 				fmt.Fprintln(log, "Sovrel Console unavailable. Local scheduling continues.")
@@ -547,10 +564,7 @@ func monitorConsole(ctx context.Context, base string, log io.Writer) {
 			fmt.Fprintln(log, "Sovrel Console reconnected.")
 		}
 		retry = 0
-		next = time.Now().Add(59 * time.Second)
-		if active {
-			next = time.Time{}
-		}
+		next = time.Time{}
 	}
 }
 
@@ -568,7 +582,17 @@ func rememberCycle(s *daemonState, task string, started, finished time.Time, err
 		ev.Uploaded = s.cycleUploaded
 		ev.Points, ev.PointCount = s.cyclePoints, s.cyclePointCount
 	}
+	if r := s.ActiveRun; r != nil {
+		if err != nil && result == "failed" {
+			r.Add(finished, faultCode(err), "", 0)
+		}
+		r.Add(finished, result, "", 0)
+		ev.Trace = r
+		ev.Source, ev.Origin = s.Live.Source, s.Live.Origin
+		s.ActiveRun = nil
+	}
 	s.ConsoleEvents = append(s.ConsoleEvents, ev)
+	s.trimConsoleRecords()
 	if len(s.ConsoleEvents) > 16 {
 		s.ConsoleEvents = s.ConsoleEvents[len(s.ConsoleEvents)-16:]
 	}

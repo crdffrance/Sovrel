@@ -117,6 +117,7 @@ func runPlanSupervisor(ctx context.Context, defaultConfig string, out, log io.Wr
 }
 
 func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, out, log io.Writer, interval time.Duration) error {
+	ctx = context.WithValue(ctx, liveProfileKey{}, defaultConfig)
 	type worker struct {
 		cancel context.CancelFunc
 		done   chan error

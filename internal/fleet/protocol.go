@@ -1,5 +1,5 @@
 // Package fleet contains the entire remote capability surface. It deliberately
-// cannot represent an operation, a destination, credentials, or raw YAML.
+// accepts only bounded backup requests, never commands, destinations, credentials or YAML.
 package fleet
 
 import (
@@ -50,6 +50,7 @@ type Inventory struct {
 	LastDrill, LastReplicaTest                                               time.Time
 }
 type Point struct {
+	Source                                         string `json:",omitempty"`
 	ID, Kind                                       string
 	Created                                        time.Time
 	Files, Bytes, Uploaded, Reused, Saved, Skipped int64
@@ -59,7 +60,8 @@ type Point struct {
 const MaxPoints = 16
 
 type Status struct {
-	Inventory *Inventory `json:",omitempty"`
+	Live      *LiveStatus `json:",omitempty"`
+	Inventory *Inventory  `json:",omitempty"`
 
 	Name, Zone, Task, Issue                     string
 	Settings                                    Settings
@@ -72,6 +74,9 @@ type Status struct {
 	Events                                      []Event
 }
 type Event struct {
+	Trace      *Run    `json:",omitempty"`
+	Source     string  `json:",omitempty"`
+	Origin     string  `json:",omitempty"`
 	Points     []Point `json:",omitempty"`
 	PointCount int     `json:",omitempty"`
 
@@ -80,6 +85,8 @@ type Event struct {
 	DurationMS, Uploaded int64
 }
 type Answer struct {
+	Automation  []Signed `json:",omitempty"`
+	Immediate   *Signed  `json:",omitempty"`
 	Policies    []Signed
 	Certificate []byte
 }

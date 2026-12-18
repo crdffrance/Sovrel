@@ -1,0 +1,119 @@
+package fleet
+
+import (
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Agent telemetry is a closed set of codes and counters. No unrestricted log text.
+type Operations struct {
+	Labels                     map[string]string `json:",omitempty"`
+	UTCOffset, NewOffset       int
+	Transition                 int64     `json:",omitempty"`
+	CertificateEnd             time.Time `json:",omitzero"`
+	FreeMiB                    *int64    `json:",omitempty"`
+	DaysLeft                   int64     `json:",omitempty"`
+	Reused, Saved, SQLExported int64
+	Terminal                   bool     `json:",omitempty"`
+	Run                        *Run     `json:",omitempty"`
+	Checks                     []Check  `json:",omitempty"`
+	Detected                   []string `json:",omitempty"`
+	Discovery, Protection      bool
+	Locked, Skipped            int64
+}
+type Check struct {
+	Point      string `json:",omitempty"`
+	Job, Kind  string
+	At         time.Time
+	DurationMS int64
+}
+type Run struct {
+	Selected        []string `json:",omitempty"`
+	Reused, Saved   int64
+	At              time.Time
+	Task            string
+	Number          int64 `json:",omitempty"`
+	Total, Finished int
+	Bytes, Uploaded int64
+	Lines           []Line
+	Truncated       bool `json:",omitempty"`
+}
+type Line struct {
+	At    time.Time
+	Code  string
+	Job   string `json:",omitempty"`
+	Count int64  `json:",omitempty"`
+}
+
+const MaxLines = 192
+
+func (r *Run) Add(at time.Time, code, job string, count int64) {
+	if r == nil {
+		return
+	}
+	if len(r.Lines) >= MaxLines {
+		r.Lines = r.Lines[1:]
+		r.Truncated = true
+	}
+	r.Lines = append(r.Lines, Line{at.UTC(), code, job, count})
+}
+
+var displayName = regexp.MustCompile("^[\\p{L}\\p{N}][\\p{L}\\p{N} _()-]{0,39}$")
+
+func DisplayName(v string) bool { return displayName.MatchString(v) && strings.TrimSpace(v) == v }
+func JobID(s string) bool       { return len(s) == 32 && strings.Trim(s, "0123456789abcdef") == "" }
+func (r *Run) Valid() bool {
+	if r == nil {
+		return true
+	}
+	if r.At.IsZero() || len(r.Lines) > MaxLines || r.Total < 0 || r.Finished < 0 || r.Bytes < 0 || r.Uploaded < 0 {
+		return false
+	}
+	if len(r.Selected) > MaxJobs || r.Reused < 0 || r.Saved < 0 {
+		return false
+	}
+	for _, id := range r.Selected {
+		if !JobID(id) {
+			return false
+		}
+	}
+	switch r.Task {
+	case "backup", "verify", "prune":
+	default:
+		return false
+	}
+	for _, line := range r.Lines {
+		if line.Job != "" && !JobID(line.Job) || line.Count < 0 || line.At.IsZero() {
+			return false
+		}
+		switch line.Code {
+		case "start", "connect", "prepare", "transfer", "commit", "saved", "locked", "skipped", "changes", "io", "denied", "missing", "busy", "network", "timeout", "space", "readonly", "dns", "certificate", "sql-exit", "quota", "failed", "interrupted", "partial", "complete", "verify", "sample", "chunk", "full", "sql", "empty", "protected", "prune", "unchecked", "inspection", "hold-failed", "estimate":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// A maintenance request is an exact subset of existing local jobs. Empty
+// lists can never be interpreted as a full-plan request.
+func (l *LiveStatus) AcceptsStart(job string, jobs []string, check, hold bool) bool {
+	if l == nil || !l.Immediate || l.Grant == "" {
+		return false
+	}
+	if jobs == nil {
+		return !check && !hold && l.Accepts(job, false)
+	}
+	if l.Ops == nil || len(jobs) == 0 || len(jobs) > MaxJobs || job != "" || hold && !l.Ops.Protection {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, id := range jobs {
+		if id == "" || seen[id] || !l.Accepts(id, false) {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
