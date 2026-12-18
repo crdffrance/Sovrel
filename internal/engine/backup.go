@@ -145,6 +145,9 @@ func (b *writer) stopPacks() {
 	}
 }
 func (b *writer) collectPack() error {
+	// Source processing may have finished within one sampling interval.
+	// Publish its counters before blocking on a slow upload or verification.
+	b.report(true)
 	var result packResult
 	select {
 	case result = <-b.packResults:

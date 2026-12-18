@@ -73,9 +73,19 @@ The agent reports device and plan names, platform, version, schedule, protection
 
 From v0.4.0, use a console that supports live agent reports. Reports include job types and opaque identifiers, optional labels, operation stages, transfer statistics, skipped item counts, failure categories, restore test results, cache disk space, time zone offsets and certificate expiry. The live feed sends selected events with validated values. It cannot run shell commands. Choose labels that reveal no private information.
 
+### Follow a CLI operation
+
+Run the updated console, a paired background agent and the matching CLI. From the same local profile and plan, run `sovrel backup --all` or `sovrel backup JOB`, including over SSH. Open **Servers → Open** and select **Live CLI** as an administrator. The origin is **CLI**. Automatic jobs and requests signed by the console keep their own origin. There is no remote shell.
+
+The same view covers `restore`, `verify`, `prune`, backup and cleanup previews, `snapshots`, `status` and file searches. It shows the current source, phase, available counters, throughput and estimated time when the total and rate are known. Estimates can change. Restore points are counted only after commit. A preview is not a successful backup or deletion. A manual operation does not fulfill a scheduled request.
+
+The agent normally reports every two seconds. A short job may appear only in history. If the service stops or loses connectivity, the CLI continues locally. Recent results are replayed when the service reconnects, not the entire terminal stream. The journal keeps 16 recent results per slot, with up to four concurrent invocations, and a heartbeat carries up to 32 recent results per plan. One operation per plan can be shown live at a time. An abandoned operation is marked interrupted when the agent observes its released process lock.
+
+Only paired plan operations are shared. Offline recovery with a separate identity or phrase file, setup commands, shell input, CLI arguments, search terms, restore destinations and raw error text are excluded. Grant source and table visibility separately on the device. Install the console before upgrading agents. Older consoles can omit newer operation types.
+
 ### Live SQL table names
 
-Upgrade the console first. Table names are hidden by default. To share them for subsequent **agent-run** SQL backups, run `sovrel agent control tables on` on the device. Administrators can see simple identifiers (up to 64 letters, digits, underscores or hyphens) in the live terminal. Other identifiers remain masked. This does not send rows or queries. Names can reveal internal information and may appear in copies and exports of the terminal.
+Upgrade the console first. Table names are hidden by default. To share them for subsequent SQL backups started by the agent or the CLI, run `sovrel agent control tables on` on the device. Administrators can see simple identifiers (up to 64 letters, digits, underscores or hyphens) in the live terminal. Other identifiers remain masked. This does not send rows or queries. Names can reveal internal information and may appear in copies and exports of the terminal.
 
 Use `sovrel agent control tables off` to stop sharing. This cannot retract previously delivered lines. The `all on` command leaves this privacy choice unchanged, and `all off` revokes it.
 

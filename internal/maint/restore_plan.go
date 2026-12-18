@@ -18,6 +18,14 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
+type restoreSourceKey struct{}
+
+// WithRestoreSource identifies the source from the authenticated manifest,
+// without downloading a second copy or exposing the restore destination.
+func WithRestoreSource(ctx context.Context, report func(host, job string)) context.Context {
+	return context.WithValue(ctx, restoreSourceKey{}, report)
+}
+
 // Restore keeps archive root aliases under dest, even for one selected file.
 // Existing target entries are never overwritten.
 func Restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest string, workerLimit ...int) error {
@@ -109,6 +117,9 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	snap, err := engine.ReadSnapshot(ctx, s, v, id)
 	if err != nil {
 		return err
+	}
+	if notify, _ := ctx.Value(restoreSourceKey{}).(func(string, string)); notify != nil {
+		notify(snap.Host, snap.Job)
 	}
 	var c *catalog
 	var entries map[string]*model.Entry

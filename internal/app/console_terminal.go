@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sovrel.local/sovrel/internal/fleet"
+	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 )
 
@@ -28,6 +29,7 @@ type cliFeed struct {
 	target cliTarget
 	queue  chan fleet.TerminalLine
 	done   chan struct{}
+	sent   chan struct{}
 	mu     sync.Mutex
 	seq    int64
 	ended  bool
@@ -39,11 +41,11 @@ func attachCLI(ctx context.Context) *cliFeed {
 	if !ok || t.owner == "" || t.plan == "" {
 		return nil
 	}
-	f := &cliFeed{target: t, queue: make(chan fleet.TerminalLine, 192), done: make(chan struct{})}
+	f := &cliFeed{target: t, queue: make(chan fleet.TerminalLine, 192), done: make(chan struct{}), sent: make(chan struct{})}
 	f.emit("INFO", t.task, "")
 	// A scheduled task releases its own context immediately on return.
 	// Let the sender drain its final batch under its separate network deadline.
-	go f.send(context.WithoutCancel(ctx))
+	go func() { defer close(f.sent); f.send(context.WithoutCancel(ctx)) }()
 	return f
 }
 func (f *cliFeed) emit(level, code, job string, values ...string) {
@@ -86,7 +88,10 @@ func (f *cliFeed) finish(err error) {
 		return
 	}
 	var partial PartialBackupError
-	if errors.As(err, &partial) {
+	var restored maint.PartialRestoreError
+	if errors.As(err, &restored) {
+		f.emit("WARN", "restore-partial", "", fmt.Sprint(restored.OmittedLinks+restored.OmittedMetadata))
+	} else if errors.As(err, &partial) {
 		f.emit("WARN", "partial", "", fmt.Sprint(partial.OmittedEntries()))
 	} else if err != nil {
 		f.emit("ERRO", "error", "", faultCode(err))
@@ -177,7 +182,11 @@ func (f *cliFeed) capture(level, format string, a ...any) {
 	case "Backup completed successfully. Run verify and prune separately.":
 		f.emit(level, "finished", "")
 	case "%s: %d%% (%d/%d %s)":
-		f.emit(level, "verify-progress", "", value(1)+"%", value(2), value(3))
+		code := "verify-progress"
+		if f.target.task == "restore" {
+			code = "restore-count"
+		}
+		f.emit(level, code, "", value(1)+"%", value(2), value(3))
 	default:
 		if level == "WARN" && format != "%v" {
 			f.emit(level, "warning", "")

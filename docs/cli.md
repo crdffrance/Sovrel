@@ -127,6 +127,8 @@ With the GitHub CLI you can also verify provenance using `gh attestation verify 
 
 ## Day-to-day commands
 
+With a paired agent running, follow a local or SSH command in **Servers → Open → Live CLI**. Manual operations are labelled **CLI** in the [console and history](agent-console.md#follow-a-cli-operation). Use the same configuration and plan as the agent. No extra flag is needed. The terminal does not transmit arbitrary shell output.
+
 | Task | Command |
 | --- | --- |
 | Preview a folder | `sovrel backup files --path /srv/photos --dry-run` |

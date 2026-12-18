@@ -842,32 +842,50 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if resumeSQL && !stagesSQL(jobs[0]) {
 			return errors.New("--resume-sql requires a locked or best-effort SQL backup")
 		}
-		if dry {
-			for _, j := range jobs {
-				if j.Capture != nil {
-					fmt.Fprintf(out, "capture %s: %s\n", j.Name, j.Capture.Kind)
-					continue
-				}
-				if j.Database != nil {
-					fmt.Fprintf(out, "database %s: %s %s\n", j.Name, j.Database.Engine, databaseSourceName(j.Database))
-					continue
-				}
-				if estimate {
-					files, size, omitted, e := engine.EstimateSelection(ctx, opt, j)
-					if e != nil {
-						return e
-					}
-					if _, e = fmt.Fprintf(out, "%s files=%d logical_bytes=%d omitted=%d\n", j.Name, files, size, omitted); e != nil {
-						return e
-					}
-					continue
-				}
-				if err = engine.Preview(ctx, opt, j, out); err != nil {
-					return err
-				}
-			}
-			return nil
+	}
+	var manual *cliObserver
+	if !offlineRecovery && !*readOnly {
+		task := cmd
+		if task == "backup" && dry {
+			task = "dry-run"
 		}
+		if task == "prune" && !apply {
+			task = "preview"
+		}
+		ctx, manual = startCLIReport(ctx, baseConfig, *file, c, task, jobs, journal)
+		if manual != nil {
+			defer func() { manual.finish(err) }()
+			if cmd == "restore" {
+				ctx = maint.WithRestoreSource(ctx, manual.restoreSource)
+			}
+		}
+	}
+	if cmd == "backup" && dry {
+		for _, j := range jobs {
+			reportOperation(ctx, OperationProgress{Phase: PhasePrepare, Job: j.Name})
+			if j.Capture != nil {
+				fmt.Fprintf(out, "capture %s: %s\n", j.Name, j.Capture.Kind)
+				continue
+			}
+			if j.Database != nil {
+				fmt.Fprintf(out, "database %s: %s %s\n", j.Name, j.Database.Engine, databaseSourceName(j.Database))
+				continue
+			}
+			if estimate {
+				files, size, omitted, e := engine.EstimateSelection(ctx, opt, j)
+				if e != nil {
+					return e
+				}
+				if _, e = fmt.Fprintf(out, "%s files=%d logical_bytes=%d omitted=%d\n", j.Name, files, size, omitted); e != nil {
+					return e
+				}
+				continue
+			}
+			if err = engine.Preview(ctx, opt, j, out); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if disaster {
 		return testRecoveryAccess(ctx, c, *identity, *fingerprint, *phraseFile, secondCopy, true, workers, journal)
@@ -1385,6 +1403,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
 			}
 		}
+		var relay *cliSamples
+		if manual != nil {
+			relay = &cliSamples{emit: func(st model.Stats) {
+				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: st, Done: st.ProcessedBytes, Total: total, Estimated: total > 0})
+			}}
+			progress.notify = relay.update
+			before := opt.BeforeCommit
+			opt.BeforeCommit = func() {
+				relay.stop()
+				before()
+			}
+		}
 		opt.Progress = func(stats model.Stats) {
 			journal.mu.Lock()
 			if progress.sql != nil {
@@ -1400,6 +1430,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			snap, stats, e = runSQLBackup(ctx, s, v, opt, j, resumeSQL, journal)
 		} else {
 			snap, stats, e = engine.Backup(ctx, s, v, opt, j)
+		}
+		if relay != nil {
+			relay.stop()
 		}
 		journal.mu.Lock()
 		progress.finish(e == nil, stats)

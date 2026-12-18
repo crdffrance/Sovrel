@@ -125,6 +125,12 @@ func (s *daemonState) traceProgress(p OperationProgress, now time.Time) {
 		if p.Snapshot.ChangeAlert != "" {
 			r.Add(now, "changes", id, 0)
 		}
+	case PhaseRestore:
+		r.Add(now, "restore", s.Live.Source, 0)
+	case PhaseRestoreCheck:
+		r.Add(now, "destination", s.Live.Source, 0)
+	case PhaseRetention:
+		r.Add(now, "retention", "", 0)
 	case PhaseVerify:
 		r.Add(now, "verify", "", 0)
 	case PhaseCleanup:

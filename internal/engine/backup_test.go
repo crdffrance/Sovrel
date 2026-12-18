@@ -525,3 +525,14 @@ func TestSnapshotRootKeepsLogicalPathsAndExclusions(t *testing.T) {
 		t.Fatalf("backup read live data: %q", restored.String())
 	}
 }
+
+func TestReportBeforeWaitingForRepository(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	b := writer{ctx: ctx, lastReport: time.Now(), stats: model.Stats{ProcessedBytes: 42}}
+	var seen int64
+	b.opt.Progress = func(st model.Stats) { seen = st.ProcessedBytes; cancel() }
+	if !errors.Is(b.collectPack(), context.Canceled) || seen != 42 {
+		t.Fatalf("missing source progress before repository wait: %d", seen)
+	}
+}
