@@ -89,3 +89,44 @@ func TestConsoleGrantLifecycle(t *testing.T) {
 		t.Fatal("grant not revoked")
 	}
 }
+
+func TestConsolePairDefaultsAndRevocation(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, "profile")
+	a := connection{ID: "first"}
+	g := pairingControls(a)
+	if g.Agent != a.ID || !g.Schedules || !g.Protection || !g.Discovery || g.Grant == "" || g.Updates == "" || g.Updates == g.Grant || updateGrant(g, "off") != "" {
+		t.Fatal("incomplete or overbroad grants")
+	}
+	if err := privateWrite(base+".controls", g); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := controlCommand(base, a, []string{"updates", "off"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := controls(base, a)
+	if got.Updates != "" || got.Grant != g.Grant || !got.Discovery || !got.Protection || !got.Schedules {
+		t.Fatal("lost individual choice")
+	}
+	if err := controlCommand(base, a, []string{"all", "off"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := controls(base, a); got != (localControls{Agent: a.ID}) {
+		t.Fatal("grants recreated")
+	}
+	if err := controlCommand(base, a, []string{"all", "on"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	now := controls(base, a)
+	if now.Updates == g.Updates || now.Grant == g.Grant || now.Grant == "" || now.Updates == "" || !now.Discovery || !now.Protection || !now.Schedules {
+		t.Fatal("grants not rotated")
+	}
+	a.ObserveOnly = true
+	if pairingControls(a) != (localControls{Agent: a.ID}) {
+		t.Fatal("read-only pairing has controls")
+	}
+}

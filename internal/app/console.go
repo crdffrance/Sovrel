@@ -31,6 +31,7 @@ type connection struct {
 	LastSync    time.Time
 	// Older pilot identities retain the management rights granted at pairing.
 	ObserveOnly bool `json:",omitempty"`
+	askFolders  bool // Local pairing prompt only. Never serialized.
 }
 
 // Only pairing writes the private identity. A late reply cannot reconnect
@@ -257,6 +258,11 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 	}
 	fmt.Fprintf(out, "Console: %s\nAgent CA SHA-256: %s\nAccess: %s\n", a.Server, a.Pin, a.mode())
 	fmt.Fprintln(out, "Check the address and fingerprint with your administrator before selecting plans. Shares device name, plan names and backup status.")
+	if a.ObserveOnly {
+		fmt.Fprintln(out, "Monitoring only. No remote controls will be granted.")
+	} else {
+		fmt.Fprintln(out, "Selected plans allow scheduling, immediate backups, restore tests and temporary protection. This device allows service discovery and signed updates on its local channel. Use agent pair --monitor for read-only access.")
+	}
 	plans, err := ListPlans(base)
 	if err != nil {
 		return err
@@ -298,7 +304,7 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 				}
 			}
 		}
-		for {
+		for a.askFolders {
 			fmt.Fprint(out, "Additional allowed directory as alias=/absolute/path, blank to finish: ")
 			if !scanner.Scan() {
 				return io.ErrUnexpectedEOF
@@ -364,6 +370,11 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 		if e = privateWrite(p+".console", m); e != nil {
 			return e
 		}
+	}
+	// Persist fresh, identity-bound grants before publishing the identity to
+	// the running supervisor. Never recreate them on load, upgrade or renewal.
+	if e = privateWrite(base+".controls", pairingControls(a)); e != nil {
+		return e
 	}
 	if e = privateWrite(path, a); e != nil {
 		return e

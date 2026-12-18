@@ -31,6 +31,15 @@ type localControls struct {
 	Discovery, Protection bool `json:",omitempty"`
 }
 
+func pairingControls(a connection) localControls {
+	g := localControls{Agent: a.ID}
+	if !a.ObserveOnly {
+		g.Schedules, g.Discovery, g.Protection = true, true, true
+		g.Updates, g.Grant = rand.Text(), rand.Text()
+	}
+	return g
+}
+
 func controls(base string, a connection) localControls {
 	var g localControls
 	err := privateRead(base+".controls", &g)
@@ -52,11 +61,13 @@ func controlCommand(base string, a connection, args []string, out io.Writer) err
 		return labelCommand(base, a, args[1:], out)
 	}
 	if len(args) != 0 {
-		if len(args) != 2 || (args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates") || (args[1] != "on" && args[1] != "off") {
-			return errors.New("agent control [schedules|immediate|discovery|protection|updates on|off]")
+		if len(args) != 2 || (args[0] != "all" && args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates") || (args[1] != "on" && args[1] != "off") {
+			return errors.New("agent control [all|schedules|immediate|discovery|protection|updates on|off]")
 		}
 		on := args[1] == "on"
-		if args[0] == "updates" {
+		if args[0] == "all" {
+			g = pairingControls(connection{ID: a.ID, ObserveOnly: !on})
+		} else if args[0] == "updates" {
 			g.Updates = ""
 			if on {
 				g.Updates = rand.Text()

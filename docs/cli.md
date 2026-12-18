@@ -381,9 +381,9 @@ Generate the offline identity in a private directory on a trusted device with `s
 
 ### Console pairing
 
-Use `sovrel agent pair` to connect selected plans in monitoring mode. Paste the complete invitation at the hidden prompt and confirm the matching code. Run `sovrel agent connection --test` to check authentication and `sovrel agent permissions` to review access. [Pairing, optional management and revocation](agent-console.md).
+Use `sovrel agent pair` for all five controls and plan scheduling, or `sovrel agent pair --monitor` for monitoring alone. These defaults apply only to new connections in this source tree. Versions through v0.4.2 default to monitoring. Paste the complete invitation at the hidden prompt and confirm the matching code. Run `sovrel agent connection --test` to check authentication and `sovrel agent permissions` to review access. [Pairing, optional management and revocation](agent-console.md).
 
-Use `sovrel agent control` on a paired device to see the current grants and local job numbers. For example, `sovrel agent control immediate on` allows signed backup requests for paired plans. Use `sovrel agent control immediate off` to withdraw that grant. [Review all controls](agent-console.md#local-controls) before enabling access.
+Use `sovrel agent control` on a paired device to see the current grants and local job numbers. Use `sovrel agent control all on` or `sovrel agent control all off` to change the five controls without changing the pairing mode. For example, `sovrel agent control immediate on` allows signed backup requests for paired plans. Use `sovrel agent control immediate off` to withdraw that grant. [Review all controls](agent-console.md#local-controls) before enabling access.
 
 ### Agent startup
 

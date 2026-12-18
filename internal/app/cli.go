@@ -111,9 +111,9 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
   backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
-  agent control [schedules|immediate|discovery|protection|updates on|off]  inspect or change local grants
+  agent control [all|schedules|immediate|discovery|protection|updates on|off]  inspect or change local grants
   agent control label PLAN NUMBER LABEL|--clear  set or remove a shared display label
-  agent pair [--manage]                 paste the console invitation privately (monitoring by default)
+  agent pair [--monitor | --manage]     enable controls by default, monitor only or add folder aliases
   agent connection [--test] | permissions | unpair
   agent run [--all] | status | schedule | enable [--user sovrel|root] | disable | secure
                                           schedule backup, verification and retention
