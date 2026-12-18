@@ -21,7 +21,7 @@ func TestLiveSystemRecords(t *testing.T) {
 		}
 	}
 	const other = "/etc/sovrel/plans/site/config.yaml"
-	for _, path := range []string{profile + ".connection-status", profile + ".last-start", profile + ".console", other + ".console", other + ".timetable"} {
+	for _, path := range []string{profile + ".connection-status", profile + ".last-start", profile + ".last-update", profile + ".console", other + ".console", other + ".timetable"} {
 		if systemRecord(path) == path {
 			t.Fatal(path)
 		}

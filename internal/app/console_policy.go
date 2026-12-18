@@ -65,7 +65,7 @@ func systemRecord(path string) string {
 	}
 	suffix := filepath.Ext(path)
 	switch suffix {
-	case ".connection-status", ".last-start", ".console", ".timetable":
+	case ".connection-status", ".last-start", ".last-update", ".console", ".timetable":
 	default:
 		return path
 	}

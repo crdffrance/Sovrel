@@ -1,0 +1,325 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"sovrel.local/sovrel/internal/filelock"
+	"sovrel.local/sovrel/internal/fleet"
+	"sovrel.local/sovrel/internal/privatefile"
+	"sovrel.local/sovrel/internal/update"
+)
+
+// The supervisor alone can dispatch an update. A pairing, a connection test
+// and an interactive sync cannot claim requests.
+type updateSlots struct{}
+
+const updateTimeout = 20 * time.Minute
+
+type updateReceipt struct {
+	claimReceipt
+	Signed        fleet.Signed
+	State, Target string
+}
+
+func updateGrant(g localControls, policy string) string {
+	if g.Updates == "" || (policy != "stable" && policy != "preview") {
+		return ""
+	}
+	return fleet.Hash([]byte(g.Updates + "\x00" + Version + "\x00" + policy))[:32]
+}
+
+func updatePolicy(base string) string {
+	layout, err := installedSetupLayout()
+	if err != nil || layout.config != base {
+		return "unsupported"
+	}
+	policy, err := update.AgentPolicy(Version)
+	if err != nil {
+		return "invalid"
+	}
+	if policy == "off" {
+		return policy
+	}
+	if policy == "" {
+		return "missing"
+	}
+	if runtime.GOOS == "linux" && base != dsmConfig {
+		if info, err := os.Lstat("/etc/systemd/system/sovrel-update.service"); err != nil || !info.Mode().IsRegular() {
+			return "missing"
+		}
+	}
+	return policy
+}
+
+func (r updateReceipt) status(now time.Time) (string, bool) {
+	switch r.State {
+	case "restarting":
+		if r.Target != "" && strings.TrimPrefix(Version, "v") == strings.TrimPrefix(r.Target, "v") {
+			return "updated", false
+		}
+		fallthrough
+	case "requested", "running":
+		if now.Sub(r.At) < updateTimeout {
+			return r.State, true
+		}
+		return "failed", false
+	}
+	return r.State, false
+}
+
+// All installed plans share one gate. Backup and restore hold shared
+// locks. The updater only takes the exclusive lock at the final swap.
+func operationGate(base string, exclusive bool) (*os.File, error) {
+	dir := filepath.Dir(systemRecord(base + ".last-update"))
+	if err := privatefile.CheckRootPathForWrite(dir); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+		return nil, err
+	}
+	f, err := openOperationLock(dir, "agent-operations.lock", 0600)
+	if err != nil {
+		return nil, err
+	}
+	if exclusive {
+		err = filelock.Lock(f)
+	} else {
+		err = filelock.ProbeShared(f)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func operationActive(base string) bool {
+	f, err := operationGate(base, true)
+	if err != nil {
+		return true
+	}
+	f.Close()
+	return false
+}
+
+func beginPlanOperation(ctx context.Context, config string) (*os.File, error) {
+	l, e := installedSetupLayout()
+	if e != nil || (config != l.config && filepath.Dir(filepath.Dir(config)) != plansRoot(l.config)) {
+		return nil, nil
+	}
+	if _, err := os.Lstat(l.config + ".connection"); err != nil {
+		return nil, nil
+	}
+	for {
+		f, err := operationGate(l.config, false)
+		if !errors.Is(err, filelock.ErrBusy) {
+			return f, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func updateStatus(base string, a connection, busy bool) *fleet.UpdateStatus {
+	policy := updatePolicy(base)
+	u := &fleet.UpdateStatus{Policy: policy, Busy: busy, Grant: updateGrant(controls(base, a), policy)}
+	if u.Grant != "" && !busy {
+		u.Busy = operationActive(base) || !updateIdle(base)
+	}
+	var prev updateReceipt
+	if err := privateRead(base+".last-update", &prev); err == nil && prev.Agent == a.ID {
+		state, active := prev.status(time.Now())
+		u.Request, u.Result, u.Busy = prev.ID, state, u.Busy || active
+		if !u.Valid() {
+			return &fleet.UpdateStatus{Policy: "invalid"}
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return &fleet.UpdateStatus{Policy: "invalid"}
+	}
+	return u
+}
+
+// Called under policyLock. Persist the high water mark before handing off to
+// the OS. An old request can never be reissued by a heartbeat or a restart.
+func claimUpdate(base string, a connection, sig fleet.Signed, policy string, now time.Time) (updateReceipt, error) {
+	x, err := sig.Update(a.Signer, a.ID, updateGrant(controls(base, a), policy), now)
+	if err != nil {
+		return updateReceipt{}, errPolicy
+	}
+	var prev updateReceipt
+	path := base + ".last-update"
+	if err = privateRead(path, &prev); err != nil && !os.IsNotExist(err) {
+		return updateReceipt{}, errPolicy
+	}
+	if _, busy := prev.status(now); prev.Agent == a.ID && (busy || prev.ID >= x.ID || prev.Nonce == x.Nonce || now.Sub(prev.At) < fleet.Cooldown) {
+		return updateReceipt{}, errPolicy
+	}
+	r := updateReceipt{claimReceipt: claimReceipt{x.Agent, x.Nonce, x.ID, now}, Signed: sig, State: "requested"}
+	return r, privateWrite(path, r)
+}
+
+func deliverUpdate(ctx context.Context, base string, a connection, sig *fleet.Signed) {
+	slots, _ := ctx.Value(updateSlots{}).(chan struct{})
+	if slots == nil || sig == nil || ctx.Err() != nil || operationActive(base) {
+		return
+	}
+	// Reserve the scheduler slot until the OS updater returns.
+	select {
+	case slots <- struct{}{}:
+	default:
+		return
+	}
+	rec, err := claimUpdate(base, a, *sig, updatePolicy(base), time.Now())
+	if err != nil {
+		<-slots
+		return
+	}
+	go func() {
+		defer func() { <-slots }()
+		// Always use the installed service for systemd, including with a read-only
+		// /usr in the daemon. No shell, sudo, arbitrary arguments or service restart.
+		ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
+		defer cancel()
+		if runtime.GOOS == "linux" && base != dsmConfig {
+			_ = exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-ask-password", "start", "sovrel-update.service").Run()
+		} else if cli, err := os.Executable(); err == nil {
+			_ = exec.CommandContext(ctx, cli, "update", "--scheduled").Run()
+		}
+		// An old unit, a denied start or missing system bus may have left no result.
+		policyLock.Lock()
+		defer policyLock.Unlock()
+		var last updateReceipt
+		if privateRead(base+".last-update", &last) == nil && last.Nonce == rec.Nonce && last.State == "requested" {
+			last.State = "failed"
+			_ = privateWrite(base+".last-update", last)
+		}
+	}()
+}
+
+// Recheck every local plan, including plans not shared with the console.
+// The supervisor also drains active operations on binary replacement.
+func updateIdle(base string) bool {
+	plans, err := ListPlans(base)
+	if err != nil {
+		return false
+	}
+	for _, p := range plans {
+		if checkSystemAgentPlanAccess(base, p.Config) != nil {
+			return false
+		}
+		c, err := readConfig(p.Config)
+		if err != nil {
+			return false
+		}
+		st, err := readDaemonState(c.CacheDir)
+		if err != nil || st.Running != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func scheduledUpdate(ctx context.Context, out io.Writer) error {
+	layout, err := installedSetupLayout()
+	if err != nil {
+		return update.RunAutomatic(ctx, Version, out)
+	}
+	base := layout.config
+	path := base + ".last-update"
+	var rec updateReceipt
+	if err = privateRead(path, &rec); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	pending := rec.State == "requested" && time.Since(rec.At) < updateTimeout
+	a, err := readConnection(base)
+	if os.IsNotExist(err) && !pending {
+		return update.RunAutomatic(ctx, Version, out)
+	}
+	if err != nil {
+		return err
+	}
+	if !pending {
+		if _, active := rec.status(time.Now()); active || !updateIdle(base) || operationActive(base) {
+			return nil
+		}
+		// Local timers remain independent of the remote grant. Both entry
+		// points require a signed, newer build with console support.
+		var gate *os.File
+		defer func() {
+			if gate != nil {
+				gate.Close()
+			}
+		}()
+		_, err = update.RunPairedAutomatic(ctx, Version, out, func() error {
+			if !updateIdle(base) {
+				return errPolicy
+			}
+			var lockErr error
+			gate, lockErr = operationGate(base, true)
+			return lockErr
+		})
+		return err
+	}
+	grant := updateGrant(controls(base, a), updatePolicy(base))
+	x, err := rec.Signed.Update(a.Signer, a.ID, grant, time.Now())
+	if err != nil || rec.Agent != a.ID || rec.ID != x.ID || rec.Nonce != x.Nonce {
+		rec.State = "refused"
+		return errors.Join(errPolicy, privateWrite(path, rec))
+	}
+	rec.State = "running"
+	if err = privateWrite(path, rec); err != nil {
+		return err
+	}
+	var gate *os.File
+	defer func() {
+		if gate != nil {
+			gate.Close()
+		}
+	}()
+	check := func() error {
+		current, e := readConnection(base)
+		var last updateReceipt
+		if e != nil || current.ID != a.ID || updateGrant(controls(base, current), updatePolicy(base)) != grant ||
+			privateRead(path, &last) != nil || last.Nonce != rec.Nonce || last.State != "running" || !updateIdle(base) {
+			return errPolicy
+		}
+		return nil
+	}
+	rec.Target, err = update.RunPairedAutomatic(ctx, Version, out, func() error {
+		if err := check(); err != nil {
+			return err
+		}
+		var e error
+		gate, e = operationGate(base, true)
+		if e != nil {
+			return errPolicy
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errPolicy):
+		rec.State = "refused"
+	case errors.Is(err, update.ErrAgentIncompatible):
+		rec.State = "incompatible"
+	case err != nil:
+		rec.State = "failed"
+	case rec.Target == "" && check() != nil:
+		rec.State = "refused"
+	case rec.Target == "":
+		rec.State = "current"
+	default:
+		rec.State = "restarting"
+	}
+	return errors.Join(err, privateWrite(path, rec))
+}

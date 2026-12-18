@@ -432,6 +432,8 @@ An older updater that reports `unsupported version` fails before contacting GitH
 
 ## Automatic updates
 
+From v0.4.2, a paired system agent can optionally accept [updates from Sovrel Console](agent-console.md#agent-updates). Use `sovrel agent control updates on` to grant permission locally or `sovrel agent control updates off` to withdraw it.
+
 The full native installers register an operating-system update task on Windows, macOS and systemd Linux when the installation paths meet the platform's privilege checks. The installer selects Stable the first time it creates a machine update policy, including when upgrading an existing installation. Once set, that policy is kept on in-place upgrades. Install the full package once when moving from a build that only updated the executables. Use the desktop settings or an elevated terminal to change the machine policy. On macOS, the root updater uses the protected CLI and bundle under `/Library/Application Support/Sovrel-System`; the app in `/Applications` is only a presentation link.
 
 ```text
