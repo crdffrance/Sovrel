@@ -73,8 +73,8 @@ func verifyIssuedCertificate(der []byte, root *x509.Certificate, pin string) err
 	return nil
 }
 
-// Never run pasted text. Only flags supplied directly by the operator may
-// grant management. An invitation from a console cannot ask for more rights.
+// Parse only the invitation fields. Access options belong to the local
+// command and can never be injected by a pasted invitation.
 func pastedInvitation(line string) ([]string, error) {
 	for _, prefix := range []string{"sovrel ", "sovrel.exe ", "sudo sovrel ", "sudo '/Library/Application Support/Sovrel-System/bin/sovrel' "} {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
@@ -96,9 +96,10 @@ func pairingInput(a *connection, args []string, reader *bufio.Reader, input io.R
 		}
 		prompt.hideSecrets = info.Mode()&os.ModeCharDevice != 0
 	}
-	manage := false
-	if len(args) == 0 || len(args) == 1 && args[0] == "--manage" {
-		manage = len(args) != 0
+	manage, monitor := false, false
+	if len(args) == 0 || len(args) == 1 && (args[0] == "--manage" || args[0] == "--monitor") {
+		manage = len(args) != 0 && args[0] == "--manage"
+		monitor = len(args) != 0 && args[0] == "--monitor"
 		line, err := prompt.secret("Paste the pairing command from Sovrel Console")
 		if err != nil {
 			return "", err
@@ -110,14 +111,25 @@ func pairingInput(a *connection, args []string, reader *bufio.Reader, input io.R
 	}
 	flags := flag.NewFlagSet("agent pair", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // A parse error must never echo an invitation.
-	flags.BoolVar(&manage, "manage", manage, "allow scoped scheduling and folder proposals")
+	flags.BoolVar(&manage, "manage", manage, "also prompt for allowed directory aliases")
+	flags.BoolVar(&monitor, "monitor", monitor, "report status only, without any remote controls")
 	flags.StringVar(&a.Server, "server", "", "https://HOST:9444")
 	flags.StringVar(&a.Pin, "pin", "", "console CA fingerprint")
 	invite := flags.String("invite", "", "short-lived invitation")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		return "", errInvitation
 	}
-	a.ObserveOnly = !manage
+	// Preserve the old explicit --manage=false restriction.
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "manage" && !manage {
+			monitor = true
+		}
+	})
+	if manage && monitor {
+		return "", errInvitation
+	}
+	a.ObserveOnly = monitor
+	a.askFolders = manage
 	a.Pin = strings.ToLower(a.Pin)
 	if _, err := a.serverURL(); err != nil {
 		return "", errInvitation

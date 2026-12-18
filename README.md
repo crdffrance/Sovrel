@@ -38,7 +38,7 @@ CRDF Sovrel has a native desktop app for **Windows, macOS and Linux** and a CLI 
 
 ### Console pairing in 0.2.7
 
-**Optional Sovrel Console pairing.** Run `sovrel agent pair` and paste the invitation into the hidden prompt. New associations monitor only the plans you choose. To verify the connection, run `sovrel agent connection --test`. [Review what the agent shares and how to delegate management](docs/agent-console.md).
+**Optional Sovrel Console pairing.** Run `sovrel agent pair` and paste the invitation into the hidden prompt. In this source tree, new pairings enable scheduling, backup requests, temporary protection, service discovery and signed updates for the selected profile. Use `sovrel agent pair --monitor` for read-only access. Existing pairings retain their permissions. To verify the connection, run `sovrel agent connection --test`. [Review what the agent shares and how to delegate management](docs/agent-console.md).
 
 ### Automatic startup in 0.2.6
 

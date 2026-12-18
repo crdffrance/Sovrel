@@ -16,17 +16,17 @@ func TestConsolePairInput(t *testing.T) {
 	pin := strings.Repeat("AB", 32)
 	body := "agent pair --server https://127.0.0.1:9444 --invite " + token + " --pin " + pin
 	for _, prefix := range []string{"sovrel ", "sudo sovrel ", "sovrel.exe ", "sudo '/Library/Application Support/Sovrel-System/bin/sovrel' "} {
-		for _, manage := range []bool{false, true} {
+		for _, mode := range []string{"", "--manage", "--monitor"} {
 			var flags []string
-			if manage {
-				flags = []string{"--manage"}
+			if mode != "" {
+				flags = []string{mode}
 			}
 			var out bytes.Buffer
 			var a connection
 			in := strings.NewReader(prefix + body + "\nyes\n")
 			reader := bufio.NewReader(in)
 			got, err := pairingInput(&a, flags, reader, in, &out)
-			if err != nil || got != token || a.Pin != strings.ToLower(pin) || a.ObserveOnly == manage || strings.Contains(out.String(), token) {
+			if err != nil || got != token || a.Pin != strings.ToLower(pin) || a.ObserveOnly != (mode == "--monitor") || a.askFolders != (mode == "--manage") || strings.Contains(out.String(), token) {
 				t.Fatalf("unexpected pairing input: %v", err)
 			}
 			if answer, _ := reader.ReadString('\n'); answer != "yes\n" {
