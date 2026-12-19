@@ -95,6 +95,12 @@ jobs:
           $unsafe = Select-String -Path $privilegedScripts -Pattern 'New-Object\s+-ComObject\s+WScript\.Shell|&\s+(icacls|schtasks)\.exe\b'
           if ($unsafe) { $unsafe | Format-List; throw 'Privileged Windows packaging must not use user-registered COM or PATH-resolved tools' }
           if (-not (Select-String -Path packaging/windows-installer.iss -Pattern '^\[Icons\]$')) { throw 'The Windows installer must create its Start Menu shortcut' }
+      - name: Prepare the macOS OpenGL fallback
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          sh packaging/macos-glfw.sh "$RUNNER_TEMP/sovrel-glfw"
+          echo "GOFLAGS=-modfile=$RUNNER_TEMP/sovrel-glfw/sovrel.mod" >> "$GITHUB_ENV"
       - name: Validate macOS installer syntax
         if: matrix.platform == 'macos'
         shell: bash
@@ -549,6 +555,12 @@ jobs:
         with:
           pattern: desktop-macos-*
           path: macos-artifacts
+      - name: Prepare the macOS OpenGL fallback
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          sh packaging/macos-glfw.sh "$RUNNER_TEMP/sovrel-glfw"
+          echo "GOFLAGS=-modfile=$RUNNER_TEMP/sovrel-glfw/sovrel.mod" >> "$GITHUB_ENV"
       - name: Build and test universal macOS package
         shell: bash
         env:

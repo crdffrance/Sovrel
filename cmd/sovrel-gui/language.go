@@ -9,8 +9,17 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/lang"
 	"fyne.io/fyne/v2/widget"
 )
+
+// Fyne resolves its select placeholder using the system locale before
+// Sovrel applies the plan's language. Its French catalog lacks this key.
+func init() {
+	if err := lang.AddTranslationsForLocale([]byte(`{"(Select one)":"(Choisir une option)"}`), fyne.Locale("fr")); err != nil {
+		fyne.LogError("Could not register the French select placeholder", err)
+	}
+}
 
 const prefLanguage = "desktop.language"
 

@@ -29,6 +29,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Prepare the macOS OpenGL fallback
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          sh packaging/macos-glfw.sh "$RUNNER_TEMP/sovrel-glfw"
+          echo "GOFLAGS=-modfile=$RUNNER_TEMP/sovrel-glfw/sovrel.mod" >> "$GITHUB_ENV"
       - name: Install Linux GUI dependencies
         if: runner.os == 'Linux'
         run: |

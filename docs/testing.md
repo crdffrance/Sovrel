@@ -137,6 +137,17 @@ These tests exercise live agent reloads, pausing and resuming a plan, retry stat
 
 ## Native macOS window with an isolated profile
 
+For macOS builds, including Parallels guests, prepare GLFW once in an empty build location. Run the following in the repository root in the same shell as the build and tests.
+
+```sh
+work=$(mktemp -d)
+sh packaging/macos-glfw.sh "$work/glfw"
+export GOFLAGS="-modfile=$work/glfw/sovrel.mod"
+go build -mod=readonly -tags production -o "$work/sovrel-gui" ./cmd/sovrel-gui
+```
+
+The packaged application asks macOS for an accelerated OpenGL pixel format first. If that request returns no format, GLFW retries with the acceleration requirement removed. The system can then select its software renderer. This keeps the native window and controls. The build script copies the pinned dependency into the build directory and leaves the shared module cache untouched. A direct build without the alternate module file uses unmodified GLFW. Run the native journey in a graphical session on a guest with no accelerated OpenGL and check the installed application as well.
+
 On a Mac with a desktop session, use a test build of the universal installer. Extract its payload into a new directory without replacing the installed application.
 
 ```sh

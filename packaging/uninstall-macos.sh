@@ -59,10 +59,18 @@ launchctl print system >/dev/null 2>&1 || { printf 'Cannot query launchd.\n' >&2
 for unit in com.sovrel.update com.sovrel.system-agent com.sovrel.agent; do
   if launchctl print "system/$unit" >/dev/null 2>&1; then
     launchctl bootout "system/$unit" || exit 1
-    if launchctl print "system/$unit" >/dev/null 2>&1; then
-      printf 'Service still loaded: %s\n' "$unit" >&2
-      exit 1
-    fi
+    # bootout can return before launchd finishes removing a running job.
+    # Do not remove binaries or user data while a service is still listed.
+    remaining=30
+    while launchctl print "system/$unit" >/dev/null 2>&1; do
+      if [ "$remaining" -eq 0 ]; then
+        printf 'Service still loaded after 30 seconds: %s\n' "$unit" >&2
+        exit 1
+      fi
+      sleep 1
+      remaining=$((remaining - 1))
+    done
+    launchctl print system >/dev/null 2>&1 || { printf 'Cannot query launchd.\n' >&2; exit 1; }
   fi
 done
 if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-}" != root ]; then
