@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -186,6 +187,15 @@ func putChecked(ctx context.Context, s store.Store, v *vault.Vault, key string, 
 		return 0, 0, e
 	}
 	got, n, e := getObject(ctx, s, v, key)
+	// Retry only the immutable readback, never the write.
+	for retry := 0; retry < 2 && store.Transient(e); retry++ {
+		select {
+		case <-ctx.Done():
+			return uploaded, n, ctx.Err()
+		case <-time.After(250 * time.Millisecond << retry):
+		}
+		got, n, e = getObject(ctx, s, v, key)
+	}
 	if e != nil {
 		return uploaded, n, e
 	}

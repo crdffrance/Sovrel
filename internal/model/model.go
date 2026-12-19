@@ -110,6 +110,7 @@ type Stats struct {
 	MetadataBytes        int64  `json:"uploaded_metadata_bytes"`
 	VerifiedBytes        int64  `json:"downloaded_verification_bytes"`
 
+	PackWait   time.Duration `json:"-"` // elapsed waiting for a worker, live samples only
 	UploadTime time.Duration `json:"-"`
 }
 

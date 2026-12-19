@@ -96,6 +96,9 @@ func TestWindowsCacheMigration(t *testing.T) {
 		if err := replaceUntrustedWindowsCache(cache); err != nil {
 			t.Fatal(err)
 		}
+		if err := checkWindowsAgentPath(cache, true, false); err != nil {
+			t.Fatalf("migrated cache is not trusted by LocalSystem: %v", err)
+		}
 		if entries, err := os.ReadDir(cache); err != nil || len(entries) != 0 {
 			t.Fatalf("new cache is not empty: %v", err)
 		}

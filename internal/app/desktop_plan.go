@@ -90,6 +90,7 @@ type DesktopPlanState struct {
 	NextBackupIsRetry                          bool
 	LastSuccess                                time.Time
 	LastComplete, LastPartial, ProtectionSince time.Time
+	LastCompletedRun                           time.Time
 	LastScheduledSuccess                       time.Time
 	LastAttempt                                time.Time
 	LastVerify                                 time.Time
@@ -165,6 +166,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 			result.BackupID, result.BackupProgress = state.BackupID, state.BackupProgress
 		}
 	}
+	result.LastCompletedRun = state.completion()
 	result.LastComplete, result.LastPartial, result.ProtectionSince = state.LastComplete, state.LastPartial, state.ProtectionSince
 	result.LastSuccess, result.BackupError = state.LastSuccess, state.LastError
 	result.SkippedLockedFiles = state.SkippedLockedFiles

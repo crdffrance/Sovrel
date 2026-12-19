@@ -48,6 +48,9 @@ func TestMacDesktopBundleVersionFollowsUpdateAndRollback(t *testing.T) {
 			}
 		}
 	}
+	if err := checkInstalledPair(t.Context(), targets, "v0.1.29"); err == nil {
+		t.Fatal("missing Finder version accepted")
+	}
 	stage("v0.1.31")
 	if err := replaceDesktopPair(t.Context(), targets, staged, "v0.1.31"); err != nil {
 		t.Fatal(err)

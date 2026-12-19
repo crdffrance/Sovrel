@@ -82,6 +82,9 @@ func loadVerificationMetadata(dir string, v *vault.Vault) map[string]cachedMetad
 
 func newVerificationStore(s store.Store, v *vault.Vault, dir string, days int, now time.Time) (*verificationStore, bool) {
 	remote, ok := s.(store.VersionedMetadata)
+	if cache, yes := s.(*store.MetadataCache); yes {
+		remote, ok = cache.Versions()
+	}
 	if !ok {
 		return nil, false
 	}
@@ -120,7 +123,14 @@ func metadataMatches(version store.ObjectVersion, record cachedMetadata) bool {
 		version.Size == int64(len(record.Data)) && version == record.Version
 }
 
-func (s *verificationStore) Get(ctx context.Context, key string) ([]byte, error) {
+func (s *verificationStore) Get(ctx context.Context, key string) (result []byte, resultErr error) {
+	if cache, ok := s.Store.(*store.MetadataCache); ok {
+		defer func() {
+			if resultErr == nil {
+				cache.RememberVerifiedRead(key, result)
+			}
+		}()
+	}
 	namespace, _, _ := strings.Cut(key, "/")
 	prefix := namespace + "/"
 	if s.listings[prefix] == nil {

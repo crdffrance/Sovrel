@@ -25,12 +25,13 @@ func TestRecoveryAndIntegrity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer s.(interface{ Close() error }).Close()
 			key := make([]byte, 32)
 			rand.Read(key)
 			if mode == "passphrase" {
 				key = []byte("A long unique local unlock phrase\n")
 			}
-			if err = os.WriteFile(path("secret"), key, 0600); err != nil {
+			if err = writePrivateFixture(path("secret"), key, 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err = Keygen(path("private"), path("public")); err != nil {
@@ -123,7 +124,7 @@ func TestUnencryptedRepositoryKeepsIntegrityAndRecovery(t *testing.T) {
 	}
 	defer s.(interface{ Close() error }).Close()
 	phrase := []byte("A long unique phrase for an unencrypted repository\n")
-	if err := os.WriteFile(path("secret"), phrase, 0600); err != nil {
+	if err := writePrivateFixture(path("secret"), phrase, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Keygen(path("private"), path("public")); err != nil {
@@ -287,6 +288,7 @@ func TestInitRejectsNonemptyAndAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.(interface{ Close() error }).Close()
 	if err = Keygen(path("private"), path("public")); err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +311,7 @@ func TestInitRejectsNonemptyAndAliases(t *testing.T) {
 func InitSecretForTest(name string) error {
 	b := make([]byte, 32)
 	rand.Read(b)
-	return os.WriteFile(name, b, 0600)
+	return writePrivateFixture(name, b, 0600)
 }
 
 func TestInitRejectsShortPassphraseBeforeWritingBinding(t *testing.T) {
@@ -320,10 +322,11 @@ func TestInitRejectsShortPassphraseBeforeWritingBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.(interface{ Close() error }).Close()
 	if err := Keygen(name("private"), name("public")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(name("secret"), []byte("short phrase\n"), 0600); err != nil {
+	if err := writePrivateFixture(name("secret"), []byte("short phrase\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := InitWithCipher(ctx, s, name("binding"), name("secret"), name("public"), true, EncryptionAES); err == nil {
@@ -345,11 +348,12 @@ func TestExistingShortPassphraseRemainsReadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.(interface{ Close() error }).Close()
 	if err := Keygen(name("private"), name("public")); err != nil {
 		t.Fatal(err)
 	}
 	oldPhrase := []byte("A long unique original phrase\n")
-	if err := os.WriteFile(name("secret"), oldPhrase, 0600); err != nil {
+	if err := writePrivateFixture(name("secret"), oldPhrase, 0600); err != nil {
 		t.Fatal(err)
 	}
 	v, err := InitWithCipher(ctx, s, name("binding"), name("secret"), name("public"), true, EncryptionAES)
@@ -417,13 +421,14 @@ func TestVersionOneInteroperability(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "identity")
-	if err = os.WriteFile(path, priv, 0600); err != nil {
+	if err = writePrivateFixture(path, priv, 0600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := store.New(t.Context(), store.Config{LocalPath: t.TempDir()})
+	s, err := store.New(t.Context(), store.Config{LocalPath: filepath.Join(t.TempDir(), "repo")})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.(interface{ Close() error }).Close()
 	if err = s.PutNew(t.Context(), recoveryKey, fixture.Envelope); err != nil {
 		t.Fatal(err)
 	}
@@ -471,6 +476,7 @@ func TestRecoveryModeCannotBeChangedBetweenAESAndOff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer s.(interface{ Close() error }).Close()
 			if err := Keygen(name("private"), name("public")); err != nil {
 				t.Fatal(err)
 			}
@@ -524,6 +530,7 @@ func TestLegacyRecoveryModesRequireAuthenticatedCommit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer s.(interface{ Close() error }).Close()
 			if err := Keygen(name("private"), name("public")); err != nil {
 				t.Fatal(err)
 			}

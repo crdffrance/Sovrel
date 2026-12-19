@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -81,7 +82,7 @@ func (u *uploadTiming) PutNew(ctx context.Context, key string, data []byte) erro
 	err := u.Store.PutNew(ctx, key, data)
 
 	u.mu.Lock()
-	if err == nil {
+	if err == nil && strings.HasPrefix(key, "packs/") {
 		u.sent += int64(len(data))
 	}
 	u.active--
@@ -98,8 +99,12 @@ type linkRecord struct {
 }
 
 func (b *writer) report(force bool) {
+	b.reportWait(force, 0)
+}
+func (b *writer) reportWait(force bool, wait time.Duration) {
 	if b.opt.Progress != nil && (force || time.Since(b.lastReport) >= time.Second) {
 		sample := b.stats
+		sample.PackWait = wait
 		if u, ok := b.s.(*uploadTiming); ok {
 			u.mu.Lock()
 			sample.UploadedBytes, sample.UploadTime = u.sent, u.elapsed
@@ -148,13 +153,26 @@ func (b *writer) collectPack() error {
 	// Source processing may have finished within one sampling interval.
 	// Publish its counters before blocking on a slow upload or verification.
 	b.report(true)
-	var result packResult
-	select {
-	case result = <-b.packResults:
-	case <-b.ctx.Done():
-		return b.ctx.Err()
+	// Keep sampling on the writer goroutine while workers compress, upload
+	// or read back a pack. Never interpolate unconfirmed bytes.
+	var ticks <-chan time.Time
+	var start time.Time
+	if b.opt.Progress != nil {
+		start = time.Now()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		ticks = ticker.C
 	}
-	return b.registerPack(result)
+	for {
+		select {
+		case result := <-b.packResults:
+			return b.registerPack(result)
+		case <-b.ctx.Done():
+			return b.ctx.Err()
+		case <-ticks:
+			b.reportWait(true, time.Since(start))
+		}
+	}
 }
 func (b *writer) collectReady() error {
 	for b.inflight > 0 {
@@ -689,7 +707,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		}
 	}
 	var uploads *uploadTiming
-	if job.Database != nil {
+	if job.Database != nil || opt.Progress != nil {
 		uploads = &uploadTiming{Store: s}
 		b.s = uploads
 	}
@@ -802,6 +820,10 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		if e == nil {
 			if uploads != nil {
 				b.stats.UploadTime = uploads.elapsed
+			}
+			// Evict disposable hints only after the new restore point is committed.
+			if _, e := c.db.ExecContext(ctx, "DELETE FROM files WHERE id IN (SELECT id FROM files WHERE saved<unixepoch()-90*86400 ORDER BY saved LIMIT 4096)"); e != nil && opt.Warning != nil {
+				opt.Warning("Could not expire old local file hints: " + e.Error())
 			}
 			if err := b.saveChanges(); err != nil && opt.Warning != nil {
 				opt.Warning("Could not save change baseline: " + err.Error())

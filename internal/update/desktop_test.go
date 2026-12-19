@@ -38,6 +38,17 @@ func TestDesktopPairUpdateRollbackAndFailedHealthCheck(t *testing.T) {
 	if err := checkDesktopPair(t.Context(), targets, "v0.1.25"); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate a process death after publishing only the new GUI.
+	brokenGUI := stage("v0.1.26")
+	if err := os.Rename(brokenGUI.GUI, targets.GUI); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkInstalledPair(t.Context(), targets, "v0.1.25"); err == nil {
+		t.Fatal("mixed desktop pair reported current")
+	}
+	if err := replaceDesktopPair(t.Context(), targets, stage("v0.1.25"), "v0.1.25"); err != nil {
+		t.Fatal(err)
+	}
 	version, err := RollbackDesktopPair(t.Context(), targets)
 	if err != nil || version != "v0.1.24" {
 		t.Fatalf("rollback: %q, %v", version, err)

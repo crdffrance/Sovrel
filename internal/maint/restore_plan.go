@@ -18,6 +18,12 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
+type restoreWarningKey struct{}
+
+func WithRestoreWarning(ctx context.Context, warn func(int64)) context.Context {
+	return context.WithValue(ctx, restoreWarningKey{}, warn)
+}
+
 type restoreSourceKey struct{}
 
 // WithRestoreSource identifies the source from the authenticated manifest,
@@ -118,6 +124,9 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	if err != nil {
 		return err
 	}
+	if warn, _ := ctx.Value(restoreWarningKey{}).(func(int64)); warn != nil && snap.OmittedEntries() > 0 {
+		warn(int64(snap.OmittedEntries()))
+	}
 	if notify, _ := ctx.Value(restoreSourceKey{}).(func(string, string)); notify != nil {
 		notify(snap.Host, snap.Job)
 	}
@@ -202,7 +211,13 @@ func applyAttributes(root *os.Root, name string, e *model.Entry) error {
 	if !os.SameFile(info, now) {
 		return errors.New("restored file changed")
 	}
-	return filemeta.Apply(f, e.Attributes)
+	if err := filemeta.Apply(f, e.Attributes); err != nil {
+		return err
+	}
+	if _, fork := e.Attributes["com.apple.ResourceFork"]; fork && e.Kind == "file" {
+		return restoreForkTime(root, name, now, e)
+	}
+	return nil
 }
 
 type restoredCheck func(*os.Root, map[string]string) error
@@ -232,15 +247,13 @@ func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 		return err
 	}
 	defer state.close()
+	var partial PartialRestoreError
+	var incomplete bool
 	if err := materialize(ctx, root, s, v, c, names, outputNames, entries, report, workers, state); err != nil {
-		var partial PartialRestoreError
+		incomplete = true
 		if !errors.As(err, &partial) {
 			return err
 		}
-		if cleanup := state.finish(); cleanup != nil {
-			return errors.Join(err, cleanup)
-		}
-		return err
 	}
 	if ctx.Value(metadataKey{}) == true {
 		var missed int
@@ -260,12 +273,14 @@ func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 				restoreNotice(report, fmt.Sprintf("Could not restore metadata for %q: %v", original, err))
 			}
 		}
-		if missed > 0 {
-			if err := state.finish(); err != nil {
-				return err
-			}
-			return PartialRestoreError{OmittedMetadata: missed}
+		partial.OmittedMetadata += missed
+		incomplete = incomplete || missed > 0
+	}
+	if incomplete {
+		if cleanup := state.finish(); cleanup != nil {
+			return errors.Join(partial, cleanup)
 		}
+		return partial
 	}
 	if check != nil {
 		// Reopen the marker and all outputs using the same authenticated

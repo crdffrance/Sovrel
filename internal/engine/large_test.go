@@ -14,6 +14,7 @@ import (
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -30,6 +31,7 @@ func TestOneGiBRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.(io.Closer).Close()
 	public := filepath.Join(dir, "public")
 	private := filepath.Join(dir, "private")
 	if err = vault.Keygen(private, public); err != nil {
@@ -39,6 +41,9 @@ func TestOneGiBRecovery(t *testing.T) {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
 	if err = os.WriteFile(secret, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(secret, 0600); err != nil {
 		t.Fatal(err)
 	}
 	v, err := vault.Init(ctx, s, filepath.Join(dir, "binding"), secret, public, false)

@@ -64,7 +64,7 @@ func (w *walker) retryFiles(ctx context.Context, root *os.Root, r model.Root, re
 			return err
 		}
 		name := path.Join(r.Name, rel)
-		err := w.retryFile(ctx, root, real, rel, name, fresh)
+		err := w.retryFile(ctx, root, r, real, rel, name, fresh)
 		if err == nil {
 			recovered++
 			continue
@@ -79,9 +79,18 @@ func (w *walker) retryFiles(ctx context.Context, root *os.Root, r model.Root, re
 	return nil
 }
 
-func (w *walker) retryFile(ctx context.Context, root *os.Root, real, rel, name string, fresh protectedPaths) error {
+func (w *walker) retryFile(ctx context.Context, root *os.Root, r model.Root, real, rel, name string, fresh protectedPaths) error {
 	// A formerly ordinary directory may now be a link into an excluded
 	// subtree. Check every component, including Windows junctions.
+	if r.CheckSource != nil {
+		st, e := root.Stat(".")
+		if e != nil {
+			return sourceFilesystemError(e)
+		}
+		if !r.CheckSource(real, st) {
+			return sourceFilesystemError(errors.New("delegated root changed"))
+		}
+	}
 	var part string
 	for component := range strings.SplitSeq(rel, "/") {
 		part = path.Join(part, component)
@@ -90,6 +99,9 @@ func (w *walker) retryFile(ctx context.Context, root *os.Root, real, rel, name s
 			return sourceFilesystemError(err)
 		}
 		abs := filepath.Join(real, filepath.FromSlash(part))
+		if r.CheckSource != nil && !r.CheckSource(abs, st) {
+			return sourceFilesystemError(errors.New("delegated source boundary changed"))
+		}
 		if w.protected.contains(abs, st) || fresh.contains(abs, st) {
 			return sourceFilesystemError(errors.New("replacement is protected"))
 		}

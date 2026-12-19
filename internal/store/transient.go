@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"syscall"
 )
@@ -27,4 +28,10 @@ func Transient(err error) bool {
 	return IsSMBConnectionError(err) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
 		(errors.As(err, &network) && network.Timeout())
+}
+
+// Operational failures abort verification without declaring content corruption.
+func Operational(err error) bool {
+	var status interface{ HTTPStatusCode() int }
+	return Transient(err) || errors.Is(err, context.Canceled) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.EROFS) || (errors.As(err, &status) && (status.HTTPStatusCode() == 401 || status.HTTPStatusCode() == 403))
 }

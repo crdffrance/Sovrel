@@ -127,7 +127,7 @@ func readCatalog(ctx context.Context, base string, a connection, q fleet.Inquiry
 		if !ok {
 			return errPolicy
 		}
-		verified, e := allowTree(path, c, anchor.Path)
+		verified, e := checkedTree(path, c, anchor.Path, anchor.ID)
 		if e != nil || verified != anchor {
 			return errPolicy
 		}

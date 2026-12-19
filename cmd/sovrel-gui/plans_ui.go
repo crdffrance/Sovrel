@@ -541,7 +541,7 @@ func (u *desktopUI) renderScheduleAgent() {
 	state := u.overview.DesktopPlanState
 	u.nextBackup.SetText(nextBackupText(state, time.Now()))
 	u.refreshCountdown(time.Now())
-	if state.AgentRunning || state.BackupInterval == "" || state.BackupInterval == "off" {
+	if state.AgentRunning || !scheduled(state.BackupInterval, state.VerifyInterval, state.PruneInterval) {
 		u.startAgentButton.Hide()
 		return
 	}

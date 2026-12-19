@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -201,7 +202,7 @@ func TestS3Recovery(t *testing.T) {
 		dest := filepath.Join(tmp, "restored-"+generation.id)
 		mustRun(append(rescue, "restore", "files", "--snapshot", generation.id, "--path", dest)...)
 		got, err := os.ReadFile(filepath.Join(dest, "docs", "note"))
-		if err != nil || !bytes.Equal(generation.content, got) {
+		if err != nil || sha256.Sum256(generation.content) != sha256.Sum256(got) {
 			t.Fatal("restore did not match snapshot", generation.id, err)
 		}
 	}
@@ -261,7 +262,7 @@ func TestS3Recovery(t *testing.T) {
 		dest := filepath.Join(tmp, "recovered-db")
 		mustRun(append(rescue, "restore", warm.Snapshot, "--to", dest)...)
 		got, err := os.ReadFile(filepath.Join(dest, "sql.sql"))
-		if err != nil || !bytes.Equal(got, stream) {
+		if err != nil || sha256.Sum256(got) != sha256.Sum256(stream) {
 			t.Fatal("SQL stream changed after S3 round trip", err)
 		}
 		t.Log("verified 48 MiB SQL stream after cold and fully deduplicated backups")

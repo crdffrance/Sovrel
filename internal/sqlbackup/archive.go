@@ -151,9 +151,15 @@ func PlanArchive(ctx context.Context, db model.Database) ([]model.ArchiveFile, [
 		}
 		var header [23]byte
 		_, e = f.ReadAt(header[:], 0)
-		if e == nil && n == idx.Last {
-			idx.ClosedAt, e = closingTime(f, info.Size(), idx.name(n+1))
+		var closed uint32
+		if e == nil {
+			closed, e = closingTime(f, info.Size(), idx.name(n+1))
 		}
+		if e == nil && (closed == 0 || closed < idx.ClosedAt) {
+			f.Close()
+			return nil, nil, errors.New("binary log closing timestamps are not ordered")
+		}
+		idx.ClosedAt = closed
 		f.Close()
 		if e != nil || string(header[:4]) != "\xfebin" || header[8] != 15 || header[21]&1 != 0 {
 			return nil, nil, fmt.Errorf("expected a closed v4 binary log: %s", name)
@@ -165,11 +171,17 @@ func PlanArchive(ctx context.Context, db model.Database) ([]model.ArchiveFile, [
 		if server == 0 || server != idx.ServerID {
 			return nil, nil, errors.New("binary log server identity changed")
 		}
-		members = append(members, model.ArchiveFile{Path: p, Name: name, Scope: fmt.Sprintf("binlog-crc-v1:%d:%s:%d", server, name, idx.start(n)), Size: info.Size(), ModTime: info.ModTime(), Validate: func(ctx context.Context, r io.ReaderAt) error {
-			_, _, e := idx.inspect(ctx, r, info.Size(), n)
+		members = append(members, model.ArchiveFile{Path: p, Name: name, Scope: fmt.Sprintf("binlog-crc-v2:%s:%d:%d:%s:%d", db.Engine, closed, server, name, idx.start(n)), Size: info.Size(), ModTime: info.ModTime(), Validate: func(ctx context.Context, r io.ReaderAt) error {
+			_, end, e := idx.inspect(ctx, r, info.Size(), n)
+			if e == nil && end != closed {
+				return errors.New("binary log closing time changed")
+			}
 			return e
 		}, ValidateStream: func(ctx context.Context, r io.Reader) error {
-			_, _, e := idx.inspectStream(ctx, r, info.Size(), n)
+			_, end, e := idx.inspectStream(ctx, r, info.Size(), n)
+			if e == nil && end != closed {
+				return errors.New("binary log closing time changed")
+			}
 			return e
 		}})
 	}

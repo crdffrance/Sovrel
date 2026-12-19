@@ -47,7 +47,12 @@ func ensureDirectory(parent, name string) error {
 		return err
 	}
 	defer unix.Close(fd)
-	if err := unix.Mkdirat(fd, name, 0755); err != nil && !errors.Is(err, syscall.EEXIST) {
+	// The installer uses 0077 for the vault. Only newly created public
+	// CLI directories should be traversable by the desktop user.
+	previous := unix.Umask(0022)
+	err = unix.Mkdirat(fd, name, 0755)
+	unix.Umask(previous)
+	if err != nil && !errors.Is(err, syscall.EEXIST) {
 		return err
 	}
 	child, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)

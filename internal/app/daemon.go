@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"sovrel.local/sovrel/internal/filelock"
@@ -52,6 +53,7 @@ type daemonState struct {
 	// previous agent cadence, including any retry already due.
 	beforeManualPartial  *time.Time
 	ProtectionSince      time.Time            `json:"protection_since"`
+	CompletedAt          time.Time            `json:"completed_at,omitempty"`
 	LastComplete         time.Time            `json:"last_complete"`
 	LastPartial          time.Time            `json:"last_partial"`
 	Account              string               `json:"account,omitempty"`
@@ -114,7 +116,7 @@ func readDaemonState(cacheDir string) (daemonState, error) {
 		if state.LastSuccess.After(state.LastPartial) {
 			state.LastPartial = state.LastSuccess
 		}
-	} else if state.LastSuccess.After(state.LastComplete) {
+	} else if state.CompletedAt.IsZero() && state.LastSuccess.After(state.LastComplete) {
 		state.LastComplete = state.LastSuccess
 	}
 	return state, nil
@@ -164,6 +166,32 @@ func saveAgentRecord(cacheDir, path string, data []byte) error {
 
 func manualBackupPath(cacheDir string) string { return filepath.Join(cacheDir, "last-manual-backup") }
 
+type captureKey struct{}
+
+func recordCapture(ctx context.Context, t time.Time) {
+	if dst, _ := ctx.Value(captureKey{}).(*time.Time); dst != nil && !t.IsZero() && (dst.IsZero() || t.Before(*dst)) {
+		*dst = t
+	}
+}
+func (s daemonState) completion() time.Time {
+	if !s.CompletedAt.IsZero() {
+		return s.CompletedAt
+	}
+	return s.LastComplete
+}
+func (s *daemonState) complete(finished, captured time.Time) {
+	s.CompletedAt = finished
+	s.LastComplete = finished
+	if !captured.IsZero() && captured.Before(finished) {
+		s.LastComplete = captured
+	}
+}
+func saveManualCapture(dir string, when, captured time.Time) error {
+	if captured.IsZero() || !captured.Before(when) {
+		return saveManualBackup(dir, when)
+	}
+	return saveAgentRecord(dir, manualBackupPath(dir), []byte(when.UTC().Format(time.RFC3339Nano)+" "+captured.UTC().Format(time.RFC3339Nano)))
+}
 func saveManualBackup(cacheDir string, when time.Time) error {
 	return saveAgentRecord(cacheDir, manualBackupPath(cacheDir), []byte(when.UTC().Format(time.RFC3339Nano)))
 }
@@ -200,9 +228,18 @@ func (s daemonState) withManualBackup(cacheDir string) daemonState {
 	if err != nil {
 		return s
 	}
-	manual, err := time.Parse(time.RFC3339Nano, string(data))
-	if err == nil && manual.After(s.LastComplete) {
-		s.LastComplete = manual
+	stamp, source, has := strings.Cut(string(data), " ")
+	manual, err := time.Parse(time.RFC3339Nano, stamp)
+	var captured time.Time
+	if has {
+		var e error
+		captured, e = time.Parse(time.RFC3339Nano, source)
+		if e != nil {
+			return s
+		}
+	}
+	if err == nil && manual.After(s.completion()) {
+		s.complete(manual, captured)
 	}
 	if err == nil && manual.After(s.LastSuccess) {
 		s.LastSuccess = manual
@@ -278,8 +315,8 @@ func (s daemonState) lastHandledBackup() time.Time {
 	last := s.LastSuccess
 	if s.beforeManualPartial != nil {
 		last = *s.beforeManualPartial
-		if s.LastComplete.After(last) {
-			last = s.LastComplete
+		if s.completion().After(last) {
+			last = s.completion()
 		}
 	}
 	if s.LastCancelled.After(last) {
@@ -339,6 +376,13 @@ func plannedBackup(now time.Time, state daemonState, c Config) time.Time {
 
 // Compute against the current configuration even if the agent has not yet
 // published a fresh state file after a schedule edit.
+func (state *daemonState) recordCleanup(c Config, finished time.Time) {
+	state.Prune.LastSuccess, state.Prune.LastError = finished, ""
+	// Sampling does not exercise phrase recovery or clear an earlier failure.
+	if c.RestoreDrill == "sample" && !c.CheckRecoveryPhrase && state.Verify.LastError == "" {
+		state.Verify.LastSuccess = finished
+	}
+}
 func scheduledBackupStatus(now time.Time, state daemonState, c Config) (next time.Time, retry bool) {
 	if state.PID == 0 || state.Running == "backup" || backupScheduleLabel(c) == "off" {
 		return time.Time{}, false
@@ -389,14 +433,25 @@ func nextDaemonTask(state daemonState) (string, time.Time) {
 	return name, next
 }
 
+// Only the local scheduler retries a busy repository. Keep a deferred
+// attempt out of the completed event stream, also after a daemon restart.
+// A CLI or console-triggered one-shot operation still reports its failure.
+func finishScheduledCycle(state *daemonState, task string, started, finished time.Time, err error) {
+	if errors.Is(err, ErrRepositoryBusy) {
+		state.ActiveRun = nil
+		return
+	}
+	rememberCycle(state, task, started, finished, err)
+}
+
 func recordDaemonDeferral(state *daemonState, task string, when time.Time, reason string) {
 	switch task {
 	case "backup":
-		state.LastAttempt, state.LastError, state.BackupDeferred = when, "", reason
+		state.LastAttempt, state.BackupDeferred = when, reason
 	case "verify":
-		state.Verify.LastAttempt, state.Verify.LastError = when, ""
+		state.Verify.LastAttempt = when
 	case "prune":
-		state.Prune.LastAttempt, state.Prune.LastError = when, ""
+		state.Prune.LastAttempt = when
 	}
 }
 
@@ -675,6 +730,8 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			if task != "backup" && state.ActiveRun != nil {
 				taskCtx = observeDaemonBackup(taskCtx, c.CacheDir, &state, journal)
 			}
+			var captured time.Time
+			taskCtx = context.WithValue(taskCtx, captureKey{}, &captured)
 			runErr := Run(context.WithValue(taskCtx, scheduledTaskKey{}, true), command, out, log)
 			cancelled := errors.Is(runErr, context.Canceled) && errors.Is(context.Cause(taskCtx), errScheduledBackupCancelled)
 			finishTask()
@@ -682,7 +739,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				return nil
 			}
 			finished := time.Now()
-			rememberCycle(&state, task, now, finished, runErr)
+			finishScheduledCycle(&state, task, now, finished, runErr)
 			if _, e := os.Lstat(readRecordPath(configPath + ".console")); e == nil {
 				if runErr == nil && !forced && (task == "backup" || task == "verify") {
 					if e = promoteAfterSuccess(configPath, task, now, finished); e != nil {
@@ -710,16 +767,12 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				switch task {
 				case "backup":
 					state.LastSuccess, state.LastError, state.SkippedLockedFiles = finished, "", 0
-					state.LastComplete = finished
+					state.complete(finished, captured)
 					state.SkippedSourceEntries = 0
 				case "verify":
 					state.Verify.LastSuccess, state.Verify.LastError = finished, ""
 				case "prune":
-					state.Prune.LastSuccess, state.Prune.LastError = finished, ""
-					// Prune's sample cannot reset or postpone a full recovery drill.
-					if c.RestoreDrill == "sample" {
-						state.Verify.LastSuccess, state.Verify.LastError = finished, ""
-					}
+					state.recordCleanup(c, finished)
 				}
 				journal.success("Scheduled %s completed successfully.", task)
 			} else if errors.Is(runErr, ErrRepositoryBusy) {
@@ -858,7 +911,7 @@ func daemonStatus(configPath string, out io.Writer) error {
 		}
 	}
 	if !state.LastComplete.IsZero() {
-		fmt.Fprintf(out, "last_success=%s\nlast_complete=%s\nlast_complete_age_seconds=%d\n", state.LastComplete.Local().Format(time.RFC3339), state.LastComplete.Local().Format(time.RFC3339), max(0, int64(time.Since(state.LastComplete).Seconds())))
+		fmt.Fprintf(out, "last_success=%s\nlast_complete=%s\nlast_complete_age_seconds=%d\n", state.completion().Local().Format(time.RFC3339), state.LastComplete.Local().Format(time.RFC3339), max(0, int64(time.Since(state.LastComplete).Seconds())))
 	}
 	if !state.LastPartial.IsZero() {
 		fmt.Fprintf(out, "last_partial=%s\n", state.LastPartial.Local().Format(time.RFC3339))

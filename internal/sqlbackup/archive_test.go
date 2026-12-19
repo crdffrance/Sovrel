@@ -60,6 +60,13 @@ func TestArchiveChain(t *testing.T) {
 	write("qa.000002", logFile("qa.000004", 7, false))
 	fail()
 	write("qa.000002", logFile("qa.000003", 7, false))
+	older := logFile("qa.000003", 7, false)
+	offset := len(older) - 31 - len("qa.000003")
+	binary.LittleEndian.PutUint32(older[offset:], 12344)
+	binary.LittleEndian.PutUint32(older[len(older)-4:], crc32.ChecksumIEEE(older[offset:len(older)-4]))
+	write("qa.000002", older)
+	fail()
+	write("qa.000002", logFile("qa.000003", 7, false))
 	members, idx, err := PlanArchive(ctx, db)
 	if err != nil || len(members) != 3 {
 		t.Fatalf("chain: %v %d", err, len(members))
@@ -91,7 +98,7 @@ func TestArchiveChain(t *testing.T) {
 	one[800] ^= 1
 	db.Engine = "mysql"
 	mysql, _, err := PlanArchive(ctx, db)
-	if err != nil || mysql[1].Validate(ctx, bytes.NewReader(one)) == nil {
+	if err != nil || mysql[1].Scope == members[1].Scope || mysql[1].Validate(ctx, bytes.NewReader(one)) == nil {
 		t.Fatal("MySQL zero event position", err)
 	}
 	db.Engine = "mariadb"

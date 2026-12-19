@@ -426,7 +426,7 @@ func collectStatus(base, path string, c Config, m managedPlan, a connection) (fl
 		p.Issue = "policy"
 	case c.CleanupPaused:
 		p.Issue = "hold"
-	case s.LastPartial.After(s.LastComplete):
+	case s.LastPartial.After(s.completion()):
 		p.Issue = "partial"
 	}
 	if m.Status == "pending" && !m.Expires.After(time.Now()) {

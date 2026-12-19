@@ -3,61 +3,45 @@
 package update
 
 import (
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-
 	"golang.org/x/sys/windows"
+	"os"
+	"unsafe"
 )
 
-func moveDesktopFile(source, target string) error {
-	from, err := windows.UTF16PtrFromString(source)
-	if err != nil {
-		return err
-	}
-	to, err := windows.UTF16PtrFromString(target)
-	if err != nil {
-		return err
-	}
-	if err := windows.MoveFileEx(from, to, 0); err != nil {
-		return &os.LinkError{Op: "rename", Old: source, New: target, Err: err}
-	}
-	return nil
-}
-
+// Keep the installed name present even if the updater is interrupted.
+// NTFS supports replacing mapped executables with POSIX rename semantics.
+// On older volumes fail safely if the normal atomic replacement is denied.
 func replaceDesktopExecutable(source, target string) error {
-	if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
-		return moveDesktopFile(source, target)
-	} else if err != nil {
-		return err
+	from, e := windows.UTF16PtrFromString(source)
+	if e != nil {
+		return e
 	}
-
-	// Windows can still have an image mapped after its version check exits.
-	// A mapped executable can be renamed, but overwriting it is denied.
-	file, err := os.CreateTemp(filepath.Dir(target), ".sovrel-desktop-retired-")
-	if err != nil {
-		return err
+	to, e := windows.UTF16FromString(target)
+	if e != nil {
+		return e
 	}
-	retired := file.Name()
-	if err := file.Close(); err != nil {
-		_ = os.Remove(retired)
-		return err
+	if e = windows.MoveFileEx(from, &to[0], windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); e == nil {
+		return nil
 	}
-	if err := os.Remove(retired); err != nil {
-		return err
+	h, e := windows.CreateFile(from, windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, 0, 0)
+	if e != nil {
+		return &os.LinkError{Op: "open for rename", Old: source, New: target, Err: e}
 	}
-	if err := moveDesktopFile(target, retired); err != nil {
-		return err
+	defer windows.CloseHandle(h)
+	type renameInfo struct {
+		Flags  uint32
+		Root   windows.Handle
+		Length uint32
+		Name   [1]uint16
 	}
-	if err := moveDesktopFile(source, target); err != nil {
-		if restoreErr := moveDesktopFile(retired, target); restoreErr != nil {
-			return errors.Join(err, fmt.Errorf("restore original from %s: %w", retired, restoreErr))
-		}
-		return err
-	}
-	if err := os.Remove(retired); err != nil {
-		cleanupDesktopWorker(retired)
+	n := len(to) - 1
+	buf := make([]byte, int(unsafe.Offsetof(renameInfo{}.Name))+2*n)
+	info := (*renameInfo)(unsafe.Pointer(&buf[0]))
+	info.Flags = windows.FILE_RENAME_REPLACE_IF_EXISTS | windows.FILE_RENAME_POSIX_SEMANTICS
+	info.Length = uint32(n * 2)
+	copy(unsafe.Slice(&info.Name[0], n), to)
+	if e = windows.SetFileInformationByHandle(h, windows.FileRenameInfoEx, &buf[0], uint32(len(buf))); e != nil {
+		return &os.LinkError{Op: "rename", Old: source, New: target, Err: e}
 	}
 	return nil
 }

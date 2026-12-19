@@ -8,6 +8,7 @@ import (
 	"sovrel.local/sovrel/internal/model"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -98,4 +99,29 @@ func TestTableDisclosureIsExplicit(t *testing.T) {
 			t.Fatal(l)
 		}
 	}
+}
+
+func TestSlowPackTerminalProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &cliFeed{target: cliTarget{at: time.Now()}, queue: make(chan fleet.TerminalLine, 4)}
+		var buf strings.Builder
+		p := newBackupProgress(&buf, "docs", 1, 100)
+		p.feed = f
+		p.terminal = true
+		for i := range 4 {
+			p.update(model.Stats{ProcessedBytes: 100, PackWait: time.Duration(i) * time.Second})
+			select {
+			case l := <-f.queue:
+				if l.Code != "progress" || l.Elapsed != int64(i) || l.Values[0] != "99%" || l.Values[4] != "0 B" {
+					t.Fatal(l)
+				}
+			default:
+				t.Fatalf("missing sample %d", i)
+			}
+			time.Sleep(time.Second)
+		}
+		if !strings.Contains(buf.String(), "processing pack 3s") || strings.Contains(buf.String(), "100%") {
+			t.Fatal(buf.String())
+		}
+	})
 }

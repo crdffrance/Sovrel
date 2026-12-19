@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -145,7 +146,7 @@ func TestSourceAddPreservesProtectedConfigAndComments(t *testing.T) {
 	}
 	file := filepath.Join(dir, "config.yaml")
 	config := fmt.Sprintf("# keep this note\nhost: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups:\n  - name: documents\n    retention_days: 45\n    roots:\n      - name: first\n        path: %q\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"), first)
-	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
+	if err := writePrivateFixture(file, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -159,7 +160,7 @@ func TestSourceAddPreservesProtectedConfigAndComments(t *testing.T) {
 	if !strings.Contains(string(updated), "# keep this note") {
 		t.Fatal("existing YAML comment was lost")
 	}
-	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0600 {
+	if info, err := os.Stat(file); err != nil || !fixturePermissions(file, info, 0600) {
 		t.Fatalf("configuration permissions changed: %v", err)
 	}
 	c, err := readConfig(file)
@@ -177,6 +178,22 @@ func TestSourceAddPreservesProtectedConfigAndComments(t *testing.T) {
 	if err := Run(context.Background(), []string{"--config", file, "source", "list"}, &out, io.Discard); err != nil || !strings.Contains(out.String(), generatedBackupName(second)+"\tsecond\t"+second) {
 		t.Fatalf("source list: %q, %v", out.String(), err)
 	}
+	base := t.TempDir()
+	m := managedPlan{Binding: binding(c), Roots: map[string]allowedTree{"data": {Path: base}}, IDs: map[string]string{"data/live": "pin"}}
+	m.Active.Folders = []string{"data/live", "data/unpinned"}
+	m.Proposed.Folders = []string{"data/pending"}
+	if err := privateWrite(file+".console", m); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"source", "list"}, {"list", "files"}} {
+		out.Reset()
+		if err := Run(context.Background(), append([]string{"--config", file}, args...), &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(out.String(), filepath.Join(base, "live")) != 1 || strings.Contains(out.String(), "pending") || strings.Contains(out.String(), "unpinned") || !strings.Contains(out.String(), second) {
+			t.Fatalf("%v returned %q", args, out.String())
+		}
+	}
 }
 
 func TestSourceAddCanCreateAJob(t *testing.T) {
@@ -187,7 +204,7 @@ func TestSourceAddCanCreateAJob(t *testing.T) {
 	}
 	file := filepath.Join(dir, "config.yaml")
 	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups: []\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"))
-	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
+	if err := writePrivateFixture(file, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run(context.Background(), []string{"--config", file, "source", "add", "--job", "media", source}, io.Discard, io.Discard); err != nil {
@@ -211,7 +228,7 @@ func TestSourceAddPreservesInlineCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Set the exact fixture permissions even with a restrictive umask.
-	if err := os.Chmod(file, 0640); err != nil {
+	if err := privatefile.Restrict(file, 0640); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
@@ -225,7 +242,7 @@ func TestSourceAddPreservesInlineCredentials(t *testing.T) {
 	if err != nil || c.Repository.AccessKeyID != "ACCESS" || c.Repository.SecretAccessKey != "SECRET" {
 		t.Fatalf("inline credentials changed: %v", err)
 	}
-	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0640 {
+	if info, err := os.Stat(file); err != nil || !fixturePermissions(file, info, 0640) {
 		t.Fatalf("configuration permissions changed: %v", err)
 	}
 }
@@ -238,7 +255,7 @@ func TestSourceExcludeAcceptsAbsolutePathAndIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := fmt.Sprintf("# important\nhost: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups:\n  - name: documents\n    roots:\n      - name: source\n        path: %q\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"), source)
-	if err := os.WriteFile(file, []byte(config), 0600); err != nil {
+	if err := writePrivateFixture(file, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	args := []string{"--config", file, "source", "exclude", filepath.Join(source, "volatile"), "--job", "documents", "--name", "source"}
@@ -261,7 +278,7 @@ func TestSourceExcludeAcceptsAbsolutePathAndIsIdempotent(t *testing.T) {
 
 func TestInlineS3CredentialsRequireProtectedConfig(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "config.yaml")
-	config := []byte("host: test\nrepository: {bucket: test, access_key_id: access, secret_access_key: secret}\ncache_dir: /tmp/sovrel-cache\nbackups: []\n")
+	config := []byte(fmt.Sprintf("host: test\nrepository: {bucket: test, access_key_id: access, secret_access_key: secret}\ncache_dir: %q\nbackups: []\n", filepath.Join(filepath.Dir(file), "cache")))
 	if err := os.WriteFile(file, config, 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +289,7 @@ func TestInlineS3CredentialsRequireProtectedConfig(t *testing.T) {
 	if _, err := readConfig(file); err == nil {
 		t.Fatal("world-readable S3 credentials were accepted")
 	}
-	if err := os.Chmod(file, 0640); err != nil {
+	if err := privatefile.Restrict(file, 0640); err != nil {
 		t.Fatal(err)
 	}
 	parsed, err := readConfig(file)
@@ -382,7 +399,7 @@ func TestOneFailedJobKeepsOtherSnapshotAndFailsTask(t *testing.T) {
 	key := make([]byte, 32)
 	rand.Read(key)
 	secret := filepath.Join(dir, "secret")
-	if e := os.WriteFile(secret, key, 0600); e != nil {
+	if e := writePrivateFixture(secret, key, 0600); e != nil {
 		t.Fatal(e)
 	}
 	pub := filepath.Join(dir, "public")
@@ -402,7 +419,7 @@ backups:
     roots: [{name: docs, path: %q}]
 `, filepath.Join(dir, "repo"), filepath.Join(dir, "vault"), secret, pub, filepath.Join(dir, "cache"), source, source)
 	file := filepath.Join(dir, "settings")
-	if e := os.WriteFile(file, []byte(cfg), 0600); e != nil {
+	if e := writePrivateFixture(file, []byte(cfg), 0600); e != nil {
 		t.Fatal(e)
 	}
 	var stdout, stderr bytes.Buffer
@@ -425,4 +442,17 @@ backups:
 	if !strings.HasSuffix(stdout.String(), "\tgood\n") || strings.Count(strings.TrimSpace(stdout.String()), "\n") != 0 {
 		t.Fatal(stdout.String())
 	}
+}
+
+func fixturePermissions(path string, info os.FileInfo, want os.FileMode) bool {
+	if runtime.GOOS == "windows" {
+		return privatefile.CheckConfig(path, info) == nil
+	}
+	return info.Mode().Perm() == want
+}
+func writePrivateFixture(path string, data []byte, mode os.FileMode) error {
+	if err := os.WriteFile(path, data, mode); err != nil {
+		return err
+	}
+	return privatefile.Restrict(path, mode)
 }

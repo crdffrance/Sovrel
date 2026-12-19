@@ -128,6 +128,9 @@ func (p *backupProgress) renderSQL(st model.Stats) {
 		if (elapsed/(4*time.Second))%2 == 1 {
 			line = label + " " + percent + " | " + detail
 		}
+		if st.PackWait > 0 {
+			line += " | processing pack " + st.PackWait.Truncate(time.Second).String()
+		}
 		bar := "[<=>]"
 		if total > 0 {
 			filled := min(9, int(10*float64(n)/float64(total)))
