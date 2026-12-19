@@ -81,6 +81,10 @@ The same view covers `restore`, `verify`, `prune`, backup and cleanup previews, 
 
 The agent normally reports every two seconds. A short job may appear only in history. If the service stops or loses connectivity, the CLI continues locally. Recent results are replayed when the service reconnects, not the entire terminal stream. The journal keeps 16 recent results per slot, with up to four concurrent invocations, and a heartbeat carries up to 32 recent results per plan. One operation per plan can be shown live at a time. An abandoned operation is marked interrupted when the agent observes its released process lock.
 
+A CLI `sovrel status` query appears as **Checking repository status**. It reads committed snapshot headers without taking the repository lock. A ready agent can accept a backup during the query. A backup takes display priority. Older agents that still lock the repository must finish first.
+
+On S3, status checks the current object inventory and integrity warnings on every call. It reuses authenticated metadata for up to one day when the object revision, size and timestamp match. It does not check file pages or content. Run `sovrel verify --full` for an integrity check. If cleanup removes a snapshot during a query, status retries the listing once.
+
 Only paired plan operations are shared. Offline recovery with a separate identity or phrase file, setup commands, shell input, CLI arguments, search terms, restore destinations and raw error text are excluded. Grant source and table visibility separately on the device. Install the console before upgrading agents. Older consoles can omit newer operation types.
 
 ### Live SQL table names

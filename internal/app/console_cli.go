@@ -273,7 +273,7 @@ func mergeCLIRecords(cache, owner string, p *fleet.Status, afterRead func()) {
 			} else {
 				f.Close()
 			}
-			if errors.Is(e, filelock.ErrBusy) && current == nil {
+			if errors.Is(e, filelock.ErrBusy) && (current == nil || current.Active.Task == "status" && r.Active.Task != "status") {
 				current = &r
 			}
 		}
@@ -288,7 +288,10 @@ func mergeCLIRecords(cache, owner string, p *fleet.Status, afterRead func()) {
 	}
 	ev := current.Active
 	l := p.Live
-	l.Ready = false
+	// Keep the plan's existing readiness during a non-locking status read.
+	if ev.Task != "status" {
+		l.Ready = false
+	}
 	l.Started, l.Origin, l.Source, l.Current = ev.At, "cli", ev.Source, current.Current
 	l.Ops.Run = ev.Trace
 	p.Task = ev.Task

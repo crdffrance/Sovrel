@@ -35,8 +35,8 @@ type listedMetadata struct {
 	err      error
 }
 
-// verificationStore is used only for rolling verification under the repository
-// lock. Object authentication and cross-checks still run on cache hits.
+// Rolling verification and status use separate caches. Each invocation lists
+// current versions and authenticates objects again, even on cache hits.
 type verificationStore struct {
 	store.Store
 	remote    store.VersionedMetadata
