@@ -427,23 +427,21 @@ func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io
 	if _, err := fmt.Fprintf(w, "last_complete_verification=%s integrity_failure=%t cycle_overdue=%t cycle_verified_packs=%d\n", last, state.Failed, state.Overdue, state.CheckedPacks); err != nil {
 		return err
 	}
-	latest := make(map[string]model.Snapshot)
-	ids, err := objectIDs(ctx, s, "commits/")
+	points, err := statusHeaders(ctx, s, v, dir, workers)
+	if errors.Is(err, store.ErrNotFound) {
+		// Prune may have removed a marker or manifest after LIST. Take one
+		// fresh inventory. A still-committed missing object remains an error.
+		points, err = statusHeaders(ctx, s, v, dir, workers)
+	}
 	if err != nil {
 		return err
 	}
-	err = parallel.Each(ctx, min(workers, 2), len(ids), func(ctx context.Context, i int) (model.Snapshot, error) {
-		return engine.ReadSnapshot(ctx, s, v, ids[i])
-	}, func(_ int, snap model.Snapshot) error {
+	latest := make(map[string]model.Snapshot)
+	for _, snap := range points {
 		key := snap.Host + "/" + snap.Job
-		snap.Entries = nil
 		if snap.Created.After(latest[key].Created) {
 			latest[key] = snap
 		}
-		return nil
-	})
-	if err != nil {
-		return err
 	}
 	for _, k := range sortedKeys(latest) {
 		snap := latest[k]
@@ -458,4 +456,19 @@ func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io
 		return errors.New("verification cycle overdue")
 	}
 	return nil
+}
+
+// statusHeaders reads only committed headers. Never share
+// unlocked observations with the verification ledger or its metadata cache.
+func statusHeaders(ctx context.Context, s store.Store, v *vault.Vault, dir string, workers int) ([]model.Snapshot, error) {
+	cacheDir := filepath.Join(dir, "status")
+	cached, ok := newVerificationStore(s, v, cacheDir, 1, time.Now().UTC())
+	if ok {
+		s = cached
+	}
+	points, err := engine.ListSnapshots(ctx, s, v, workers)
+	if err == nil && ok {
+		cached.save(cacheDir, v)
+	}
+	return points, err
 }

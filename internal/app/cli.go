@@ -1004,10 +1004,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if cmd == "unlock" {
 		return unlock(ctx, s, v, token)
 	}
-	// A single CAS-protected lock also prevents prune racing a reader on another host.
+	// Status only samples immutable headers and retries a disappearing commit.
+	// Readers that need referenced pages or packs still exclude concurrent prune.
 	var lock *repositoryLock
 	release := func() error { return nil }
-	if !*fromReplica && !*readOnly {
+	if cmd != "status" && !*fromReplica && !*readOnly {
 		journal.debugf("Acquiring repository lock...")
 		lock, err = acquireWithRecovery(ctx, s, v, c.Host, cmd, c.Repository, c.CacheDir)
 		if err != nil {

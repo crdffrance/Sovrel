@@ -201,3 +201,33 @@ func TestCLICommitDuringProjection(t *testing.T) {
 		t.Fatal(p.Events)
 	}
 }
+
+func TestCLIStatusKeepsReadinessAndYieldsToBackup(t *testing.T) {
+	ctx, base, c := manualFixture(t)
+	start := func(task string) *cliObserver {
+		_, o := startCLIReport(ctx, base, base, c, task, c.Jobs, newRunLog(io.Discard))
+		if o == nil {
+			t.Fatal(task)
+		}
+		return o
+	}
+	status := start("status")
+	defer status.finish(nil)
+	if p := manualProjection(c, "test"); p.Task != "status" || !p.Live.Ready || p.Live.Origin != "cli" {
+		t.Fatal(p)
+	}
+	paused := fleet.Status{Name: "default", Live: &fleet.LiveStatus{Ops: &fleet.Operations{}}}
+	mergeCLI(c.CacheDir, "test", &paused)
+	if paused.Live.Ready {
+		t.Fatal("status enabled paused plan")
+	}
+	backup := start("backup")
+	p := manualProjection(c, "test")
+	backup.finish(nil)
+	if p.Task != "backup" || p.Live.Ready {
+		t.Fatal("status masked backup")
+	}
+	if p := manualProjection(c, "test"); p.Task != "status" || !p.Live.Ready {
+		t.Fatal(p)
+	}
+}

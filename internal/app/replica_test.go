@@ -67,7 +67,21 @@ func TestReplicaSyncAndOfflineRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	fingerprint := strings.TrimPrefix(strings.SplitN(initOutput, "\n", 2)[0], "repository fingerprint: ")
+	// Pause status on its first output byte, before it lists commits.
+	// The backup must still be able to publish its first snapshot.
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	go func() {
+		e := Run(t.Context(), []string{"--config", config, "status"}, writer, io.Discard)
+		writer.CloseWithError(e)
+	}()
+	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
 	_, log, err := run("backup", "--all")
+	if remaining, e := io.ReadAll(reader); e != nil || !bytes.Contains(remaining, []byte("source=test/docs ")) {
+		t.Fatalf("status during backup: %v %s %s", e, remaining, log)
+	}
 	if err != nil || strings.Contains(log, "Indexing sources") {
 		t.Fatalf("first backup rescanned sources: %v, %s", err, log)
 	}
@@ -93,6 +107,25 @@ func TestReplicaSyncAndOfflineRecovery(t *testing.T) {
 	v, err := vault.Load(filepath.Join(dir, "vault"), secret)
 	if err != nil {
 		t.Fatal(err)
+	}
+	status, _, err = run("status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A monitor may read committed headers during a backup, without
+	// touching the writer's lock or allowing another writer to enter.
+	lock, err := acquire(t.Context(), primaryStore, v, "other", "backup", store.Config{LocalPath: primary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, e := run("status"); e != nil || got != status {
+		t.Fatalf("concurrent status: %v %s", e, got)
+	}
+	if _, _, e := run("backup", "--all"); e == nil || !strings.Contains(e.Error(), "repository locked") {
+		t.Fatalf("second writer: %v", e)
+	}
+	if e := lock.release(); e != nil {
+		t.Fatal(e)
 	}
 	content := []byte("second")
 	orphan, err := engine.WritePack(t.Context(), primaryStore, v, map[string][]byte{v.ID("chunk", content): content})
