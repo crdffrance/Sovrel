@@ -211,7 +211,13 @@ func applyAttributes(root *os.Root, name string, e *model.Entry) error {
 	if !os.SameFile(info, now) {
 		return errors.New("restored file changed")
 	}
-	return filemeta.Apply(f, e.Attributes)
+	if err := filemeta.Apply(f, e.Attributes); err != nil {
+		return err
+	}
+	if _, fork := e.Attributes["com.apple.ResourceFork"]; fork && e.Kind == "file" {
+		return restoreForkTime(root, name, now, e)
+	}
+	return nil
 }
 
 type restoredCheck func(*os.Root, map[string]string) error

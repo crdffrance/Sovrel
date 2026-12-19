@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 	"sovrel.local/sovrel/internal/model"
@@ -236,4 +237,24 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		return PartialRestoreError{OmittedLinks: omittedLinks}
 	}
 	return nil
+}
+
+// Writing a resource fork changes the mtime on macOS. Reapply the archived
+// timestamp at nanosecond precision, without following a replaced symlink.
+func restoreForkTime(root *os.Root, name string, expected os.FileInfo, e *model.Entry) error {
+	parent, err := anchor(root, path.Dir(name), false)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	base := path.Base(name)
+	var st unix.Stat_t
+	if err := unix.Fstatat(int(parent.Fd()), base, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	original, ok := expected.Sys().(*syscall.Stat_t)
+	if !ok || original.Dev != st.Dev || original.Ino != st.Ino {
+		return errors.New("restored file changed")
+	}
+	return setTimes(parent, base, *e)
 }
