@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -707,11 +708,11 @@ func TestSubsetHardlinkAndDestinationSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !os.SameFile(a, b) || a.Mode().Perm() != 0640 || !a.ModTime().Equal(data.Mtime) {
+	if !os.SameFile(a, b) || (runtime.GOOS != "windows" && a.Mode().Perm() != 0640) || (runtime.GOOS == "windows" && a.Mode().Perm()&0200 == 0) || !a.ModTime().Equal(data.Mtime) {
 		t.Fatalf("metadata mismatch: %v", a)
 	}
 	target, err := os.Readlink(filepath.Join(dest, sym.Path))
-	if err != nil || target != sym.Target {
+	if err != nil || filepath.ToSlash(target) != sym.Target {
 		t.Fatalf("symlink %q: %v", target, err)
 	}
 	dest = t.TempDir()

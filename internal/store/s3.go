@@ -79,6 +79,18 @@ func staticS3Config(region, access, secret, token string) aws.Config {
 	}
 }
 
+// Keep the role provider's cache and refresh behaviour. A service does not
+// load the user's shared AWS profile, even when the SDK suggests an IMDS error.
+type serviceRole struct{ *ec2rolecreds.Provider }
+
+func (r serviceRole) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	creds, err := r.Provider.Retrieve(ctx)
+	if err != nil && ctx.Err() == nil {
+		return creds, fmt.Errorf("system S3 access ignores shared AWS profiles; configure repository credentials, service environment variables or an EC2 role: %w", err)
+	}
+	return creds, err
+}
+
 // s3AWSConfig uses only configured or explicitly allowed credential sources
 // for a system process. In particular it cannot execute a shared profile's
 // credential_process or read a container token file named in the environment.
@@ -114,7 +126,7 @@ func s3AWSConfig(ctx context.Context, c Config, privileged bool) (aws.Config, er
 			},
 		})
 		role := ec2rolecreds.New(func(o *ec2rolecreds.Options) { o.Client = metadata })
-		return aws.Config{Region: region, Credentials: aws.NewCredentialsCache(role)}, nil
+		return aws.Config{Region: region, Credentials: aws.NewCredentialsCache(serviceRole{role})}, nil
 	}
 
 	options := []func(*awsconfig.LoadOptions) error{}

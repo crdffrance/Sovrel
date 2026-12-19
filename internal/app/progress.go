@@ -219,7 +219,9 @@ func (p *backupProgress) update(st model.Stats) {
 			percentage = fmt.Sprintf("%3d%%", percent)
 		}
 		label := ""
-		if st.CurrentPath != "" {
+		if st.PackWait > 0 {
+			label = "  processing pack " + st.PackWait.Truncate(time.Second).String()
+		} else if st.CurrentPath != "" {
 			path := st.CurrentPath
 			if p.redact != nil {
 				path = p.redact(path)

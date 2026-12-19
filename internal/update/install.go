@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
+	"time"
 
 	"sovrel.local/sovrel/internal/filelock"
 	"sovrel.local/sovrel/internal/privatefile"
@@ -255,6 +257,18 @@ func pendingLink(source, pattern string) (string, error) {
 	return path, nil
 }
 
+// A version probe can briefly leave a mapped executable on Windows.
+// Keep both names intact and retry the atomic rename while the image closes.
+func renameCLI(from, to string) error {
+	for attempt := 0; ; attempt++ {
+		err := os.Rename(from, to)
+		if runtime.GOOS != "windows" || err == nil || attempt >= 8 || (!errors.Is(err, os.ErrPermission) && !errors.Is(err, syscall.Errno(32)) && !errors.Is(err, syscall.Errno(33))) {
+			return err
+		}
+		time.Sleep(min(25*time.Millisecond<<attempt, 500*time.Millisecond))
+	}
+}
+
 func replaceWithBackup(ctx context.Context, target, staged, wantVersion string) error {
 	if err := regularFile(target); err != nil {
 		return err
@@ -268,10 +282,10 @@ func replaceWithBackup(ctx context.Context, target, staged, wantVersion string) 
 		return fmt.Errorf("create rollback copy: %w", err)
 	}
 	defer os.Remove(tempBackup)
-	if err := os.Rename(tempBackup, backup); err != nil {
+	if err := renameCLI(tempBackup, backup); err != nil {
 		return fmt.Errorf("save rollback copy: %w", err)
 	}
-	if err := os.Rename(staged, target); err != nil {
+	if err := renameCLI(staged, target); err != nil {
 		return fmt.Errorf("replace executable: %w", err)
 	}
 	syncDirectory(filepath.Dir(target))
@@ -282,7 +296,7 @@ func replaceWithBackup(ctx context.Context, target, staged, wantVersion string) 
 			return fmt.Errorf("new executable failed; rollback failed: %w", linkErr)
 		}
 		defer os.Remove(restore)
-		if renameErr := os.Rename(restore, target); renameErr != nil {
+		if renameErr := renameCLI(restore, target); renameErr != nil {
 			return fmt.Errorf("new executable failed; rollback failed: %w", renameErr)
 		}
 		syncDirectory(filepath.Dir(target))
@@ -392,17 +406,17 @@ func Rollback(ctx context.Context, target string) (string, error) {
 		return "", err
 	}
 	defer os.Remove(current)
-	if err := os.Rename(staged, target); err != nil {
+	if err := renameCLI(staged, target); err != nil {
 		return "", err
 	}
 	if got, err := executableVersion(ctx, target); err != nil || got != version {
-		if restoreErr := os.Rename(current, target); restoreErr != nil {
+		if restoreErr := renameCLI(current, target); restoreErr != nil {
 			return "", fmt.Errorf("rollback health check failed and restore failed: %w", restoreErr)
 		}
 		return "", fmt.Errorf("rollback health check failed: got %q, error %v", got, err)
 	}
-	if err := os.Rename(current, backup); err != nil {
-		if restoreErr := os.Rename(current, target); restoreErr != nil {
+	if err := renameCLI(current, backup); err != nil {
+		if restoreErr := renameCLI(current, target); restoreErr != nil {
 			return "", fmt.Errorf("rollback swap failed and restore failed: %w", restoreErr)
 		}
 		return "", fmt.Errorf("rollback swap failed: %w", err)

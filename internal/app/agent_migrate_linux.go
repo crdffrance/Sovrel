@@ -293,6 +293,8 @@ func migrateAgent(ctx context.Context, configPath string, args []string, out io.
 	}
 	if len(bytes.TrimSpace(drops)) > 0 {
 		fmt.Fprintf(out, "Review local systemd overrides (preserved): %s\n", strings.TrimSpace(string(drops)))
+	}
+	if agentIdentityOverride(drops) {
 		if err := checkRootAgentIdentity(ctx); err != nil {
 			return err
 		}

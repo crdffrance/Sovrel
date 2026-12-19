@@ -38,3 +38,20 @@ func TestRootSQLClientRejectsWritablePath(t *testing.T) {
 		t.Fatal("root accepted a SQL executable in a writable directory")
 	}
 }
+
+func TestDebianPostgresClientAliases(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root client checks")
+	}
+	t.Setenv("PATH", "/usr/bin")
+	for _, name := range []string{"pg_dump", "psql"} {
+		alias := filepath.Join("/usr/bin", name)
+		if resolved, err := filepath.EvalSymlinks(alias); err != nil || resolved != "/usr/share/postgresql-common/pg_wrapper" {
+			t.Skip("requires Debian postgresql-common")
+		}
+		got, err := trustedSQLExecutable(name)
+		if err != nil || got != alias {
+			t.Fatalf("wrapper dispatch for %s: %q, %v", name, got, err)
+		}
+	}
+}

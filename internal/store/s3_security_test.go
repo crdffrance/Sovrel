@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 )
 
 func clearS3TestEnvironment(t *testing.T) {
@@ -174,5 +177,17 @@ func TestPrivilegedS3DoesNotReadContainerTokenFile(t *testing.T) {
 	case authorization := <-requests:
 		t.Fatalf("privileged S3 sent a container token to an ambient endpoint: %q", authorization)
 	default:
+	}
+}
+
+func TestServiceS3MissingRoleExplainsProfileExclusion(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	role := serviceRole{ec2rolecreds.New(func(o *ec2rolecreds.Options) {
+		o.Client = imds.New(imds.Options{Endpoint: srv.URL, ClientEnableState: imds.ClientEnabled})
+	})}
+	_, err := role.Retrieve(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "ignores shared AWS profiles") {
+		t.Fatalf("missing service hint: %v", err)
 	}
 }

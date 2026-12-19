@@ -33,7 +33,7 @@ func runSource(configPath string, args []string, out, log io.Writer) error {
 		if err != nil {
 			return err
 		}
-		for _, job := range c.Jobs {
+		for _, job := range restoreCatalog(configPath, c) {
 			for _, root := range job.Roots {
 				fmt.Fprintf(out, "%s\t%s\t%s\n", job.Name, root.Name, root.Path)
 			}

@@ -55,7 +55,12 @@ func CachedChunkPacks(ctx context.Context, cacheDir string, v *vault.Vault, chun
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("cache index is not a regular file")
 	}
-	dsn := (&url.URL{Scheme: "file", Path: file, RawQuery: "mode=ro"}).String()
+	// SQLite expects a drive URL such as file:///C:/Users/... on Windows.
+	uriPath := filepath.ToSlash(file)
+	if filepath.VolumeName(file) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

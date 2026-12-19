@@ -45,5 +45,18 @@ func trustedSQLExecutable(name string) (string, error) {
 	if err := checkSQLClientACL(resolved); err != nil {
 		return "", err
 	}
+	// Debian's pg_wrapper dispatches by the invoked symlink name. Preserve
+	// only the system aliases pointing directly to the verified wrapper.
+	if (name == "pg_dump" || name == "psql") && resolved == "/usr/share/postgresql-common/pg_wrapper" {
+		alias := filepath.Join("/usr/bin", name)
+		if err := privatefile.CheckRootPathForWrite(filepath.Dir(alias)); err != nil {
+			return "", fmt.Errorf("untrusted PostgreSQL client directory: %w", err)
+		}
+		target, err := os.Readlink(alias)
+		if err != nil || (target != resolved && target != "../share/postgresql-common/pg_wrapper") {
+			return "", fmt.Errorf("expected a direct PostgreSQL wrapper link at %s", alias)
+		}
+		return alias, nil
+	}
 	return resolved, nil
 }

@@ -221,6 +221,10 @@ func reserved(path string, c Config, folder string) bool {
 	return false
 }
 func allowTree(path string, c Config, dir string) (allowedTree, error) {
+	return checkedTree(path, c, dir, "")
+}
+
+func checkedTree(path string, c Config, dir, previous string) (allowedTree, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) == dir || strings.HasPrefix(dir, "\\\\") {
 		return allowedTree{}, errPolicy
 	}
@@ -235,7 +239,7 @@ func allowTree(path string, c Config, dir string) (allowedTree, error) {
 	if e != nil || !info.IsDir() {
 		return allowedTree{}, errPolicy
 	}
-	id, e := treeIdentity(dir, info)
+	id, e := directoryIdentity(dir, info, previous)
 	return allowedTree{dir, id}, e
 }
 func (m managedPlan) sources(path string, c Config, folders []string, pinned map[string]string) ([]model.Job, map[string]string, error) {
@@ -247,7 +251,7 @@ func (m managedPlan) sources(path string, c Config, folders []string, pinned map
 		if !ok || !found || len(v) > 512 || rel == "." || !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\:\x00\r\n") || !filepath.IsLocal(filepath.FromSlash(rel)) {
 			return nil, nil, errPolicy
 		}
-		actual, e := allowTree(path, c, anchor.Path)
+		actual, e := checkedTree(path, c, anchor.Path, anchor.ID)
 		if e != nil || actual != anchor {
 			return nil, nil, errPolicy
 		}
@@ -270,7 +274,7 @@ func (m managedPlan) sources(path string, c Config, folders []string, pinned map
 		if e != nil {
 			return nil, nil, errPolicy
 		}
-		id, e := treeIdentity(dir, st)
+		id, e := directoryIdentity(dir, st, pinned[v])
 		if e != nil || pinned != nil && pinned[v] != id {
 			return nil, nil, errPolicy
 		}
@@ -288,10 +292,13 @@ func (m managedPlan) sources(path string, c Config, folders []string, pinned map
 		}
 		root := model.Root{Name: name, Path: dir, Cautious: true}
 		root.CheckSource = func(p string, info os.FileInfo) bool {
-			if (p == dir && !os.SameFile(st, info)) || (p != dir && !sourceContains(dir, p)) {
+			if p != dir && !sourceContains(dir, p) {
 				return false
 			}
-			return sameTree(anchor.ID, p, info) && (!info.IsDir() || sameMount(anchor.Path, p))
+			if p == dir && !sameSourceDirectory(dir, st, info, id) {
+				return false
+			}
+			return checkTreeEntry(anchor, p, info)
 		}
 		jobs = append(jobs, model.Job{Name: name, Alias: name, Path: dir, RetentionDays: c.RetentionDays, Roots: []model.Root{root}})
 	}

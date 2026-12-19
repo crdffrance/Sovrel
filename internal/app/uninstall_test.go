@@ -19,11 +19,11 @@ func TestUninstallHelperCompatibility(t *testing.T) {
 		{"current", "Usage: uninstall [--keep-data]", []string{"--keep-data"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			helper := filepath.Join(t.TempDir(), "uninstall")
-			script := "#!/bin/sh\nprintf '%s\\n' '" + tc.usage + "'\n"
-			if err := os.WriteFile(helper, []byte(script), 0700); err != nil {
+			helper, err := os.Executable()
+			if err != nil {
 				t.Fatal(err)
 			}
+			t.Setenv("SOVREL_TEST_UNINSTALL_USAGE", tc.usage)
 			got, err := uninstallHelperArgs(t.Context(), helper, true, false)
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("keep data arguments: %v, %v", got, err)
@@ -57,8 +57,8 @@ func TestUninstallScriptsRemoveLocalState(t *testing.T) {
 				var paths []string
 				var old []string
 				if platform == "linux" {
-					old = []string{"/etc/sovrel", "/var/lib/sovrel", "/root/sovrel-recovery-kit", "/usr/local/bin/sovrel", "/usr/local/sbin/sovrel-uninstall", "/etc/systemd/system", "/run/systemd/system"}
-					paths = []string{"etc/sovrel/config.yaml", "etc/sovrel/secret", "etc/sovrel/recovery-public.json", "var/lib/sovrel/vault.json", "var/lib/sovrel/cache/state", "var/lib/sovrel/repository/object", "root/sovrel-recovery-kit/private.json", "root/sovrel-recovery-kit/public.json", "root/sovrel-recovery-kit/fingerprint.txt", "usr/local/bin/sovrel", "usr/local/sbin/sovrel-uninstall"}
+					old = []string{"/etc/sovrel", "/var/lib/sovrel", "/root/sovrel-recovery-kit", "/usr/local", "/etc/systemd/system", "/run/systemd/system"}
+					paths = []string{"etc/sovrel/config.yaml", "etc/sovrel/secret", "etc/sovrel/recovery-public.json", "var/lib/sovrel/vault.json", "var/lib/sovrel/cache/state", "var/lib/sovrel/repository/object", "root/sovrel-recovery-kit/private.json", "root/sovrel-recovery-kit/public.json", "root/sovrel-recovery-kit/fingerprint.txt", "usr/local/bin/sovrel", "usr/local/sbin/sovrel-uninstall", "usr/local/share/applications/sovrel.desktop", "usr/local/share/icons/hicolor/1024x1024/apps/sovrel.png"}
 				} else {
 					old = []string{"/volume1/sovrel-admin", "/volume1/sovrel-repository"}
 					paths = []string{"volume1/sovrel-admin/config.yaml", "volume1/sovrel-admin/secret", "volume1/sovrel-admin/vault.json", "volume1/sovrel-admin/cache/state", "volume1/sovrel-admin/recovery-kit/private.json", "volume1/sovrel-admin/bin/sovrel", "volume1/sovrel-admin/uninstall.sh", "volume1/sovrel-repository/object"}
@@ -103,8 +103,8 @@ func TestUninstallScriptsRemoveLocalState(t *testing.T) {
 				for _, path := range paths {
 					name := filepath.Join(root, path)
 					_, err := os.Lstat(name)
-					binary := strings.HasSuffix(path, "/sovrel") || strings.HasSuffix(path, "/sovrel-uninstall") || strings.HasSuffix(path, "/uninstall.sh")
-					wantPresent := scenario.keep && !binary
+					installed := strings.HasPrefix(path, "usr/local/share/") || strings.HasSuffix(path, "/sovrel") || strings.HasSuffix(path, "/sovrel-uninstall") || strings.HasSuffix(path, "/uninstall.sh")
+					wantPresent := scenario.keep && !installed
 					if wantPresent && err != nil {
 						t.Fatalf("%s should be retained: %v", path, err)
 					}
@@ -125,7 +125,7 @@ func TestLinuxUninstallStopsBeforeRemovingRunningService(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := string(original)
-	for _, path := range []string{"/etc/sovrel", "/var/lib/sovrel", "/root/sovrel-recovery-kit", "/usr/local/bin/sovrel", "/usr/local/sbin/sovrel-uninstall", "/etc/systemd/system", "/run/systemd/system"} {
+	for _, path := range []string{"/etc/sovrel", "/var/lib/sovrel", "/root/sovrel-recovery-kit", "/usr/local", "/etc/systemd/system", "/run/systemd/system"} {
 		script = strings.ReplaceAll(script, path, filepath.Join(root, strings.TrimPrefix(path, "/")))
 	}
 	for _, path := range []string{"etc/sovrel/secret", "usr/local/bin/sovrel"} {
