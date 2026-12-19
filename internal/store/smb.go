@@ -38,8 +38,9 @@ var (
 	ErrSMBHostNotFound  = errors.New("SMB server name could not be resolved")
 )
 
-// NTSTATUS codes returned in the SMB session setup and tree connect responses.
+// NTSTATUS codes returned by SMB servers.
 const (
+	smbNoSuchFile     = 0xc000000f
 	smbLogonFailure   = 0xc000006d
 	smbBadNetworkName = 0xc00000cc
 )
@@ -190,13 +191,42 @@ func (s *smbStore) checkWrite(ctx context.Context) error {
 	return nil
 }
 
+// Some servers return STATUS_NO_SUCH_FILE for object lookups instead of
+// STATUS_OBJECT_NAME_NOT_FOUND. Preserve the protocol error for diagnostics.
+func smbObjectMissing(err error) bool {
+	// A compound request can return one status per operation. Never treat a
+	// mixed result (such as a signature error and a missing file) as absent.
+	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+		switch e := cause.(type) {
+		case interface{ Unwrap() []error }:
+			parts := e.Unwrap()
+			for _, part := range parts {
+				if !smbObjectMissing(part) {
+					return false
+				}
+			}
+			return len(parts) > 0
+		case *protocol.ResponseError:
+			return e.Code == smbNoSuchFile || errors.Is(e, os.ErrNotExist)
+		}
+	}
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func smbObjectError(err error) error {
+	if smbObjectMissing(err) && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %w", os.ErrNotExist, err)
+	}
+	return err
+}
+
 func (s *smbStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if err := validate(key); err != nil {
 		return nil, err
 	}
 	f, err := s.share.Open(ctx, s.object(key))
 	if err != nil {
-		return nil, err
+		return nil, smbObjectError(err)
 	}
 	defer f.Close(context.WithoutCancel(ctx))
 	info, err := f.Stat(ctx)
@@ -268,7 +298,7 @@ func (s *smbStore) PutNew(ctx context.Context, key string, data []byte) error {
 		if err == nil {
 			return ErrExists
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		if !smbObjectMissing(err) {
 			return err
 		}
 		return s.share.Rename(ctx, s.object(temp), s.object(key))
@@ -302,7 +332,7 @@ func (s *smbStore) Delete(ctx context.Context, key string) error {
 	}
 	return s.withLock(ctx, func() error {
 		err := s.share.Remove(ctx, s.object(key))
-		if errors.Is(err, os.ErrNotExist) {
+		if smbObjectMissing(err) {
 			return nil
 		}
 		return err
@@ -406,7 +436,7 @@ func smbDirectory(ctx context.Context, share *smb2.Share, dir string) ([]smbDire
 		response, err := share.Request().WithFileID(id).QueryDir(wire.FileDirectoryInformation, "*", 64<<10).Do(ctx)
 		if err != nil {
 			var status *protocol.ResponseError
-			if errors.As(err, &status) && (status.Code == 0x80000006 || status.Code == 0xC000000F) {
+			if errors.As(err, &status) && (status.Code == 0x80000006 || status.Code == smbNoSuchFile) {
 				return result, nil
 			}
 			return nil, fmt.Errorf("query SMB directory %q: %w", dir, err)
