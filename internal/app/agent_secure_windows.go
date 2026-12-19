@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"sovrel.local/sovrel/internal/privatefile"
@@ -427,8 +428,20 @@ func replaceUntrustedWindowsCache(path string) error {
 	if err := protectPreviousWindowsCaches(path); err != nil {
 		return err
 	}
-	if err := os.Mkdir(path, 0700); err != nil {
+	// The agent must never inherit a personal grant, even briefly during
+	// migration. Set the owner and protected, inheritable ACL at creation.
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)")
+	if err != nil {
 		return err
 	}
-	return secureWindowsEntry(path)
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	if err := windows.CreateDirectory(name, sa); err != nil {
+		return fmt.Errorf("create protected system cache: %w", err)
+	}
+	return checkWindowsAgentPath(path, true, false)
 }

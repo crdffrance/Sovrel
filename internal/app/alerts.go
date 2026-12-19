@@ -121,7 +121,7 @@ func healthCode(c Config, s daemonState, now time.Time, free func(string) (uint6
 	if s.LastError != "" {
 		flags = append(flags, "backup failed")
 	}
-	if s.LastPartial.After(s.LastComplete) {
+	if s.LastPartial.After(s.completion()) {
 		flags = append(flags, "partial backup")
 	}
 	if s.Verify.LastError != "" {

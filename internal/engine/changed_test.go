@@ -231,3 +231,21 @@ func TestChangedFileRetryValidatesMarker(t *testing.T) {
 		t.Fatal("source marker substitution accepted", err)
 	}
 }
+
+func TestChangedFileRechecksDelegation(t *testing.T) {
+	f := setup(t)
+	write(t, filepath.Join(f.source, "folder", "file"), []byte("data"))
+	root, e := os.OpenRoot(f.source)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer root.Close()
+	for _, denied := range []string{".", "folder", "folder/file"} {
+		r := f.job.Roots[0]
+		r.CheckSource = func(p string, _ os.FileInfo) bool { return p != filepath.Join(f.source, denied) }
+		var w walker
+		if w.retryFile(t.Context(), root, r, f.source, "folder/file", "test", protectedPaths{}) == nil {
+			t.Fatal(denied)
+		}
+	}
+}

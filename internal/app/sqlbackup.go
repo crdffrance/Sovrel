@@ -41,6 +41,7 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 		}
 		snap, stats, err := engine.Backup(ctx, s, v, opt, job)
 		if err == nil {
+			recordCapture(ctx, cutoff)
 			journal.info("Incremental SQL archive: %d closed logs, %s read, %s reused, %s new content. The restore point includes the baseline.", len(archive)-1, readableBytes(stats.ReadBytes), readableBytes(stats.ReusedBytes), readableBytes(stats.NewBytes))
 		}
 		return snap, stats, err

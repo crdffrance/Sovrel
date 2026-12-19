@@ -58,6 +58,32 @@ func linuxAgentUnit(account string) ([]byte, error) {
 	}
 }
 
+// Before writing the unit, systemd reports the OLD account. Check that
+// identity only for drop-ins that could override the new one. The effective
+// identity is always checked again after daemon-reload. Ambiguous paths and
+// unreadable files keep the conservative preflight check.
+func agentIdentityOverride(paths []byte) bool {
+	for _, path := range strings.Fields(string(paths)) {
+		if !filepath.IsAbs(path) || strings.ContainsAny(path, `'"`) {
+			return true
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return true
+		}
+		for _, line := range strings.Split(strings.TrimPrefix(string(body), "\uFEFF"), "\n") {
+			key, _, ok := strings.Cut(line, "=")
+			if ok {
+				switch strings.TrimSpace(key) {
+				case "User", "Group", "DynamicUser":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func checkLinuxAgentAccount(ctx context.Context, account string) error {
 	return checkLinuxAgentAccountWithCommand(ctx, account, linuxSystemctlPath)
 }
@@ -193,6 +219,23 @@ func checkAgentAccountAccess(ctx context.Context, c Config, configPath, account 
 	return nil
 }
 
+// The supervisor enumerates plans even when no secondary plan is enabled.
+// Preflight as the service user, not as the administrator installing the unit.
+func checkPlanDirectoryAccess(ctx context.Context, configPath, account string) error {
+	dir := plansRoot(configPath)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	for _, flag := range []string{"-r", "-x"} {
+		if err := exec.CommandContext(ctx, linuxRunuserPath, "-u", account, "--", "/usr/bin/test", flag, dir).Run(); err != nil {
+			return fmt.Errorf("%s cannot list backup plans (%s); check service permissions or preview sudo sovrel agent migrate", account, dir)
+		}
+	}
+	return nil
+}
+
 func enableDaemon(ctx context.Context, configPath, account string, out io.Writer) error {
 	if err := requireDaemonSystemd(); err != nil {
 		return err
@@ -227,6 +270,11 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 			if err := checkSystemAgentPlanAccess(configPath, plan.Config); err != nil {
 				return fmt.Errorf("cannot run plan %s as root: %w. For a legacy installation, preview sudo sovrel agent migrate", plan.Name, err)
 			}
+		}
+	}
+	if account != "root" {
+		if err := checkPlanDirectoryAccess(ctx, configPath, account); err != nil {
+			return err
 		}
 	}
 	if activeConfig != "" {
@@ -266,7 +314,7 @@ func enableDaemon(ctx context.Context, configPath, account string, out io.Writer
 		if err != nil {
 			return fmt.Errorf("check systemd overrides: %w", err)
 		}
-		if len(bytes.TrimSpace(paths)) != 0 {
+		if agentIdentityOverride(paths) {
 			if err := checkLinuxAgentAccount(ctx, account); err != nil {
 				return err
 			}

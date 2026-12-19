@@ -19,9 +19,10 @@ func TestDatabaseConfigAcceptsSocketAndOptionalDefaultsFile(t *testing.T) {
 	dir := t.TempDir()
 	configFile := filepath.Join(dir, "config.yaml")
 	base := fmt.Sprintf("host: sql-test\ncache_dir: %q\nbackups:\n  - name: application-db\n    database:\n      engine: mariadb\n      name: application\n", filepath.Join(dir, "cache"))
+	defaults := filepath.Join(dir, "db.cnf")
 	for _, tc := range []struct{ suffix, file string }{
 		{"", ""},
-		{"      defaults_file: /etc/sovrel/db.cnf\n", "/etc/sovrel/db.cnf"},
+		{fmt.Sprintf("      defaults_file: %q\n", defaults), defaults},
 	} {
 		if err := os.WriteFile(configFile, []byte(base+tc.suffix), 0600); err != nil {
 			t.Fatal(err)

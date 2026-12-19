@@ -140,9 +140,16 @@ if [ "$do_init" -eq 1 ]; then
   local_path=$(config_get repository_local_path)
   [ "$bucket" != change-me ] || fail "Edit the S3 bucket in config.yaml before --init."
   [ -n "$bucket" ] || [ -n "$local_path" ] || fail "Configure an S3 bucket or local repository before --init."
-  if [ -n "$bucket" ] && [ "$(config_get repository_has_credentials)" != true ] &&
-    [ ! -f "$credentials_dest" ] && [ -z "$credentials_source" ]; then
-    fail "Set repository access_key_id and secret_access_key in config.yaml, or provide legacy AWS credentials."
+  if [ -n "$bucket" ] && [ "$(config_get repository_has_credentials)" != true ]; then
+    if [ -d /var/lib/sovrel ] && [ "$(stat -c %U /var/lib/sovrel)" = sovrel ]; then
+      [ -f "$credentials_dest" ] || [ -n "$credentials_source" ] || fail "Configure S3 credentials in config.yaml."
+    elif [ -n "${AWS_ACCESS_KEY_ID:-}${AWS_SECRET_ACCESS_KEY:-}${AWS_SESSION_TOKEN:-}" ]; then
+      [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || fail "Incomplete static AWS credentials."
+    elif [ -f "$credentials_dest" ] || [ -n "$credentials_source" ] || [ -n "${AWS_SHARED_CREDENTIALS_FILE:-}" ]; then
+      fail "System agents cannot use shared AWS profiles. Configure S3 credentials in config.yaml before --init."
+    else
+      printf 'No static credentials. Initialization requires an EC2 instance role.\n'
+    fi
   fi
 fi
 if [ "$enable_timer" -eq 1 ] || [ "$enable_daemon" -eq 1 ]; then
@@ -315,7 +322,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
 fi
 
 if [ "$do_init" -eq 1 ]; then
-  if [ -f "$credentials_dest" ]; then
+  if [ "$state_owner" = sovrel ] && [ -f "$credentials_dest" ]; then
     export AWS_SHARED_CREDENTIALS_FILE="$credentials_dest"
   fi
   if [ "$state_owner" = sovrel ]; then
@@ -363,11 +370,11 @@ if [ "$do_init" -eq 0 ] && [ "$auto_setup" -eq 1 ] && [ "$explicit_config" -eq 0
 fi
 if [ "$do_init" -eq 0 ] && [ ! -f "$vault_dest" ]; then
   printf 'Initialize the repository as the backup account:\n'
-  if [ -f "$credentials_dest" ]; then
-    printf '  sudo env AWS_SHARED_CREDENTIALS_FILE=%s %s --config %s init\n' \
+  if [ "$state_owner" = sovrel ] && [ -f "$credentials_dest" ]; then
+    printf '  sudo -u sovrel env AWS_SHARED_CREDENTIALS_FILE=%s %s --config %s init\n' \
       "$credentials_dest" "$binary_dest" "$config_dest"
   else
-    printf '  sudo %s --config %s init\n' "$binary_dest" "$config_dest"
+    printf '  sudo -u %s %s --config %s init\n' "$state_owner" "$binary_dest" "$config_dest"
   fi
 fi
 printf 'Uninstall with: sudo sovrel uninstall\n'

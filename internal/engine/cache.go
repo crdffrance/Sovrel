@@ -55,7 +55,12 @@ func CachedChunkPacks(ctx context.Context, cacheDir string, v *vault.Vault, chun
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("cache index is not a regular file")
 	}
-	dsn := (&url.URL{Scheme: "file", Path: file, RawQuery: "mode=ro"}).String()
+	// SQLite expects a drive URL such as file:///C:/Users/... on Windows.
+	uriPath := filepath.ToSlash(file)
+	if filepath.VolumeName(file) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -143,6 +148,19 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 		db.Close()
 		return nil, e
 	}
+	// Local file hints are disposable. Expire old rows in bounded batches.
+	// Existing databases acquire the column without rewriting their entries.
+	var migrated int
+	if e = db.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info('files') WHERE name='saved'").Scan(&migrated); e == nil && migrated == 0 {
+		_, e = db.ExecContext(ctx, "ALTER TABLE files ADD COLUMN saved INTEGER NOT NULL DEFAULT 0")
+	}
+	if e == nil {
+		_, e = db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS files_age ON files(saved)")
+	}
+	if e != nil {
+		db.Close()
+		return nil, e
+	}
 	c.tx, e = db.BeginTx(ctx, nil)
 	if e != nil {
 		db.Close()
@@ -154,7 +172,7 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 	}{
 		{&c.known, "SELECT 1 FROM chunks WHERE id=? LIMIT 1"},
 		{&c.lookup, "SELECT entry FROM files WHERE id=?"},
-		{&c.save, "INSERT OR REPLACE INTO files(id,entry) VALUES(?,?)"},
+		{&c.save, "INSERT OR REPLACE INTO files(id,entry,saved) VALUES(?,?,unixepoch())"},
 		{&c.add, "INSERT OR IGNORE INTO chunks(id,pack) VALUES(?,?)"},
 	} {
 		*p.ptr, e = c.tx.PrepareContext(ctx, p.q)

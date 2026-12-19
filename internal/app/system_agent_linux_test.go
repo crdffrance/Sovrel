@@ -82,3 +82,50 @@ func TestLinuxSystemAgentRejectsLegacyWritableState(t *testing.T) {
 		t.Fatal("accepted symlink in system agent state")
 	}
 }
+
+func TestAgentIdentityOverride(t *testing.T) {
+	dir := t.TempDir()
+	generic := filepath.Join(dir, "defaults.conf")
+	custom := filepath.Join(dir, "custom.conf")
+	if err := os.WriteFile(generic, []byte("[Service]\n# User=ignored\nPrivateTmp=no\nRestartSec=10\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if agentIdentityOverride(nil) || agentIdentityOverride([]byte(generic+"\n")) {
+		t.Fatal("unrelated defaults blocked migration")
+	}
+	paths := []byte(generic + " " + custom + "\n")
+	if !agentIdentityOverride(paths) {
+		t.Fatal("unreadable override ignored")
+	}
+	for _, line := range []string{"User=sovrel", " Group = sovrel", "DynamicUser=yes", "User="} {
+		if err := os.WriteFile(custom, []byte("[Service]\n"+line+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if !agentIdentityOverride(paths) {
+			t.Errorf("ignored %q", line)
+		}
+	}
+}
+
+func TestPlanDirectoryAccessAsServiceUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to switch user")
+	}
+	if _, err := os.Stat(linuxRunuserPath); err != nil {
+		t.Skip("runuser unavailable")
+	}
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.yaml")
+	if err := checkPlanDirectoryAccess(t.Context(), config, "nobody"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(plansRoot(config), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPlanDirectoryAccess(t.Context(), config, "nobody"); err == nil {
+		t.Fatal("accepted unreadable plan directory")
+	}
+	if err := checkPlanDirectoryAccess(t.Context(), config, "root"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -68,7 +68,7 @@ func testStore(t *testing.T, s Store) {
 	}
 }
 func TestLocal(t *testing.T) {
-	s, err := New(t.Context(), Config{LocalPath: t.TempDir()})
+	s, err := New(t.Context(), Config{LocalPath: filepath.Join(t.TempDir(), "repo")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func (s *cacheCountStore) List(ctx context.Context, prefix string) ([]string, er
 }
 
 func TestMetadataCacheInvalidatesOnMutation(t *testing.T) {
-	base, err := New(t.Context(), Config{LocalPath: t.TempDir()})
+	base, err := New(t.Context(), Config{LocalPath: filepath.Join(t.TempDir(), "repo")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,14 @@ func TestMetadataCacheInvalidatesOnMutation(t *testing.T) {
 }
 
 func TestLocalIgnoresInterruptedWrites(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "repo")
+	initial, err := New(t.Context(), Config{LocalPath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initial.(io.Closer).Close(); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(dir, "packs"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +254,7 @@ func TestLocalIgnoresInterruptedWrites(t *testing.T) {
 }
 func TestLocalRace(t *testing.T) {
 	ctx := t.Context()
-	s, err := New(ctx, Config{LocalPath: t.TempDir()})
+	s, err := New(ctx, Config{LocalPath: filepath.Join(t.TempDir(), "repo")})
 	if err != nil {
 		t.Fatal(err)
 	}

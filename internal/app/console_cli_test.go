@@ -188,3 +188,16 @@ func TestCLIReportConcurrentAndBounded(t *testing.T) {
 		t.Fatal("modified scheduler state")
 	}
 }
+
+func TestCLICommitDuringProjection(t *testing.T) {
+	ctx, base, c := manualFixture(t)
+	_, op := startCLIReport(ctx, base, base, c, "restore", nil, newRunLog(io.Discard))
+	if op == nil {
+		t.Fatal("missing reporter")
+	}
+	p := fleet.Status{Name: "default", Live: &fleet.LiveStatus{Ready: true, Ops: &fleet.Operations{}}}
+	mergeCLIRecords(c.CacheDir, "test", &p, func() { op.finish(nil) })
+	if len(p.Events) != 1 || p.Events[0].Result != "complete" {
+		t.Fatal(p.Events)
+	}
+}

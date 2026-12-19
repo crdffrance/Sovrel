@@ -751,8 +751,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	if liveBackup && livePick.Binding != binding(c) {
 		return errPolicy
 	}
-	if cmd == "backup" && isScheduledTask(ctx) && all && !filesOnly && livePick.Job == "" && livePick.Jobs == nil {
-		if m, e := managed(*file, c); e == nil && len(m.Active.Folders) > 0 {
+	if cmd == "backup" && len(backupPaths) == 0 && pos == "" && (!filesOnly || all) && !binlogsOnly && livePick.Job == "" && livePick.Jobs == nil {
+		m, policyErr := managed(*file, c)
+		if policyErr != nil && !errors.Is(policyErr, os.ErrNotExist) && (!errors.Is(policyErr, errPolicy) || len(m.Active.Folders) > 0) {
+			skippedDelegated = int64(max(1, len(m.Active.Folders)))
+			journal.warn("Cannot confirm delegated folders. Review console approval after local changes. Only local sources will be backed up.")
+		} else if policyErr == nil && len(m.Active.Folders) > 0 {
 			extra, _, e := m.sources(*file, c, m.Active.Folders, m.IDs)
 			if e == nil {
 				c.Jobs = append(c.Jobs, extra...)
@@ -1030,6 +1034,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		s = transfers
 	}
 	started := time.Now()
+	capture, _ := ctx.Value(captureKey{}).(*time.Time)
+	if capture == nil {
+		capture = new(time.Time)
+		ctx = context.WithValue(ctx, captureKey{}, capture)
+	}
 	recordCompleteBackup := cmd == "backup" && all && !binlogsOnly && len(jobs) == len(c.Jobs) && !offlineRecovery && !isScheduledTask(ctx)
 	defer func() {
 		if !offlineRecovery && (cmd == "backup" || cmd == "verify" || cmd == "restore" || cmd == "prune" && apply) {
@@ -1064,7 +1073,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			if partial, ok := err.(PartialBackupError); ok {
 				e = saveManualPartial(c.CacheDir, time.Now(), partial)
 			} else if err == nil {
-				e = saveManualBackup(c.CacheDir, time.Now())
+				e = saveManualCapture(c.CacheDir, time.Now(), *capture)
 			}
 			if e != nil {
 				journal.warn("Could not save manual backup status: %v", e)
@@ -1078,10 +1087,16 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	opt.CacheDir = cache
 	verifyRepository := func(repo store.Store, label string) error {
 		progress := fileProgressLog(ctx, journal, PhaseVerify, label, "packs")
-		if !isScheduledTask(ctx) && !restoreTest {
-			return maint.VerifyWithProgress(ctx, repo, v, cache, c.VerifyDays, full, progress, workers)
+		// Respect the locally approved console schedule. Applied cleanups also
+		// check packs and can be the only scheduled visits to this repository.
+		interval := cadence(effectiveSchedule(*file, c).VerifyInterval)
+		if prune := cadence(c.PruneInterval); !c.CleanupPaused && prune > 0 && (interval == 0 || prune < interval) {
+			interval = prune
 		}
-		return maint.VerifyWithRestoreTest(ctx, repo, v, cache, c.VerifyDays, full, progress, func(result maint.RestoreTestResult) {
+		if !isScheduledTask(ctx) && !restoreTest {
+			return maint.VerifyAtInterval(ctx, repo, v, cache, c.VerifyDays, interval, full, progress, nil, workers)
+		}
+		return maint.VerifyAtInterval(ctx, repo, v, cache, c.VerifyDays, interval, full, progress, func(result maint.RestoreTestResult) {
 			if result.Skipped {
 				observation(ctx, result.Job, "empty", 0, false)
 				journal.info("Restore test skipped for %q. No nonempty files.", result.Job)
@@ -1116,7 +1131,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			full = true
 		}
 		verifyErr := verifyRepository(s, "Verify")
-		if verifyErr != nil && !repair && !offlineRecovery && isScheduledTask(ctx) && c.AutoRepair && ctx.Err() == nil && !store.Transient(verifyErr) {
+		if verifyErr != nil && !repair && !offlineRecovery && isScheduledTask(ctx) && c.AutoRepair && ctx.Err() == nil && !store.Operational(verifyErr) {
 			journal.warn("Verification failed: %v. Checking the second copy.", verifyErr)
 			repair = true
 			count, e := recoverObjects(ctx, c, s, v, cache, workers, true, lock, journal)
@@ -1186,9 +1201,6 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				return err
 			}
 			pos = chosen.ID
-			if chosen.OmittedEntries() > 0 {
-				journal.warn("Snapshot %s is partial. Omitted source entries: %d.", pos, chosen.OmittedEntries())
-			}
 			journal.info("Restoring %s backup from %s (snapshot %s).", chosen.Job, chosen.Created.Local().Format("2006-01-02 15:04:05 MST"), pos)
 		} else if restoreJob != "" {
 			chosen, e := engine.ReadSnapshot(ctx, s, v, pos)
@@ -1199,6 +1211,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				return fmt.Errorf("snapshot %s belongs to backup %s, not %s", pos, chosen.Job, restoreJob)
 			}
 		}
+		ctx = maint.WithRestoreWarning(ctx, func(n int64) { journal.warn("Snapshot %s is partial. Omitted source entries: %d.", pos, n) })
 		if restoreMetadata {
 			ctx = maint.WithExtendedMetadata(ctx)
 		}
@@ -1428,6 +1441,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		if j.Database != nil {
 			snap, stats, e = runSQLBackup(ctx, s, v, opt, j, resumeSQL, journal)
+			if e == nil && j.Database.PITRBase == "" {
+				recordCapture(ctx, snap.Created)
+			}
 		} else {
 			snap, stats, e = engine.Backup(ctx, s, v, opt, j)
 		}

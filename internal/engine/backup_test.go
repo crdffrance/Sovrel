@@ -536,3 +536,30 @@ func TestReportBeforeWaitingForRepository(t *testing.T) {
 		t.Fatalf("missing source progress before repository wait: %d", seen)
 	}
 }
+
+func TestFileHintExpiryAfterPublish(t *testing.T) {
+	f := setup(t)
+	write(t, filepath.Join(f.source, "stable"), []byte("body"))
+	f.backup(t)
+	c, e := openCache(t.Context(), f.store, f.vault, f.opt, &model.Stats{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = c.tx.Exec("INSERT INTO files(id,entry,saved) VALUES('obsolete',x'00',1)"); e != nil {
+		t.Fatal(e)
+	}
+	if e = c.tx.Commit(); e != nil {
+		t.Fatal(e)
+	}
+	c.close()
+	f.backup(t)
+	c, e = openCache(t.Context(), f.store, f.vault, f.opt, &model.Stats{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.close()
+	var n int
+	if e = c.tx.QueryRow("SELECT count(*) FROM files WHERE id='obsolete'").Scan(&n); e != nil || n != 0 {
+		t.Fatal(n, e)
+	}
+}

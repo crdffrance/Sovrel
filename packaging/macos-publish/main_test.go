@@ -104,3 +104,40 @@ func TestPublishLinkReplacesOldPresentationSymlink(t *testing.T) {
 		t.Fatalf("publisher did not restore the installer's private umask: %04o", current)
 	}
 }
+
+func TestPresentationDirectoriesWithPrivateUmask(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := unix.Umask(0077)
+	defer unix.Umask(previous)
+	for _, name := range []string{"bin", "sbin"} {
+		if err := ensureDirectory(root, name); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0755 {
+			t.Errorf("%s has mode %o, want 0755", name, info.Mode().Perm())
+		}
+		if mask := unix.Umask(0077); mask != 0077 {
+			t.Fatalf("umask changed to %o", mask)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "existing"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureDirectory(root, "existing"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(root, "existing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0700 {
+		t.Fatal("changed an existing directory")
+	}
+}

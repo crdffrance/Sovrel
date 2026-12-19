@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
@@ -74,7 +75,7 @@ func TestSMBBackupRestoreIntegration(t *testing.T) {
 		}
 	}
 	restored, err := os.ReadFile(filepath.Join(root, "restored", "source", "file.txt"))
-	if err != nil || !bytes.Equal(restored, want) {
+	if err != nil || sha256.Sum256(restored) != sha256.Sum256(want) {
 		t.Fatalf("restored file: %q, %v", restored, err)
 	}
 	if err := ReconnectDesktopDestination(ctx, configPath, DesktopDestinationCredentials{Kind: "smb", Username: config.Repository.SMB.Username, Password: config.Repository.SMB.Password, Domain: config.Repository.SMB.Domain}); err != nil {
@@ -171,7 +172,7 @@ func checkSMBBackupReconnect(t *testing.T, config Config, configPath, source str
 		}
 	}
 	restored, err := os.ReadFile(filepath.Join(filepath.Dir(source), "reconnected", "source", "file.txt"))
-	if err != nil || !bytes.Equal(restored, want) {
+	if err != nil || sha256.Sum256(restored) != sha256.Sum256(want) {
 		t.Fatalf("restored after SMB reconnect: %q, %v", restored, err)
 	}
 }

@@ -34,6 +34,8 @@ func TestCheckAuthenticatesStableReleaseAndPreventsRollback(t *testing.T) {
 			data = checksums
 		case "/download/v0.1.2/SHA256SUMS.sig":
 			data = signature
+		case "/download/v0.1.2/sovrel-v0.1.2-linux-arm64.tar.gz":
+			data = []byte("modified archive")
 		default:
 			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), ContentLength: 0}, nil
 		}
@@ -46,6 +48,19 @@ func TestCheckAuthenticatesStableReleaseAndPreventsRollback(t *testing.T) {
 			t.Fatalf("%s: unexpected candidate: %+v, %v", current, candidate, err)
 		}
 	}
+	t.Run("modified archive is discarded", func(t *testing.T) {
+		candidate, err := client.Check(t.Context(), "v0.1.1", "arm64")
+		if err != nil || candidate == nil {
+			t.Fatalf("missing update: %v", err)
+		}
+		dir := t.TempDir()
+		if _, err = client.DownloadVerified(t.Context(), candidate, dir); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+			t.Fatalf("expected checksum failure, got %v", err)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Fatalf("unverified download left on disk: %v, %v", entries, err)
+		}
+	})
 	for _, current := range []string{"v0.1.2", "v0.1.3", "0.1.3-console.92606d333243"} {
 		candidate, err := client.Check(context.Background(), current, "arm64")
 		if err != nil || candidate != nil {

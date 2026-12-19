@@ -33,25 +33,6 @@ if [ "$keep" -eq 0 ]; then
   home=$(dscl . -read "/Users/$account" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
   [ -n "$home" ] && [ -d "$home" ] || { printf 'Cannot find the invoking account home directory.\n' >&2; exit 1; }
 fi
-if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-}" != root ]; then
-  login_home=$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
-  if [ -n "$login_home" ]; then
-    startup="$login_home/Library/LaunchAgents/fr.crdf.sovrel.gui.plist"
-    if [ -f "$startup" ] && grep -q '<string>fr.crdf.sovrel.gui</string>' "$startup"; then
-      rm -f "$startup"
-    fi
-  fi
-fi
-launchctl bootout system/com.sovrel.update >/dev/null 2>&1 || true
-rm -f /Library/LaunchDaemons/com.sovrel.update.plist
-launchctl bootout system/com.sovrel.system-agent >/dev/null 2>&1 || true
-rm -f /Library/LaunchDaemons/com.sovrel.system-agent.plist
-launchctl bootout system/com.sovrel.agent >/dev/null 2>&1 || true
-rm -f /Library/LaunchDaemons/com.sovrel.agent.plist
-remove_presentation_link /Applications/Sovrel.app "$app"
-remove_presentation_link /usr/local/bin/sovrel "$cli"
-remove_presentation_link /usr/local/sbin/sovrel-install "$protected/bin/sovrel-install"
-remove_presentation_link /usr/local/sbin/sovrel-uninstall "$protected/bin/sovrel-uninstall"
 for path in /Library '/Library/Application Support' "$protected" "$protected/bin"; do
   if [ -e "$path" ] || [ -L "$path" ]; then
     mode=$(stat -f %Lp "$path")
@@ -63,6 +44,51 @@ for path in /Library '/Library/Application Support' "$protected" "$protected/bin
     fi
   fi
 done
+if [ "$keep" -eq 0 ]; then
+  desktop_profile='/Library/Application Support/Sovrel'
+  if [ -e "$desktop_profile" ] || [ -L "$desktop_profile" ]; then
+    [ ! -L "$desktop_profile" ] && [ -d "$desktop_profile" ] &&
+      [ "$(stat -f %u "$desktop_profile")" = "$(id -u "$account")" ] || {
+        printf 'The desktop profile belongs to another account or is a link: %s\n' "$desktop_profile" >&2
+        exit 1
+      }
+  fi
+fi
+# Refuse before deleting any file if launchd still owns a service.
+launchctl print system >/dev/null 2>&1 || { printf 'Cannot query launchd.\n' >&2; exit 1; }
+for unit in com.sovrel.update com.sovrel.system-agent com.sovrel.agent; do
+  if launchctl print "system/$unit" >/dev/null 2>&1; then
+    launchctl bootout "system/$unit" || exit 1
+    # bootout can return before launchd finishes removing a running job.
+    # Do not remove binaries or user data while a service is still listed.
+    remaining=30
+    while launchctl print "system/$unit" >/dev/null 2>&1; do
+      if [ "$remaining" -eq 0 ]; then
+        printf 'Service still loaded after 30 seconds: %s\n' "$unit" >&2
+        exit 1
+      fi
+      sleep 1
+      remaining=$((remaining - 1))
+    done
+    launchctl print system >/dev/null 2>&1 || { printf 'Cannot query launchd.\n' >&2; exit 1; }
+  fi
+done
+if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER:-}" != root ]; then
+  login_home=$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
+  if [ -n "$login_home" ]; then
+    startup="$login_home/Library/LaunchAgents/fr.crdf.sovrel.gui.plist"
+    if [ -f "$startup" ] && grep -q '<string>fr.crdf.sovrel.gui</string>' "$startup"; then
+      rm -f "$startup"
+    fi
+  fi
+fi
+rm -f /Library/LaunchDaemons/com.sovrel.update.plist
+rm -f /Library/LaunchDaemons/com.sovrel.system-agent.plist
+rm -f /Library/LaunchDaemons/com.sovrel.agent.plist
+remove_presentation_link /Applications/Sovrel.app "$app"
+remove_presentation_link /usr/local/bin/sovrel "$cli"
+remove_presentation_link /usr/local/sbin/sovrel-install "$protected/bin/sovrel-install"
+remove_presentation_link /usr/local/sbin/sovrel-uninstall "$protected/bin/sovrel-uninstall"
 # Keep the privileged updater preference in its original protected directory.
 # Never import policy from the desktop user's writable profile.
 if [ "$keep" -eq 1 ] && [ -f "$cli.update-policy" ] && [ ! -L "$cli.update-policy" ]; then

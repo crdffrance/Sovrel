@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"sovrel.local/sovrel/internal/privatefile"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -44,17 +45,13 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	bin := filepath.Join(dir, "fake-sovrel")
-	stub := "#!/bin/sh\nprintf 'INFO[0000] Initializing repository...\\n' >&2\nprintf 'repository fingerprint: %s\\n' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n"
-	if err := os.WriteFile(bin, []byte(stub), 0700); err != nil {
-		t.Fatal(err)
-	}
+	bin := wizardTestExecutable(t)
 	layout := setupLayout{
 		admin: admin, config: filepath.Join(admin, "config.yaml"), vault: filepath.Join(admin, "vault.json"),
 		secret: filepath.Join(admin, "secret"), public: filepath.Join(admin, "public.json"),
 		cache: filepath.Join(admin, "cache"), kit: filepath.Join(dir, "recovery-kit"), bin: bin,
 	}
-	if err := os.WriteFile(layout.secret, make([]byte, 32), 0600); err != nil {
+	if err := writePrivateFixture(layout.secret, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(layout.public, []byte("public"), 0600); err != nil {
@@ -93,7 +90,7 @@ func TestInitWizardWritesCompleteProtectedConfig(t *testing.T) {
 	if len(c.ProtectedPaths) != 2 || c.ProtectedPaths[1] != layout.kit {
 		t.Fatalf("recovery kit was not protected: %v", c.ProtectedPaths)
 	}
-	if info, err := os.Stat(layout.config); err != nil || info.Mode().Perm() != 0600 {
+	if info, err := os.Stat(layout.config); err != nil || !fixturePermissions(layout.config, info, 0600) {
 		t.Fatalf("config permissions: %v", err)
 	}
 	encoded, err := os.ReadFile(layout.config)
@@ -110,7 +107,7 @@ func TestWizardKeepsUnreadableExistingConfigWithoutConsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	secret := filepath.Join(dir, "secret")
-	if err := os.WriteFile(secret, make([]byte, 32), 0600); err != nil {
+	if err := writePrivateFixture(secret, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
 	public := filepath.Join(dir, "public")
@@ -137,17 +134,14 @@ func TestInitWizardCanInstallReadablePhrase(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	bin := filepath.Join(dir, "fake-sovrel")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'repository fingerprint: "+strings.Repeat("a", 64)+"'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	bin := wizardTestExecutable(t)
 	layout := setupLayout{
 		admin: admin, config: filepath.Join(admin, "config.yaml"), vault: filepath.Join(admin, "vault.json"),
 		secret: filepath.Join(admin, "secret"), public: filepath.Join(admin, "public.json"),
 		cache: filepath.Join(admin, "cache"), kit: filepath.Join(dir, "kit"),
 		localRepo: filepath.Join(dir, "repository"), bin: bin,
 	}
-	if err := os.WriteFile(layout.secret, make([]byte, 32), 0600); err != nil {
+	if err := writePrivateFixture(layout.secret, make([]byte, 32), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(layout.public, []byte("public"), 0600); err != nil {
@@ -209,6 +203,9 @@ func TestRecoveryWizardRestoresMissingLocalFiles(t *testing.T) {
 	if err := os.WriteFile(layout.secret, secret, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := privatefile.Restrict(layout.secret, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := vault.Keygen(filepath.Join(kit, "private.json"), filepath.Join(kit, "public.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +230,9 @@ func TestRecoveryWizardRestoresMissingLocalFiles(t *testing.T) {
 	}
 	initialConfig := fmt.Sprintf("host: test-host\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackups:\n  - name: documents\n    path: %q\n", layout.localRepo, layout.cache, layout.vault, layout.secret, layout.public, source)
 	if err := os.WriteFile(layout.config, []byte(initialConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privatefile.Restrict(layout.config, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run(ctx, []string{"--config", layout.config, "backup", "--all"}, io.Discard, io.Discard); err != nil {
@@ -281,4 +281,27 @@ func TestRecoveryWizardRestoresMissingLocalFiles(t *testing.T) {
 	if _, err := os.Stat(layout.public); err != nil {
 		t.Fatal("public key was not restored")
 	}
+}
+
+// Reuse the native test binary instead of requiring a Unix shell on Windows.
+func wizardTestExecutable(t *testing.T) string {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SOVREL_TEST_INIT_CHILD", "1")
+	return bin
+}
+func TestMain(m *testing.M) {
+	if usage := os.Getenv("SOVREL_TEST_UNINSTALL_USAGE"); usage != "" && len(os.Args) == 2 && os.Args[1] == "--help" {
+		fmt.Println(usage)
+		return
+	}
+	if os.Getenv("SOVREL_TEST_INIT_CHILD") == "1" && len(os.Args) == 4 && os.Args[1] == "--config" && os.Args[3] == "init" {
+		fmt.Fprintln(os.Stderr, "INFO[0000] Initializing repository...")
+		fmt.Println("repository fingerprint:", strings.Repeat("a", 64))
+		return
+	}
+	os.Exit(m.Run())
 }

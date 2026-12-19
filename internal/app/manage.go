@@ -89,6 +89,9 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 			return err
 		}
 		if candidate == nil {
+			if err := update.CheckInstalledPair(ctx, Version); err != nil {
+				return err
+			}
 			fmt.Fprintf(out, "Sovrel %s is up to date.\n", colors.paint(green, Version))
 			return nil
 		}
@@ -131,6 +134,9 @@ func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Write
 		return err
 	}
 	if candidate == nil {
+		if err := update.CheckInstalledPair(ctx, Version); err != nil {
+			return err
+		}
 		fmt.Fprintf(out, "Sovrel %s is up to date.\n", colors.paint(green, Version))
 		return nil
 	}

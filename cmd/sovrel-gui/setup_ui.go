@@ -760,7 +760,7 @@ func (w *setupWizard) submit() {
 		result, err := w.ui.service.Setup(request)
 		request.Phrase, request.SecretAccessKey, request.SMBPassword = "", "", ""
 		var scheduleError error
-		if err == nil && automatic {
+		if err == nil && (automatic || scheduled(request.VerifyInterval, request.PruneInterval)) {
 			config, pathErr := app.PlanConfigPath(app.DefaultConfigPath(), request.PlanName)
 			if pathErr != nil {
 				scheduleError = pathErr

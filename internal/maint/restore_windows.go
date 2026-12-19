@@ -182,3 +182,6 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 	}
 	return nil
 }
+
+// Windows rejects macOS attributes before this step.
+func restoreForkTime(*os.Root, string, os.FileInfo, *model.Entry) error { return nil }

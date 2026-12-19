@@ -92,7 +92,7 @@ func importDrillSQL(ctx context.Context, engine string, dump io.Reader) (err err
 	if err = sql(dump, "sovrel_drill"); err != nil {
 		return fmt.Errorf("import restored dump into %s: %w", image, err)
 	}
-	if err = run(ctx, nil, "exec", name, map[string]string{"mysql": "mysqlcheck", "mariadb": "mariadb-check"}[client], "--no-defaults", "--protocol=socket", "-uroot", "sovrel_drill"); err != nil {
+	if err = run(ctx, nil, "exec", name, map[string]string{"mysql": "mysqlcheck", "mariadb": "mariadb-check"}[client], "--no-defaults", "--protocol=socket", "-uroot", "--all-databases"); err != nil {
 		return fmt.Errorf("check restored SQL tables: %w", err)
 	}
 	return nil

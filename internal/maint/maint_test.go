@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,6 +99,12 @@ func TestRetentionPreservesLastCompleteBackup(t *testing.T) {
 		Version: 1, Host: "host", Job: "files", Created: time.Now().UTC().Add(-time.Hour),
 		Entries: []model.Entry{r.file("current.txt", "current data")}, SkippedLockedFiles: 1, SkippedLockedPaths: []string{"complete.txt"},
 	})
+	var omitted int64
+	ctx := WithRestoreWarning(t.Context(), func(n int64) { omitted += n })
+	if err := Restore(ctx, r.s, r.v, partial, "", t.TempDir()); err != nil || omitted != 1 {
+		t.Fatal("restore by ID", err, omitted)
+	}
+
 	retention := map[string]int{"files": 30}
 	if err := Prune(t.Context(), r.s, r.v, "host", retention, true, io.Discard); err != nil {
 		t.Fatal(err)
@@ -701,11 +708,11 @@ func TestSubsetHardlinkAndDestinationSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !os.SameFile(a, b) || a.Mode().Perm() != 0640 || !a.ModTime().Equal(data.Mtime) {
+	if !os.SameFile(a, b) || (runtime.GOOS != "windows" && a.Mode().Perm() != 0640) || (runtime.GOOS == "windows" && a.Mode().Perm()&0200 == 0) || !a.ModTime().Equal(data.Mtime) {
 		t.Fatalf("metadata mismatch: %v", a)
 	}
 	target, err := os.Readlink(filepath.Join(dest, sym.Path))
-	if err != nil || target != sym.Target {
+	if err != nil || filepath.ToSlash(target) != sym.Target {
 		t.Fatalf("symlink %q: %v", target, err)
 	}
 	dest = t.TempDir()

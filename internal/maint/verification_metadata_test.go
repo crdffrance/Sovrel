@@ -132,3 +132,86 @@ func TestRollingS3MetadataCacheReadsChangedData(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanupCacheAndAccessErrors(t *testing.T) {
+	r := setup(t)
+	pack := r.chunks(t, "data")
+	id := r.snapshot(t, "host", "files", 0, []model.Entry{r.file("file", "data")})
+	s := &versionedTestStore{Store: r.s, gets: make(map[string]int)}
+	for i := 0; i < 2; i++ {
+		wrapped := store.NewMetadataCache(s, 64<<20)
+		if err := Verify(t.Context(), wrapped, r.v, r.dir, 30, false, 2); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"indexes/" + pack, "snapshots/" + id, "commits/" + id} {
+			if _, err := wrapped.Get(t.Context(), key); err != nil || s.gets[key] != 1 {
+				t.Fatal(key, s.gets, err)
+			}
+		}
+	}
+	failIntegrity(t.Context(), r.s, r.v, fmt.Errorf("read: %w", os.ErrPermission))
+	if blocked, e := latched(t.Context(), r.s); e != nil || blocked {
+		t.Fatal(e, blocked)
+	}
+	if e := Verify(t.Context(), s, r.v, r.dir, 30, false, 2); e != nil {
+		t.Fatal(e)
+	}
+}
+func TestCompressedLedgerRestart(t *testing.T) {
+	r := setup(t)
+	state := cycle{Checked: map[string]bool{}}
+	for i := 0; i < 20000; i++ {
+		state.Checked[fmt.Sprintf("%064x", i)] = true
+	}
+	if err := saveCycle(r.dir, r.v, state); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadCycle(r.dir, r.v)
+	if err != nil || len(got.Checked) != len(state.Checked) {
+		t.Fatal(err, len(got.Checked))
+	}
+}
+
+func TestLedgerBeyondLegacyLimit(t *testing.T) {
+	if os.Getenv("SOVREL_LARGE_TEST") != "1" {
+		t.Skip("requires large ledger fixture")
+	}
+	r := setup(t)
+	const count = 950000
+	state := cycle{Checked: make(map[string]bool, count), Committed: map[string]bool{strings.Repeat("a", 64): true}}
+	for i := range count {
+		state.Checked[fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprint(i))))] = true
+	}
+	if count*72 <= maxCycleLedgerSize {
+		t.Fatal("fixture too small")
+	}
+	if err := saveCycle(r.dir, r.v, state); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(ledgerFile(r.dir, r.v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("ledger records=%d size=%d", count, st.Size())
+	old := readRollbackLedger(t, r)
+	if len(old.Committed) != 1 || !old.Committed[strings.Repeat("a", 64)] || len(old.Checked) != 0 {
+		t.Fatal("legacy reader must retain complete history and conservatively recheck packs")
+	}
+	got, err := loadCycle(r.dir, r.v)
+	if err != nil || len(got.Checked) != count {
+		t.Fatal(err, len(got.Checked))
+	}
+	for key := range state.Checked {
+		if !got.Checked[key] {
+			t.Fatal("lost ledger entry")
+		}
+	}
+	// The v1 schema has no compact representation for known commits.
+	// An update must fail explicitly instead of dropping those witnesses.
+	if err := saveCycle(r.dir, r.v, cycle{Committed: state.Checked}); err == nil || !strings.Contains(err.Error(), "rollback limit") {
+		t.Fatal("oversized commit history was not refused", err)
+	}
+	if !readRollbackLedger(t, r).Committed[strings.Repeat("a", 64)] {
+		t.Fatal("oversized commit history replaced the last good ledger")
+	}
+}

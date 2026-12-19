@@ -286,6 +286,23 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 		if err = run("list", "files"); err != nil || !strings.Contains(out.String(), src) {
 			t.Fatalf("missing source %s %v", out.String(), err)
 		}
+		if err = run("backup", "--all"); err != nil || !strings.Contains(out.String(), delegatedJobName(src)) {
+			t.Fatal(err, out.String())
+		}
+		approved := m.Binding
+		m.Binding = "stale"
+		if err = privateWrite(configFile+".console", m); err != nil {
+			t.Fatal(err)
+		}
+		if e := run("backup", "--all"); e == nil || strings.Contains(out.String(), delegatedJobName(src)) {
+			t.Fatal("stale policy reported complete", out.String())
+		} else if _, ok := e.(PartialBackupError); !ok {
+			t.Fatal(e)
+		}
+		m.Binding = approved
+		if err = privateWrite(configFile+".console", m); err != nil {
+			t.Fatal(err)
+		}
 		ctx := context.WithValue(t.Context(), scheduledTaskKey{}, true)
 		if err = Run(ctx, []string{"--config", configFile, "backup", "--all"}, io.Discard, &log); err != nil {
 			t.Fatal(err, log.String())
@@ -346,7 +363,7 @@ func TestConfigureFileBackupWithoutRepositoryAccess(t *testing.T) {
 	}
 	configFile := filepath.Join(dir, "config.yaml")
 	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups: []\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"))
-	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+	if err := writePrivateFixture(configFile, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	args := []string{"--config", configFile, "backup", "files", "-p", source, "-n", "photos", "--exclude", "*.tmp,cache", "--configure"}
@@ -381,7 +398,7 @@ func TestExistingFileJobAndAbsoluteRestorePath(t *testing.T) {
 	}
 	configFile := filepath.Join(dir, "config.yaml")
 	config := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups:\n  - name: documents\n    roots:\n      - name: system\n        path: %q\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"), source+"/")
-	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+	if err := writePrivateFixture(configFile, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := readConfig(configFile)
@@ -409,7 +426,7 @@ func TestConciseConfigAndLegacyMigration(t *testing.T) {
 	}
 	configFile := filepath.Join(dir, "config.yaml")
 	config := fmt.Sprintf("# keep this note\nhost: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups:\n  - name: documents\n    retention_days: 45\n    roots:\n      - name: root\n        path: %q\n        exclude: [volatile, '**/*.tmp']\n      - name: etc\n        path: %q\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"), first, second)
-	if err := os.WriteFile(configFile, []byte(config), 0600); err != nil {
+	if err := writePrivateFixture(configFile, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer

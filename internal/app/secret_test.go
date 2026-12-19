@@ -23,7 +23,7 @@ func TestSecretConvertUpdatesConfigAndKeepsRepository(t *testing.T) {
 	if _, err := rand.Read(secret); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path("secret"), secret, 0600); err != nil {
+	if err := writePrivateFixture(path("secret"), secret, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := vault.Keygen(path("private"), path("public")); err != nil {
@@ -52,7 +52,7 @@ func TestSecretConvertUpdatesConfigAndKeepsRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(path("config.yaml"), encoded, 0600); err != nil {
+	if err = writePrivateFixture(path("config.yaml"), encoded, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err = Run(ctx, []string{"--config", path("config.yaml"), "backup", "--all"}, io.Discard, io.Discard); err != nil {

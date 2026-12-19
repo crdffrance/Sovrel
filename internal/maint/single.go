@@ -48,6 +48,9 @@ func (target *singleFileTarget) publish(ctx context.Context, r *blockReader, e m
 	if err = space.Check(dir, uint64(max(1, e.Size))); err != nil {
 		return err
 	}
+	if err = checkRestorePublication(root, root.Link); err != nil {
+		return err
+	}
 	tmp := ".sovrel-save-" + rand.Text()
 	out, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {

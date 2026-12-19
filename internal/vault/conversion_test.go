@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sovrel.local/sovrel/internal/privatefile"
 	"testing"
 
 	"sovrel.local/sovrel/internal/store"
@@ -30,7 +32,7 @@ func rawVaultFixture(t *testing.T) (string, store.Store, *Vault, []byte) {
 	if _, err = rand.Read(secret); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(name("secret"), secret, 0400); err != nil {
+	if err = writePrivateFixture(name("secret"), secret, 0400); err != nil {
 		t.Fatal(err)
 	}
 	if err = Keygen(name("private"), name("public")); err != nil {
@@ -73,7 +75,7 @@ func TestConvertSecretPreservesExistingCiphertext(t *testing.T) {
 		t.Fatal("remote identity changed")
 	}
 	info, err := os.Stat(name("secret"))
-	if err != nil || info.Mode().Perm() != 0400 {
+	if err != nil || privatefile.Check(name("secret"), info) != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0400 {
 		t.Fatalf("secret permissions changed: %v", err)
 	}
 	got, err := os.ReadFile(name("secret"))
@@ -145,4 +147,11 @@ func TestConvertSecretResumesBothIntermediateStates(t *testing.T) {
 			}
 		})
 	}
+}
+
+func writePrivateFixture(path string, data []byte, mode os.FileMode) error {
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return err
+	}
+	return privatefile.Restrict(path, mode)
 }

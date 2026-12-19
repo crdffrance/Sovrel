@@ -94,6 +94,54 @@ func checkDesktopPair(ctx context.Context, targets DesktopTargets, version strin
 	return nil
 }
 
+// CheckInstalledPair prevents an "up to date" result based solely on the
+// CLI after an interrupted desktop update. Never execute a sibling selected
+// by the caller or a test/development copy of the program.
+func CheckInstalledPair(ctx context.Context, version string) error {
+	t, e := InstalledDesktopTargets()
+	if e != nil {
+		return e
+	}
+	self, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	if self != t.CLI && !(runtime.GOOS == "windows" && strings.EqualFold(self, t.CLI)) {
+		return nil
+	}
+	if runtime.GOOS == "linux" && errors.Is(regularFile(t.GUI), os.ErrNotExist) {
+		return nil
+	}
+	if e = checkInstalledPair(ctx, t, version); e != nil {
+		return fmt.Errorf("desktop installation inconsistent, use the verified installer or update --rollback: %w", e)
+	}
+	return nil
+}
+
+func checkInstalledPair(ctx context.Context, t DesktopTargets, version string) error {
+	if e := checkDesktopPair(ctx, t, version); e != nil {
+		return e
+	}
+	if t.BundleInfo == "" {
+		return nil
+	}
+	v, _, e := parseInstalledVersion(version)
+	if e != nil {
+		return e
+	}
+	want := fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2])
+	for _, key := range []string{"CFBundleShortVersionString", "CFBundleVersion"} {
+		b, e := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", key, "raw", "--", t.BundleInfo).Output()
+		if e != nil {
+			return fmt.Errorf("read %s: %w", key, e)
+		}
+		if strings.TrimSpace(string(b)) != want {
+			return fmt.Errorf("%s does not match %s", key, want)
+		}
+	}
+	return nil
+}
+
 func missingDesktopLibrary(exitCode int, stderr []byte) bool {
 	return exitCode == 127 && strings.Contains(string(stderr), ": error while loading shared libraries:") &&
 		strings.Contains(string(stderr), ": cannot open shared object file: No such file or directory")
@@ -282,6 +330,45 @@ func restoreDesktopTargets(targets, backups DesktopTargets, indexes []int) error
 	return errors.Join(problems...)
 }
 
+func restoreBundle(ctx context.Context, t DesktopTargets, version string) error {
+	if t.BundleInfo == "" {
+		return nil
+	}
+	tmp, e := stageDesktopBundleInfo(ctx, t.BundleInfo, version)
+	if e != nil {
+		return e
+	}
+	defer os.Remove(tmp)
+	if e = os.Rename(tmp, t.BundleInfo); e == nil {
+		syncDirectory(filepath.Dir(t.BundleInfo))
+	}
+	return e
+}
+func recoverSealedPair(ctx context.Context, t, b DesktopTargets) error {
+	if e := requireTrustedDesktopTargets(t); e != nil {
+		return e
+	}
+	if e := requireTrustedDesktopTargets(b); e != nil {
+		return e
+	}
+	if e := verifyRollbackSeal(t, b); e != nil {
+		return e
+	}
+	version, e := executableVersion(ctx, b.CLI)
+	if e != nil {
+		return e
+	}
+	if e = checkDesktopPair(ctx, b, version); e != nil {
+		return e
+	}
+	if e = restoreDesktopTargets(t, b, []int{1, 0}); e != nil {
+		return e
+	}
+	if e = restoreBundle(ctx, t, version); e != nil {
+		return e
+	}
+	return checkInstalledPair(ctx, t, version)
+}
 func replaceDesktopPair(ctx context.Context, targets, staged DesktopTargets, wantVersion string) error {
 	if err := requireTrustedDesktopTargets(targets); err != nil {
 		return err
@@ -295,6 +382,24 @@ func replaceDesktopPair(ctx context.Context, targets, staged DesktopTargets, wan
 	backupPaths := []string{backups.CLI, backups.GUI}
 	for _, path := range paths {
 		if err := regularFile(path); err != nil {
+			return err
+		}
+	}
+	// Do not rotate a mixed pair into the sealed rollback slots. A crash
+	// before the CLI commit can leave only the GUI at the new version.
+	if err := checkDesktopPair(ctx, staged, wantVersion); err != nil {
+		return err
+	}
+	current, err := executableVersion(ctx, targets.CLI)
+	if err != nil {
+		return err
+	}
+	if err = checkDesktopPair(ctx, targets, current); err != nil {
+		if e := recoverSealedPair(ctx, targets, backups); e != nil {
+			return errors.Join(err, e)
+		}
+		current, err = executableVersion(ctx, targets.CLI)
+		if err != nil {
 			return err
 		}
 	}
@@ -320,21 +425,23 @@ func replaceDesktopPair(ctx context.Context, targets, staged DesktopTargets, wan
 	if err := writeRollbackSeal(targets, backups); err != nil {
 		return fmt.Errorf("protect previous desktop version: %w", err)
 	}
-	var replaced []int
-	for i, path := range paths {
-		if err := replaceDesktopExecutable(stages[i], path); err != nil {
-			return errors.Join(fmt.Errorf("replace %s: %w", path, err), restoreDesktopTargets(targets, backups, replaced))
-		}
-		replaced = append(replaced, i)
+	// The CLI is the commit point used by the next version check.
+	// Publish it last, after both the GUI and the Finder metadata are durable.
+	if err := replaceDesktopExecutable(stages[1], paths[1]); err != nil {
+		return fmt.Errorf("replace GUI: %w", err)
 	}
-	if err := checkDesktopPair(ctx, targets, wantVersion); err != nil {
-		return errors.Join(err, restoreDesktopTargets(targets, backups, replaced))
-	}
+	syncDirectory(filepath.Dir(targets.GUI))
 	if bundleStage != "" {
 		if err := os.Rename(bundleStage, targets.BundleInfo); err != nil {
-			return errors.Join(fmt.Errorf("install desktop bundle version: %w", err), restoreDesktopTargets(targets, backups, replaced))
+			return errors.Join(err, restoreDesktopTargets(targets, backups, []int{1}))
 		}
 		syncDirectory(filepath.Dir(targets.BundleInfo))
+	}
+	if err := replaceDesktopExecutable(stages[0], paths[0]); err != nil {
+		return errors.Join(fmt.Errorf("replace CLI: %w", err), restoreDesktopTargets(targets, backups, []int{1}), restoreBundle(ctx, targets, current))
+	}
+	if err := checkInstalledPair(ctx, targets, wantVersion); err != nil {
+		return errors.Join(err, recoverSealedPair(context.WithoutCancel(ctx), targets, backups))
 	}
 	syncDirectory(filepath.Dir(targets.CLI))
 	syncDirectory(filepath.Dir(targets.GUI))
@@ -486,6 +593,13 @@ func rollbackDesktopPair(ctx context.Context, targets DesktopTargets, beforeSwap
 		if err := beforeSwap(); err != nil {
 			return "", err
 		}
+	}
+	current, e := executableVersion(ctx, targets.CLI)
+	if e != nil || checkDesktopPair(ctx, targets, current) != nil {
+		if e = recoverSealedPair(ctx, targets, backups); e != nil {
+			return "", e
+		}
+		return version, nil
 	}
 	if err := replaceDesktopPair(ctx, targets, staged, version); err != nil {
 		return "", err

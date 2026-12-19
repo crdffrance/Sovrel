@@ -239,7 +239,8 @@ func (o *cliObserver) finish(err error) {
 	}
 }
 
-func mergeCLI(cache, owner string, p *fleet.Status) {
+func mergeCLI(cache, owner string, p *fleet.Status) { mergeCLIRecords(cache, owner, p, nil) }
+func mergeCLIRecords(cache, owner string, p *fleet.Status, afterRead func()) {
 	if p.Live == nil || p.Live.Ops == nil {
 		return
 	}
@@ -251,15 +252,28 @@ func mergeCLI(cache, owner string, p *fleet.Status) {
 			continue
 		}
 		if r.Active != nil {
+			if afterRead != nil {
+				afterRead()
+			}
 			f, e := openOperationLock(cache, filepath.Base(slot)+".lock", 0600)
 			if e != nil {
 				continue
 			}
-			e = filelock.ProbeShared(f)
-			f.Close()
+			e = filelock.Lock(f)
 			if e == nil {
+				// A writer may have committed between the first read and lock.
+				var final cliJournal
+				e = privateRead(slot+".json", &final)
+				f.Close()
+				if e != nil || final.Owner != owner || final.Plan != p.Name {
+					continue
+				}
+				r = final
 				r.interrupted()
-			} else if errors.Is(e, filelock.ErrBusy) && current == nil {
+			} else {
+				f.Close()
+			}
+			if errors.Is(e, filelock.ErrBusy) && current == nil {
 				current = &r
 			}
 		}

@@ -69,7 +69,7 @@ func TestDebugFlagsKeepSnapshotJSONOnStdout(t *testing.T) {
 	if _, err := rand.Read(key); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(secret, key, 0600); err != nil {
+	if err := writePrivateFixture(secret, key, 0600); err != nil {
 		t.Fatal(err)
 	}
 	public := filepath.Join(dir, "public")
@@ -78,7 +78,7 @@ func TestDebugFlagsKeepSnapshotJSONOnStdout(t *testing.T) {
 	}
 	config := filepath.Join(dir, "config.yaml")
 	contents := fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nlocal_vault: %q\nsecret_file: %q\nrecovery_public_key: %q\nbackups:\n  - name: documents\n    roots: [{name: notes, path: %q}]\n", filepath.Join(dir, "repo"), filepath.Join(dir, "cache"), filepath.Join(dir, "vault"), secret, public, source)
-	if err := os.WriteFile(config, []byte(contents), 0600); err != nil {
+	if err := writePrivateFixture(config, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := Run(context.Background(), []string{"--config", config, "init"}, io.Discard, io.Discard); err != nil {
