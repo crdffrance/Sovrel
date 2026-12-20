@@ -387,7 +387,7 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 	}
 	for p, m := range chosen {
 		m.Agent = a.ID
-		if e = privateWrite(p+".console", m); e != nil {
+		if e = publishPolicy(p, m, true); e != nil {
 			return e
 		}
 	}
@@ -581,7 +581,7 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 			}
 		}
 		m.audit(now)
-		if e = privateWrite(path+".console", m); e != nil {
+		if e = publishPolicy(path, m, false); e != nil {
 			return false, e
 		}
 		notifyLive(path, nil)

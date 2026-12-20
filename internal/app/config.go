@@ -393,7 +393,7 @@ func readConfig(path string) (Config, error) {
 func (c Config) skipLockedFiles() bool { return c.SkipLockedFiles == nil || *c.SkipLockedFiles }
 
 func (c Config) options(configPath string) model.Options {
-	exclude := []string{configPath + ".labels", configPath + ".controls", configPath + ".last-start", configPath + ".timetable", configPath + ".connection-status", configPath + ".connection", configPath + ".console", configPath, c.CacheDir, c.LocalVault, c.SecretFile, c.PublicKey, c.Repository.LocalPath}
+	exclude := []string{configPath + ".labels", configPath + ".controls", configPath + ".last-start", configPath + ".timetable", configPath + ".connection-status", configPath + ".connection", configPath + ".console", configPath + ".console.lock", configPath, c.CacheDir, c.LocalVault, c.SecretFile, c.PublicKey, c.Repository.LocalPath}
 	if systemRecord(configPath+".console") != configPath+".console" {
 		exclude = append(exclude, consoleStateDir)
 	}

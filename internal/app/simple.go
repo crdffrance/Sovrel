@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -41,7 +42,9 @@ func filterPatterns(source, raw string) ([]string, error) {
 		if !fs.ValidPath(pattern) || pattern == "." || !ds.ValidatePattern(pattern) {
 			return nil, fmt.Errorf("invalid filter pattern %q", pattern)
 		}
-		result = append(result, pattern)
+		if !slices.Contains(result, pattern) {
+			result = append(result, pattern)
+		}
 	}
 	return result, nil
 }
@@ -317,7 +320,14 @@ func prepareBackupPaths(ctx context.Context, configPath string, c Config, paths 
 	}
 	legacy := false
 	for _, job := range c.Jobs {
-		legacy = legacy || (job.Database == nil && job.Capture == nil && job.Path == "")
+		// Do not split unrelated legacy groups just to append a new folder.
+		if job.Path == "" {
+			for _, root := range job.Roots {
+				if _, ok := parsed[filepath.Clean(root.Path)]; ok {
+					legacy = true
+				}
+			}
+		}
 	}
 	if requested != "" {
 		for _, job := range c.Jobs {
@@ -384,17 +394,10 @@ func prepareBackupPaths(ctx context.Context, configPath string, c Config, paths 
 		if requested != "" {
 			args = append(args, "--name", requested)
 		}
-		if err := addSource(configPath, args, out, log); err != nil {
+		if err := addFilteredSource(configPath, args, include, exclude, out, log); err != nil {
 			return nil, c, err
 		}
 		var err error
-		c, err = readConfig(configPath)
-		if err != nil {
-			return nil, c, err
-		}
-		if err := saveFileFilters(configPath, source, include, exclude); err != nil {
-			return nil, c, err
-		}
 		c, err = readConfig(configPath)
 		if err != nil {
 			return nil, c, err

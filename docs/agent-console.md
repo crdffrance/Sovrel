@@ -73,6 +73,14 @@ The agent reports device and plan names, platform, version, schedule, protection
 
 From v0.4.0, use a console that supports live agent reports. Reports include job types and opaque identifiers, optional labels, operation stages, transfer statistics, skipped item counts, failure categories, restore test results, cache disk space, time zone offsets and certificate expiry. The live feed sends selected events with validated values. It cannot run shell commands. Choose labels that reveal no private information.
 
+### Add a folder on a paired machine
+
+Run `sovrel backup files --path /srv/photos` to save a new folder and back it up. Use `--configure` to save it for later, or run `sovrel source add /srv/photos`. The updated CLI keeps the plan paired on Linux, macOS and Windows. Select the same profile and plan as the running agent. A dry run changes nothing.
+
+The CLI checks that the previous configuration was approved and that the only change is the requested folder. The console retains its existing visibility and management permissions. Adding a local folder does not authorize the console to add subfolders. Requests signed for the old source list cannot run against the new list. A pending policy proposal for the previous list must be submitted again.
+
+If an older CLI already added a folder and the console reports **Local configuration unavailable**, run `sovrel source add /srv/photos` again with the updated CLI and the exact folder path. This local confirmation does not run another backup. It works only for one last, automatically named folder with default options when removing that entry from the comparison reproduces the approved plan. The folder stays in the configuration. For other changes, review the local configuration and permissions before approving the plan again.
+
 ### Follow a CLI operation
 
 Run the updated console, a paired background agent and the matching CLI. From the same local profile and plan, run `sovrel backup --all` or `sovrel backup JOB`, including over SSH. Open **Servers → Open** and select **Live CLI** as an administrator. The origin is **CLI**. Automatic jobs and requests signed by the console keep their own origin. There is no remote shell.

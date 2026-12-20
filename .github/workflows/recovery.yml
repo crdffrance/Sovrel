@@ -72,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ matrix.os }}" == macos-15 ]]; then test "$(go env GOHOSTARCH)" = arm64; fi
-          tests='ConsoleContinuity|TerminalReplayBoundaries|UnpairedAutomaticUpdateDoesNotRaceBackup|ScheduledBackupPairedAfterStart|UpdatePendingRequiresBusy|RepositoryProcessDeath|ScheduledRepositoryBusyDefersWithoutHidingFailures|RetentionPreservesSafetyPointsAfterClockCorrection|VerificationCadence|VerificationCadencePackReads|RollbackLedger|RollbackLedgerMissingCommit|RestoreDestinationPublication|RestoreDestinationSpaceBeforeTransfer|RestoreDiskFullResume|AuditPruneRetry'
+          tests='ConsoleContinuity|ConsoleFolderCLI|ConsoleFolderSelection|ConsoleFolderRepair|ConsoleFolderPreservesPolicy|ConsoleFolderConcurrent|ConsoleFolderNoImplicitApproval|TerminalReplayBoundaries|UnpairedAutomaticUpdateDoesNotRaceBackup|ScheduledBackupPairedAfterStart|UpdatePendingRequiresBusy|RepositoryProcessDeath|ScheduledRepositoryBusyDefersWithoutHidingFailures|RetentionPreservesSafetyPointsAfterClockCorrection|VerificationCadence|VerificationCadencePackReads|RollbackLedger|RollbackLedgerMissingCommit|RestoreDestinationPublication|RestoreDestinationSpaceBeforeTransfer|RestoreDiskFullResume|AuditPruneRetry'
           go test -mod=readonly -count=1 -timeout=8m -v -run "^Test($tests)$" ./internal/app ./internal/maint | tee "$RUNNER_TEMP/resilience.log"
           for test in ${tests//|/ }; do
             grep -q "^--- PASS: Test$test " "$RUNNER_TEMP/resilience.log"
