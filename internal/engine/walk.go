@@ -339,7 +339,11 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 		info, e := retrySourceLock(ctx, d.Info)
 		if e != nil {
-			if rel != "." && w.skipSourceIssue(name, sourceFilesystemError(e)) {
+			reason := sourceFilesystemError(e)
+			if d.Type().IsRegular() {
+				reason = fileReadIssue(reason)
+			}
+			if rel != "." && w.skipSourceIssue(name, reason) {
 				if d.IsDir() {
 					return fs.SkipDir
 				}
@@ -442,7 +446,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		if err != nil && w.retryChanged && entry.Kind == "file" && !item.Frozen && !item.Cloud && changed.deferRead(rel, err) {
 			return nil
 		}
-		if entry.Kind == "file" && w.skipSourceIssue(name, err) {
+		if entry.Kind == "file" && w.skipSourceIssue(name, fileReadIssue(err)) {
 			return nil
 		}
 		return err

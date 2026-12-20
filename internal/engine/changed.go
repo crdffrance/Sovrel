@@ -14,6 +14,18 @@ import (
 	"sovrel.local/sovrel/internal/model"
 )
 
+// Only a previously observed regular file can be a transient omission.
+// A missing source root or directory must still raise an alert.
+var errFileVanished = errors.New("source file disappeared during backup")
+
+func fileReadIssue(err error) error {
+	var src sourceIOError
+	if errors.As(err, &src) && errors.Is(src, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %w", errFileVanished, err)
+	}
+	return err
+}
+
 // Keep only selected relative names, never file handles or data. Bound the
 // backlog even if the whole source is being rewritten. Overflow follows
 // the normal partial-backup path, with an explicit omission for each file.
@@ -69,7 +81,7 @@ func (w *walker) retryFiles(ctx context.Context, root *os.Root, r model.Root, re
 			recovered++
 			continue
 		}
-		if !w.skipSourceIssue(name, err) {
+		if !w.skipSourceIssue(name, fileReadIssue(err)) {
 			return err
 		}
 	}

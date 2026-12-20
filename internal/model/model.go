@@ -95,20 +95,21 @@ type Options struct {
 	Dump                    func(context.Context, Job, func(io.Reader, time.Time) error) error
 }
 type Stats struct {
-	Files                int64  `json:"files"`
-	SkippedLockedFiles   int64  `json:"skipped_locked_files,omitempty"`
-	SkippedSourceEntries int64  `json:"skipped_source_entries,omitempty"`
-	PendingPackBytes     int64  `json:"-"`
-	SQLExportedBytes     int64  `json:"-"`
-	ProcessedBytes       int64  `json:"-"` // bytes visited, including files reused without reading
-	CurrentPath          string `json:"-"`
-	ReadBytes            int64  `json:"read_bytes"`
-	ReusedBytes          int64  `json:"reused_bytes"`
-	NewBytes             int64  `json:"new_bytes"`
-	SavedBytes           int64  `json:"compression_saved_bytes"`
-	UploadedBytes        int64  `json:"uploaded_content_bytes"`
-	MetadataBytes        int64  `json:"uploaded_metadata_bytes"`
-	VerifiedBytes        int64  `json:"downloaded_verification_bytes"`
+	TransientOmissions, DeniedOmissions int64  `json:"-"`
+	Files                               int64  `json:"files"`
+	SkippedLockedFiles                  int64  `json:"skipped_locked_files,omitempty"`
+	SkippedSourceEntries                int64  `json:"skipped_source_entries,omitempty"`
+	PendingPackBytes                    int64  `json:"-"`
+	SQLExportedBytes                    int64  `json:"-"`
+	ProcessedBytes                      int64  `json:"-"` // bytes visited, including files reused without reading
+	CurrentPath                         string `json:"-"`
+	ReadBytes                           int64  `json:"read_bytes"`
+	ReusedBytes                         int64  `json:"reused_bytes"`
+	NewBytes                            int64  `json:"new_bytes"`
+	SavedBytes                          int64  `json:"compression_saved_bytes"`
+	UploadedBytes                       int64  `json:"uploaded_content_bytes"`
+	MetadataBytes                       int64  `json:"uploaded_metadata_bytes"`
+	VerifiedBytes                       int64  `json:"downloaded_verification_bytes"`
 
 	PackWait   time.Duration `json:"-"` // elapsed waiting for a worker, live samples only
 	UploadTime time.Duration `json:"-"`

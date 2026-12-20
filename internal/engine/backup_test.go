@@ -120,7 +120,7 @@ func TestBackupContinuesWhenAFileDisappears(t *testing.T) {
 	}
 	f.opt.Warning = func(message string) { warning = message }
 	point, stats := f.backup(t)
-	if !removed || stats.Files != 1 || point.SkippedSourceEntries != 1 || !slices.Equal(point.SkippedSourcePaths, []string{"root/vanished.txt"}) {
+	if !removed || stats.TransientOmissions != 1 || stats.Files != 1 || point.SkippedSourceEntries != 1 || !slices.Equal(point.SkippedSourcePaths, []string{"root/vanished.txt"}) {
 		t.Fatalf("expected one regular file and one skipped entry: %+v, %+v", point, stats)
 	}
 	if !strings.Contains(warning, "vanished.txt") {
@@ -136,7 +136,7 @@ func TestBackupContinuesWhenAnotherSourceIsUnavailable(t *testing.T) {
 	var warnings []string
 	f.opt.Warning = func(message string) { warnings = append(warnings, message) }
 	point, stats := f.backup(t)
-	if stats.Files != 1 || point.SkippedSourceEntries != 1 || !slices.Equal(point.SkippedSourcePaths, []string{"missing"}) ||
+	if stats.TransientOmissions != 0 || stats.Files != 1 || point.SkippedSourceEntries != 1 || !slices.Equal(point.SkippedSourcePaths, []string{"missing"}) ||
 		!slices.ContainsFunc(point.Entries, func(e model.Entry) bool { return e.Path == "root/readable.txt" }) {
 		t.Fatalf("expected the available source to be saved and the other reported: %+v, %+v", point, stats)
 	}

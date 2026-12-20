@@ -542,6 +542,9 @@ func (b *writer) entry(i sourceItem) error {
 			if b.opt.Warning != nil {
 				b.opt.Warning(fmt.Sprintf("Kept %q without extended metadata: %v", entry.Path, err))
 			}
+			if errors.Is(err, os.ErrPermission) {
+				b.stats.DeniedOmissions++
+			}
 			b.stats.SkippedSourceEntries++
 			if len(b.snap.SkippedSourcePaths) < 50 {
 				b.snap.SkippedSourcePaths = append(b.snap.SkippedSourcePaths, entry.Path+" (metadata)")
@@ -729,6 +732,12 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 				w.prefetch = b.prefetchFiles
 			}
 			w.skipUnavailable = func(name string, reason error) {
+				switch {
+				case errors.Is(reason, os.ErrPermission):
+					b.stats.DeniedOmissions++
+				case errors.Is(reason, errFileVanished), errors.Is(reason, errSourceChanged) && strings.HasSuffix(strings.ToLower(name), ".tmp"):
+					b.stats.TransientOmissions++
+				}
 				b.stats.SkippedSourceEntries++
 				if len(b.snap.SkippedSourcePaths) < 50 {
 					label := name

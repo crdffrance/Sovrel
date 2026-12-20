@@ -69,6 +69,7 @@ type SourceSummary struct {
 	Total int
 }
 type Status struct {
+	Omission    string                   `json:",omitempty"`
 	SourceNames map[string]SourceSummary `json:",omitempty"`
 	Live        *LiveStatus              `json:",omitempty"`
 	Inventory   *Inventory               `json:",omitempty"`
@@ -84,6 +85,7 @@ type Status struct {
 	Events                                      []Event
 }
 type Event struct {
+	Omission   string  `json:",omitempty"`
 	Trace      *Run    `json:",omitempty"`
 	Source     string  `json:",omitempty"`
 	Origin     string  `json:",omitempty"`
