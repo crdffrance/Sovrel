@@ -17,6 +17,7 @@ import (
 	ds "github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
 	"sovrel.local/sovrel/internal/durable"
+	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
 )
 
@@ -292,6 +293,22 @@ func defaultSourceName(path string) string {
 }
 
 func addSource(configPath string, args []string, out, log io.Writer) error {
+	return addFilteredSource(configPath, args, nil, nil, out, log)
+}
+func addFilteredSource(configPath string, args []string, include, exclude []string, out, log io.Writer) error {
+	// The daemon never needs this lock to read, scan or back up. Serialize
+	// local additions with policy publication, including the YAML commit.
+	if _, err := os.Lstat(readRecordPath(configPath + ".console")); os.IsNotExist(err) {
+		return addLocalFolder(configPath, args, include, exclude, false, out, log)
+	} else if err != nil {
+		return err
+	}
+	return withPlanWriter(configPath, func() error {
+		return addLocalFolder(configPath, args, include, exclude, true, out, log)
+	})
+}
+
+func addLocalFolder(configPath string, args []string, include, exclude []string, paired bool, out, log io.Writer) error {
 	path := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		path, args = args[0], args[1:]
@@ -333,6 +350,11 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 		for _, job := range c.Jobs {
 			for _, root := range job.Roots {
 				if filepath.Clean(root.Path) == path {
+					if paired && *rootName == "" && len(include) == 0 && len(exclude) == 0 {
+						if err := confirmExistingFolder(configPath, c, path, out); err != nil {
+							return fmt.Errorf("folder already configured, review local console permissions: %w", err)
+						}
+					}
 					fmt.Fprintf(out, "%s is already configured as %s.\n", path, job.Name)
 					return nil
 				}
@@ -350,8 +372,11 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 				return fmt.Errorf("backup name %s is already used; choose another with --name", name)
 			}
 		}
-		if err := appendFileBackupYAML(configPath, path, *rootName); err != nil {
+		if err := appendFileBackupYAML(configPath, path, *rootName, include, exclude); err != nil {
 			return err
+		}
+		if paired {
+			reportFolderApproval(configPath, c, folderJob(c, path, name, include, exclude), out, log)
 		}
 		fmt.Fprintf(out, "Added %s as backup %s.\n", path, name)
 		return warnSourceAccess(path, log)
@@ -415,6 +440,9 @@ func addSource(configPath string, args []string, out, log io.Writer) error {
 	if err := appendSourceYAML(configPath, *jobName, *rootName, path); err != nil {
 		return err
 	}
+	if paired {
+		reportFolderApproval(configPath, c, model.Job{Name: *jobName, RetentionDays: 30, Roots: []model.Root{{Name: *rootName, Path: path}}}, out, log)
+	}
 	fmt.Fprintf(out, "Added %s to backup %s as %s.\n", path, *jobName, *rootName)
 	return warnSourceAccess(path, log)
 }
@@ -431,7 +459,7 @@ func warnSourceAccess(path string, log io.Writer) error {
 	return nil
 }
 
-func appendFileBackupYAML(configPath, source, name string) error {
+func appendFileBackupYAML(configPath, source, name string, include, exclude []string) error {
 	return editConfigYAML(configPath, func(root *yaml.Node) error {
 		jobs := yamlField(root, "backups")
 		if jobs == nil {
@@ -444,6 +472,19 @@ func appendFileBackupYAML(configPath, source, name string) error {
 		entry := yamlMapping("path", source)
 		if name != "" {
 			entry.Content = append(entry.Content, yamlScalar("name"), yamlScalar(name))
+		}
+		for _, filter := range []struct {
+			key      string
+			patterns []string
+		}{{"include", include}, {"exclude", exclude}} {
+			if len(filter.patterns) == 0 {
+				continue
+			}
+			list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			for _, pattern := range filter.patterns {
+				list.Content = append(list.Content, yamlScalar(pattern))
+			}
+			entry.Content = append(entry.Content, yamlScalar(filter.key), list)
 		}
 		jobs.Content = append(jobs.Content, entry)
 		return nil

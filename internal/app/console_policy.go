@@ -107,25 +107,33 @@ func privateRead(path string, dst any) error {
 	}
 	return fleet.Decode(bytes.NewReader(b), dst)
 }
-func privateWrite(path string, value any) error {
+func privateTarget(path string) (string, error) {
 	target := systemRecord(path)
 	if target != path {
 		if err := privatefile.CheckRootPathForWrite(consoleStateDir); err != nil {
-			return err
+			return "", err
 		}
 		if err := os.Mkdir(consoleStateDir, 0700); err != nil && !os.IsExist(err) {
-			return err
+			return "", err
 		}
 		info, err := os.Lstat(consoleStateDir)
 		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-			return errPolicy
+			return "", errPolicy
 		}
 		path = target
 	}
 	dir := filepath.Dir(path)
 	if e := privatefile.CheckRootPathForWrite(dir); e != nil {
+		return "", e
+	}
+	return path, nil
+}
+func privateWrite(path string, value any) error {
+	path, e := privateTarget(path)
+	if e != nil {
 		return e
 	}
+	dir := filepath.Dir(path)
 	b, e := json.Marshal(value)
 	if e != nil {
 		return e
@@ -392,7 +400,7 @@ func promoteAfterSuccess(path, task string, start, finish time.Time) error {
 		return nil
 	}
 	m.audit(finish)
-	if e = privateWrite(path+".console", m); e != nil {
+	if e = publishPolicy(path, m, false); e != nil {
 		return fmt.Errorf("save policy: %w", e)
 	}
 	return nil

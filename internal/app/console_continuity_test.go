@@ -197,6 +197,56 @@ func TestConsoleContinuity(t *testing.T) {
 			t.Fatalf("incorrect status heartbeat, expected busy=%v: %+v %+v", busy, r.Update, r.Plans)
 		}
 	}
+	// Use a fresh managed profile and the same authenticated loopback transport.
+	// Check the wire report, including both the live CLI and the committed event.
+	t.Run("added-folder", func(t *testing.T) {
+		path, _, _ := folderFixture(t, "default")
+		paired := a
+		paired.ObserveOnly = false
+		if err := privateWrite(path+".connection", paired); err != nil {
+			t.Fatal(err)
+		}
+		source := t.TempDir()
+		folderCommand(t, path, "backup", "files", "--path", source, "--configure")
+		config, _ := folderState(t, path)
+		if err := os.MkdirAll(config.CacheDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveDaemonState(config.CacheDir, daemonState{PID: os.Getpid()}); err != nil {
+			t.Fatal(err)
+		}
+		run, obs := startCLIReport(ctx, path, path, config, "backup", config.Jobs, newRunLog(io.Discard))
+		if obs == nil {
+			t.Fatal("no CLI observer")
+		}
+		finish := sync.OnceFunc(func() { obs.finish(nil) })
+		defer finish()
+		reportOperation(run, OperationProgress{Job: config.Jobs[0].Name, Phase: PhaseBackup, Done: 42, Total: 100})
+		for _, running := range []bool{true, false} {
+			if !running {
+				finish()
+			}
+			busy, e := syncConsole(ctx, path, paired)
+			if e != nil {
+				t.Fatal(e)
+			}
+			r := <-reports
+			if len(r.Plans) != 1 || busy != running {
+				t.Fatal("missing or stale plan")
+			}
+			p := r.Plans[0]
+			if p.Issue == "local-change" || p.LocalSources != 1 || p.Live == nil || len(p.Live.Jobs) != 1 || len(p.SourceNames) != 0 {
+				t.Fatal("bad plan report", p)
+			}
+			if running && (p.Task != "backup" || p.Live.Origin != "cli" || p.Live.Current != p.Live.Jobs[0].ID || p.Done != 42) {
+				t.Fatal("missing CLI progress", p)
+			}
+			if !running && (p.Task != "" || len(p.Events) != 1 || p.Events[0].Origin != "cli") {
+				t.Fatal("missing CLI completion", p)
+			}
+		}
+	})
+
 }
 
 func TestTerminalReplayBoundaries(t *testing.T) {

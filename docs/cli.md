@@ -167,6 +167,8 @@ Browsing reads the snapshot metadata. It works even after the source has been re
 
 Use a new restore destination. Sovrel preserves existing files at the destination. Before transferring file contents, Sovrel checks free space and tests hard links on the target volume. Publishing a verified file safely requires this capability even when the original file had no additional links. If a volume refuses the test, choose another destination. In a restore request, an original absolute file path is resolved from the configured source. A path within an explicit snapshot starts with its source alias. Removing a source stops future backups and leaves its existing restore points in the repository.
 
+Adding a new directory locally preserves the [existing console permissions](agent-console.md#add-a-folder-on-a-paired-machine).
+
 Use `--include` or `--exclude` with `backup files --path DIR` for comma-separated, source-relative paths or patterns. Quote shell glob patterns, for example `--exclude '**/*.tmp'`. A dry run previews source selection without editing YAML or contacting S3.
 
 Create separate plans with `sovrel plan create photos`. Use `sovrel plan list` to see destinations and schedules. Put `--plan photos` before a command to use that plan. The default configuration continues to be the `default` plan. A named plan can be reconnected using `sovrel plan recover photos --kit DIR`. Use `--config FILE` or the `SOVREL_CONFIG` environment variable when an installation uses a custom configuration path.
