@@ -30,6 +30,8 @@ const minChunk = 256 << 10
 const splitPolynomial chunker.Pol = 0x3DA3358B4DC173
 
 type writer struct {
+	readers      int
+	nextBudget   time.Time
 	changes      *changeIndex
 	packNumbers  map[string]uint32
 	pageBytes    int
@@ -47,7 +49,9 @@ type writer struct {
 	packs        int64
 	packCtx      context.Context
 	cancelPacks  context.CancelFunc
-	packTasks    chan map[string][]byte
+	packTasks    chan repositoryTask
+	waitingPage  []model.Entry
+	pageResults  []chan pageResult
 	packResults  chan packResult
 	packWorkers  sync.WaitGroup
 	inflight     int
@@ -127,16 +131,20 @@ func (b *writer) startPacks(workers int) {
 		workers = parallel.DefaultWorkers
 	}
 	b.packCtx, b.cancelPacks = context.WithCancel(b.ctx)
-	b.packTasks = make(chan map[string][]byte)
+	b.packTasks = make(chan repositoryTask)
 	b.packResults = make(chan packResult, workers)
 	b.queued = make(map[string]struct{})
 	for range workers {
 		b.packWorkers.Add(1)
 		go func() {
 			defer b.packWorkers.Done()
-			for chunks := range b.packTasks {
+			for task := range b.packTasks {
+				if task.pageDone != nil {
+					task.pageDone <- b.publishPage(b.packCtx, task.page)
+					continue
+				}
 				var st model.Stats
-				id, index, err := writePack(b.packCtx, b.s, b.v, chunks, b.opt.Compression, &st)
+				id, index, err := writePack(b.packCtx, b.s, b.v, task.chunks, b.opt.Compression, &st)
 				b.packResults <- packResult{id: id, index: index, stats: st, err: err}
 			}
 		}()
@@ -235,7 +243,7 @@ func (b *writer) flush() error {
 		b.queued[key] = struct{}{}
 	}
 	select {
-	case b.packTasks <- b.pending:
+	case b.packTasks <- repositoryTask{chunks: b.pending}:
 		b.inflight++
 	case <-b.ctx.Done():
 		return b.ctx.Err()
@@ -251,6 +259,10 @@ func (b *writer) chunk(data []byte, owned bool) (string, error) {
 			return "", err
 		}
 	}
+	id := b.v.ID("chunk", data)
+	return b.acceptChunk(data, owned, id)
+}
+func (b *writer) acceptChunk(data []byte, owned bool, id string) (string, error) {
 	if e := b.ctx.Err(); e != nil {
 		return "", e
 	}
@@ -260,7 +272,6 @@ func (b *writer) chunk(data []byte, owned bool) (string, error) {
 	if b.changes != nil {
 		b.changes.sample(data)
 	}
-	id := b.v.ID("chunk", data)
 	b.stats.ReadBytes += int64(len(data))
 	b.stats.ProcessedBytes += int64(len(data))
 	_, found := b.pending[id]
@@ -344,6 +355,43 @@ func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err e
 	return ids, count, nil
 }
 
+func openChecked(ctx context.Context, i sourceItem, stat fileStamp) (*os.File, error) {
+	// O_NOFOLLOW rejects a symlink substitution between Lstat and open, and
+	// NONBLOCK avoids getting stuck on a FIFO substituted for a regular file.
+	f, e := retrySourceLock(ctx, func() (*os.File, error) {
+		return openSource(i.Root, i.Rel)
+	})
+	if e != nil {
+		return nil, sourceFilesystemError(e)
+	}
+
+	opened, e := f.Stat()
+	if e != nil {
+		f.Close()
+		return nil, sourceFilesystemError(e)
+	}
+	mode := opened.Mode()
+	if (!mode.IsRegular() && !(i.Cloud && mode.Type() == os.ModeIrregular)) || !os.SameFile(i.Info, opened) || stamp(opened) != stat {
+		f.Close()
+		return nil, errSourceChanged
+	}
+	return f, nil
+}
+func checkRead(i sourceItem, f *os.File, stat fileStamp, n int64) error {
+	end, e := f.Stat()
+	if e != nil {
+		return sourceFilesystemError(e)
+	}
+	atPath, e := i.Root.Lstat(i.Rel)
+	if e != nil {
+		return sourceFilesystemError(e)
+	}
+	mode := atPath.Mode()
+	if n != i.Entry.Size || (!mode.IsRegular() && !(i.Cloud && mode.Type() == os.ModeIrregular)) || !os.SameFile(i.Info, end) || !os.SameFile(i.Info, atPath) || stamp(end) != stat || stamp(atPath) != stat {
+		return errSourceChanged
+	}
+	return nil
+}
 func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	entry := i.Entry
 	b.stats.CurrentPath = entry.Path
@@ -375,23 +423,11 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			return entry, e
 		}
 	}
-	// O_NOFOLLOW rejects a symlink substitution between Lstat and open, and
-	// NONBLOCK avoids getting stuck on a FIFO substituted for a regular file.
-	f, e := retrySourceLock(b.ctx, func() (*os.File, error) {
-		return openSource(i.Root, i.Rel)
-	})
+	f, e := openChecked(b.ctx, i, stat)
 	if e != nil {
-		return entry, sourceFilesystemError(e)
+		return entry, e
 	}
 	defer f.Close()
-	opened, e := f.Stat()
-	if e != nil {
-		return entry, sourceFilesystemError(e)
-	}
-	mode := opened.Mode()
-	if (!mode.IsRegular() && !(i.Cloud && mode.Type() == os.ModeIrregular)) || !os.SameFile(i.Info, opened) || stamp(opened) != stat {
-		return entry, errSourceChanged
-	}
 	cacheStat := stat
 	var multipleLinks bool
 	if !i.Cautious && stat.Inode == 0 {
@@ -439,17 +475,8 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	if e != nil {
 		return entry, e
 	}
-	end, e := f.Stat()
-	if e != nil {
-		return entry, sourceFilesystemError(e)
-	}
-	atPath, e := i.Root.Lstat(i.Rel)
-	if e != nil {
-		return entry, sourceFilesystemError(e)
-	}
-	mode = atPath.Mode()
-	if n != entry.Size || (!mode.IsRegular() && !(i.Cloud && mode.Type() == os.ModeIrregular)) || !os.SameFile(i.Info, end) || !os.SameFile(i.Info, atPath) || stamp(end) != stat || stamp(atPath) != stat {
-		return entry, errSourceChanged
+	if e := checkRead(i, f, stat, n); e != nil {
+		return entry, e
 	}
 	entry.Chunks = chunks
 	if cacheStat.Inode != 0 && stat.Inode == 0 && !i.Frozen {
@@ -536,6 +563,10 @@ func (b *writer) entry(i sourceItem) error {
 		}
 		b.stats.Files++
 	}
+	return b.finishEntry(i, entry)
+}
+
+func (b *writer) finishEntry(i sourceItem, entry model.Entry) error {
 	if b.opt.ExtendedMetadata && (entry.Kind == "file" || entry.Kind == "dir") {
 		err := readAttributes(i, &entry)
 		if err != nil {
@@ -728,8 +759,8 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		p, e = protect(append(append([]string{}, opt.ExcludePaths...), opt.CacheDir))
 		if e == nil {
 			w := walker{protected: p, emit: b.entry, retryChanged: true, info: opt.Info}
-			if !c.cold {
-				w.prefetch = b.prefetchFiles
+			if opt.PaceSource == nil {
+				w.batch = b.smallFiles
 			}
 			w.skipUnavailable = func(name string, reason error) {
 				switch {
@@ -805,11 +836,14 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		e = verifySource(ctx)
 	}
 	if e == nil && opt.StreamManifest && len(b.snap.Entries) > 0 {
-		if len(b.snap.Pages) > 0 || len(b.snap.Entries[0].Chunks) > 100000 {
+		if b.snap.Version == 2 || len(b.snap.Entries[0].Chunks) > 100000 {
 			e = b.writePage()
 		} else {
-			e = b.indexPage()
+			e = b.indexPage(b.snap.Entries)
 		}
+	}
+	if e == nil {
+		e = b.finishPages()
 	}
 	if e == nil {
 		b.debugf("Committing local cache index...")

@@ -200,7 +200,9 @@ To enable scheduled cleanup, review `sovrel prune --dry-run`, give the repositor
 
 In a compatible terminal, Sovrel highlights progress and information in cyan, successful operations in green, warnings and partial backups in yellow, errors in red and debug messages in magenta. To disable colors for one command, run `NO_COLOR=1 sovrel backup --all`. Set `TERM=dumb` to disable the live display as well. Redirected streams, JSON reports and `sovrel version` stay plain. For example, `sovrel backup --all > snapshots.jsonl` keeps progress visible on the terminal.
 
-The CLI displays progress when run interactively and writes periodic status to redirected logs. First backups use an indeterminate bar; later runs use an estimate from previous runs. `backup --all --estimate` performs a fresh pre-scan. Backup results include a JSON line on stdout for each saved snapshot. Commands that also configure a source can write a status line to stdout. Logs and progress are on stderr. Pass `--debug`, or set `SOVREL_DEBUG=1` or `SOVREL_LOG_LEVEL=debug`, for details about files, cache, pack verification and publication. Configured credentials are redacted.
+The CLI displays progress when run interactively and writes periodic status to redirected logs. A first file backup starts without counting the entire tree, even when the desktop, agent or console follows it. The bar is indeterminate until an estimate is available. Later runs use previous counts. Use `backup --all --estimate` to request a fresh pre-scan. Backup results include a JSON line on stdout for each saved snapshot. Commands that also configure a source can write a status line to stdout. Logs and progress are on stderr. Pass `--debug`, or set `SOVREL_DEBUG=1` or `SOVREL_LOG_LEVEL=debug`, for details about files, cache, pack verification and publication. Configured credentials are redacted.
+
+For file backups, `files/s` counts recently processed files. The `processed` rate includes reused data. The `sent` rate counts uploaded content, which can stay at zero for unchanged data. Neither rate measures link capacity. See [large file trees and performance tests](backup-throughput.md).
 
 If a lock remains after an abrupt stop, confirm the operation named by the lock is no longer running, then use `sovrel unlock --token TOKEN`. `sovrel status` reports verification state and the latest snapshot per source. After an integrity failure, correct the underlying problem and run a full verification before resuming pruning.
 
@@ -323,6 +325,8 @@ sovrel agent status
 A triggered backup also runs database jobs in that plan. Separate file and SQL plans when they need different frequencies. Change notifications are best effort and may require folder permissions. They never qualify a file for reuse. Every scheduled scan still checks sources. If monitoring is incomplete, a warning is recorded and scheduled scans continue. The agent remembers a pending scan after it observes a change. Individual file events are local and cannot be replayed after an agent restart.
 
 ## Unusual changes
+
+For jobs above 262,144 files Sovrel stores the local change baseline in authenticated pages. Older repositories and single-record baselines remain readable. An older executable such as v0.4.12 can restore backups created by this version. When using the same cache for a new backup after a downgrade, it can report an unavailable baseline and pause cleanup. Review this warning before resuming cleanup.
 
 A complete file backup establishes a local baseline per host and job. With at least 100 files in the baseline, cleanup pauses if 30% disappear, 60% change content, or at least 10% disappear while a single extension grows by at least 10% of the previous count. The backup continues. The authenticated snapshot records the warning. A partial backup never replaces the complete baseline. Loss of the cache removes the comparison baseline. The next complete backup builds a new one.
 

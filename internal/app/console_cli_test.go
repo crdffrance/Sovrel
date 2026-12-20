@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -283,25 +284,40 @@ func TestCLIStatusOnlyYieldsForReadyBackup(t *testing.T) {
 	}
 }
 
-func TestCLIEstimateOnlyForActiveProgressConsumers(t *testing.T) {
-	ctx, base, c := manualFixture(t)
-	assertEstimate := func(ctx context.Context, want bool) {
-		t.Helper()
-		_, o := startCLIReport(ctx, base, base, c, "backup", c.Jobs, newRunLog(io.Discard))
-		if o == nil {
-			t.Fatal("missing reporter")
-		}
-		defer o.finish(nil)
-		if o.wantsEstimate() != want {
-			t.Fatal("unexpected estimate request", want)
-		}
-	}
-	assertEstimate(ctx, true)
-	if err := os.Remove(base + ".connection"); err != nil {
+func TestCLIObserverSinglePass(t *testing.T) {
+	path, _, _ := folderFixture(t, "default")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "record"), []byte("hello"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	assertEstimate(ctx, false)
-	assertEstimate(WithOperationProgress(ctx, func(OperationProgress) {}), true)
+	folderCommand(t, path, "init")
+	folderCommand(t, path, "source", "add", dir)
+	for run, explicit := range []bool{false, false, true} {
+		var log bytes.Buffer
+		args := []string{"--config", path, "backup", "--all"}
+		if explicit {
+			args = append(args, "--estimate")
+		}
+		saved := false
+		var estimate int64 = -1
+		ctx := WithOperationProgress(t.Context(), func(p OperationProgress) {
+			if p.Phase == PhaseBackup {
+				estimate = p.Total
+			}
+			if p.Phase == PhaseSaved {
+				saved = true
+			}
+		})
+		if err := RunCLI(ctx, args, io.Discard, &log); err != nil {
+			t.Fatal(err, log.String())
+		}
+		if estimate != []int64{0, 5, 5}[run] {
+			t.Fatalf("run %d: unexpected total %d", run, estimate)
+		}
+		if !saved || strings.Contains(log.String(), "Indexing sources") != explicit {
+			t.Fatal(log.String())
+		}
+	}
 }
 
 func TestCLISelectionDoesNotClaimWholePlanRecovery(t *testing.T) {

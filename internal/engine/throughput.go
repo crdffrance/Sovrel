@@ -3,33 +3,7 @@ package engine
 import (
 	"errors"
 	"io"
-	"io/fs"
-	"path/filepath"
 )
-
-// Batch small records only. A cache hit must still pass getFile authentication,
-// source stamp comparison and chunk availability checks.
-func (b *writer) prefetchFiles(dir string, entries []fs.DirEntry) error {
-	args := make([]any, 0, len(entries))
-	for _, e := range entries {
-		args = append(args, b.v.ID("cache-path", []byte(b.opt.Host+"\x00"+filepath.Join(dir, e.Name()))))
-	}
-	rows, err := b.cache.tx.QueryContext(b.ctx, "SELECT id,entry FROM files WHERE length(entry)<=8192 AND id IN ("+placeholders(len(args))+")", args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	b.cache.prefetched = make(map[string][]byte, len(args))
-	for rows.Next() {
-		var id string
-		var value []byte
-		if err := rows.Scan(&id, &value); err != nil {
-			return err
-		}
-		b.cache.prefetched[id] = value
-	}
-	return rows.Err()
-}
 
 // The export thread never waits for a network operation. Keep only the cut
 // lengths. The authenticated stage is still fully consumed and each ID is

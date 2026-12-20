@@ -330,3 +330,24 @@ func TestLocalizedBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupFileSpeed(t *testing.T) {
+	var m app.TransferRate
+	now := time.Now()
+	p := app.OperationProgress{Phase: app.PhaseBackup, Job: "docs"}
+	m.Update(p, now)
+	now = now.Add(2 * time.Second)
+	p.Done, p.Stats.Files = 2048, 42
+	m.Update(p, now)
+	if got := transferDetails(p, m.Speed(), now); !strings.Contains(got, "21 files/s") {
+		t.Fatal(got)
+	}
+	if got := transferDetails(p, m.Speed(), now.Add(10*time.Second)); got != "" {
+		t.Fatal(got)
+	}
+	p.Job = "other"
+	m.Update(p, now)
+	if m.Speed().FilesPerSecond != 0 {
+		t.Fatal(m.Speed())
+	}
+}

@@ -15,9 +15,9 @@ const entriesPerPage = 8192
 
 // Only pack numbers repeat per chunk. Compaction may move chunks, so restore
 // always authenticates the actual indexes and falls back on a stale hint.
-func (b *writer) indexPage() error {
+func (b *writer) indexPage(entries []model.Entry) error {
 	var chunks []string
-	for _, e := range b.snap.Entries {
+	for _, e := range entries {
 		chunks = append(chunks, e.Chunks...)
 	}
 	if len(chunks) == 0 {
@@ -30,8 +30,8 @@ func (b *writer) indexPage() error {
 	if b.packNumbers == nil {
 		b.packNumbers = make(map[string]uint32)
 	}
-	for i := range b.snap.Entries {
-		e := &b.snap.Entries[i]
+	for i := range entries {
+		e := &entries[i]
 		for _, id := range e.Chunks {
 			pack := hints[id]
 			n, ok := b.packNumbers[pack]
@@ -46,38 +46,118 @@ func (b *writer) indexPage() error {
 	return nil
 }
 
-func (b *writer) writePage() error {
-	if err := b.flush(); err != nil {
+// Packs and pages share the same bounded worker pool. Only the writer
+// assigns pack numbers, updates counters and appends page IDs in source order.
+type repositoryTask struct {
+	chunks   map[string][]byte
+	page     []model.Entry
+	pageDone chan pageResult
+}
+type pageResult struct {
+	id       string
+	up, down int
+	err      error
+}
+
+func (b *writer) publishPage(ctx context.Context, entries []model.Entry) pageResult {
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return pageResult{err: err}
+	}
+	encoded, _, err := frame(data, b.opt.Compression)
+	if err != nil {
+		return pageResult{err: err}
+	}
+	id := b.v.ID("manifest-page", encoded)
+	up, down, err := putChecked(ctx, b.s, b.v, "pages/"+id, encoded)
+	return pageResult{id, up, down, err}
+}
+
+func (b *writer) registerPage(r pageResult) error {
+	b.stats.MetadataBytes += int64(r.up)
+	b.stats.VerifiedBytes += int64(r.down)
+	if r.err != nil {
+		return fmt.Errorf("publish manifest page: %w", r.err)
+	}
+	b.snap.Pages = append(b.snap.Pages, r.id)
+	return nil
+}
+func (b *writer) collectPage() error {
+	select {
+	case result := <-b.pageResults[0]:
+		b.pageResults = b.pageResults[1:]
+		return b.registerPage(result)
+	case <-b.ctx.Done():
+		return b.ctx.Err()
+	}
+}
+
+// Keep one page waiting for its packs. Scan the next page while those
+// uploads finish. Later packs need not complete to index the earlier page.
+func (b *writer) queuePage() error {
+	entries := b.waitingPage
+	if len(entries) == 0 {
+		return nil
+	}
+	for _, entry := range entries {
+		for _, id := range entry.Chunks {
+			for {
+				if _, pending := b.queued[id]; !pending {
+					break
+				}
+				if err := b.collectPack(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := b.indexPage(entries); err != nil {
 		return err
 	}
-	for b.inflight > 0 {
-		if err := b.collectPack(); err != nil {
+	b.waitingPage = nil
+	if cap(b.packResults) <= 1 {
+		return b.registerPage(b.publishPage(b.ctx, entries))
+	}
+	if len(b.pageResults) >= 2 {
+		if err := b.collectPage(); err != nil {
 			return err
 		}
 	}
-	if err := b.indexPage(); err != nil {
+	result := make(chan pageResult, 1)
+	select {
+	case b.packTasks <- repositoryTask{page: entries, pageDone: result}:
+		b.pageResults = append(b.pageResults, result)
+		return nil
+	case <-b.ctx.Done():
+		return b.ctx.Err()
+	}
+}
+func (b *writer) writePage() error {
+	if err := b.queuePage(); err != nil {
 		return err
 	}
-	data, err := json.Marshal(b.snap.Entries)
-	if err != nil {
+	if err := b.flush(); err != nil {
 		return err
-	}
-	encoded, _, err := frame(data, b.opt.Compression)
-	id := b.v.ID("manifest-page", encoded)
-	if err != nil {
-		return err
-	}
-	up, down, err := putChecked(b.ctx, b.s, b.v, "pages/"+id, encoded)
-	b.stats.MetadataBytes += int64(up)
-	b.stats.VerifiedBytes += int64(down)
-	if err != nil {
-		return fmt.Errorf("publish manifest page: %w", err)
 	}
 	b.snap.Version = 2
-	b.snap.Pages = append(b.snap.Pages, id)
+	b.waitingPage = b.snap.Entries
 	b.snap.Entries = nil
 	b.pageBytes = 0
+	if cap(b.packResults) <= 1 {
+		return b.queuePage()
+	}
 	return nil
+}
+func (b *writer) finishPages() error {
+	if err := b.queuePage(); err != nil {
+		return err
+	}
+	for len(b.pageResults) > 0 {
+		if err := b.collectPage(); err != nil {
+			return err
+		}
+	}
+	return b.ctx.Err()
 }
 
 func loadPages(ctx context.Context, s store.Store, v *vault.Vault, snap *model.Snapshot) error {
