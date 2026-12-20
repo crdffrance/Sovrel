@@ -39,6 +39,7 @@ type cliJournal struct {
 }
 type cliObserver struct {
 	mu     sync.Mutex
+	closed bool
 	state  daemonState
 	record cliJournal
 	path   string
@@ -97,15 +98,46 @@ func startCLIReport(ctx context.Context, base, path string, c Config, task strin
 			base = candidate
 		}
 	}
-	if _, e := os.Lstat(base + ".connection"); e != nil || checkSystemAgentPlanAccess(base, path) != nil {
+	if checkSystemAgentPlanAccess(base, path) != nil {
 		return ctx, nil
 	}
 	now := time.Now().UTC()
 	o := &cliObserver{host: c.Host}
+	var target cliTarget
+	if _, err := os.Lstat(base + ".connection"); os.IsNotExist(err) {
+		if filepath.Base(base) != "config.yaml" {
+			return ctx, nil
+		}
+		// No journal or terminal history is created before consent. The
+		// sender polls even when a long scan produces no progress callbacks.
+		target = cliTarget{base: base, task: task, at: now, late: func() cliTarget {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			if o.closed || checkSystemAgentPlanAccess(base, path) != nil || !o.open(base, path, c, task, jobs, now) {
+				return cliTarget{}
+			}
+			return o.state.terminal
+		}}
+	} else {
+		if !o.open(base, path, c, task, jobs, now) {
+			return ctx, nil
+		}
+		target = o.state.terminal
+	}
+	o.feed = attachCLI(context.WithValue(ctx, terminalKey{}, target))
+	journal.feed = o.feed
+	parent := ctx
+	return WithOperationProgress(ctx, func(p OperationProgress) {
+		o.progress(p)
+		reportOperation(parent, p)
+	}), o
+}
+
+func (o *cliObserver) open(base, path string, c Config, task string, jobs []model.Job, now time.Time) bool {
 	s := &o.state
 	s.beginReport(base, path, c, task, now, len(jobs), 0)
 	if s.ActiveRun == nil {
-		return ctx, nil
+		return false
 	}
 	s.Live.Origin = "cli"
 	if (task == "backup" || task == "dry-run") && len(jobs) <= fleet.MaxJobs {
@@ -119,7 +151,7 @@ func startCLIReport(ctx context.Context, base, path string, c Config, task strin
 		}
 	}
 	if err := os.MkdirAll(c.CacheDir, 0700); err != nil {
-		return ctx, nil
+		return false
 	}
 	for i := 0; i < cliSlots; i++ {
 		slot := cliSlot(c.CacheDir, i)
@@ -143,21 +175,17 @@ func startCLIReport(ctx context.Context, base, path string, c Config, task strin
 		o.record.Updated = now
 		if privateWrite(o.path, o.record) != nil {
 			f.Close()
-			return ctx, nil
+			o.lock = nil
+			o.record.Active = nil
+			return false
 		}
-		// The terminal is one stream per plan. A concurrent failed attempt
-		// must not evict an already running operation's stream.
-		if prior, _ := readDaemonState(c.CacheDir); i == 0 && prior.Running == "" {
-			o.feed = attachCLI(context.WithValue(ctx, terminalKey{}, s.terminal))
-			journal.feed = o.feed
+		// A concurrent attempt must not displace an existing stream.
+		if prior, _ := readDaemonState(c.CacheDir); i != 0 || prior.Running != "" {
+			s.terminal = cliTarget{}
 		}
-		parent := ctx
-		return WithOperationProgress(ctx, func(p OperationProgress) {
-			o.progress(p)
-			reportOperation(parent, p)
-		}), o
+		return true
 	}
-	return ctx, nil
+	return false
 }
 
 func (o *cliObserver) progress(p OperationProgress) {
@@ -220,7 +248,12 @@ func (o *cliObserver) restoreSource(host, job string) {
 
 func (o *cliObserver) finish(err error) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.closed = true
+	if o.lock == nil {
+		o.mu.Unlock()
+		o.feed.finish(err)
+		return
+	}
 	s := &o.state
 	now := time.Now().UTC()
 	rememberCycle(s, s.ActiveRun.Task, s.ActiveRun.At, now, err)
@@ -228,6 +261,7 @@ func (o *cliObserver) finish(err error) {
 	o.record.Updated = now
 	_ = privateWrite(o.path, o.record)
 	o.lock.Close()
+	o.mu.Unlock()
 	if o.feed != nil {
 		o.feed.finish(err)
 		// The CLI exits immediately after Run. Allow a short final flush,

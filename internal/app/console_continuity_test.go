@@ -1,0 +1,252 @@
+package app
+
+import (
+	"context"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"sovrel.local/sovrel/internal/filelock"
+	"sovrel.local/sovrel/internal/fleet"
+)
+
+func TestConsoleContinuity(t *testing.T) {
+	ctx, base, c := manualFixture(t)
+	a, err := readConnection(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(base + ".connection"); err != nil {
+		t.Fatal(err)
+	}
+	key := func() *mldsa.PrivateKey {
+		k, e := mldsa.GenerateKey(mldsa.MLDSA65())
+		if e != nil {
+			t.Fatal(e)
+		}
+		return k
+	}
+	rootKey, serverKey := key(), key()
+	clientKey, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), a.Seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "QA"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	issue := func(cert *x509.Certificate, k *mldsa.PrivateKey) []byte {
+		b, e := x509.CreateCertificate(rand.Reader, cert, ca, k.Public(), rootKey)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return b
+	}
+	der := issue(ca, rootKey)
+	ca, err = x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, NotBefore: ca.NotBefore, NotAfter: ca.NotAfter}
+	serverCert := issue(leaf, serverKey)
+	leaf.SerialNumber = big.NewInt(3)
+	leaf.Subject.CommonName = a.ID
+	leaf.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	a.Certificate = issue(leaf, clientKey)
+	a.Server = "https://127.0.0.1:9444"
+	a.Pin = fleet.Hash(der)
+	var tries atomic.Int32
+	received := make(chan fleet.TerminalBatch, 8)
+	reports := make(chan fleet.Report, 4)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.VerifiedChains) == 0 || fleet.Peer(*r.TLS) != nil {
+			t.Error("unauthenticated")
+			w.WriteHeader(403)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/terminal":
+			var b fleet.TerminalBatch
+			if json.NewDecoder(r.Body).Decode(&b) != nil || !b.Valid(time.Now()) {
+				t.Error("bad batch")
+				w.WriteHeader(400)
+				return
+			}
+			received <- b
+			if tries.Add(1) == 1 {
+				w.WriteHeader(503)
+				return
+			}
+			w.WriteHeader(204)
+		case "/v1/sync":
+			var p fleet.Report
+			if json.NewDecoder(r.Body).Decode(&p) != nil {
+				t.Error("report")
+			}
+			reports <- p
+			io.WriteString(w, "{}")
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	srv.Listener.Close()
+	srv.Listener, err = net.Listen("tcp4", "127.0.0.1:9444")
+	if err != nil {
+		t.Skip("console loopback port unavailable", err)
+	}
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.TLS = fleet.TLS()
+	srv.TLS.ClientAuth = tls.RequireAndVerifyClientCert
+	srv.TLS.ClientCAs = x509.NewCertPool()
+	srv.TLS.ClientCAs.AddCert(ca)
+	srv.TLS.Certificates = []tls.Certificate{{Certificate: [][]byte{serverCert, der}, PrivateKey: serverKey}}
+	srv.StartTLS()
+	defer srv.Close()
+	journal := newRunLog(io.Discard)
+	run, o := startCLIReport(ctx, base, base, c, "backup", c.Jobs, journal)
+	if o == nil {
+		t.Fatal("no watcher")
+	}
+	defer o.finish(nil)
+	journal.info("Checking repository access and backup lock...")
+	if len(o.feed.queue) != 0 {
+		t.Fatal("pre-enrollment line retained")
+	}
+	if err = privateWrite(base+".connection", a); err != nil {
+		t.Fatal(err)
+	}
+	next := func() fleet.TerminalBatch {
+		select {
+		case b := <-received:
+			return b
+		case <-time.After(8 * time.Second):
+			t.Fatal("no delivery")
+			return fleet.TerminalBatch{}
+		}
+	}
+	first := next()
+	reportOperation(run, OperationProgress{Job: "confidential", Phase: PhaseBackup, Done: 75, Total: 100})
+	journal.info("Preparing cache and backing up %s...", "confidential")
+	retry := next()
+	if !retry.Run.Equal(first.Run) || len(retry.Lines) < 2 || retry.Lines[0].Seq != first.Lines[0].Seq || retry.Lines[1].Code != "prepare" || strings.Contains(retry.Lines[1].Render(), "confidential") {
+		t.Fatal("retry lost, reordered or disclosed lines", retry)
+	}
+	if p := manualProjection(c, a.ID); p.Done != 75 || p.Task != "backup" || !p.Live.Ops.Run.At.Equal(first.Run) {
+		t.Fatal("missing run", p)
+	}
+	slots := make(chan struct{}, 1)
+	slots <- struct{}{}
+	drain := make(chan struct{})
+	close(drain)
+	drainCtx := context.WithValue(context.WithValue(ctx, updateSlots{}, slots), updateDrain{}, (<-chan struct{})(drain))
+	for range 2 {
+		if _, err = syncConsole(drainCtx, base, a); err != nil {
+			t.Fatal(err)
+		}
+		r := <-reports
+		if r.Update == nil || !r.Update.Pending || !r.Update.Busy || !r.Update.Valid() || r.CanUpdate() {
+			t.Fatal("unsafe drain", r.Update)
+		}
+	}
+}
+
+func TestTerminalReplayBoundaries(t *testing.T) {
+	now := time.Now()
+	var q terminalReplay
+	in := make(chan fleet.TerminalLine, 250)
+	for i := range 250 {
+		in <- fleet.TerminalLine{Seq: int64(i + 1), At: now, Code: "sql-table", Table: "orders", Job: strings.Repeat("a", 32), Level: "INFO"}
+	}
+	q.collect(in, now)
+	b := q.batch(cliTarget{at: now, plan: "default"}, false)
+	if len(q) != 192 || len(b.Lines) != 48 || b.Lines[0].Seq != 59 || q[191].Table != "" || !b.Valid(now) {
+		t.Fatal("bad replay window")
+	}
+	q.collect(in, now.Add(6*time.Minute))
+	if len(q) != 0 {
+		t.Fatal("expired lines retained")
+	}
+}
+
+func TestUnpairedAutomaticUpdateDoesNotRaceBackup(t *testing.T) {
+	_, base, _ := manualFixture(t)
+	if err := os.Remove(base + ".connection"); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := operationGate(base, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := idleUpdateGate(base); f != nil || !errors.Is(err, filelock.ErrBusy) {
+		t.Fatal("swapped during backup", err)
+	}
+	backup.Close()
+	swap, err := idleUpdateGate(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer swap.Close()
+	if f, err := operationGate(base, false); f != nil || !errors.Is(err, filelock.ErrBusy) {
+		t.Fatal("backup bypassed swap")
+	}
+}
+
+func TestScheduledBackupPairedAfterStart(t *testing.T) {
+	_, base, c := manualFixture(t)
+	a, err := readConnection(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(base + ".connection"); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-time.Hour)
+	s := daemonState{Running: "backup", LastAttempt: at}
+	s.beginReport(base, base, c, "backup", at, 1, 0)
+	if s.ActiveRun != nil || s.terminal.late == nil {
+		t.Fatal("missing enrollment watcher")
+	}
+	ctx := observeDaemonBackup(t.Context(), c.CacheDir, &s, newRunLog(io.Discard))
+	f := attachCLI(ctx)
+	if f == nil {
+		t.Fatal("no feed")
+	}
+	defer f.finish(nil)
+	if err = privateWrite(base+".connection", a); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-f.sent: // Mock identity has no server, so the sender must stop after binding.
+	case <-time.After(4 * time.Second):
+		t.Fatal("no attachment")
+	}
+	p := fleet.Status{Name: "default", Task: "backup"}
+	liveReport(base, a, c, s, &p)
+	if f.target.owner != a.ID || p.Live.Ops.Run == nil || !p.Live.Ops.Run.At.Equal(f.target.at) || !at.Equal(f.target.at) {
+		t.Fatal("scheduled start time lost")
+	}
+}
+
+func TestUpdatePendingRequiresBusy(t *testing.T) {
+	u := &fleet.UpdateStatus{Policy: "stable", Pending: true, Grant: strings.Repeat("a", 32)}
+	if u.Valid() {
+		t.Fatal("accepted inconsistent update status")
+	}
+	u.Busy = true
+	if !(u.Valid()) || (fleet.Report{Version: "v0.4.10", Update: u}).CanUpdate() {
+		t.Fatal("new work during drain")
+	}
+}

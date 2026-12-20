@@ -36,7 +36,7 @@ func (p AgentBackupProgress) Operation() OperationProgress {
 }
 
 func observeDaemonBackup(ctx context.Context, cache string, state *daemonState, journal *runLog) context.Context {
-	if state.ActiveRun != nil {
+	if state.ActiveRun != nil || state.terminal.late != nil {
 		ctx = context.WithValue(ctx, terminalKey{}, state.terminal)
 	}
 	state.cycleUploaded = 0

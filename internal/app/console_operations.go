@@ -22,6 +22,16 @@ func (s *daemonState) beginReport(base, path string, c Config, task string, at t
 	s.ActiveRun = nil
 	a, err := readConnection(base)
 	if err != nil {
+		if os.IsNotExist(err) && task == "backup" {
+			s.terminal = cliTarget{base: base, task: task, at: at, late: func() cliTarget {
+				if checkSystemAgentPlanAccess(base, path) != nil {
+					return cliTarget{}
+				}
+				var active daemonState
+				active.beginReport(base, path, c, task, at, count, request)
+				return active.terminal
+			}}
+		}
 		return
 	}
 	for _, plan := range a.Plans {

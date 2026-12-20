@@ -198,6 +198,12 @@ func liveReport(base string, a connection, c Config, s daemonState, p *fleet.Sta
 		if l.Origin == "" {
 			l.Started, l.Origin = s.LastAttempt, "local"
 		}
+		// An operation started before pairing has no job-bound trace.
+		// Match the terminal to the original start, without inventing steps.
+		if l.Ops.Run == nil && l.Origin == "local" && !l.Started.IsZero() {
+			l.Ops.Run = &fleet.Run{Task: "backup", At: l.Started.UTC(), Total: len(c.Jobs)}
+			l.Ops.Run.Add(l.Started, "start", "", 0)
+		}
 		if b := s.BackupProgress; b != nil {
 			l.Phase, l.Files, l.Estimated = string(b.Phase), b.Files, b.Estimated
 			for i, j := range c.Jobs {

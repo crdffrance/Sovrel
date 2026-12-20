@@ -786,3 +786,89 @@ func TestScheduledRepositoryBusyDefersWithoutHidingFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupWriterCoordination(t *testing.T) {
+	dir := t.TempDir()
+	scheduled := context.WithValue(t.Context(), scheduledTaskKey{}, true)
+	agent, err := daemonLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	if err := saveDaemonState(dir, daemonState{PID: os.Getpid(), Running: "backup"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reserveBackup(t.Context(), dir); !errors.Is(err, ErrRepositoryBusy) || !strings.Contains(err.Error(), "agent is already") {
+		t.Fatal(err)
+	}
+	writer, err := reserveBackup(scheduled, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	for _, ctx := range []context.Context{t.Context(), scheduled} {
+		if _, err := reserveBackup(ctx, dir); !errors.Is(err, ErrRepositoryBusy) {
+			t.Fatal(err)
+		}
+	}
+	other, err := reserveBackup(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	writer.Close()
+	agent.Close()
+	// Stale status and the leftover lock file do not block a future backup.
+	next, err := reserveBackup(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Close()
+}
+
+func TestDuplicatePathBackupStopsBeforeScan(t *testing.T) {
+	dir := t.TempDir()
+	cache := filepath.Join(dir, "cache")
+	config := filepath.Join(dir, "config.yaml")
+	source := filepath.Join(dir, "source")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte(fmt.Sprintf("host: test\nrepository: {local_path: %q}\ncache_dir: %q\nbackups: [{name: docs, path: %q, alias: docs}]\n", filepath.Join(dir, "remote"), cache, source))
+	if err := os.WriteFile(config, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := reserveBackup(t.Context(), cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var log bytes.Buffer
+	args := []string{"--config", config, "backup", "files", "--path", source}
+	if err = Run(t.Context(), args, io.Discard, &log); !errors.Is(err, ErrRepositoryBusy) || strings.Contains(log.String(), "Indexing") {
+		t.Fatal(err, log.String())
+	}
+	f.Close()
+	// A running pre-upgrade agent only has daemon.lock and its persisted state.
+	agent, err := daemonLock(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	if err := saveDaemonState(cache, daemonState{PID: os.Getpid(), Running: "backup"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range [][]string{args, {"--config", config, "backup", "--all"}, {"--config", config, "backup", "docs"}} {
+		log.Reset()
+		err = Run(t.Context(), cmd, io.Discard, &log)
+		if !errors.Is(err, ErrRepositoryBusy) || !strings.Contains(err.Error(), "agent is already") || strings.Contains(err.Error(), "repository locked") || strings.Contains(log.String(), "Checking repository") || strings.Contains(log.String(), "Indexing") {
+			t.Fatalf("%v: %v %s", cmd, err, log.String())
+		}
+	}
+	if data, e := os.ReadFile(config); e != nil || !bytes.Equal(data, original) {
+		t.Fatal("changed config", e)
+	}
+	if err = Run(t.Context(), append(args, "--dry-run"), io.Discard, &log); err != nil {
+		t.Fatal(err)
+	}
+}

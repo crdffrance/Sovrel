@@ -146,6 +146,9 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	slots := make(chan struct{}, 1) // One scheduled operation per supervisor, with parallel I/O inside each operation.
 	drain := make(chan struct{})
 	restarting := false
+	// Keep reporting while workers drain, including their final state writes.
+	watch, stop := context.WithCancel(ctx)
+	defer stop()
 	defer func() {
 		if !restarting {
 			for _, w := range workers {
@@ -225,8 +228,7 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 	if len(workers) == 0 {
 		journal.info("Waiting for a backup plan.")
 	}
-	watch, stop := context.WithCancel(ctx)
-	defer stop()
+	watch = context.WithValue(watch, updateDrain{}, (<-chan struct{})(drain))
 	go monitorConsole(context.WithValue(watch, updateSlots{}, slots), defaultConfig, log)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -239,7 +241,6 @@ func runPlanSupervisorWithInterval(ctx context.Context, defaultConfig string, ou
 				initialUnit != nil && agentBinaryReplaced(unitPath, initialUnit) {
 				journal.info("Installed binary or service changed. Finishing active operations before restarting the agent.")
 				restarting = true
-				stop()
 				close(drain)
 				// An update worker may still be health-checking the new
 				// executables. Wait for the worker and its receipt before

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"sovrel.local/sovrel/internal/filelock"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -211,4 +212,55 @@ func unlock(ctx context.Context, s store.Store, v *vault.Vault, token string) er
 		return errors.New("conditional lock unavailable")
 	}
 	return cas.Replace(ctx, lockKey, raw, free)
+}
+
+// Keep the scheduler's busy/defer behavior without suggesting a remote unlock.
+type localBackupBusy struct{ cause error }
+
+func (e localBackupBusy) Error() string        { return e.cause.Error() }
+func (e localBackupBusy) Unwrap() error        { return e.cause }
+func (e localBackupBusy) Is(target error) bool { return target == ErrRepositoryBusy }
+
+// Reserve the local writer before indexing, editing path selections or
+// touching the remote lock. The kernel releases this lock on process exit.
+// The remote CAS lock remains mandatory for writers on other machines.
+func reserveBackup(ctx context.Context, dir string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	f, err := openOperationLock(dir, "backup-writer.lock", 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = filelock.Lock(f); err != nil {
+		f.Close()
+		if errors.Is(err, filelock.ErrBusy) {
+			return nil, localBackupBusy{errors.New("another local backup is already using this cache. No second backup started. Check sovrel agent status or the running CLI")}
+		}
+		return nil, err
+	}
+	// An agent started before the upgrade does not hold backup-writer.lock.
+	// Require its live OS lock as well as state, never a stale PID alone.
+	if !isScheduledTask(ctx) {
+		live, err := daemonRunning(dir)
+		if err != nil {
+			f.Close()
+			return nil, fmt.Errorf("check local backup agent: %w", err)
+		}
+		if live {
+			state, err := readDaemonState(dir)
+			if err != nil {
+				f.Close()
+				return nil, fmt.Errorf("check active backup before indexing: %w", err)
+			}
+			if state.PID > 0 && state.Running == "backup" {
+				f.Close()
+				return nil, localBackupBusy{fmt.Errorf("the agent is already backing up this plan (PID %d). No second backup started. Check sovrel agent status", state.PID)}
+			}
+		}
+	}
+	return f, nil
 }
