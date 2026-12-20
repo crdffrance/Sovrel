@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
@@ -36,6 +36,15 @@ type cache struct {
 	cold          bool
 }
 
+func cacheURI(file, query string) string {
+	// SQLite expects a drive URL such as file:///C:/Users/... on Windows.
+	uriPath := filepath.ToSlash(file)
+	if filepath.VolumeName(file) != "" && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	return (&url.URL{Scheme: "file", Path: uriPath, RawQuery: query}).String()
+}
+
 // CachedChunkPacks returns untrusted pack hints from the backup cache. A
 // restore must authenticate the corresponding remote indexes and packs before
 // using them. Missing or damaged local cache data should trigger a remote scan.
@@ -55,12 +64,7 @@ func CachedChunkPacks(ctx context.Context, cacheDir string, v *vault.Vault, chun
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("cache index is not a regular file")
 	}
-	// SQLite expects a drive URL such as file:///C:/Users/... on Windows.
-	uriPath := filepath.ToSlash(file)
-	if filepath.VolumeName(file) != "" && !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
-	}
-	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}).String()
+	dsn := cacheURI(file, "mode=ro")
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -120,7 +124,19 @@ func chunkPacks(ctx context.Context, tx *sql.Tx, chunks []string, result map[str
 
 func placeholders(n int) string { return strings.Repeat("?,", n-1) + "?" }
 
-func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, stats *model.Stats) (*cache, error) {
+var ErrCacheBusy = errors.New("local deduplication cache is in use; wait for the active backup to finish and retry")
+
+func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, stats *model.Stats) (_ *cache, err error) {
+	defer func() {
+		var cause *sqlite.Error
+		if errors.As(err, &cause) && cause.Code()&255 == 5 {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			} else {
+				err = ErrCacheBusy
+			}
+		}
+	}()
 	dir := filepath.Join(opt.CacheDir, "repo-"+v.ID("cache-dir", []byte(v.Fingerprint())))
 	if e := checkCacheDirBeforeCreate(dir); e != nil {
 		return nil, e
@@ -132,7 +148,9 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 	if e := prepareCacheIndex(dir, path); e != nil {
 		return nil, e
 	}
-	db, e := sql.Open("sqlite", path)
+	// Reserve the writer before reading any hints. A deferred transaction
+	// cannot wait its way out of a stale WAL snapshot on the first write.
+	db, e := sql.Open("sqlite", cacheURI(path, "_pragma=busy_timeout(3000)&_txlock=immediate"))
 	if e != nil {
 		return nil, e
 	}

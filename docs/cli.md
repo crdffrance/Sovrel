@@ -47,6 +47,8 @@ Before the first plan is created, a fresh desktop profile can report `daemon=unc
 
 Look for `daemon=running` and `agent_account=root`. Check `last_success` after the first scheduled run and test a restore. On Windows, `sovrel agent status` reports `agent_account=LocalSystem`. The **Maintenance** tab shows the account running the selected desktop plan.
 
+Only one backup can write to a local cache at a time. If another backup owns it, Sovrel stops the new request before indexing or contacting the destination. Check `sovrel agent status` and any manual backup still running. Wait for it to finish before retrying. Dry runs remain available. The operating system releases the local lock when the process exits. Leave the lock file in place. `sovrel unlock` only applies to abandoned repository locks.
+
 **Upgrading a desktop-writable Windows profile.** Check access to `%ProgramData%\Sovrel` even if the application has already been updated. A profile inherited from a previous installation can still grant a desktop user write access. In this case the LocalSystem agent cannot use it safely.
 
 **New plan** checks permissions before asking for folders or credentials. If Windows requests administrator approval, the installed app rechecks the profile. A legacy profile opens a separate review window. Cancelling leaves the profile unchanged. You can still restore from a readable legacy plan without granting it system privileges.

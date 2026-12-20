@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -20,6 +21,7 @@ import (
 
 type terminalKey struct{}
 type cliTarget struct {
+	late                    func() cliTarget
 	tables                  bool
 	base, plan, owner, task string
 	at                      time.Time
@@ -38,7 +40,7 @@ type cliFeed struct {
 
 func attachCLI(ctx context.Context) *cliFeed {
 	t, ok := ctx.Value(terminalKey{}).(cliTarget)
-	if !ok || t.owner == "" || t.plan == "" {
+	if !ok || t.late == nil && (t.owner == "" || t.plan == "") {
 		return nil
 	}
 	f := &cliFeed{target: t, queue: make(chan fleet.TerminalLine, 192), done: make(chan struct{}), sent: make(chan struct{})}
@@ -57,7 +59,7 @@ func (f *cliFeed) emitLine(level, code, job, table string, values ...string) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.ended {
+	if f.ended || f.target.late != nil {
 		return
 	}
 	now := time.Now()
@@ -233,11 +235,76 @@ func (f *cliFeed) progress(p *backupProgress, st model.Stats) {
 	f.emit("INFO", "progress", p.job, pct(), readableBytes(n), size, fmt.Sprint(st.Files), readableBytes(st.UploadedBytes), sqlRate(st.UploadedBytes, max(time.Second, now.Sub(p.start))))
 }
 
+func (f *cliFeed) awaitPairing(ctx context.Context) bool {
+	if f.target.late == nil {
+		return true
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-f.done:
+			return false
+		case <-ticker.C:
+		}
+		if _, err := os.Lstat(f.target.base + ".connection"); os.IsNotExist(err) {
+			continue
+		}
+		t := f.target.late()
+		if t.owner == "" || t.plan == "" {
+			return false
+		}
+		f.mu.Lock()
+		// task and at are immutable and may be in use by progress callbacks.
+		f.target.owner, f.target.plan, f.target.jobs = t.owner, t.plan, t.jobs
+		f.target.late = nil
+		f.mu.Unlock()
+		f.emit("INFO", t.task, "")
+		return true
+	}
+}
+
+// Acknowledge only after the authenticated console accepts the batch.
+// Keep replay in RAM. The server's existing five-minute limit also applies
+// to retries, and raw stdout, paths and credentials never enter the buffer.
+type terminalReplay []fleet.TerminalLine
+
+func (q *terminalReplay) collect(in <-chan fleet.TerminalLine, now time.Time) {
+	for n := len(in); n > 0; n-- {
+		select {
+		case line := <-in:
+			*q = append(*q, line)
+		default:
+		}
+	}
+	if n := len(*q) - 192; n > 0 {
+		*q = (*q)[n:]
+	}
+	for len(*q) > 0 && (*q)[0].At.Before(now.Add(-5*time.Minute)) {
+		*q = (*q)[1:]
+	}
+}
+func (q terminalReplay) batch(t cliTarget, shareTables bool) fleet.TerminalBatch {
+	if !shareTables {
+		for i := range q {
+			q[i].Table = ""
+		}
+	}
+	return fleet.TerminalBatch{Plan: t.plan, Run: t.at.UTC(), Lines: q[:min(48, len(q))]}
+}
+
 func (f *cliFeed) send(ctx context.Context) {
+	if !f.awaitPairing(ctx) {
+		return
+	}
 	var client *http.Client
 	var endpoint string
 	var cert []byte
-	var identityAt time.Time
+	var identityAt, retryAt time.Time
+	var pending terminalReplay
+	var delay time.Duration
 	defer func() {
 		if client != nil {
 			client.CloseIdleConnections()
@@ -254,10 +321,14 @@ func (f *cliFeed) send(ctx context.Context) {
 			end = true
 		case <-tick.C:
 		}
-		if len(f.queue) == 0 {
+		pending.collect(f.queue, time.Now())
+		if len(pending) == 0 {
 			if end {
 				return
 			}
+			continue
+		}
+		if !end && time.Now().Before(retryAt) {
 			continue
 		}
 		a, err := readConnection(f.target.base)
@@ -284,6 +355,8 @@ func (f *cliFeed) send(ctx context.Context) {
 				if end {
 					return
 				}
+				delay = min(10*time.Second, max(time.Second, 2*delay))
+				retryAt = time.Now().Add(delay)
 				continue
 			}
 			cfg.Certificates = append(cfg.Certificates, identity)
@@ -292,43 +365,44 @@ func (f *cliFeed) send(ctx context.Context) {
 			client = &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errPolicy }, Transport: &http.Transport{TLSClientConfig: cfg, MaxResponseHeaderBytes: 4096, MaxConnsPerHost: 1, IdleConnTimeout: 10 * time.Second}}
 			cert, identityAt = a.Certificate, time.Now()
 		}
-		batch := fleet.TerminalBatch{Plan: f.target.plan, Run: f.target.at.UTC()}
-		// Keep the most recent burst and indicate gaps using sequence numbers.
-		shareTables := f.target.tables && controls(f.target.base, a).Tables
-		n := len(f.queue)
-		for i := 0; i < n; i++ {
-			select {
-			case line := <-f.queue:
-				if i >= n-48 {
-					if !shareTables {
-						line.Table = ""
-					}
-					batch.Lines = append(batch.Lines, line)
-				}
-			default:
-			}
+		batch := pending.batch(f.target, f.target.tables && controls(f.target.base, a).Tables)
+		if !batch.Valid(time.Now()) {
+			pending = pending[1:]
+			continue
 		}
-		if len(batch.Lines) == 0 {
-			if end {
+		if postTerminal(ctx, client, endpoint, batch) {
+			pending = pending[len(batch.Lines):]
+			delay = 0
+			retryAt = time.Time{}
+			if end && len(pending) == 0 && len(f.queue) == 0 {
 				return
 			}
 			continue
 		}
-		raw, _ := json.Marshal(batch)
-		req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(raw))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if resp, err := client.Do(req); err == nil {
-			io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
-			resp.Body.Close()
-			if resp.StatusCode == 403 || resp.StatusCode == 404 {
-				return
-			}
-		}
+		// Never disable monitoring for the rest of the run after a failed
+		// POST. Pairing may precede the first authorized plan heartbeat.
 		if end {
 			return
 		}
+		delay = min(10*time.Second, max(time.Second, 2*delay))
+		retryAt = time.Now().Add(delay)
 	}
+}
+func postTerminal(ctx context.Context, client *http.Client, endpoint string, batch fleet.TerminalBatch) bool {
+	raw, err := json.Marshal(batch)
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
+	return resp.StatusCode == http.StatusNoContent
 }

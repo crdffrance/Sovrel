@@ -563,3 +563,33 @@ func TestFileHintExpiryAfterPublish(t *testing.T) {
 		t.Fatal(n, e)
 	}
 }
+
+func TestCacheWriterContention(t *testing.T) {
+	f := setup(t)
+	f.opt.CacheDir = filepath.Join(f.opt.CacheDir, "space # %")
+	write(t, filepath.Join(f.source, "note"), []byte("original"))
+	open := func() (*cache, error) { return openCache(t.Context(), f.store, f.vault, f.opt, &model.Stats{}) }
+	first, e := open()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer first.close()
+	if next, err := open(); !errors.Is(err, ErrCacheBusy) {
+		if next != nil {
+			next.close()
+		}
+		t.Fatalf("expected cache contention: %v", err)
+	}
+	done := make(chan struct{})
+	go func() { time.Sleep(150 * time.Millisecond); first.close(); close(done) }()
+	next, err := open()
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.close()
+	f.backup(t)
+	if points, e := ListSnapshots(t.Context(), f.store, f.vault); e != nil || len(points) != 1 {
+		t.Fatal(e, len(points))
+	}
+}

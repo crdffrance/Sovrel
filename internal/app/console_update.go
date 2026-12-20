@@ -20,6 +20,17 @@ import (
 // The supervisor alone can dispatch an update. A pairing, a connection test
 // and an interactive sync cannot claim requests.
 type updateSlots struct{}
+type updateDrain struct{}
+
+func drainingUpdate(ctx context.Context) bool {
+	drain, _ := ctx.Value(updateDrain{}).(<-chan struct{})
+	select {
+	case <-drain:
+		return true
+	default:
+		return false
+	}
+}
 
 const updateTimeout = 20 * time.Minute
 
@@ -112,12 +123,11 @@ func operationActive(base string) bool {
 
 func beginPlanOperation(ctx context.Context, config string) (*os.File, error) {
 	l, e := installedSetupLayout()
-	if e != nil || (config != l.config && filepath.Dir(filepath.Dir(config)) != plansRoot(l.config)) {
+	config, absErr := filepath.Abs(config)
+	if e != nil || absErr != nil || (config != l.config && filepath.Dir(filepath.Dir(config)) != plansRoot(l.config)) {
 		return nil, nil
 	}
-	if _, err := os.Lstat(l.config + ".connection"); err != nil {
-		return nil, nil
-	}
+	// The operation can outlive enrollment. Take the lock even before pairing.
 	for {
 		f, err := operationGate(l.config, false)
 		if !errors.Is(err, filelock.ErrBusy) {
@@ -171,7 +181,7 @@ func claimUpdate(base string, a connection, sig fleet.Signed, policy string, now
 
 func deliverUpdate(ctx context.Context, base string, a connection, sig *fleet.Signed) {
 	slots, _ := ctx.Value(updateSlots{}).(chan struct{})
-	if slots == nil || sig == nil || ctx.Err() != nil || operationActive(base) {
+	if drainingUpdate(ctx) || slots == nil || sig == nil || ctx.Err() != nil || operationActive(base) {
 		return
 	}
 	// Reserve the scheduler slot until the OS updater returns.
@@ -230,10 +240,24 @@ func updateIdle(base string) bool {
 	return true
 }
 
+// Downloads do not hold the gate. Check again under the exclusive lock
+// just before replacing either executable, including on an unpaired timer.
+func idleUpdateGate(base string) (*os.File, error) {
+	f, err := operationGate(base, true)
+	if err != nil {
+		return nil, err
+	}
+	if !updateIdle(base) {
+		f.Close()
+		return nil, filelock.ErrBusy
+	}
+	return f, nil
+}
+
 func scheduledUpdate(ctx context.Context, out io.Writer) error {
 	layout, err := installedSetupLayout()
 	if err != nil {
-		return update.RunAutomatic(ctx, Version, out)
+		return err
 	}
 	base := layout.config
 	path := base + ".last-update"
@@ -243,10 +267,8 @@ func scheduledUpdate(ctx context.Context, out io.Writer) error {
 	}
 	pending := rec.State == "requested" && time.Since(rec.At) < updateTimeout
 	a, err := readConnection(base)
-	if os.IsNotExist(err) && !pending {
-		return update.RunAutomatic(ctx, Version, out)
-	}
-	if err != nil {
+	unpaired := os.IsNotExist(err) && !pending
+	if err != nil && !unpaired {
 		return err
 	}
 	if !pending {
@@ -262,13 +284,13 @@ func scheduledUpdate(ctx context.Context, out io.Writer) error {
 			}
 		}()
 		_, err = update.RunPairedAutomatic(ctx, Version, out, func() error {
-			if !updateIdle(base) {
-				return errPolicy
-			}
 			var lockErr error
-			gate, lockErr = operationGate(base, true)
+			gate, lockErr = idleUpdateGate(base)
 			return lockErr
 		})
+		if errors.Is(err, filelock.ErrBusy) {
+			return nil
+		}
 		return err
 	}
 	grant := updateGrant(controls(base, a), updatePolicy(base))
@@ -276,6 +298,10 @@ func scheduledUpdate(ctx context.Context, out io.Writer) error {
 	if err != nil || rec.Agent != a.ID || rec.ID != x.ID || rec.Nonce != x.Nonce {
 		rec.State = "refused"
 		return errors.Join(errPolicy, privateWrite(path, rec))
+	}
+	if operationActive(base) || !updateIdle(base) {
+		rec.State = "refused"
+		return privateWrite(path, rec)
 	}
 	rec.State = "running"
 	if err = privateWrite(path, rec); err != nil {
@@ -301,7 +327,7 @@ func scheduledUpdate(ctx context.Context, out io.Writer) error {
 			return err
 		}
 		var e error
-		gate, e = operationGate(base, true)
+		gate, e = idleUpdateGate(base)
 		if e != nil {
 			return errPolicy
 		}

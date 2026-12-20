@@ -126,6 +126,12 @@ func (a connection) exchange(ctx context.Context, enroll bool, in, out any) (boo
 	// An older console strictly rejects unknown fields. Retry the original
 	// reporting protocol in stages without optional metadata and grants.
 	if r.StatusCode == http.StatusBadRequest && !enroll {
+		if report, ok := in.(fleet.Report); ok && report.Update != nil && report.Update.Pending {
+			u := *report.Update
+			u.Pending = false
+			report.Update = &u
+			return a.exchange(ctx, false, report, out)
+		}
 		if report, ok := in.(fleet.Report); ok && stripCLIExtensions(&report) {
 			return a.exchange(ctx, false, report, out)
 		}
@@ -488,10 +494,18 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 	}
 	if slots, _ := ctx.Value(updateSlots{}).(chan struct{}); apply && slots != nil {
 		report.Update = updateStatus(base, a, running || len(slots) > 0)
+		if drainingUpdate(ctx) {
+			report.Update.Busy, report.Update.Pending = true, true
+			for i := range report.Plans {
+				if l := report.Plans[i].Live; l != nil {
+					l.Ready = false
+				}
+			}
+		}
 	}
 	limitSourceMetadata(&report)
 	boundConsoleReport(&report)
-	if apply && !a.ObserveOnly {
+	if apply && !a.ObserveOnly && !drainingUpdate(ctx) {
 		advertiseCatalog(base, a, &report)
 	}
 	var reply fleet.Answer
@@ -511,6 +525,8 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 		return false, errPolicy
 	}
 	now := time.Now()
+	// Heartbeats and certificate renewal continue, but accept no new work.
+	apply = apply && !drainingUpdate(ctx)
 	if apply {
 		if reply.Inquiry != nil && !current.ObserveOnly && report.Explore != "" {
 			queueCatalog(ctx, base, current, *reply.Inquiry)

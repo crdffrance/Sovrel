@@ -732,6 +732,13 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			selection += "/" + relative
 		}
 	}
+	if cmd == "backup" && !dry && !configure {
+		writer, e := reserveBackup(ctx, c.CacheDir)
+		if e != nil {
+			return e
+		}
+		defer writer.Close()
+	}
 	if cmd == "backup" && filesOnly && all && !dry {
 		for _, job := range c.Jobs {
 			if job.Database == nil && job.Capture == nil && job.Path == "" {
@@ -1334,7 +1341,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		observation(ctx, "", "skipped", skippedDelegated, false)
 	}
 	observer, _ := ctx.Value(progressObserverKey{}).(func(OperationProgress))
-	for _, j := range jobs {
+	for jobIndex, j := range jobs {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -1455,6 +1462,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		progress.finish(e == nil, stats)
 		journal.progress = nil
 		journal.mu.Unlock()
+		if errors.Is(e, engine.ErrCacheBusy) && jobIndex == 0 {
+			return localBackupBusy{e}
+		}
 		if e != nil {
 			observation(ctx, j.Name, faultCode(e), 0, true)
 			msg := fmt.Errorf("%s: %w", j.Name, e)

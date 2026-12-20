@@ -11,6 +11,7 @@ import (
 type UpdateStatus struct {
 	Policy, Grant string
 	Busy          bool
+	Pending       bool `json:",omitempty"`
 	Request       int64
 	Result        string
 }
@@ -18,6 +19,9 @@ type UpdateStatus struct {
 func (u *UpdateStatus) Valid() bool {
 	if u == nil {
 		return true
+	}
+	if u.Pending && !u.Busy {
+		return false
 	}
 	switch u.Policy {
 	case "stable", "preview":
