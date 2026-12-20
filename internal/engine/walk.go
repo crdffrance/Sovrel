@@ -160,7 +160,7 @@ func sourceEntry(name string, info os.FileInfo) model.Entry {
 type walker struct {
 	retryChanged    bool
 	info            func(string)
-	prefetch        func(string, []fs.DirEntry) error
+	batch           func([]sourceItem, func(sourceItem, error) error) error
 	protected       protectedPaths
 	emit            func(sourceItem) error
 	note            func(name, reason string) error
@@ -171,12 +171,7 @@ type walker struct {
 
 // WalkDir reports directory listing failures after it visits the directory.
 // Retry a share or file lock there just as we do when opening file contents.
-type batchEntry struct {
-	fs.DirEntry
-	batch []fs.DirEntry
-}
 type sourceDirectoryFS struct {
-	batch bool
 	fs.FS
 	ctx context.Context
 }
@@ -185,21 +180,6 @@ func (s sourceDirectoryFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	entries, err := retrySourceLock(s.ctx, func() ([]fs.DirEntry, error) {
 		return fs.ReadDir(s.FS, name)
 	})
-	if s.batch && err == nil {
-		for i := 0; i < len(entries); {
-			if !entries[i].Type().IsRegular() {
-				i++
-				continue
-			}
-			start := i
-			for i < len(entries) && i-start < 128 && entries[i].Type().IsRegular() {
-				i++
-			}
-			if i-start >= 8 {
-				entries[start] = batchEntry{entries[start], entries[start:i]}
-			}
-		}
-	}
 	return entries, err
 }
 
@@ -267,17 +247,33 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	}
 	var changed changedFiles
 	w.dirs = nil
-	e = fs.WalkDir(sourceDirectoryFS{FS: root.FS(), ctx: ctx, batch: w.prefetch != nil && !r.Cautious}, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+	// Only selected, fully checked items reach the read workers. Consume the
+	// batch before a directory boundary, retry pass or closing the root.
+	handle := func(item sourceItem, err error) error {
+		if err != nil && w.retryChanged && item.Entry.Kind == "file" && !item.Frozen && !item.Cloud && changed.deferRead(item.Rel, err) {
+			return nil
+		}
+		if item.Entry.Kind == "file" && w.skipSourceIssue(item.Entry.Path, fileReadIssue(err)) {
+			return nil
+		}
+		return err
+	}
+	var batch []sourceItem
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		err := w.batch(batch, handle)
+		clear(batch)
+		batch = batch[:0]
+		return err
+	}
+	e = fs.WalkDir(sourceDirectoryFS{FS: root.FS(), ctx: ctx}, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		name := path.Join(r.Name, rel)
 		abs := filepath.Join(logical, filepath.FromSlash(rel))
-		if batch, ok := d.(batchEntry); ok && walkErr == nil {
-			if err := w.prefetch(filepath.Dir(abs), batch.batch); err != nil {
-				return err
-			}
-		}
 		for len(w.dirs) > 0 && !strings.HasPrefix(name, w.dirs[len(w.dirs)-1].Entry.Path+"/") {
 			w.dirs = w.dirs[:len(w.dirs)-1]
 		}
@@ -436,21 +432,30 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			w.dirs = append(w.dirs, item)
 			return nil
 		}
+		small := w.batch != nil && !item.Cautious && entry.Kind == "file" && entry.Size >= 0 && entry.Size <= smallFileLimit && hardlinkCount(info) == 1
+		if !small || len(w.dirs) > 0 {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
 		for _, parent := range w.dirs {
 			if e := w.emit(parent); e != nil {
 				return e
 			}
 		}
 		w.dirs = nil
-		err := w.emit(item)
-		if err != nil && w.retryChanged && entry.Kind == "file" && !item.Frozen && !item.Cloud && changed.deferRead(rel, err) {
+		if small {
+			batch = append(batch, item)
+			if len(batch) == smallBatchSize {
+				return flush()
+			}
 			return nil
 		}
-		if entry.Kind == "file" && w.skipSourceIssue(name, fileReadIssue(err)) {
-			return nil
-		}
-		return err
+		return handle(item, w.emit(item))
 	})
+	if e == nil {
+		e = flush()
+	}
 	if e != nil {
 		return fmt.Errorf("scan %s: %w", r.Name, e)
 	}

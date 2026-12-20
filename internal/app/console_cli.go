@@ -38,17 +38,16 @@ type cliJournal struct {
 	Events      []fleet.Event
 }
 type cliObserver struct {
-	mu               sync.Mutex
-	closed           bool
-	externalProgress bool
-	state            daemonState
-	record           cliJournal
-	path             string
-	lock             *os.File
-	rate             TransferRate
-	feed             *cliFeed
-	host             string
-	last             time.Time
+	mu     sync.Mutex
+	closed bool
+	state  daemonState
+	record cliJournal
+	path   string
+	lock   *os.File
+	rate   TransferRate
+	feed   *cliFeed
+	host   string
+	last   time.Time
 }
 
 func cliSlot(cache string, n int) string {
@@ -103,8 +102,7 @@ func startCLIReport(ctx context.Context, base, path string, c Config, task strin
 		return ctx, nil
 	}
 	now := time.Now().UTC()
-	parentObserver, _ := ctx.Value(progressObserverKey{}).(func(OperationProgress))
-	o := &cliObserver{host: c.Host, externalProgress: parentObserver != nil}
+	o := &cliObserver{host: c.Host}
 	var target cliTarget
 	if _, err := os.Lstat(base + ".connection"); os.IsNotExist(err) {
 		if filepath.Base(base) != "config.yaml" {
@@ -195,17 +193,6 @@ func (o *cliObserver) open(base, path string, c Config, task string, jobs []mode
 		return true
 	}
 	return false
-}
-
-// Waiting for enrollment alone must not add a full source walk. A caller
-// such as the desktop or daemon, or an active console, still needs totals.
-func (o *cliObserver) wantsEstimate() bool {
-	if o == nil || o.externalProgress {
-		return true
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.record.Active != nil
 }
 
 func (o *cliObserver) progress(p OperationProgress) {

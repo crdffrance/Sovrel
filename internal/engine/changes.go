@@ -2,19 +2,23 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
-	"sovrel.local/sovrel/internal/model"
 	"strings"
+
+	"sovrel.local/sovrel/internal/model"
 )
 
 // Only digests are cached. An alert lives in the authenticated manifest,
 // independently of the cache, even after subsequent normal backups.
 type changeIndex struct {
+	pages                 [][]byte
 	key                   string
 	previous              map[uint64]uint64
 	rows                  []byte
@@ -47,6 +51,10 @@ func (x *changeIndex) add(e model.Entry) {
 	name := shortHash(e.Path)
 	content := shortHash(strings.Join(e.Chunks, "") + e.Target)
 	ext := shortHash(strings.ToLower(path.Ext(e.Path)))
+	if len(x.rows) == changePageSize {
+		x.pages = append(x.pages, x.rows)
+		x.rows = make([]byte, 0, changePageSize)
+	}
 	x.rows = binary.LittleEndian.AppendUint64(x.rows, name)
 	x.rows = binary.LittleEndian.AppendUint64(x.rows, content)
 	x.rows = binary.LittleEndian.AppendUint64(x.rows, ext)
@@ -89,7 +97,10 @@ func (x *changeIndex) load(data []byte) {
 	x.count = len(data) / 24
 	x.previous = make(map[uint64]uint64, x.count)
 	x.extensions = make(map[uint64]int)
-	x.rows = make([]byte, 0, len(data))
+	x.rows = make([]byte, 0, min(len(data), changePageSize))
+	x.loadRows(data)
+}
+func (x *changeIndex) loadRows(data []byte) {
 	for len(data) >= 24 {
 		x.previous[binary.LittleEndian.Uint64(data)] = binary.LittleEndian.Uint64(data[8:])
 		x.extensions[binary.LittleEndian.Uint64(data[16:])]--
@@ -139,13 +150,17 @@ func (b *writer) beginChanges(ctx context.Context) error {
 	err := b.cache.tx.QueryRowContext(ctx, "SELECT data FROM change_index WHERE id=?", x.key).Scan(&data)
 	if err == nil {
 		data, err = b.v.Open("changes/"+x.key, data)
-		if err != nil || len(data)%24 != 0 {
+		if err != nil {
 			return errors.New("invalid change index")
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	x.load(data)
+	if len(data)%24 == 0 {
+		x.load(data)
+	} else if err := b.loadChangePages(ctx, x, data); err != nil {
+		return err
+	}
 	b.changes = x
 	return nil
 }
@@ -154,10 +169,77 @@ func (b *writer) saveChanges() error {
 	if x == nil || b.snap.OmittedEntries() != 0 {
 		return nil
 	}
-	data, err := b.v.Seal("changes/"+x.key, x.rows)
+	tx, err := b.cache.db.BeginTx(b.ctx, nil)
 	if err != nil {
 		return err
 	}
-	_, err = b.cache.db.ExecContext(b.ctx, "INSERT OR REPLACE INTO change_index(id,data) VALUES(?,?)", x.key, data)
-	return err
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(b.ctx, "DELETE FROM change_pages WHERE job=?", x.key); err != nil {
+		return err
+	}
+	record := x.rows
+	if len(x.pages) > 0 {
+		// Bind each page to this generation, job and position. Never expose a
+		// new baseline until every page and the authenticated header commit.
+		var nonce [16]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return err
+		}
+		generation := hex.EncodeToString(nonce[:])
+		record = []byte(changeHeader + generation)
+		record = binary.LittleEndian.AppendUint64(record, uint64(len(x.pages))*changePageSize+uint64(len(x.rows)))
+		for i, page := range append(x.pages, x.rows) {
+			encrypted, err := b.v.Seal(changeDomain(x.key, generation, i), page)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(b.ctx, "INSERT INTO change_pages(job,part,data) VALUES(?,?,?)", x.key, i, encrypted); err != nil {
+				return err
+			}
+		}
+	}
+	data, err := b.v.Seal("changes/"+x.key, record)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(b.ctx, "INSERT OR REPLACE INTO change_index(id,data) VALUES(?,?)", x.key, data); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// A legacy baseline is exactly 24 bytes per file. Keep that representation
+// for small jobs. A 44-million-file baseline exceeds SQLite's single-value
+// limit. Only the local cache uses this format, never the backup repository.
+const changePageSize = 24 * (1 << 18)
+const changeHeader = "paged-v1:"
+
+func changeDomain(job, generation string, i int) string {
+	return fmt.Sprintf("change-page/%s/%s/%d", job, generation, i)
+}
+func (b *writer) loadChangePages(ctx context.Context, x *changeIndex, record []byte) error {
+	invalid := errors.New("invalid change index")
+	if len(record) != len(changeHeader)+32+8 || string(record[:len(changeHeader)]) != changeHeader {
+		return invalid
+	}
+	generation := string(record[len(changeHeader) : len(record)-8])
+	remaining := binary.LittleEndian.Uint64(record[len(record)-8:])
+	if remaining <= changePageSize || remaining%24 != 0 {
+		return invalid
+	}
+	x.load(nil)
+	for i := 0; remaining > 0; i++ {
+		var raw []byte
+		if err := b.cache.tx.QueryRowContext(ctx, "SELECT data FROM change_pages WHERE job=? AND part=?", x.key, i).Scan(&raw); err != nil {
+			return fmt.Errorf("load change index: %w", err)
+		}
+		data, err := b.v.Open(changeDomain(x.key, generation, i), raw)
+		if err != nil || uint64(len(data)) != min(remaining, uint64(changePageSize)) {
+			return invalid
+		}
+		x.count += len(data) / 24
+		x.loadRows(data)
+		remaining -= uint64(len(data))
+	}
+	return nil
 }

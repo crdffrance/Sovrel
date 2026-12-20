@@ -1373,7 +1373,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				count, total = loadProgressEstimate(cache, j.Name)
 				cachedEstimate = count > 0 || total > 0
 			}
-			if estimate || observer != nil && !cachedEstimate && manual.wantsEstimate() {
+			// Observers can display live counts without an extra source walk.
+			if estimate {
 				journal.info("Indexing sources for %s...", j.Name)
 				var estimateErr error
 				count, total, estimateErr = engine.Estimate(ctx, opt, j)

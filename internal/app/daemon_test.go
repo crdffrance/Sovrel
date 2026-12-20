@@ -269,7 +269,7 @@ func TestDaemonRunsBackupAndStopsCleanly(t *testing.T) {
 	transferring := make(chan struct{})
 	resume := make(chan struct{})
 	ctx = WithOperationProgress(ctx, func(p OperationProgress) {
-		if p.Phase == PhaseBackup && p.Done == 0 && p.Total > 0 {
+		if p.Phase == PhaseBackup && p.Done == 0 && p.Total == 0 && !p.Estimated {
 			select {
 			case <-transferring:
 				return
@@ -292,7 +292,7 @@ func TestDaemonRunsBackupAndStopsCleanly(t *testing.T) {
 	}
 	plan, err := ReadDesktopPlan(configFile)
 	if err != nil || !plan.AgentRunning || plan.ActiveTask != "backup" || plan.BackupProgress == nil ||
-		plan.BackupProgress.Phase != PhaseBackup || plan.BackupProgress.Total != int64(len("scheduled content")) {
+		plan.BackupProgress.Phase != PhaseBackup || plan.BackupProgress.Total != 0 || plan.BackupProgress.Estimated {
 		t.Fatalf("desktop did not read the running backup: %+v, %v", plan, err)
 	}
 	close(resume)

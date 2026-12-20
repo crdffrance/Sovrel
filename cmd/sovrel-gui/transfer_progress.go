@@ -45,3 +45,11 @@ func transferTimeLeft(seconds float64) string {
 		return tr("About %ds left in this step", remaining)
 	}
 }
+
+func transferDetails(p app.OperationProgress, speed app.TransferSpeed, now time.Time) string {
+	text := transferSummary(p, speed.At(now))
+	if text != "" && p.Phase == app.PhaseBackup && speed.FilesPerSecond >= 1 {
+		text += " · " + countLabel(int64(math.Round(speed.FilesPerSecond)), "file") + "/s"
+	}
+	return text
+}

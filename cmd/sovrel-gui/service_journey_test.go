@@ -67,10 +67,14 @@ func TestDesktopServiceBackupRestoreJourney(t *testing.T) {
 	if _, err := s.BackupNow(); err != nil {
 		t.Fatal(err)
 	}
+	// The first pass has no estimate. It reports processed bytes on save
+	// and the next backup can use that size without scanning ahead.
 	if !slices.ContainsFunc(progress, func(p app.OperationProgress) bool {
-		return p.Phase == app.PhaseBackup && p.Done == 0 && p.Total == int64(len("first version")) && p.Estimated
+		return p.Phase == app.PhaseBackup && p.Total == 0 && !p.Estimated
+	}) || !slices.ContainsFunc(progress, func(p app.OperationProgress) bool {
+		return p.Phase == app.PhaseSaved && p.Stats.ProcessedBytes == int64(len("first version"))
 	}) {
-		t.Fatal("first desktop backup did not report its estimated size")
+		t.Fatal("missing single-pass progress or saved size")
 	}
 	if _, err := s.Verify(true); err != nil {
 		t.Fatal(err)

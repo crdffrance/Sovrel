@@ -489,7 +489,7 @@ func (u *desktopUI) renderScheduledBackup(state app.DesktopPlanState) {
 		progress := sample.Operation()
 		text, fraction, known = progressPresentation(progress)
 		now := time.Now()
-		speed = transferSummary(progress, sample.Speed.At(now))
+		speed = transferDetails(progress, sample.Speed, now)
 		u.fx.scheduled.update(progress, now, sample.Speed.At(now), false)
 	} else {
 		u.fx.scheduled.reset()

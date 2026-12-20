@@ -65,16 +65,19 @@ func reportOperation(ctx context.Context, event OperationProgress) {
 }
 
 type backupProgress struct {
-	feed   *cliFeed
-	sql    *sqlMeter
-	notify func(model.Stats)
-	sink   string
-	out    io.Writer
-	job    string
-	start  time.Time
-	last   time.Time
-	files  int64
-	bytes  int64
+	sampleAt                             time.Time
+	sampleFiles, sampleBytes, sampleSent int64
+	speeds                               string
+	feed                                 *cliFeed
+	sql                                  *sqlMeter
+	notify                               func(model.Stats)
+	sink                                 string
+	out                                  io.Writer
+	job                                  string
+	start                                time.Time
+	last                                 time.Time
+	files                                int64
+	bytes                                int64
 	terminalMode
 	approx     bool
 	lineActive bool
@@ -172,6 +175,25 @@ func shortPath(path string, width int) string {
 	return "…" + string(name[len(name)-width+1:])
 }
 
+// Keep a recent window so cache reuse and compression cannot be mistaken
+// for a slow upload. No fabricated throughput during waits or retries.
+func (p *backupProgress) rates(now time.Time, st model.Stats) string {
+	if p.sampleAt.IsZero() {
+		p.sampleAt = p.start
+	}
+	elapsed := now.Sub(p.sampleAt)
+	if elapsed >= time.Second {
+		seconds := elapsed.Seconds()
+		perSec := func(delta int64) string { return readableBytes(int64(float64(max(0, delta))/seconds)) + "/s" }
+		p.speeds = fmt.Sprintf("%.0f files/s · processed %s · sent %s", float64(max(0, st.Files-p.sampleFiles))/seconds, perSec(st.ProcessedBytes-p.sampleBytes), perSec(st.UploadedBytes-p.sampleSent))
+		p.sampleAt, p.sampleFiles, p.sampleBytes, p.sampleSent = now, st.Files, st.ProcessedBytes, st.UploadedBytes
+	}
+	if p.speeds == "" {
+		return "measuring"
+	}
+	return p.speeds
+}
+
 func (p *backupProgress) update(st model.Stats) {
 	p.feed.progress(p, st)
 	if p.sql != nil {
@@ -209,8 +231,7 @@ func (p *backupProgress) update(st model.Stats) {
 			files = fmt.Sprintf("%d/%d file%s", st.Files, p.files, pluralSuffix(p.files))
 		}
 	}
-	seconds := math.Max(1, time.Since(p.start).Seconds())
-	rate := readableBytes(int64(float64(st.UploadedBytes)/seconds)) + "/s"
+	rate := p.rates(p.last, st)
 	if p.terminal {
 		bar := "[<=>]"
 		percentage := " -- "
@@ -241,9 +262,9 @@ func (p *backupProgress) update(st model.Stats) {
 		}
 	} else {
 		if p.logLine != nil {
-			p.logLine("Backup %s: %s read  %s  uploaded %s (%s)", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
+			p.logLine("Backup %s: %s processed  %s  uploaded %s (%s)", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
 		} else {
-			fmt.Fprintf(p.out, "Backup %s: %s read  %s  uploaded %s (%s)\n", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
+			fmt.Fprintf(p.out, "Backup %s: %s processed  %s  uploaded %s (%s)\n", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
 		}
 	}
 }

@@ -24,7 +24,9 @@ import (
 // All cache writes for a backup are batched in one transaction. Losing them
 // after a crash only costs a rescan of the repository's authenticated indexes.
 type cache struct {
-	prefetched               map[string][]byte
+	prefetched               map[string]*cachedFile
+	batchChunks              map[string]bool
+	fileWrites               []any
 	db                       *sql.DB
 	tx                       *sql.Tx
 	known, lookup, save, add *sql.Stmt
@@ -155,10 +157,20 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 		return nil, e
 	}
 	db.SetMaxOpenConns(1)
-	c := &cache{db: db, residentLimit: residentLimit(parallel.MemoryBudget())}
+	memory := parallel.MemoryBudget()
+	c := &cache{db: db, residentLimit: residentLimit(memory)}
+	// Keep frequently accessed B-tree pages resident for large, randomly
+	// keyed file indexes. This connection-local hint changes no durable settings.
+	if kib := min(memory/(64*1024), uint64(64*1024)); kib > 2048 {
+		if _, e = db.ExecContext(ctx, fmt.Sprintf("PRAGMA cache_size=-%d", kib)); e != nil {
+			db.Close()
+			return nil, e
+		}
+	}
 	if _, e = db.ExecContext(ctx, `
  PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS change_index(id TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
+ CREATE TABLE IF NOT EXISTS change_pages(job TEXT NOT NULL,part INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(job,part)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS packs(id TEXT PRIMARY KEY) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS chunks(id TEXT NOT NULL, pack TEXT NOT NULL, PRIMARY KEY(id,pack)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS chunk_pack ON chunks(pack);
@@ -264,6 +276,9 @@ func (c *cache) warmIndex(ctx context.Context) error {
 }
 
 func (c *cache) has(ctx context.Context, id string) (bool, error) {
+	if found, ok := c.batchChunks[id]; ok {
+		return found, nil
+	}
 	c.probes++
 	if c.small == nil && (c.probes == 2048 || c.probes == 32768) {
 		if err := c.warmIndex(ctx); err != nil {
@@ -304,6 +319,13 @@ func (c *cache) register(ctx context.Context, id string, index map[string]int64)
 		if len(args) > 0 {
 			if err := c.addBatch(ctx, args); err != nil {
 				return err
+			}
+		}
+	}
+	if c.batchChunks != nil {
+		for chunk := range index {
+			if _, ok := c.batchChunks[chunk]; ok {
+				c.batchChunks[chunk] = true
 			}
 		}
 	}
@@ -486,24 +508,23 @@ func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileS
 	if c.cold {
 		return nil, false, nil
 	}
-	cipher, hit := c.prefetched[id]
-	var e error
+	f, hit := c.prefetched[id]
 	if !hit {
-		e = c.lookup.QueryRowContext(ctx, id).Scan(&cipher)
+		var cipher []byte
+		err := c.lookup.QueryRowContext(ctx, id).Scan(&cipher)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		f, err = decodeFile(v, id, cipher)
+		if err != nil {
+			return nil, false, err
+		}
 	}
-	if errors.Is(e, sql.ErrNoRows) {
+	if f == nil {
 		return nil, false, nil
-	}
-	if e != nil {
-		return nil, false, e
-	}
-	data, e := v.Open("cache/"+id, cipher)
-	if e != nil {
-		return nil, false, fmt.Errorf("unauthenticated local cache record: %w", e)
-	}
-	var f cachedFile
-	if e = json.Unmarshal(data, &f); e != nil {
-		return nil, false, e
 	}
 	if f.Stat != st {
 		return nil, false, nil
@@ -547,6 +568,10 @@ func (c *cache) saveFile(ctx context.Context, v *vault.Vault, id string, st file
 		return e
 	}
 	delete(c.prefetched, id)
+	if c.fileWrites != nil && len(cipher) <= 8192 {
+		c.fileWrites = append(c.fileWrites, id, cipher)
+		return nil
+	}
 	_, e = c.save.ExecContext(ctx, id, cipher)
 	return e
 }

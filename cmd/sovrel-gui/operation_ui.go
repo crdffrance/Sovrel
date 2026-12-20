@@ -420,7 +420,7 @@ func (u *desktopUI) presentProgress(progress app.OperationProgress, now time.Tim
 	}
 	u.transfer.Update(progress, now)
 	rate := u.transfer.Speed().At(now)
-	u.showTransfer(transferSummary(progress, rate))
+	u.showTransfer(transferDetails(progress, u.transfer.Speed(), now))
 	u.fx.manual.update(progress, now, rate, true)
 	u.updateTaskbar(fraction, known, true)
 	if u.tray != nil {
