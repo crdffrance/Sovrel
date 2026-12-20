@@ -1341,13 +1341,16 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		observation(ctx, "", "skipped", skippedDelegated, false)
 	}
 	observer, _ := ctx.Value(progressObserverKey{}).(func(OperationProgress))
+	future := futureJobBytes(cache, jobs, opt)
+	var completedBytes int64
 	for jobIndex, j := range jobs {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		jobStarted := time.Now()
 		var count, total int64
-		var cachedEstimate bool
+		var cachedEstimate, rebuild bool
+		var inventory fileInventory
 		reportOperation(ctx, OperationProgress{Phase: PhasePrepare, Job: j.Name, consoleTotal: len(jobs)})
 		if j.Capture != nil {
 			journal.info("Preparing %s for %s...", j.Capture.Kind, j.Name)
@@ -1369,22 +1372,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				}
 			}
 		} else {
-			if !estimate {
-				count, total = loadProgressEstimate(cache, j.Name)
-				cachedEstimate = count > 0 || total > 0
-			}
-			// Observers can display live counts without an extra source walk.
-			if estimate {
-				journal.info("Indexing sources for %s...", j.Name)
-				var estimateErr error
-				count, total, estimateErr = engine.Estimate(ctx, opt, j)
-				if estimateErr != nil {
-					observation(ctx, j.Name, "estimate", 0, false)
-					journal.warn("Size estimate unavailable: %v", estimateErr)
-				} else {
-					journal.info("Index complete: %d file%s, about %s.", count, pluralSuffix(count), readableBytes(total))
-				}
-			}
+			inventory = newFileInventory(cache, j, opt, journal)
+			previous := inventory.prepare(ctx, opt, j, estimate)
+			count, total = previous.Files, previous.Bytes
+			cachedEstimate = count > 0 || total > 0
+			rebuild = previous.Pending && !estimate
 		}
 		journal.info("Preparing cache and backing up %s...", j.Name)
 		var snap model.Snapshot
@@ -1392,6 +1384,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		var e error
 		progress := newBackupProgress(log, j.Name, count, total)
 		progress.approx = cachedEstimate
+		if future != nil {
+			progress.overall = true
+			progress.before, progress.after = completedBytes, future[jobIndex]
+		}
 		progress.feed = journal.feed
 		if c.Repository.Bucket != "" && c.Replica == nil {
 			progress.sink = "S3"
@@ -1403,6 +1399,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			journal.writeLocked("INFO", cyan, format, args...)
 		}
 		journal.progress = progress
+		emitBackup := func(stats model.Stats) {
+			journal.mu.Lock()
+			size := progress.bytes
+			journal.mu.Unlock()
+			observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: size, Estimated: size > 0})
+		}
 		lastSample := time.Now()
 		// During a cold rebuild the agent may spend minutes loading indexes.
 		// Use a separate unit and reset the rate clock before transferring.
@@ -1410,9 +1412,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		opt.CacheProgress = func(done, indexes int) {
 			now := time.Now()
 			if done == indexes {
+				if indexes > 0 {
+					journal.info("Backup indexes synchronized for %s (%d/%d).", j.Name, done, indexes)
+				}
+				if j.Database == nil && j.Capture == nil {
+					journal.info("Scanning files and backing up %s...", j.Name)
+				}
 				progress.start, lastSample = now, now
 				if observer != nil {
-					observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Total: total, Estimated: total > 0})
+					emitBackup(model.Stats{})
 				}
 				return
 			}
@@ -1431,6 +1439,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		committing := false
 		opt.BeforeCommit = func() {
 			committing = true
+			journal.info("Saving restore point for %s...", j.Name)
 			reportOperation(ctx, OperationProgress{Phase: PhaseCommit, Job: j.Name})
 		}
 		// SQL capture and repository processing can report concurrently.
@@ -1443,14 +1452,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			defer samples.Unlock()
 			if !committing && time.Since(lastSample) >= 500*time.Millisecond {
 				lastSample = time.Now()
-				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: total, Estimated: total > 0})
+				emitBackup(stats)
 			}
 		}
 		var relay *cliSamples
 		if manual != nil {
-			relay = &cliSamples{emit: func(st model.Stats) {
-				observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: st, Done: st.ProcessedBytes, Total: total, Estimated: total > 0})
-			}}
+			relay = &cliSamples{emit: emitBackup}
 			progress.notify = relay.update
 			before := opt.BeforeCommit
 			opt.BeforeCommit = func() {
@@ -1463,7 +1470,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			if progress.sql != nil {
 				stats.SQLExportedBytes = progress.sql.bytes.Load()
 			}
-			if j.Database == nil || stats.ProcessedBytes > 0 || progress.sql != nil {
+			if !committing && (j.Database == nil || stats.ProcessedBytes > 0 || progress.sql != nil) {
 				progress.update(stats)
 			}
 			journal.mu.Unlock()
@@ -1474,8 +1481,26 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			if e == nil && j.Database.PITRBase == "" {
 				recordCapture(ctx, snap.Created)
 			}
-		} else {
+		} else if j.Capture != nil {
 			snap, stats, e = engine.Backup(ctx, s, v, opt, j)
+		} else {
+			stop := func() {}
+			if rebuild {
+				stop = inventory.rebuild(ctx, opt, j, progress)
+			}
+			fileOpt := opt
+			fileOpt.SourceScanned = func(st model.Stats) {
+				stop()
+				if st.SkippedSourceEntries == 0 && st.SkippedLockedFiles == 0 {
+					inventory.save(progressEstimate{Files: st.Files, Bytes: st.ProcessedBytes})
+				} else if inventory.previous().Pending {
+					// A partial backup is not an interrupted walk. Avoid an
+					// extra metadata pass on every run of a partial source.
+					inventory.save(progressEstimate{})
+				}
+			}
+			snap, stats, e = engine.Backup(ctx, s, v, fileOpt, j)
+			stop()
 		}
 		if relay != nil {
 			relay.stop()
@@ -1488,6 +1513,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return localBackupBusy{e}
 		}
 		if e != nil {
+			future = nil
 			observation(ctx, j.Name, faultCode(e), 0, true)
 			msg := fmt.Errorf("%s: %w", j.Name, e)
 			journal.warn("Backup %s stopped: %v", j.Name, e)
@@ -1496,6 +1522,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				break // The session could not be recovered safely.
 			}
 			continue
+		}
+		if future != nil {
+			completedBytes += stats.ProcessedBytes
+			if completedBytes < 0 {
+				future = nil
+			}
 		}
 		if livePick.Check {
 			targets[snap.ID] = true
@@ -1511,8 +1543,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if e := recordBackup(c, snap, stats); e != nil {
 			journal.warn("Could not save local protection history: %v", e)
 		}
-		if e := saveProgressEstimate(cache, j.Name, stats.Files, stats.ProcessedBytes, time.Since(jobStarted)); e != nil {
-			journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
+		if j.Database != nil || j.Capture != nil {
+			if e := saveProgressEstimate(cache, j.Name, stats.Files, stats.ProcessedBytes, time.Since(jobStarted)); e != nil {
+				journal.warn("Could not save progress estimate for %s: %v", j.Name, e)
+			}
 		}
 		if j.Database != nil {
 			if j.Database.PITRBase == "" {

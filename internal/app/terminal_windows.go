@@ -30,3 +30,11 @@ func supportsANSI(f *os.File) bool {
 	}
 	return isatty.IsCygwinTerminal(f.Fd())
 }
+
+func terminalColumns(f *os.File) int {
+	var info windows.ConsoleScreenBufferInfo
+	if windows.GetConsoleScreenBufferInfo(windows.Handle(f.Fd()), &info) == nil {
+		return int(info.Window.Right) - int(info.Window.Left) + 1
+	}
+	return 0
+}

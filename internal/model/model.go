@@ -91,6 +91,7 @@ type Options struct {
 	CacheProgress           func(done, total int) // authenticated index count, not source bytes
 	Progress                func(Stats)
 	PaceSource              func(context.Context, int) error
+	SourceScanned           func(Stats) // complete file walk, before draining uploads
 	BeforeCommit            func()
 	Debug                   func(string)
 	Dump                    func(context.Context, Job, func(io.Reader, time.Time) error) error

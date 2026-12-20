@@ -25,7 +25,9 @@ func TestTerminalFiltersBeforeTransport(t *testing.T) {
 	journal.info("Index complete: %d file%s, about %s.", 1, "", secret)
 	p := backupProgress{out: io.Discard, job: secret, feed: f, start: time.Now()}
 	p.update(model.Stats{CurrentPath: secret, ProcessedBytes: 42, Files: 2})
-	if len(f.queue) != 5 {
+	p.logLine = journal.info
+	p.finish(true, model.Stats{CurrentPath: secret, ProcessedBytes: 42, ReusedBytes: 42, Files: 2})
+	if len(f.queue) != 6 {
 		t.Fatal("missing filtered events", len(f.queue))
 	}
 	for len(f.queue) > 0 {
