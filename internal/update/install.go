@@ -362,8 +362,12 @@ func (c *Client) Apply(ctx context.Context, candidate *Candidate, target string)
 	if err != nil || stagedVersion != candidate.Tag {
 		return errors.New("signed archive contains an executable with the wrong version")
 	}
-	if err = c.preflight(ctx, staged); err != nil {
+	replacement, err := c.guardSwap(ctx, staged)
+	if err != nil {
 		return err
+	}
+	if replacement != nil {
+		defer replacement.Close()
 	}
 	return replaceWithBackup(ctx, target, staged, candidate.Tag)
 }

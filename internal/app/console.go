@@ -462,6 +462,13 @@ func syncConsole(ctx context.Context, base string, a connection) (bool, error) {
 	return syncReport(ctx, base, a, true)
 }
 
+// Match the console's start guard. A ready CLI status reads committed
+// headers without taking a repository lock. All tasks, including status,
+// still prevent a console update via running and Report.CanUpdate.
+func blocksImmediateBackup(p fleet.Status) bool {
+	return p.Task != "" && !(p.Task == "status" && p.Live != nil && p.Live.Origin == "cli" && p.Live.Ready)
+}
+
 func syncReport(ctx context.Context, base string, a connection, apply bool) (bool, error) {
 	host, _ := os.Hostname()
 	report := fleet.Report{Host: host, Platform: runtime.GOOS, Version: Version}
@@ -493,7 +500,7 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 		report.Plans = append(report.Plans, status)
 	}
 	if slots, _ := ctx.Value(updateSlots{}).(chan struct{}); apply && slots != nil {
-		report.Update = updateStatus(base, a, running || len(slots) > 0)
+		report.Update = updateStatus(base, a, len(slots) > 0 || slices.ContainsFunc(report.Plans, blocksImmediateBackup))
 		if drainingUpdate(ctx) {
 			report.Update.Busy, report.Update.Pending = true, true
 			for i := range report.Plans {

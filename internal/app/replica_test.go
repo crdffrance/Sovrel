@@ -59,7 +59,7 @@ func TestReplicaSyncAndOfflineRecovery(t *testing.T) {
 	writeConfig(false)
 	run := func(args ...string) (string, string, error) {
 		var out, log bytes.Buffer
-		err := Run(context.Background(), append([]string{"--config", config}, args...), &out, &log)
+		err := RunCLI(context.Background(), append([]string{"--config", config}, args...), &out, &log)
 		return out.String(), log.String(), err
 	}
 	initOutput, _, err := run("init")
@@ -72,7 +72,7 @@ func TestReplicaSyncAndOfflineRecovery(t *testing.T) {
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	go func() {
-		e := Run(t.Context(), []string{"--config", config, "status"}, writer, io.Discard)
+		e := RunCLI(t.Context(), []string{"--config", config, "status"}, writer, io.Discard)
 		writer.CloseWithError(e)
 	}()
 	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {

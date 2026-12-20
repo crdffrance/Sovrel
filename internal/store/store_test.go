@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -440,8 +441,16 @@ func TestLocalS3ObjectLock(t *testing.T) {
 	if os.Getenv("SOVREL_TEST_LOCKED_S3") != "1" {
 		t.Skip("requires disposable local S3 bucket with Object Lock")
 	}
+	endpoint := os.Getenv("SOVREL_TEST_S3_ENDPOINT")
+	if endpoint == "" {
+		endpoint = "http://127.0.0.1:19843"
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() != "127.0.0.1" || u.Scheme != "http" || u.User != nil || u.Port() == "" {
+		t.Fatal("object lock fixture requires a local test endpoint")
+	}
 	remote, err := newS3WithPrivilege(t.Context(), Config{
-		Endpoint: "http://127.0.0.1:19843", Bucket: "sovreltestlocked", Region: "us-east-1", PathStyle: true,
+		Endpoint: endpoint, Bucket: "sovreltestlocked", Region: "us-east-1", PathStyle: true,
 		AccessKeyID: os.Getenv("AWS_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
 		ObjectLockMode: "governance", ObjectLockDays: 1,
 	}, false)

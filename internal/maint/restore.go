@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+	"sovrel.local/sovrel/internal/filemeta"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
@@ -52,7 +53,10 @@ func setTimes(parent *os.File, name string, entry model.Entry) error {
 	return unix.UtimesNanoAt(int(parent.Fd()), name, []unix.Timespec{t, t}, unix.AT_SYMLINK_NOFOLLOW)
 }
 
-func fileMetadata(parent *os.File, name string, f *os.File, e model.Entry) error {
+func fileMetadata(ctx context.Context, parent *os.File, name string, f *os.File, e model.Entry) error {
+	if len(e.Attributes) > 0 && e.Mode&0200 == 0 && ctx.Value(metadataKey{}) == true {
+		filemeta.StageReadOnly(f, e.Attributes)
+	}
 	if os.Geteuid() == 0 {
 		if err := f.Chown(e.UID, e.GID); err != nil {
 			return err
@@ -85,7 +89,7 @@ func (r *blockReader) file(ctx context.Context, parent *os.File, name string, e 
 	if err := state.write(ctx, r, out, stage, output, e, progress); err != nil {
 		return err
 	}
-	if err := fileMetadata(parent, tmp, out, e); err != nil {
+	if err := fileMetadata(ctx, parent, tmp, out, e); err != nil {
 		return err
 	}
 	if err := out.Sync(); err != nil {
@@ -224,7 +228,7 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		}
 		dir, err := anchor(root, name, false)
 		if err == nil {
-			err = fileMetadata(parent, path.Base(name), dir, *entries[original])
+			err = fileMetadata(ctx, parent, path.Base(name), dir, *entries[original])
 			dir.Close()
 		}
 		parent.Close()

@@ -380,6 +380,7 @@
   "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Die Passphrase-Wiederherstellung konnte nicht geprüft werden. Verwenden Sie das Wiederherstellungskit und prüfen Sie Aktivitäten.",
   "Plan name": "Planbezeichnung",
   "Plans": "Pläne",
+  "Synchronizing backup indexes": "Sicherungsindizes werden synchronisiert",
   "Preparing sources": "Vorbereiten von Quellen",
   "Preparing the signed update…": "Vorbereitung des signierten Updates...",
   "Preparing…": "Vorbereitung...",

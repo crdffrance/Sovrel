@@ -373,7 +373,7 @@ func checkFile(ctx context.Context, f *os.File, e model.Entry, v *vault.Vault, c
 			// copy the whole authenticated chunk, never the incomplete tail.
 			chunks, readErr := partial.reader.readPack(ctx, c.chunks[id].pack)
 			if readErr != nil {
-				return i, readErr
+				return i, failIntegrity(ctx, partial.reader.s, v, readErr)
 			}
 			data := chunks[id]
 			if len(data) != len(b) || !hmac.Equal(data[:n], b[:n]) {

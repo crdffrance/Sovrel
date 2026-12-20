@@ -393,7 +393,7 @@ func (u *desktopUI) presentProgress(progress app.OperationProgress, now time.Tim
 		u.fx.lastStep = key
 		icon := theme.MediaPlayIcon()
 		switch progress.Phase {
-		case app.PhaseConnect:
+		case app.PhaseConnect, app.PhaseCache:
 			icon = theme.StorageIcon()
 		case app.PhasePrepare:
 			icon = theme.FolderOpenIcon()
@@ -500,7 +500,7 @@ func progressPresentation(progress app.OperationProgress) (string, float64, bool
 		if progress.Stats.UploadedBytes > 0 {
 			text += " · " + tr("%s uploaded", displayBytes(progress.Stats.UploadedBytes))
 		}
-	case app.PhaseRestoreCheck:
+	case app.PhaseRestoreCheck, app.PhaseCache:
 		if total > 0 {
 			text += fmt.Sprintf(" · %d / %d", done, total)
 		}

@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -17,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -120,7 +122,8 @@ func TestConsoleContinuity(t *testing.T) {
 	if o == nil {
 		t.Fatal("no watcher")
 	}
-	defer o.finish(nil)
+	finish := sync.OnceFunc(func() { o.finish(nil) })
+	defer finish()
 	journal.info("Checking repository access and backup lock...")
 	if len(o.feed.queue) != 0 {
 		t.Fatal("pre-enrollment line retained")
@@ -159,6 +162,39 @@ func TestConsoleContinuity(t *testing.T) {
 		r := <-reports
 		if r.Update == nil || !r.Update.Pending || !r.Update.Busy || !r.Update.Valid() || r.CanUpdate() {
 			t.Fatal("unsafe drain", r.Update)
+		}
+	}
+	finish()
+
+	// A status-only heartbeat must not tell the console to reject a backup.
+	// Keep the update barrier when a real slot is occupied.
+	a.ObserveOnly = true
+	if err := privateWrite(base+".connection", a); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf("host: example\nrepository: {local_path: %q}\ncache_dir: %q\nbackups: [{name: confidential, path: %q}]\n", base+".repo", c.CacheDir, c.Jobs[0].Path)
+	if err := writePrivateFixture(base, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveDaemonState(c.CacheDir, daemonState{PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	_, status := startCLIReport(ctx, base, base, c, "status", nil, newRunLog(io.Discard))
+	if status == nil {
+		t.Fatal("no status observer")
+	}
+	defer status.finish(nil)
+	for _, busy := range []bool{true, false} {
+		if !busy {
+			<-slots
+		}
+		active, err := syncConsole(context.WithValue(ctx, updateSlots{}, slots), base, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := <-reports
+		if !active || r.Update == nil || r.Update.Busy != busy || r.CanUpdate() || len(r.Plans) != 1 || r.Plans[0].Task != "status" || r.Plans[0].Live == nil || !r.Plans[0].Live.Ready {
+			t.Fatalf("incorrect status heartbeat, expected busy=%v: %+v %+v", busy, r.Update, r.Plans)
 		}
 	}
 }

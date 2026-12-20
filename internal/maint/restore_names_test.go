@@ -87,3 +87,56 @@ func TestPortableRestoreNamePolicy(t *testing.T) {
 		t.Fatalf("case-sensitive names should be preserved: %v", unix)
 	}
 }
+
+func TestRestoreSingleFileKeepsBothAtNameLimit(t *testing.T) {
+	r := setup(t)
+	r.chunks(t, "earlier")
+	id := r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("report", "earlier")})
+	dir := t.TempDir()
+	dest := filepath.Join(dir, strings.Repeat("x", 251)+".txt")
+	if err := os.WriteFile(dest, []byte("today"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{" (restored 1).txt", " (restored 2).txt"} {
+		out, err := RestoreSingleFile(t.Context(), r.s, r.v, id, "report", dest, "", true, nil, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(out, suffix) || len(filepath.Base(out)) != 255 {
+			t.Fatalf("restored path %q", out)
+		}
+		if body, err := os.ReadFile(out); err != nil || string(body) != "earlier" {
+			t.Fatal("incorrect restored copy", err)
+		}
+	}
+	if body, err := os.ReadFile(dest); err != nil || string(body) != "today" {
+		t.Fatal("existing destination changed", err)
+	}
+}
+
+func TestRestoreNumberedCopyNames(t *testing.T) {
+	unix := restoreNamePolicy{}
+	win := restoreNamePolicy{windows: true}
+	suffix := " (restored 9)"
+	for _, tc := range []struct {
+		p           restoreNamePolicy
+		input, want string
+	}{
+		{unix, ".env", ".env" + suffix},
+		{unix, "sample.tar.gz", "sample.tar" + suffix + ".gz"},
+		{unix, strings.Repeat("界", 83) + ".pdf", strings.Repeat("界", (255-len(suffix)-4)/3) + suffix + ".pdf"},
+		{win, strings.Repeat("📄", 125) + ".pdf", strings.Repeat("📄", (255-len(suffix)-4)/2) + suffix + ".pdf"},
+		{unix, "note." + strings.Repeat("x", 249), "note." + strings.Repeat("x", 255-5-len(suffix)) + suffix},
+	} {
+		if got := tc.p.numberedCopy(tc.input, 9); got != tc.want {
+			t.Fatalf("numbered copy %q want %q", got, tc.want)
+		}
+	}
+}
+
+func TestPartialRestoreReportsBothOmissions(t *testing.T) {
+	msg := (PartialRestoreError{OmittedLinks: 2, OmittedMetadata: 3}).Error()
+	if !strings.Contains(msg, "Symbolic links omitted: 2") || !strings.Contains(msg, "Extended metadata omitted for 3 entries") {
+		t.Fatalf("incomplete restore summary: %s", msg)
+	}
+}

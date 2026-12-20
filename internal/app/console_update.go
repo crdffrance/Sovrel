@@ -86,9 +86,8 @@ func (r updateReceipt) status(now time.Time) (string, bool) {
 	return r.State, false
 }
 
-// All installed plans share one gate. Backup and restore hold shared
-// locks. The updater only takes the exclusive lock at the final swap.
-func operationGate(base string, exclusive bool) (*os.File, error) {
+// Keep the private profile lock for existing installations.
+func profileGate(base string, exclusive bool) (*os.File, error) {
 	dir := filepath.Dir(systemRecord(base + ".last-update"))
 	if err := privatefile.CheckRootPathForWrite(dir); err != nil {
 		return nil, err
@@ -112,6 +111,56 @@ func operationGate(base string, exclusive bool) (*os.File, error) {
 	return f, nil
 }
 
+type operationLease struct {
+	profile, installation *os.File
+}
+
+func (l *operationLease) Close() {
+	if l.installation != nil {
+		l.installation.Close()
+	}
+	if l.profile != nil {
+		l.profile.Close()
+	}
+}
+
+// A Unix desktop agent uses a different profile from the privileged updater.
+// Coordinate through the installed CLI, which the updater publishes last.
+// Root never reads or writes a user's profile to discover active operations.
+func operationGate(base string, exclusive bool) (*operationLease, error) {
+	var cli string
+	if runtime.GOOS != "windows" && (exclusive || os.Geteuid() != 0 || base == "") {
+		self, err := os.Executable()
+		t, e := update.InstalledDesktopTargets()
+		if err == nil && e == nil && (self == t.CLI || self == t.GUI || runtime.GOOS == "darwin" && self == "/usr/local/bin/sovrel") {
+			cli = t.CLI
+		}
+	}
+	return lockOperation(base, cli, exclusive)
+}
+
+func lockOperation(base, cli string, exclusive bool) (*operationLease, error) {
+	if base == "" && cli == "" {
+		return nil, nil
+	}
+	var l operationLease
+	var err error
+	if base != "" {
+		l.profile, err = profileGate(base, exclusive)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cli != "" {
+		l.installation, err = executableGate(cli, exclusive)
+		if err != nil && (exclusive || !os.IsNotExist(err)) {
+			l.Close()
+			return nil, err
+		}
+	}
+	return &l, nil
+}
+
 func operationActive(base string) bool {
 	f, err := operationGate(base, true)
 	if err != nil {
@@ -121,15 +170,24 @@ func operationActive(base string) bool {
 	return false
 }
 
-func beginPlanOperation(ctx context.Context, config string) (*os.File, error) {
+func usesProfileGate(base, config string) bool {
+	parent := filepath.Dir(filepath.Dir(config))
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(config, base) || strings.EqualFold(parent, plansRoot(base))
+	}
+	return config == base || parent == plansRoot(base)
+}
+
+func beginPlanOperation(ctx context.Context, config string) (*operationLease, error) {
+	var base string
 	l, e := installedSetupLayout()
 	config, absErr := filepath.Abs(config)
-	if e != nil || absErr != nil || (config != l.config && filepath.Dir(filepath.Dir(config)) != plansRoot(l.config)) {
-		return nil, nil
+	if e == nil && absErr == nil && usesProfileGate(l.config, config) {
+		base = l.config
 	}
 	// The operation can outlive enrollment. Take the lock even before pairing.
 	for {
-		f, err := operationGate(l.config, false)
+		f, err := operationGate(base, false)
 		if !errors.Is(err, filelock.ErrBusy) {
 			return f, err
 		}
@@ -242,7 +300,7 @@ func updateIdle(base string) bool {
 
 // Downloads do not hold the gate. Check again under the exclusive lock
 // just before replacing either executable, including on an unpaired timer.
-func idleUpdateGate(base string) (*os.File, error) {
+func idleUpdateGate(base string) (*operationLease, error) {
 	f, err := operationGate(base, true)
 	if err != nil {
 		return nil, err
@@ -277,7 +335,7 @@ func scheduledUpdate(ctx context.Context, out io.Writer) error {
 		}
 		// Local timers remain independent of the remote grant. Both entry
 		// points require a signed, newer build with console support.
-		var gate *os.File
+		var gate *operationLease
 		defer func() {
 			if gate != nil {
 				gate.Close()
@@ -307,7 +365,7 @@ func scheduledUpdate(ctx context.Context, out io.Writer) error {
 	if err = privateWrite(path, rec); err != nil {
 		return err
 	}
-	var gate *os.File
+	var gate *operationLease
 	defer func() {
 		if gate != nil {
 			gate.Close()

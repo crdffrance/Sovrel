@@ -1373,7 +1373,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				count, total = loadProgressEstimate(cache, j.Name)
 				cachedEstimate = count > 0 || total > 0
 			}
-			if estimate || observer != nil && !cachedEstimate {
+			if estimate || observer != nil && !cachedEstimate && manual.wantsEstimate() {
 				journal.info("Indexing sources for %s...", j.Name)
 				var estimateErr error
 				count, total, estimateErr = engine.Estimate(ctx, opt, j)
@@ -1403,8 +1403,29 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		}
 		journal.progress = progress
 		lastSample := time.Now()
-		if observer != nil {
-			observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Total: total, Estimated: total > 0})
+		// During a cold rebuild the agent may spend minutes loading indexes.
+		// Use a separate unit and reset the rate clock before transferring.
+		var lastCacheSample, lastCacheLog time.Time
+		opt.CacheProgress = func(done, indexes int) {
+			now := time.Now()
+			if done == indexes {
+				progress.start, lastSample = now, now
+				if observer != nil {
+					observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Total: total, Estimated: total > 0})
+				}
+				return
+			}
+			if now.Sub(lastCacheSample) < time.Second {
+				return
+			}
+			lastCacheSample = now
+			if observer != nil {
+				observer(OperationProgress{Phase: PhaseCache, Job: j.Name, Done: int64(done), Total: int64(indexes)})
+			}
+			if now.Sub(lastCacheLog) >= 30*time.Second {
+				lastCacheLog = now
+				journal.info("Synchronizing backup indexes for %s (%d/%d).", j.Name, done, indexes)
+			}
 		}
 		committing := false
 		opt.BeforeCommit = func() {

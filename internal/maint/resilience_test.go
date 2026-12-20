@@ -274,3 +274,53 @@ func TestPackLocality(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeTornChunkReportsRepositoryCorruption(t *testing.T) {
+	r := setup(t)
+	ctx := t.Context()
+	pack := r.chunks(t, "content")
+	key := "packs/" + pack
+	id := r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("document", "content")})
+	dir := t.TempDir()
+	tag, err := markerTag(dir, r.v, id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := (&restoreState{tag: tag}).partialNames(r.v, "document")[0]
+	for name, data := range map[string]string{restoreMarker: tag, part: "con"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A temporary outage must be retryable and leave the repository healthy.
+	if err := Restore(ctx, interruptedRead{r.s, key}, r.v, id, "", dir, 1); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("expected network error, got %v", err)
+	}
+	if bad, err := latched(ctx, r.s); err != nil || bad {
+		t.Fatal("network error classified as corruption", err)
+	}
+	data, err := r.s.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 1
+	if err := r.s.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.PutNew(ctx, key, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(ctx, r.s, r.v, id, "", dir, 1); err == nil {
+		t.Fatal("accepted corrupt pack")
+	}
+	if bad, err := latched(ctx, r.s); err != nil || !bad {
+		t.Fatal("corrupt pack not recorded during partial chunk verification", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "document")); !os.IsNotExist(err) {
+		t.Fatal("published incomplete file", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, part)); err != nil || string(got) != "con" || !HasRestoreMarker(dir) {
+		t.Fatal("lost partial restore", err)
+	}
+}

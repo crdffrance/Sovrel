@@ -3,13 +3,15 @@
 package filemeta
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"os"
 	"runtime"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 )
 
 // Never transfer Linux capabilities, security labels or internal filesystem controls.
@@ -59,12 +61,31 @@ func Read(f *os.File) (map[string][]byte, error) {
 	return attrs, nil
 }
 
+// StageReadOnly writes non-ACL attributes before the destination loses
+// owner write access. Apply retries and reports missing attributes later,
+// including after an interruption. Do not apply ACLs before publication.
+func StageReadOnly(f *os.File, attrs map[string][]byte) {
+	for name, data := range attrs {
+		if supported(name) && !strings.HasPrefix(name, "system.posix_acl_") {
+			_ = unix.Fsetxattr(int(f.Fd()), name, data, 0)
+		}
+	}
+}
+
 func Apply(f *os.File, attrs map[string][]byte) error {
 	for name, data := range attrs {
 		if !supported(name) {
 			return fmt.Errorf("unsupported attribute %q", name)
 		}
 		if err := unix.Fsetxattr(int(f.Fd()), name, data, 0); err != nil {
+			// A staged file can now be read-only. Verify the exact bytes
+			// instead of granting write access to an already published file.
+			if errors.Is(err, os.ErrPermission) {
+				got := make([]byte, len(data))
+				if n, readErr := unix.Fgetxattr(int(f.Fd()), name, got); readErr == nil && n == len(data) && bytes.Equal(got, data) {
+					continue
+				}
+			}
 			return err
 		}
 	}
