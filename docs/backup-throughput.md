@@ -17,7 +17,16 @@ one additional metadata reader alongside the backup. This can increase
 disk activity until the count finishes. A partial walk never replaces a
 complete count. Changing the source selection invalidates the corresponding
 estimate. Existing backups and older completed estimates remain readable.
-An older release that never recorded a total cannot supply it retroactively.
+If an older CLI left an interruption in the same plan's local journal,
+Sovrel can also count that source in the background on the next attempt.
+If neither an inventory nor a matching interruption survives, the total
+stays unknown until a walk finishes. Use `--estimate` for a pre-count.
+
+A compatible console receives the same estimates as the CLI. The overall
+percentage covers all selected file jobs when their sizes are known. The
+current job's reuse and deduplication describe its processed content. An
+idle or disconnected agent cannot provide a reliable remaining time.
+An interrupted run does not confirm the creation of a restore point.
 
 * **Progress** uses logical bytes across the selected files. For several
   file jobs, `Overall` combines actual bytes from completed jobs with the

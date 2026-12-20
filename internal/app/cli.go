@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"sovrel.local/sovrel/internal/engine"
+	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
@@ -140,7 +141,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   replica test-remote | add-remote --provider TYPE --profile FILE --prefix DIR
   replica sync [--workers N]             verify and copy history to a second store
   replica verify [--expect SNAPSHOT]      verify the replica without writing to it
-  status                                 report verification state, latest snapshots
+  status [--local]                       repository status or local agent state only
   unlock --token OWNER                   release a confirmed abandoned operation
   update [--check | --yes | --rollback] [--channel stable|preview]
                                           install a signed newer release
@@ -556,7 +557,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	flags.SetOutput(log)
 	flags.BoolVar(&journal.debug, "debug", journal.debug, "show detailed operational logs")
 	var repairPreview, repair, disaster, secondCopy bool
-	var all, dry, full, apply, latest, configure, estimate bool
+	var all, dry, full, apply, latest, configure, estimate, localStatus bool
 	var skipLockedFiles, resumeSQL, restoreTest, binlogsOnly bool
 	var drill, sqlDrill, restoreMetadata, keepBoth bool
 	var saveAs string
@@ -610,7 +611,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		flags.BoolVar(&dry, "dry-run", false, "preview retention")
 	case "unlock":
 		flags.StringVar(&token, "token", "", "abandoned owner token")
-	case "init", "status", "snapshots":
+	case "status":
+		flags.BoolVar(&localStatus, "local", false, "show local agent state without opening the repository")
+	case "init", "snapshots":
 		if browse {
 			flags.StringVar(&selection, "path", "", "directory inside the archive or configured absolute path")
 			flags.StringVar(&restoreJob, "job", "", "backup name")
@@ -689,6 +692,13 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return errors.New("choose either --phrase-file or the recovery kit")
 	}
 	offlineRecovery := *identity != "" || *phraseFile != ""
+	if localStatus {
+		if offlineRecovery || *fromReplica || *readOnly {
+			return errors.New("status --local cannot be combined with repository recovery options")
+		}
+		fmt.Fprintln(out, "scope=local repository_checked=false")
+		return daemonStatus(*file, out)
+	}
 	if offlineRecovery && (cmd == "init" || cmd == "backup" || cmd == "prune" || cmd == "unlock") {
 		return errors.New("offline recovery supports snapshots, restore, verify and status")
 	}
@@ -1376,7 +1386,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			previous := inventory.prepare(ctx, opt, j, estimate)
 			count, total = previous.Files, previous.Bytes
 			cachedEstimate = count > 0 || total > 0
-			rebuild = previous.Pending && !estimate
+			rebuild = !estimate && !cachedEstimate && (previous.Pending || manual.interruptedInventory(j.Name))
 		}
 		journal.info("Preparing cache and backing up %s...", j.Name)
 		var snap model.Snapshot
@@ -1402,8 +1412,13 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		emitBackup := func(stats model.Stats) {
 			journal.mu.Lock()
 			size := progress.bytes
+			var forecast *fleet.Forecast
+			if j.Database == nil && j.Capture == nil {
+				projection := progress.project(stats, time.Now())
+				forecast = &projection
+			}
 			journal.mu.Unlock()
-			observer(OperationProgress{Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: size, Estimated: size > 0})
+			observer(OperationProgress{forecast: forecast, Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: size, Estimated: size > 0})
 		}
 		lastSample := time.Now()
 		// During a cold rebuild the agent may spend minutes loading indexes.

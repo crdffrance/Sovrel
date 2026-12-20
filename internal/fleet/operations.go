@@ -6,8 +6,15 @@ import (
 	"time"
 )
 
+// Forecast counts logical bytes or files. An unknown total or ETA is zero.
+type Forecast struct {
+	Done, Total, NewBytes, ETASeconds int64
+	Overall, ByFiles                  bool
+}
+
 // Agent telemetry is a closed set of codes and counters. No unrestricted log text.
 type Operations struct {
+	Forecast                   *Forecast         `json:",omitempty"`
 	Labels                     map[string]string `json:",omitempty"`
 	UTCOffset, NewOffset       int
 	Transition                 int64     `json:",omitempty"`

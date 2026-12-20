@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
@@ -456,19 +455,4 @@ func Status(ctx context.Context, s store.Store, v *vault.Vault, dir string, w io
 		return errors.New("verification cycle overdue")
 	}
 	return nil
-}
-
-// statusHeaders reads only committed headers. Never share
-// unlocked observations with the verification ledger or its metadata cache.
-func statusHeaders(ctx context.Context, s store.Store, v *vault.Vault, dir string, workers int) ([]model.Snapshot, error) {
-	cacheDir := filepath.Join(dir, "status")
-	cached, ok := newVerificationStore(s, v, cacheDir, 1, time.Now().UTC())
-	if ok {
-		s = cached
-	}
-	points, err := engine.ListSnapshots(ctx, s, v, workers)
-	if err == nil && ok {
-		cached.save(cacheDir, v)
-	}
-	return points, err
 }

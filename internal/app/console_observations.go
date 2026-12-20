@@ -121,6 +121,7 @@ func observerDetails(base string, a connection, c Config, l *fleet.LiveStatus, s
 		o.CertificateEnd = leaf.NotAfter.UTC()
 	}
 	if b := s.BackupProgress; s.Running == "backup" && b != nil {
+		o.Forecast = b.forecastAt(now)
 		o.Reused = max(0, b.Reused)
 		o.Saved = max(0, b.Saved)
 		o.SQLExported = max(0, b.SQLExported)

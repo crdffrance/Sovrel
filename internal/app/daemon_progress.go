@@ -4,24 +4,40 @@ import (
 	"context"
 	"time"
 
+	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/model"
 )
 
 // AgentBackupProgress is the small, displayable part of the current backup.
 // The state file never needs individual file paths or snapshot contents.
 type AgentBackupProgress struct {
-	Phase        OperationPhase `json:"phase"`
-	Job          string         `json:"job,omitempty"`
-	Files        int64          `json:"files"`
-	Done         int64          `json:"bytes_done"`
-	Total        int64          `json:"bytes_total"`
-	PendingPacks int64          `json:"pending_pack_bytes,omitempty"`
-	SQLExported  int64          `json:"sql_exported,omitempty"`
-	Reused       int64          `json:"bytes_reused,omitempty"`
-	Saved        int64          `json:"compression_saved,omitempty"`
-	Uploaded     int64          `json:"bytes_uploaded"`
-	Estimated    bool           `json:"estimated,omitempty"`
-	Speed        TransferSpeed  `json:"speed"`
+	ForecastAt   time.Time       `json:"forecast_at,omitzero"`
+	Forecast     *fleet.Forecast `json:"forecast,omitempty"`
+	Phase        OperationPhase  `json:"phase"`
+	Job          string          `json:"job,omitempty"`
+	Files        int64           `json:"files"`
+	Done         int64           `json:"bytes_done"`
+	Total        int64           `json:"bytes_total"`
+	PendingPacks int64           `json:"pending_pack_bytes,omitempty"`
+	SQLExported  int64           `json:"sql_exported,omitempty"`
+	Reused       int64           `json:"bytes_reused,omitempty"`
+	Saved        int64           `json:"compression_saved,omitempty"`
+	Uploaded     int64           `json:"bytes_uploaded"`
+	Estimated    bool            `json:"estimated,omitempty"`
+	Speed        TransferSpeed   `json:"speed"`
+}
+
+// Heartbeats may continue while the worker is waiting for storage.
+// Keep counters but never repeat an old ETA as a fresh estimate.
+func (p AgentBackupProgress) forecastAt(now time.Time) *fleet.Forecast {
+	if p.Forecast == nil {
+		return nil
+	}
+	f := *p.Forecast
+	if age := now.Sub(p.ForecastAt); age < 0 || age >= transferIdleTimeout {
+		f.ETASeconds = 0
+	}
+	return &f
 }
 
 func (p AgentBackupProgress) Operation() OperationProgress {
@@ -73,7 +89,7 @@ func observeDaemonBackup(ctx context.Context, cache string, state *daemonState, 
 			state.BackupProgress = &AgentBackupProgress{
 				Phase: p.Phase, Job: p.Job, Files: p.Stats.Files, Done: done, Total: p.Total,
 				SQLExported: p.Stats.SQLExportedBytes, Reused: p.Stats.ReusedBytes, Saved: p.Stats.SavedBytes,
-				PendingPacks: p.Stats.PendingPackBytes, Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated, Speed: rate.Speed(),
+				ForecastAt: now, Forecast: p.forecast, PendingPacks: p.Stats.PendingPackBytes, Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated, Speed: rate.Speed(),
 			}
 			err := saveDaemonState(cache, *state)
 			if err != nil && !writeFailed {

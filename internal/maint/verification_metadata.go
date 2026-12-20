@@ -35,8 +35,8 @@ type listedMetadata struct {
 	err      error
 }
 
-// Rolling verification and status use separate caches. Each invocation lists
-// current versions and authenticates objects again, even on cache hits.
+// Rolling verification authenticates objects again, even on cache hits.
+// The separate compact status index is never used for verification.
 type verificationStore struct {
 	store.Store
 	remote    store.VersionedMetadata

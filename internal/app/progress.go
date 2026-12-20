@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"sovrel.local/sovrel/internal/durable"
+	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 )
@@ -38,6 +39,7 @@ const (
 // Counts refer to the current phase and job. A zero total is indeterminate.
 // Restore additionally reports bytes to track progress within each file.
 type OperationProgress struct {
+	forecast              *fleet.Forecast
 	consoleCode           string
 	consoleCount          int64
 	consoleFailure        bool

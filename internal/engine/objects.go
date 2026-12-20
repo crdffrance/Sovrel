@@ -401,6 +401,14 @@ func publish(ctx context.Context, s store.Store, v *vault.Vault, snap *model.Sna
 func ReadSnapshot(ctx context.Context, s store.Store, v *vault.Vault, id string) (model.Snapshot, error) {
 	return readSnapshot(ctx, s, v, id, true)
 }
+
+// ReadSnapshotHeader checks the commit and manifest without expanding pages.
+func ReadSnapshotHeader(ctx context.Context, s store.Store, v *vault.Vault, id string) (model.Snapshot, error) {
+	snap, err := readSnapshot(ctx, s, v, id, false)
+	snap.Entries, snap.Packs, snap.Pages = nil, nil, nil
+	return snap, err
+}
+
 func readSnapshot(ctx context.Context, s store.Store, v *vault.Vault, id string, expand bool) (model.Snapshot, error) {
 	var snap model.Snapshot
 	if !validID(id) {
@@ -483,9 +491,8 @@ func ListSnapshots(ctx context.Context, s store.Store, v *vault.Vault, workerLim
 	}
 	out := make([]model.Snapshot, 0, len(keys))
 	e = parallel.Each(ctx, min(workers, 2), len(keys), func(ctx context.Context, i int) (model.Snapshot, error) {
-		return readSnapshot(ctx, s, v, strings.TrimPrefix(keys[i], "commits/"), false)
+		return ReadSnapshotHeader(ctx, s, v, strings.TrimPrefix(keys[i], "commits/"))
 	}, func(_ int, snap model.Snapshot) error {
-		snap.Entries, snap.Packs, snap.Pages = nil, nil, nil
 		out = append(out, snap)
 		return nil
 	})
