@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"sovrel.local/sovrel/internal/durable"
 	"sovrel.local/sovrel/internal/maint"
 	"sovrel.local/sovrel/internal/model"
 )
@@ -65,6 +66,7 @@ func reportOperation(ctx context.Context, event OperationProgress) {
 }
 
 type backupProgress struct {
+	forecast                             backupForecast
 	sampleAt                             time.Time
 	sampleFiles, sampleBytes, sampleSent int64
 	speeds                               string
@@ -79,13 +81,17 @@ type backupProgress struct {
 	files                                int64
 	bytes                                int64
 	terminalMode
-	approx     bool
-	lineActive bool
-	redact     func(string) string
-	logLine    func(string, ...any)
+	overall       bool
+	before, after int64
+	approx        bool
+	lineActive    bool
+	redact        func(string) string
+	logLine       func(string, ...any)
 }
 
 type progressEstimate struct {
+	Scope    string        `json:"scope,omitempty"`
+	Pending  bool          `json:"pending,omitempty"`
 	Duration time.Duration `json:"elapsed_ns,omitempty"`
 	Files    int64         `json:"files"`
 	Bytes    int64         `json:"bytes"`
@@ -102,17 +108,21 @@ func loadProgressEstimate(cacheDir, job string) (int64, int64) {
 func readEstimate(cacheDir, job string) progressEstimate {
 	data, err := readDaemonStateFile(progressEstimatePath(cacheDir, job))
 	var e progressEstimate
-	if err != nil || len(data) > 1024 || json.Unmarshal(data, &e) != nil || e.Files < 0 || e.Bytes < 0 || e.Duration < 0 {
+	if err != nil || len(data) > 1024 || json.Unmarshal(data, &e) != nil || e.Files < 0 || e.Bytes < 0 || e.Duration < 0 || e.Pending && (e.Files != 0 || e.Bytes != 0) {
 		return progressEstimate{}
 	}
 	return e
 }
 
 func saveProgressEstimate(cacheDir, job string, files, bytes int64, elapsed time.Duration) error {
-	if files < 0 || bytes < 0 {
+	return writeProgressEstimate(cacheDir, job, progressEstimate{Duration: elapsed, Files: files, Bytes: bytes})
+}
+
+func writeProgressEstimate(cacheDir, job string, e progressEstimate) error {
+	if e.Files < 0 || e.Bytes < 0 {
 		return errors.New("negative progress estimate")
 	}
-	data, err := json.Marshal(progressEstimate{Duration: elapsed, Files: files, Bytes: bytes})
+	data, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
@@ -131,7 +141,15 @@ func saveProgressEstimate(cacheDir, job string, files, bytes int64, elapsed time
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(tmp.Name(), progressEstimatePath(cacheDir, job))
+	if err = publishDaemonState(tmp.Name(), progressEstimatePath(cacheDir, job)); err != nil {
+		return err
+	}
+	dir, err := os.Open(cacheDir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return durable.SyncDirectory(dir)
 }
 
 func newBackupProgress(out io.Writer, job string, files, bytes int64) *backupProgress {
@@ -194,10 +212,44 @@ func (p *backupProgress) rates(now time.Time, st model.Stats) string {
 	return p.speeds
 }
 
+// Use classified source bytes. ProcessedBytes can roll back on a retry,
+// and UploadedBytes reflects compression and completed transfers only.
+func reuseSummary(st model.Stats) string {
+	rate := "--"
+	switch {
+	case st.ReusedBytes == 0 && st.NewBytes > 0:
+		rate = "0%"
+	case st.ReusedBytes > 0 && st.NewBytes == 0:
+		rate = "100%"
+	case st.ReusedBytes > 0 && st.NewBytes > 0:
+		pct := 100 * float64(st.ReusedBytes) / (float64(st.ReusedBytes) + float64(st.NewBytes))
+		// Reserve 100% for actual full reuse, even with very large backups.
+		if pct < 0.1 {
+			rate = "<0.1%"
+		} else if pct > 99.9 {
+			rate = ">99.9%"
+		} else {
+			rate = fmt.Sprintf("%.1f%%", pct)
+		}
+	}
+	return fmt.Sprintf("reused %s (dedup %s)", readableBytes(st.ReusedBytes), rate)
+}
+
+func (p *backupProgress) log(format string, args ...any) {
+	if p.logLine != nil {
+		p.logLine(format, args...)
+	} else {
+		fmt.Fprintf(p.out, format+"\n", args...)
+	}
+}
+
 func (p *backupProgress) update(st model.Stats) {
 	p.feed.progress(p, st)
 	if p.sql != nil {
 		p.sql.latest = st
+	} else {
+		_, _, byFiles := p.work(st)
+		p.forecast.sample(time.Now(), p.start, settledWork(st, byFiles), byFiles)
 	}
 	interval := 30 * time.Second
 	if p.terminal {
@@ -210,9 +262,7 @@ func (p *backupProgress) update(st model.Stats) {
 	}
 	p.last = time.Now()
 	progress := readableBytes(st.ProcessedBytes)
-	percent := -1
 	if p.bytes > 0 {
-		percent = int(math.Min(99, float64(st.ProcessedBytes)*100/float64(p.bytes)))
 		if p.approx {
 			progress += " / ~" + readableBytes(p.bytes)
 		} else {
@@ -232,42 +282,76 @@ func (p *backupProgress) update(st model.Stats) {
 		}
 	}
 	rate := p.rates(p.last, st)
-	if p.terminal {
-		bar := "[<=>]"
-		percentage := " -- "
-		if percent >= 0 {
-			filled := percent * 18 / 100
-			bar = "[" + strings.Repeat("=", filled) + ">" + strings.Repeat(" ", 17-filled) + "]"
-			percentage = fmt.Sprintf("%3d%%", percent)
+	phase := "Backing up"
+	if st.PackWait > 0 {
+		phase = "processing pack " + st.PackWait.Truncate(time.Second).String()
+	}
+	if !p.terminal {
+		if _, label := p.projection(st, p.last); label != "" {
+			phase += " " + label
 		}
-		label := ""
-		if st.PackWait > 0 {
-			label = "  processing pack " + st.PackWait.Truncate(time.Second).String()
-		} else if st.CurrentPath != "" {
-			path := st.CurrentPath
-			if p.redact != nil {
-				path = p.redact(path)
-			}
-			label = "  " + shortPath(path, 20)
-		}
-		fmt.Fprintf(p.out, "\r\033[2K%s  %s  %s  sent %s (%s)%s", p.colors.paint(cyan, bar+" "+percentage), progress, files, readableBytes(st.UploadedBytes), rate, label)
-		p.lineActive = true
+		p.log("Backup %s: %s  %s processed  %s  %s  uploaded %s (%s)", p.job, phase, progress, files, reuseSummary(st), readableBytes(st.UploadedBytes), rate)
 		return
 	}
+	columns := 0
+	if f, ok := p.out.(*os.File); ok {
+		columns = terminalColumns(f)
+	}
+	line := p.liveLine(st, columns, phase, progress, files, rate)
+	fmt.Fprintf(p.out, "\r\033[2K%s", line)
+	p.lineActive = true
+}
+
+// On narrower terminals shorten the bar and totals first. Keep the phase
+// and reuse counters together, then use remaining space for rates and path.
+func (p *backupProgress) liveLine(st model.Stats, columns int, phase, progress, files, rate string) string {
+	percent, pct := p.projection(st, p.last)
+	bar := "[<=>]"
 	if percent >= 0 {
-		if p.logLine != nil {
-			p.logLine("Backup %s: %d%%  %s  %s  uploaded %s (%s)", p.job, percent, progress, files, readableBytes(st.UploadedBytes), rate)
-		} else {
-			fmt.Fprintf(p.out, "Backup %s: %d%%  %s  %s  uploaded %s (%s)\n", p.job, percent, progress, files, readableBytes(st.UploadedBytes), rate)
+		filled := percent * 18 / 100
+		bar = "[" + strings.Repeat("=", filled) + ">" + strings.Repeat(" ", 17-filled) + "] " + pct
+	} else if pct != "" {
+		bar += " " + pct
+	}
+	metrics := reuseSummary(st) + "  sent " + readableBytes(st.UploadedBytes)
+	body := phase + "  " + progress + "  " + files + "  " + metrics
+	fits := func(n int) bool { return columns <= 0 || len(bar)+1+n < columns }
+	if !fits(len(body)) {
+		bar = pct
+		body = fmt.Sprintf("%s  %s  %d file%s  %s", phase, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), metrics)
+		if !fits(len(body)) {
+			body = phase + "  " + metrics
 		}
-	} else {
-		if p.logLine != nil {
-			p.logLine("Backup %s: %s processed  %s  uploaded %s (%s)", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
-		} else {
-			fmt.Fprintf(p.out, "Backup %s: %s processed  %s  uploaded %s (%s)\n", p.job, progress, files, readableBytes(st.UploadedBytes), rate)
+		if !fits(len(body)) {
+			body = phase + "  " + reuseSummary(st)
+		}
+		if !fits(len(body)) {
+			body = phase
 		}
 	}
+	for _, speed := range strings.Split(rate, " · ") {
+		if !fits(len(body) + 2 + len(speed)) {
+			break
+		}
+		body += "  " + speed
+	}
+	if st.PackWait == 0 && st.CurrentPath != "" {
+		path := st.CurrentPath
+		if p.redact != nil {
+			path = p.redact(path)
+		}
+		label := shortPath(path, 20)
+		if fits(len(body) + 2 + len(label)) {
+			body += "  " + label
+		}
+	}
+	if bar == "" {
+		return p.colors.paint(cyan, phase) + strings.TrimPrefix(body, phase)
+	}
+	return p.colors.paint(cyan, bar) + " " + body
 }
+
+const backupFinishedLog = "Backup %s: 100%%  %s processed  %d file%s  uploaded %s  %s"
 
 func (p *backupProgress) finish(success bool, st model.Stats) {
 	if p.terminal && success {
@@ -276,13 +360,9 @@ func (p *backupProgress) finish(success bool, st model.Stats) {
 			style = yellow
 		}
 		bar := p.colors.paint(style, "["+strings.Repeat("=", 18)+"] 100%")
-		fmt.Fprintf(p.out, "\r\033[2K%s  %s  %d file%s  sent %s\n", bar, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes))
+		fmt.Fprintf(p.out, "\r\033[2K%s  %s  %d file%s  %s  sent %s\n", bar, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), reuseSummary(st), readableBytes(st.UploadedBytes))
 	} else if success {
-		if p.logLine != nil {
-			p.logLine("Backup %s: 100%%  %s processed  %d file%s  uploaded %s", p.job, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes))
-		} else {
-			fmt.Fprintf(p.out, "Backup %s: 100%%  %s processed  %d file%s  uploaded %s\n", p.job, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes))
-		}
+		p.log(backupFinishedLog, p.job, readableBytes(st.ProcessedBytes), st.Files, pluralSuffix(st.Files), readableBytes(st.UploadedBytes), reuseSummary(st))
 	} else if p.lineActive {
 		fmt.Fprint(p.out, "\r\033[2K")
 	}

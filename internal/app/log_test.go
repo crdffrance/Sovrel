@@ -84,7 +84,7 @@ func TestDebugFlagsKeepSnapshotJSONOnStdout(t *testing.T) {
 	if err := Run(context.Background(), []string{"--config", config, "init"}, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{
+	for run, args := range [][]string{
 		{"--config", config, "--debug", "backup", "--all"},
 		{"--config", config, "backup", "--all", "--debug"},
 	} {
@@ -97,15 +97,29 @@ func TestDebugFlagsKeepSnapshotJSONOnStdout(t *testing.T) {
 			t.Fatalf("snapshot JSON changed: %q, %v", stdout.String(), err)
 		}
 		logs := stderr.String()
-		for _, want := range []string{"INFO[", "DEBU[", "Remote cache index:", "Publishing snapshot manifest", "Backup documents: 100%", "Backup completed successfully."} {
+		summary := []string{"reused 0 B (dedup 0%)", "reused 5 B (dedup 100%)"}[run]
+		for _, want := range []string{"Scanning files and backing up documents", "Saving restore point for documents", summary, "INFO[", "DEBU[", "Remote cache index:", "Publishing snapshot manifest", "Backup documents: 100%", "Backup completed successfully."} {
 			if !strings.Contains(logs, want) {
 				t.Fatalf("missing %q in %q", want, logs)
 			}
 		}
 	}
+	// Rebuild the local cache from the disposable repository to exercise
+	// the final index count even when synchronization takes under a second.
+	if err := os.Rename(filepath.Join(dir, "cache"), filepath.Join(dir, "previous-cache")); err != nil {
+		t.Fatal(err)
+	}
 	var stderr bytes.Buffer
 	if err := Run(context.Background(), []string{"--config", config, "backup", "--all"}, io.Discard, &stderr); err != nil {
 		t.Fatal(err)
+	}
+	remaining := stderr.String()
+	for _, phase := range []string{"Synchronizing backup indexes for documents (0/1)", "Backup indexes synchronized for documents (1/1)", "Scanning files and backing up documents", "Saving restore point for documents", "reused 5 B (dedup 100%)", "Snapshot saved:"} {
+		_, after, found := strings.Cut(remaining, phase)
+		if !found {
+			t.Fatalf("missing or misplaced %q in %s", phase, stderr.String())
+		}
+		remaining = after
 	}
 	if strings.Contains(stderr.String(), "DEBU[") || !strings.Contains(stderr.String(), "INFO[") {
 		t.Fatalf("normal logging is wrong: %q", stderr.String())

@@ -109,7 +109,7 @@ func (p *backupProgress) renderSQL(st model.Stats) {
 	// Source bytes still to split are distinct from compressed bytes sent.
 	st.SQLExportedBytes = m.bytes.Load()
 	queued := st.SQLQueuedBytes()
-	detail := fmt.Sprintf("reused %s | compression saved %s | queued %s", readableBytes(st.ReusedBytes), readableBytes(st.SavedBytes), readableBytes(queued))
+	detail := fmt.Sprintf("%s | compression saved %s | queued %s", reuseSummary(st), readableBytes(st.SavedBytes), readableBytes(queued))
 	if n := m.staged.Load(); n > 0 {
 		detail += " | staged " + readableBytes(n)
 	}

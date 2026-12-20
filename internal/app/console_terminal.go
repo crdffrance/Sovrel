@@ -169,7 +169,7 @@ func (f *cliFeed) capture(level, format string, a ...any) {
 		f.emit(level, "sql-data", job(), value(1), value(2), value(3), value(4))
 	case "Repository uploads for %s took %s (%s content, %s metadata, %s active rate).":
 		f.emit(level, "sql-upload", job(), value(1), value(2), value(3), value(4))
-	case "Backup %s: 100%%  %s processed  %d file%s  uploaded %s":
+	case backupFinishedLog:
 		f.emit(level, "processed", job(), value(1), value(2), value(4))
 	case "Snapshot saved: %s (%d file%s, %s read, %s reused, %s uploaded, %s verified).":
 		f.emit(level, "snapshot", "", value(1), value(3), value(4), value(5), value(6))

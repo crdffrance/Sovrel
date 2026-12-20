@@ -93,10 +93,10 @@ func TestSQLMeterUsesSeparateClocks(t *testing.T) {
 	m.start = time.Now().Add(-100 * time.Second)
 	m.next("items")
 	m.bytes.Store(150 << 20)
-	p.update(model.Stats{UploadedBytes: 4 << 20, UploadTime: 2 * time.Second, ProcessedBytes: 1})
+	p.update(model.Stats{UploadedBytes: 4 << 20, UploadTime: 2 * time.Second, ProcessedBytes: 100 << 20, ReusedBytes: 75 << 20, NewBytes: 25 << 20})
 	m.next("empty")
 	m.complete()
-	for _, want := range []string{"SQL 50%", "1.5 MiB/s", "ETA ~1m40s", "S3 4.0 MiB (2.0 MiB/s)", `Exported db table "items" in`, `Exported db table "empty" in`} {
+	for _, want := range []string{"SQL 50%", "reused 75.0 MiB (dedup 75.0%)", "1.5 MiB/s", "ETA ~1m40s", "S3 4.0 MiB (2.0 MiB/s)", `Exported db table "items" in`, `Exported db table "empty" in`} {
 		if !strings.Contains(buf.String(), want) {
 			t.Fatalf("missing %s: %s", want, buf.String())
 		}

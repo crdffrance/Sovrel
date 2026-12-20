@@ -202,6 +202,24 @@ In a compatible terminal, Sovrel highlights progress and information in cyan, su
 
 The CLI displays progress when run interactively and writes periodic status to redirected logs. A first file backup starts without counting the entire tree, even when the desktop, agent or console follows it. The bar is indeterminate until an estimate is available. Later runs use previous counts. Use `backup --all --estimate` to request a fresh pre-scan. Backup results include a JSON line on stdout for each saved snapshot. Commands that also configure a source can write a status line to stdout. Logs and progress are on stderr. Pass `--debug`, or set `SOVREL_DEBUG=1` or `SOVREL_LOG_LEVEL=debug`, for details about files, cache, pack verification and publication. Configured credentials are redacted.
 
+When Sovrel synchronizes repository indexes, it prints the final count before scanning the source. During a file backup you might see this line.
+
+```text
+[<=>] Backing up  8.0 GiB  623300 files  reused 8.0 GiB (dedup 100%)  sent 0 B
+```
+
+Here, Sovrel has reused all 8 GiB processed so far. The job is still running. **Wait for `Snapshot saved`** to confirm the new restore point, and check for warnings about omitted files. The `dedup` percentage divides reused bytes by the sum of reused and new bytes before compression. It starts at `--` until there is data to measure. SQL backups show this figure in the transfer details. On narrow terminals the CLI prioritizes the phase and reuse counters over speeds and file names.
+
+With a previous inventory, the CLI estimates progress and time remaining as the backup runs.
+
+```text
+[==========>       ] ~56.25%  ETA ~12s Backing up  72.0 MiB / ~128.0 MiB  1152/~2048 files  reused 0 B (dedup 0%)  sent 64.0 MiB
+```
+
+The percentage tracks logical source bytes, falling back to file counts for an inventory of empty files. The ETA uses recent progress, including reuse, and allows for data awaiting upload and verification. It disappears when progress stalls or the source outgrows its estimate. For a batch of file jobs with known sizes, `Overall` includes the other jobs. With mixed job types or unknown sizes, the CLI reports the current job. Only a saved restore point earns a completed bar.
+
+**After an interruption**, rerun the same backup command. A completed file inventory is saved locally even if the transfer fails. If the first walk stopped before producing totals, the retry starts immediately and counts metadata in the background. The percentage appears once a complete estimate is available. These counts never authorize skipping files. See [how progress estimates work](backup-throughput.md#reading-progress).
+
 For file backups, `files/s` counts recently processed files. The `processed` rate includes reused data. The `sent` rate counts uploaded content, which can stay at zero for unchanged data. Neither rate measures link capacity. See [large file trees and performance tests](backup-throughput.md).
 
 If a lock remains after an abrupt stop, confirm the operation named by the lock is no longer running, then use `sovrel unlock --token TOKEN`. `sovrel status` reports verification state and the latest snapshot per source. After an integrity failure, correct the underlying problem and run a full verification before resuming pruning.

@@ -824,6 +824,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 			if len(unavailable) > 0 && len(unavailable) == len(job.Roots) {
 				e = fmt.Errorf("no source folder could be read: %w", errors.Join(unavailable...))
 			}
+			if e == nil && opt.SourceScanned != nil {
+				opt.SourceScanned(b.stats)
+			}
 		}
 	}
 	if e == nil {

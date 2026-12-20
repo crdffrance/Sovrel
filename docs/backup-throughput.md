@@ -7,6 +7,24 @@ backup can still make an estimate inaccurate.
 
 ## Reading progress
 
+A normal first run makes one pass. Sovrel stores the file count and logical
+size in the local repository cache as soon as the source walk finishes,
+before the final transfers and publication. An explicit `--estimate` also
+saves its complete inventory immediately. A dry run leaves this cache alone.
+
+If the first walk is interrupted without a known total, the next run uses
+one additional metadata reader alongside the backup. This can increase
+disk activity until the count finishes. A partial walk never replaces a
+complete count. Changing the source selection invalidates the corresponding
+estimate. Existing backups and older completed estimates remain readable.
+An older release that never recorded a total cannot supply it retroactively.
+
+* **Progress** uses logical bytes across the selected files. For several
+  file jobs, `Overall` combines actual bytes from completed jobs with the
+  current and remaining estimates when sizes are known.
+* **ETA** extrapolates recent work after index synchronization. Data waiting
+  for upload or verification still counts as outstanding work. The rate
+  can change sharply when moving from cached files to new content.
 * **Files per second** helps compare trees with many small files.
 * **Processed** includes both new and reused file contents.
 * **Sent** tracks uploaded content. Compression and deduplication can
