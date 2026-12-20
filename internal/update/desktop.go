@@ -532,8 +532,12 @@ func (c *Client) applyDesktopPair(ctx context.Context, candidate *Candidate, tar
 			return err
 		}
 	}
-	if err = c.preflight(ctx, staged.CLI); err != nil {
+	replacement, err := c.guardSwap(ctx, staged.CLI)
+	if err != nil {
 		return err
+	}
+	if replacement != nil {
+		defer replacement.Close()
 	}
 	return replaceDesktopPair(ctx, targets, staged, candidate.Tag)
 }

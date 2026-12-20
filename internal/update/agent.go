@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
+
+	"sovrel.local/sovrel/internal/filelock"
 )
 
 // AgentProtocol is a read-only capability probe of the already verified,
@@ -30,6 +34,27 @@ func (c *Client) preflight(ctx context.Context, staged string) error {
 		return c.beforeInstall()
 	}
 	return nil
+}
+
+// The updater already holds the installed CLI's inode lock at preflight.
+// Also protect its replacement while the final health checks can still
+// roll it back. A personal backup may open the new executable by then.
+func (c *Client) guardSwap(ctx context.Context, staged string) (*os.File, error) {
+	if err := c.preflight(ctx, staged); err != nil {
+		return nil, err
+	}
+	if !c.paired || runtime.GOOS == "windows" {
+		return nil, nil
+	}
+	f, err := os.Open(staged)
+	if err != nil {
+		return nil, err
+	}
+	if err := filelock.Lock(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // AgentPolicy checks installation, privileges and local policy without a network request.

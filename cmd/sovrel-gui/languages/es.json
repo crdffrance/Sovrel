@@ -380,6 +380,7 @@
   "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "No se pudo comprobar la recuperación por frase. Usa el kit de recuperación y consulta Actividad.",
   "Plan name": "Nombre del plan",
   "Plans": "Planes",
+  "Synchronizing backup indexes": "Sincronizando índices de copia de seguridad",
   "Preparing sources": "Preparación de fuentes",
   "Preparing the signed update…": "Preparando la actualización firmada...",
   "Preparing…": "Preparando...",

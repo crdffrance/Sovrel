@@ -593,3 +593,37 @@ func TestCacheWriterContention(t *testing.T) {
 		t.Fatal(e, len(points))
 	}
 }
+
+func TestCacheProgressCountsOnlyAuthenticatedIndexes(t *testing.T) {
+	f := setup(t)
+	write(t, filepath.Join(f.source, "first"), []byte("first"))
+	f.backup(t)
+	write(t, filepath.Join(f.source, "second"), []byte("second"))
+	f.backup(t)
+	indexes, err := f.store.List(t.Context(), "indexes/")
+	if err != nil || len(indexes) != 2 {
+		t.Fatal(err, len(indexes))
+	}
+	f.opt.CacheDir = t.TempDir()
+	var got [][2]int
+	f.opt.CacheProgress = func(done, total int) { got = append(got, [2]int{done, total}) }
+	_, stats := f.backup(t)
+	if !slices.Equal(got, [][2]int{{0, 2}, {1, 2}, {2, 2}}) || stats.UploadedBytes != 0 {
+		t.Fatal(got, stats)
+	}
+	got = nil
+	f.backup(t)
+	if !slices.Equal(got, [][2]int{{0, 0}}) {
+		t.Fatal(got)
+	}
+	f.opt.CacheDir = t.TempDir()
+	got = nil
+	if err := f.store.Delete(t.Context(), indexes[0]); err != nil {
+		t.Fatal(err)
+	}
+	// Recover an interrupted upload from its verified pack.
+	f.backup(t)
+	if !slices.Equal(got, [][2]int{{0, 2}, {1, 2}, {2, 2}}) {
+		t.Fatal(got)
+	}
+}

@@ -380,6 +380,7 @@
   "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Frasåterställning kunde inte kontrolleras. Använd återställningspaketet och se Aktivitet.",
   "Plan name": "Plannamn",
   "Plans": "Planer",
+  "Synchronizing backup indexes": "Synkroniserar säkerhetskopians index",
   "Preparing sources": "Att förbereda källor",
   "Preparing the signed update…": "Förbereda den signerade uppdateringen...",
   "Preparing…": "Förbereda...",

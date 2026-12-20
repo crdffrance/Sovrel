@@ -87,7 +87,8 @@ type Options struct {
 	StrictLockedFiles       bool
 	Info                    func(string)
 	Warning                 func(string)
-	Workers                 int // concurrent repository operations; zero uses the default
+	Workers                 int                   // concurrent repository operations; zero uses the default
+	CacheProgress           func(done, total int) // authenticated index count, not source bytes
 	Progress                func(Stats)
 	PaceSource              func(context.Context, int) error
 	BeforeCommit            func()

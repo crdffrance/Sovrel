@@ -22,6 +22,7 @@ type OperationPhase string
 const (
 	PhaseConnect      OperationPhase = "Connecting to destination"
 	PhasePrepare      OperationPhase = "Preparing sources"
+	PhaseCache        OperationPhase = "Synchronizing backup indexes"
 	PhaseBackup       OperationPhase = "Backing up and checking uploads"
 	PhaseCommit       OperationPhase = "Saving restore point"
 	PhaseSaved        OperationPhase = "Restore point saved"

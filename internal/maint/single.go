@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/privatefile"
@@ -82,17 +84,14 @@ func (target *singleFileTarget) publish(ctx context.Context, r *blockReader, e m
 	if err != nil || !os.SameFile(info, latest) {
 		return errors.New("temporary recovery file changed")
 	}
-	ext := filepath.Ext(name)
-	if ext == name {
-		ext = ""
-	}
+	policy := restoreNamePolicy{windows: runtime.GOOS == "windows"}
 	for n := 0; n < 1000; n++ {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
 		candidate := name
 		if n > 0 {
-			candidate = fmt.Sprintf("%s (restored %d)%s", strings.TrimSuffix(name, ext), n, ext)
+			candidate = policy.numberedCopy(name, n)
 		}
 		err = root.Link(tmp, candidate)
 		if err == nil {
@@ -106,4 +105,22 @@ func (target *singleFileTarget) publish(ctx context.Context, r *blockReader, e m
 		}
 	}
 	return errors.New("could not find a free output name")
+}
+
+// Reserve space for the conflict suffix even when the original name fills
+// an entire component. Keep conventional extensions and Unicode boundaries.
+func (p restoreNamePolicy) numberedCopy(name string, n int) string {
+	suffix := fmt.Sprintf(" (restored %d)", n)
+	ext := filepath.Ext(name)
+	extLen := len(ext)
+	if p.windows {
+		extLen = len(utf16.Encode([]rune(ext)))
+	}
+	budget := 255 - len(suffix)
+	if ext == name || extLen > budget-utf8.UTFMax {
+		// Treat a dotfile or an oversized extension as part of the stem.
+		return p.limitComponent(name, budget) + suffix
+	}
+	stem := strings.TrimSuffix(name, ext)
+	return p.limitComponent(stem, budget-extLen) + suffix + ext
 }

@@ -227,7 +227,98 @@ func TestCLIStatusKeepsReadinessAndYieldsToBackup(t *testing.T) {
 	if p.Task != "backup" || p.Live.Ready {
 		t.Fatal("status masked backup")
 	}
+	if backup.feed == nil || !backup.feed.target.at.Equal(p.Live.Started) {
+		t.Fatal("live backup has no matching CLI stream during a status query")
+	}
 	if p := manualProjection(c, "test"); p.Task != "status" || !p.Live.Ready {
 		t.Fatal(p)
+	}
+}
+
+func TestCLIStatusSlotReuseDoesNotDisplaceBackup(t *testing.T) {
+	ctx, base, c := manualFixture(t)
+	start := func(task string) *cliObserver {
+		_, o := startCLIReport(ctx, base, base, c, task, c.Jobs, newRunLog(io.Discard))
+		if o == nil {
+			t.Fatal("no CLI observer", task)
+		}
+		return o
+	}
+	query := start("status")
+	backup := start("backup")
+	defer backup.finish(nil)
+	query.finish(nil)
+	for _, task := range []string{"status", "verify"} {
+		other := start(task)
+		p := manualProjection(c, "test")
+		other.finish(ErrRepositoryBusy)
+		if other.feed != nil || backup.feed == nil || p.Task != "backup" || !p.Live.Started.Equal(backup.feed.target.at) {
+			t.Fatalf("%s in a released slot displaced the backup stream", task)
+		}
+	}
+}
+
+func TestCLIStatusOnlyYieldsForReadyBackup(t *testing.T) {
+	ready := &fleet.LiveStatus{Ready: true, Origin: "cli"}
+	for _, tc := range []struct {
+		task string
+		live *fleet.LiveStatus
+		busy bool
+	}{
+		{"status", ready, false},
+		{"backup", ready, true},
+		{"status", nil, true},
+		{"status", &fleet.LiveStatus{Origin: "cli"}, true},
+		{"status", &fleet.LiveStatus{Ready: true, Origin: "local"}, true},
+	} {
+		p := fleet.Status{Task: tc.task, Live: tc.live}
+		busy := blocksImmediateBackup(p)
+		if busy != tc.busy {
+			t.Fatalf("unexpected busy flag for %s %#v", tc.task, tc.live)
+		}
+		r := fleet.Report{Version: "v0.4.10", Plans: []fleet.Status{p}, Update: &fleet.UpdateStatus{Policy: "stable", Grant: strings.Repeat("a", 32), Busy: busy}}
+		if r.CanUpdate() {
+			t.Fatal("update permitted during", tc.task)
+		}
+	}
+}
+
+func TestCLIEstimateOnlyForActiveProgressConsumers(t *testing.T) {
+	ctx, base, c := manualFixture(t)
+	assertEstimate := func(ctx context.Context, want bool) {
+		t.Helper()
+		_, o := startCLIReport(ctx, base, base, c, "backup", c.Jobs, newRunLog(io.Discard))
+		if o == nil {
+			t.Fatal("missing reporter")
+		}
+		defer o.finish(nil)
+		if o.wantsEstimate() != want {
+			t.Fatal("unexpected estimate request", want)
+		}
+	}
+	assertEstimate(ctx, true)
+	if err := os.Remove(base + ".connection"); err != nil {
+		t.Fatal(err)
+	}
+	assertEstimate(ctx, false)
+	assertEstimate(WithOperationProgress(ctx, func(OperationProgress) {}), true)
+}
+
+func TestCLISelectionDoesNotClaimWholePlanRecovery(t *testing.T) {
+	ctx, base, c := manualFixture(t)
+	c.Jobs = append(c.Jobs, model.Job{Name: "second"}, model.Job{Name: "database"})
+	for i, scope := range []string{"batch", ""} {
+		jobs := c.Jobs[:2+i]
+		run, observer := startCLIReport(ctx, base, base, c, "backup", jobs, newRunLog(io.Discard))
+		if observer == nil {
+			t.Fatal("missing reporter")
+		}
+		reportOperation(run, OperationProgress{Job: jobs[0].Name, Phase: PhaseCache, Done: 12, Total: 41})
+		p := manualProjection(c, "test")
+		observer.finish(nil)
+		events := manualProjection(c, "test").Events
+		if p.Live.Source != scope || p.Live.Phase != string(PhaseCache) || p.Done != 12 || p.Total != 41 || p.BytesPerSecond != 0 || len(events) != i+1 || events[i].Source != scope || len(events[i].Trace.Selected) != len(jobs) {
+			t.Fatalf("incorrect live or completed CLI scope %q: %+v %+v", scope, p, events)
+		}
 	}
 }

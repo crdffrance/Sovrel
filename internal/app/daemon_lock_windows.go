@@ -32,3 +32,8 @@ func openOperationLock(cacheDir, name string, mode os.FileMode) (*os.File, error
 	}
 	return file, nil
 }
+
+// Windows operations already use a single protected ProgramData profile.
+func executableGate(string, bool) (*os.File, error) {
+	return nil, errors.New("executable locks are only used by Unix installations")
+}

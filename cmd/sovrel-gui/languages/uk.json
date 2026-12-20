@@ -380,6 +380,7 @@
   "Phrase recovery could not be checked. Use the recovery kit and see Activity.": "Не вдалося перевірити відновлення за фразою. Скористайтеся комплектом відновлення та перегляньте активність.",
   "Plan name": "Назва плану",
   "Plans": "Плани",
+  "Synchronizing backup indexes": "Синхронізація індексів резервної копії",
   "Preparing sources": "Підготовка джерел",
   "Preparing the signed update…": "Підготовка підписаного оновлення...",
   "Preparing…": "Підготовка...",

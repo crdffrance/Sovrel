@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"sovrel.local/sovrel/internal/filelock"
 )
 
 func TestConsoleCompatibilityBeforeSwap(t *testing.T) {
@@ -47,5 +49,38 @@ func TestConsoleCompatibilityBeforeSwap(t *testing.T) {
 		if c.preflight(t.Context(), stage) == nil {
 			t.Fatal("ignored policy change")
 		}
+	}
+}
+
+func TestAutomaticUpdateProtectsNewInodeUntilHealthCheck(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("single protected profile on Windows")
+	}
+	dir := t.TempDir()
+	stage, installed := filepath.Join(dir, "stage"), filepath.Join(dir, "cli")
+	if err := os.WriteFile(stage, []byte("#!/bin/sh\n[ \"$1\" = --console-protocol ] && echo "+AgentProtocol+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := Client{paired: true}
+	lease, err := c.guardSwap(t.Context(), stage)
+	if err != nil || lease == nil {
+		t.Fatal("no staged lock", err)
+	}
+	if err = os.Rename(stage, installed); err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := os.Open(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer consumer.Close()
+	if err = filelock.ProbeShared(consumer); !errors.Is(err, filelock.ErrBusy) {
+		t.Fatal("new CLI available before final checks", err)
+	}
+	if err = lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = filelock.ProbeShared(consumer); err != nil {
+		t.Fatal("lock leaked", err)
 	}
 }

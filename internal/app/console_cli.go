@@ -38,16 +38,17 @@ type cliJournal struct {
 	Events      []fleet.Event
 }
 type cliObserver struct {
-	mu     sync.Mutex
-	closed bool
-	state  daemonState
-	record cliJournal
-	path   string
-	lock   *os.File
-	rate   TransferRate
-	feed   *cliFeed
-	host   string
-	last   time.Time
+	mu               sync.Mutex
+	closed           bool
+	externalProgress bool
+	state            daemonState
+	record           cliJournal
+	path             string
+	lock             *os.File
+	rate             TransferRate
+	feed             *cliFeed
+	host             string
+	last             time.Time
 }
 
 func cliSlot(cache string, n int) string {
@@ -102,7 +103,8 @@ func startCLIReport(ctx context.Context, base, path string, c Config, task strin
 		return ctx, nil
 	}
 	now := time.Now().UTC()
-	o := &cliObserver{host: c.Host}
+	parentObserver, _ := ctx.Value(progressObserverKey{}).(func(OperationProgress))
+	o := &cliObserver{host: c.Host, externalProgress: parentObserver != nil}
 	var target cliTarget
 	if _, err := os.Lstat(base + ".connection"); os.IsNotExist(err) {
 		if filepath.Base(base) != "config.yaml" {
@@ -148,6 +150,10 @@ func (o *cliObserver) open(base, path string, c Config, task string, jobs []mode
 		}
 		if len(jobs) == 1 {
 			s.Live.Source = s.traceJobs[jobs[0].Name]
+		} else if len(jobs) > 1 && len(jobs) < len(c.Jobs) {
+			// A subset such as "backup files --all" on a mixed plan is
+			// not evidence of recovery for a previous whole-plan failure.
+			s.Live.Source = "batch"
 		}
 	}
 	if err := os.MkdirAll(c.CacheDir, 0700); err != nil {
@@ -179,13 +185,27 @@ func (o *cliObserver) open(base, path string, c Config, task string, jobs []mode
 			o.record.Active = nil
 			return false
 		}
-		// A concurrent attempt must not displace an existing stream.
-		if prior, _ := readDaemonState(c.CacheDir); i != 0 || prior.Running != "" {
+		// Use the same winner for the single terminal stream and heartbeat.
+		// An older status query can hold slot zero while a backup runs.
+		visible := fleet.Status{Name: o.record.Plan, Live: &fleet.LiveStatus{Ops: &fleet.Operations{}}}
+		mergeCLI(c.CacheDir, o.record.Owner, &visible)
+		if prior, _ := readDaemonState(c.CacheDir); prior.Running != "" || visible.Task != task || !visible.Live.Started.Equal(now) {
 			s.terminal = cliTarget{}
 		}
 		return true
 	}
 	return false
+}
+
+// Waiting for enrollment alone must not add a full source walk. A caller
+// such as the desktop or daemon, or an active console, still needs totals.
+func (o *cliObserver) wantsEstimate() bool {
+	if o == nil || o.externalProgress {
+		return true
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.record.Active != nil
 }
 
 func (o *cliObserver) progress(p OperationProgress) {
@@ -273,6 +293,15 @@ func (o *cliObserver) finish(err error) {
 	}
 }
 
+// Do not let a later command reuse a lower-numbered slot and displace
+// the active stream. Only a read-only status check yields to another task.
+func preferCLI(candidate, current *fleet.Event) bool {
+	if (candidate.Task == "status") != (current.Task == "status") {
+		return candidate.Task != "status"
+	}
+	return candidate.At.Before(current.At)
+}
+
 func mergeCLI(cache, owner string, p *fleet.Status) { mergeCLIRecords(cache, owner, p, nil) }
 func mergeCLIRecords(cache, owner string, p *fleet.Status, afterRead func()) {
 	if p.Live == nil || p.Live.Ops == nil {
@@ -307,7 +336,7 @@ func mergeCLIRecords(cache, owner string, p *fleet.Status, afterRead func()) {
 			} else {
 				f.Close()
 			}
-			if errors.Is(e, filelock.ErrBusy) && (current == nil || current.Active.Task == "status" && r.Active.Task != "status") {
+			if errors.Is(e, filelock.ErrBusy) && (current == nil || preferCLI(r.Active, current.Active)) {
 				current = &r
 			}
 		}

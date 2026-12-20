@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"sovrel.local/sovrel/internal/filelock"
 	"sovrel.local/sovrel/internal/privatefile"
 )
 
@@ -184,6 +185,11 @@ func (client *Client) runAutomatic(ctx context.Context, version string, out io.W
 		return "", err
 	}
 	applyErr := client.applyDesktopPair(ctx, candidate, targets, nil)
+	if errors.Is(applyErr, filelock.ErrBusy) {
+		// Deferred at preflight. Do not overwrite the previous installation
+		// receipt with a failure when no replacement was attempted.
+		return "", applyErr
+	}
 	status := DesktopUpdateStatus{State: "complete", Version: candidate.Tag, Time: time.Now().UTC()}
 	status.Message = "Sovrel was updated to " + candidate.Tag + "."
 	if applyErr != nil {

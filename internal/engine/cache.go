@@ -199,7 +199,7 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 			return nil, e
 		}
 	}
-	if e = c.sync(ctx, s, v, stats, opt.Workers, opt.Debug); e != nil {
+	if e = c.sync(ctx, s, v, stats, opt.Workers, opt.Debug, opt.CacheProgress); e != nil {
 		c.close()
 		return nil, e
 	}
@@ -331,7 +331,7 @@ func (c *cache) addBatch(ctx context.Context, args []any) error {
 	return err
 }
 
-func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, workers int, debug func(string)) error {
+func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, workers int, debug func(string), report func(int, int)) error {
 	var packs, indexes []string
 	prefixes := []string{"packs/", "indexes/"}
 	e := parallel.Each(ctx, workers, len(prefixes), func(ctx context.Context, i int) ([]string, error) {
@@ -411,6 +411,9 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 		}
 	}
 	slices.Sort(ids)
+	if report != nil {
+		report(0, len(ids))
+	}
 	return parallel.Each(ctx, workers, len(ids), func(ctx context.Context, i int) (indexResult, error) {
 		id := ids[i]
 		if replica, ok := s.(interface {
@@ -459,7 +462,13 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 		if result.recovered && debug != nil {
 			debug("Recovered an index for an interrupted pack")
 		}
-		return c.register(ctx, ids[i], result.index)
+		if err := c.register(ctx, ids[i], result.index); err != nil {
+			return err
+		}
+		if report != nil {
+			report(i+1, len(ids))
+		}
+		return nil
 	})
 }
 
