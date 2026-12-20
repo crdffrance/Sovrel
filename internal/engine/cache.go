@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"modernc.org/sqlite"
 
@@ -21,21 +22,26 @@ import (
 	"sovrel.local/sovrel/internal/vault"
 )
 
-// All cache writes for a backup are batched in one transaction. Losing them
-// after a crash only costs a rescan of the repository's authenticated indexes.
+// The repository and backup writer locks span all cache transactions. Only
+// completed, authenticated packs are registered. File hints are never enough
+// to skip reading a source: all their chunks must also be present.
 type cache struct {
-	prefetched               map[string]*cachedFile
-	batchChunks              map[string]bool
-	fileWrites               []any
-	db                       *sql.DB
-	tx                       *sql.Tx
-	known, lookup, save, add *sql.Stmt
+	prefetched                     map[string]*cachedFile
+	batchChunks                    map[string]string
+	fileWrites                     []any
+	db                             *sql.DB
+	tx                             *sql.Tx
+	known, lookup, save, add, bulk *sql.Stmt
 	// A small complete set can answer both hits and misses in memory.
 	// Never treat a partial set as authoritative.
-	small         map[[32]byte]struct{}
-	residentLimit int
-	probes        int
-	cold          bool
+	small                                     map[[32]byte]struct{}
+	residentLimit                             int
+	probes                                    int
+	cold                                      bool
+	catchUp                                   func() error
+	deferredIndexes                           int
+	unsavedPacks, unsavedChunks, unsavedFiles int
+	lastCheckpoint                            time.Time
 }
 
 func cacheURI(file, query string) string {
@@ -66,7 +72,7 @@ func CachedChunkPacks(ctx context.Context, cacheDir string, v *vault.Vault, chun
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("cache index is not a regular file")
 	}
-	dsn := cacheURI(file, "mode=ro")
+	dsn := cacheURI(file, "mode=ro&_pragma=temp_store(MEMORY)")
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -92,27 +98,7 @@ func chunkPacks(ctx context.Context, tx *sql.Tx, chunks []string, result map[str
 		if len(args) == 0 {
 			continue
 		}
-		rows, err := tx.QueryContext(ctx, "SELECT id, MIN(pack) FROM chunks WHERE id IN ("+placeholders(len(args))+") GROUP BY id", args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id, pack string
-			if err := rows.Scan(&id, &pack); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if !validID(pack) {
-				rows.Close()
-				return nil, fmt.Errorf("invalid cached pack ID")
-			}
-			result[id] = pack
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if err := rows.Close(); err != nil {
+		if err := loadChunkPacks(ctx, tx, args, result); err != nil {
 			return nil, err
 		}
 		for _, id := range batch {
@@ -124,21 +110,57 @@ func chunkPacks(ctx context.Context, tx *sql.Tx, chunks []string, result map[str
 	return result, nil
 }
 
+// A prefetch can contain misses. Its caller decides whether these mean
+// new content (during the scan) or a missing reference (at publication).
+func loadChunkPacks(ctx context.Context, tx *sql.Tx, args []any, result map[string]string) error {
+	rows, err := tx.QueryContext(ctx, "SELECT id, MIN(pack) FROM chunks WHERE id IN ("+placeholders(len(args))+") GROUP BY id", args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, pack string
+		if err := rows.Scan(&id, &pack); err != nil {
+			return err
+		}
+		if !validID(pack) {
+			return fmt.Errorf("invalid cached pack ID")
+		}
+		result[id] = pack
+	}
+	return rows.Err()
+}
+
 func placeholders(n int) string { return strings.Repeat("?,", n-1) + "?" }
 
 var ErrCacheBusy = errors.New("local deduplication cache is in use; wait for the active backup to finish and retry")
+var errCacheOpen = errors.New("cannot open the local deduplication cache or its temporary files; check the agent's cache directory permissions")
 
 func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, stats *model.Stats) (_ *cache, err error) {
-	defer func() {
-		var cause *sqlite.Error
-		if errors.As(err, &cause) && cause.Code()&255 == 5 {
-			if ctx.Err() != nil {
-				err = ctx.Err()
-			} else {
-				err = ErrCacheBusy
-			}
+	return openBackupCache(ctx, s, v, opt, stats, false)
+}
+
+func cacheError(ctx context.Context, err error) error {
+	var cause *sqlite.Error
+	if !errors.As(err, &cause) {
+		return err
+	}
+	switch cause.Code() & 255 {
+	case 5: // SQLITE_BUSY
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-	}()
+		return ErrCacheBusy
+	case 14: // SQLITE_CANTOPEN, including an auxiliary file during a scan.
+		if !errors.Is(err, errCacheOpen) {
+			return fmt.Errorf("%w: %w", errCacheOpen, err)
+		}
+	}
+	return err
+}
+
+func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Options, stats *model.Stats, allowDeferred bool) (_ *cache, err error) {
+	defer func() { err = cacheError(ctx, err) }()
 	dir := filepath.Join(opt.CacheDir, "repo-"+v.ID("cache-dir", []byte(v.Fingerprint())))
 	if e := checkCacheDirBeforeCreate(dir); e != nil {
 		return nil, e
@@ -187,31 +209,22 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 	if e == nil {
 		_, e = db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS files_age ON files(saved)")
 	}
+	// A batch of file hints can spill SQLite's statement journal into
+	// /var/tmp, even though the agent can open its private cache and WAL.
+	// Keep scratch space for the bounded queries in memory. Do this after
+	// migrations so a legacy index rebuild can still use an external sort.
+	if e == nil {
+		_, e = db.ExecContext(ctx, "PRAGMA temp_store=MEMORY")
+	}
 	if e != nil {
 		db.Close()
 		return nil, e
 	}
-	c.tx, e = db.BeginTx(ctx, nil)
-	if e != nil {
-		db.Close()
+	if e = c.begin(ctx); e != nil {
+		c.close()
 		return nil, e
 	}
-	for _, p := range []struct {
-		ptr **sql.Stmt
-		q   string
-	}{
-		{&c.known, "SELECT 1 FROM chunks WHERE id=? LIMIT 1"},
-		{&c.lookup, "SELECT entry FROM files WHERE id=?"},
-		{&c.save, "INSERT OR REPLACE INTO files(id,entry,saved) VALUES(?,?,unixepoch())"},
-		{&c.add, "INSERT OR IGNORE INTO chunks(id,pack) VALUES(?,?)"},
-	} {
-		*p.ptr, e = c.tx.PrepareContext(ctx, p.q)
-		if e != nil {
-			c.close()
-			return nil, e
-		}
-	}
-	if e = c.sync(ctx, s, v, stats, opt.Workers, opt.Debug, opt.CacheProgress); e != nil {
+	if e = c.sync(ctx, s, v, stats, opt.Workers, opt.Debug, opt.CacheProgress, allowDeferred); e != nil {
 		c.close()
 		return nil, e
 	}
@@ -220,6 +233,58 @@ func openCache(ctx context.Context, s store.Store, v *vault.Vault, opt model.Opt
 		return nil, e
 	}
 	return c, nil
+}
+
+func (c *cache) begin(ctx context.Context) error {
+	var e error
+	c.tx, e = c.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	c.lastCheckpoint = time.Now()
+	for _, p := range []struct {
+		ptr **sql.Stmt
+		q   string
+	}{
+		{&c.known, "SELECT 1 FROM chunks WHERE id=? LIMIT 1"},
+		{&c.lookup, "SELECT entry FROM files WHERE id=?"},
+		{&c.save, "INSERT OR REPLACE INTO files(id,entry,saved) VALUES(?,?,unixepoch())"},
+		{&c.add, "INSERT OR IGNORE INTO chunks(id,pack) VALUES(?,?)"},
+		{&c.bulk, chunkInsert(chunkBatch)},
+	} {
+		*p.ptr, e = c.tx.PrepareContext(ctx, p.q)
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// Keep the cost of an interrupted index import bounded. A fresh transaction
+// must re-prepare the statements closed by Commit. No snapshot, file-change
+// baseline or retention state is published here.
+const checkpointPacks = 32
+const checkpointChunks = 256 << 10
+const checkpointInterval = 30 * time.Second
+
+// Rewriting randomly distributed SQLite pages on every small batch can
+// dominate the cost of a fast, dense import. Keep frequent checkpoints
+// for sparse packs and slow stores, with a bound on dense transactions.
+func (c *cache) checkpointDue() bool {
+	return c.unsavedChunks >= checkpointChunks ||
+		(c.unsavedPacks >= checkpointPacks && c.unsavedChunks <= 4096) ||
+		time.Since(c.lastCheckpoint) >= checkpointInterval
+}
+
+func (c *cache) checkpoint(ctx context.Context) error {
+	if c.unsavedPacks == 0 && c.unsavedFiles == 0 {
+		return nil
+	}
+	if err := c.tx.Commit(); err != nil {
+		return cacheError(ctx, err)
+	}
+	c.unsavedPacks, c.unsavedChunks, c.unsavedFiles = 0, 0, 0
+	return cacheError(ctx, c.begin(ctx))
 }
 
 func (c *cache) close() {
@@ -245,10 +310,14 @@ func compactID(id string) (key [32]byte, ok bool) {
 func (c *cache) warmIndex(ctx context.Context) error {
 	// Count before allocating. Do not warm a large database for short jobs.
 	var count int
-	if err := c.tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM chunks").Scan(&count); err != nil {
+	limit := c.residentLimit
+	if c.probes < 32768 {
+		limit = min(limit, 32768)
+	}
+	if err := c.tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM chunks LIMIT ?)", limit+1).Scan(&count); err != nil {
 		return err
 	}
-	if count > c.residentLimit || (count > 32768 && c.probes < 32768) {
+	if count > limit {
 		return nil
 	}
 	rows, err := c.tx.QueryContext(ctx, "SELECT DISTINCT id FROM chunks")
@@ -276,8 +345,8 @@ func (c *cache) warmIndex(ctx context.Context) error {
 }
 
 func (c *cache) has(ctx context.Context, id string) (bool, error) {
-	if found, ok := c.batchChunks[id]; ok {
-		return found, nil
+	if pack, ok := c.batchChunks[id]; ok {
+		return pack != "", nil
 	}
 	c.probes++
 	if c.small == nil && (c.probes == 2048 || c.probes == 32768) {
@@ -306,17 +375,18 @@ func (c *cache) register(ctx context.Context, id string, index map[string]int64)
 			}
 		}
 	} else {
-		args := make([]any, 0, 256)
+		args := make([]any, 1, chunkBatch+1)
+		args[0] = id
 		for chunk := range index {
-			args = append(args, chunk, id)
+			args = append(args, chunk)
 			if len(args) == cap(args) {
 				if err := c.addBatch(ctx, args); err != nil {
 					return err
 				}
-				args = args[:0]
+				args = args[:1]
 			}
 		}
-		if len(args) > 0 {
+		if len(args) > 1 {
 			if err := c.addBatch(ctx, args); err != nil {
 				return err
 			}
@@ -324,8 +394,8 @@ func (c *cache) register(ctx context.Context, id string, index map[string]int64)
 	}
 	if c.batchChunks != nil {
 		for chunk := range index {
-			if _, ok := c.batchChunks[chunk]; ok {
-				c.batchChunks[chunk] = true
+			if pack, ok := c.batchChunks[chunk]; ok && (pack == "" || id < pack) {
+				c.batchChunks[chunk] = id
 			}
 		}
 	}
@@ -343,17 +413,34 @@ func (c *cache) register(ctx context.Context, id string, index map[string]int64)
 			}
 		}
 	}
-	_, e := c.tx.ExecContext(ctx, "INSERT OR IGNORE INTO packs(id) VALUES(?)", id)
-	return e
+	if _, err := c.tx.ExecContext(ctx, "INSERT OR IGNORE INTO packs(id) VALUES(?)", id); err != nil {
+		return err
+	}
+	c.unsavedPacks++
+	c.unsavedChunks += len(index)
+	if c.checkpointDue() {
+		return c.checkpoint(ctx)
+	}
+	return nil
+}
+
+const chunkBatch = 128
+
+// SQLite binds the pack identifier once for the entire batch.
+func chunkInsert(n int) string {
+	return "INSERT OR IGNORE INTO chunks(pack,id) VALUES " + strings.TrimSuffix(strings.Repeat("(?1,?),", n), ",")
 }
 
 func (c *cache) addBatch(ctx context.Context, args []any) error {
-	values := strings.TrimSuffix(strings.Repeat("(?,?),", len(args)/2), ",")
-	_, err := c.tx.ExecContext(ctx, "INSERT OR IGNORE INTO chunks(id,pack) VALUES "+values, args...)
+	if len(args) == chunkBatch+1 {
+		_, err := c.bulk.ExecContext(ctx, args...)
+		return err
+	}
+	_, err := c.tx.ExecContext(ctx, chunkInsert(len(args)-1), args...)
 	return err
 }
 
-func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, workers int, debug func(string), report func(int, int)) error {
+func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, workers int, debug func(string), report func(int, int), allowDeferred bool) error {
 	var packs, indexes []string
 	prefixes := []string{"packs/", "indexes/"}
 	e := parallel.Each(ctx, workers, len(prefixes), func(ctx context.Context, i int) ([]string, error) {
@@ -420,23 +507,54 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 			}
 		}
 	}
+	// A small file job can write and verify its own content without importing
+	// thousands of unrelated indexes first. Still reconcile both listings,
+	// purge missing packs and repair missing remote indexes before any reuse.
+	// Never defer replica repair, database exports or stream captures.
+	var repair, missing []string
+	for id, indexed := range remote {
+		if !indexed {
+			repair = append(repair, id)
+		} else if !cached[id] {
+			missing = append(missing, id)
+		}
+	}
+	_, replica := s.(interface {
+		Ensure(context.Context, string) error
+	})
+	// The CLI's reconnecting transport also implements Ensure when there
+	// is no replica. Treat other Ensure implementations conservatively.
+	if policy, ok := s.(interface{ RequiresReplicaRepair() bool }); ok {
+		replica = policy.RequiresReplicaRepair()
+	}
+	if allowDeferred && !replica && len(missing) > deferIndexThreshold {
+		c.deferredIndexes = len(missing)
+		c.catchUp = func() error {
+			return c.importIndexes(ctx, s, v, stats, workers, debug, report, missing, remote)
+		}
+		if len(repair) == 0 {
+			return nil
+		}
+	} else {
+		repair = append(repair, missing...)
+	}
+	return c.importIndexes(ctx, s, v, stats, workers, debug, report, repair, remote)
+}
+
+const deferIndexThreshold = 32
+
+func (c *cache) importIndexes(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, workers int, debug func(string), report func(int, int), ids []string, remote map[string]bool) error {
 	type indexResult struct {
 		index     map[string]int64
 		metadata  int64
 		verified  int64
 		recovered bool
 	}
-	ids := make([]string, 0, len(remote))
-	for id := range remote {
-		if !remote[id] || !cached[id] {
-			ids = append(ids, id)
-		}
-	}
 	slices.Sort(ids)
 	if report != nil {
 		report(0, len(ids))
 	}
-	return parallel.Each(ctx, workers, len(ids), func(ctx context.Context, i int) (indexResult, error) {
+	fetch := func(ctx context.Context, i int) (indexResult, error) {
 		id := ids[i]
 		if replica, ok := s.(interface {
 			Ensure(context.Context, string) error
@@ -478,7 +596,8 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 		up, down, err := putChecked(ctx, s, v, "indexes/"+id, enc)
 		result.metadata, result.verified = int64(up), int64(down)
 		return result, err
-	}, func(i int, result indexResult) error {
+	}
+	apply := func(i int, result indexResult) error {
 		stats.MetadataBytes += result.metadata
 		stats.VerifiedBytes += result.verified
 		if result.recovered && debug != nil {
@@ -487,11 +606,47 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 		if err := c.register(ctx, ids[i], result.index); err != nil {
 			return err
 		}
+		if i+1 == len(ids) {
+			if err := c.checkpoint(ctx); err != nil {
+				return err
+			}
+		}
 		if report != nil {
 			report(i+1, len(ids))
 		}
 		return nil
-	})
+	}
+	if workers == 1 || len(ids) <= 2 {
+		return parallel.Each(ctx, workers, len(ids), fetch, apply)
+	}
+
+	// Overlap network reads with SQLite inserts. Only the caller writes
+	// SQLite and reports progress. Join the fetchers on every exit.
+	readCtx, cancel := context.WithCancel(ctx)
+	results := make(chan indexResult, 2)
+	done := make(chan error, 1)
+	go func() {
+		defer close(results)
+		done <- parallel.Each(readCtx, workers, len(ids), fetch, func(_ int, result indexResult) error {
+			select {
+			case results <- result:
+				return nil
+			case <-readCtx.Done():
+				return readCtx.Err()
+			}
+		})
+	}()
+	defer cancel()
+	i := 0
+	for result := range results {
+		if err := apply(i, result); err != nil {
+			cancel()
+			<-done
+			return err
+		}
+		i++
+	}
+	return <-done
 }
 
 type fileStamp struct {
@@ -502,32 +657,35 @@ type fileStamp struct {
 type cachedFile struct {
 	Stat   fileStamp
 	Chunks []string
+	// An interrupted run may cache the file before its change baseline
+	// advances. Keep the sampled result inside the authenticated hint.
+	HighEntropy bool `json:",omitempty"`
 }
 
-func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileStamp) ([]string, bool, error) {
+func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileStamp) (*cachedFile, error) {
 	if c.cold {
-		return nil, false, nil
+		return nil, nil
 	}
 	f, hit := c.prefetched[id]
 	if !hit {
 		var cipher []byte
 		err := c.lookup.QueryRowContext(ctx, id).Scan(&cipher)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, false, nil
+			return nil, nil
 		}
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		f, err = decodeFile(v, id, cipher)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 	if f == nil {
-		return nil, false, nil
+		return nil, nil
 	}
 	if f.Stat != st {
-		return nil, false, nil
+		return nil, nil
 	}
 	if c.small == nil && len(f.Chunks) >= 16 {
 		for batch := range slices.Chunk(f.Chunks, 256) {
@@ -541,25 +699,25 @@ func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileS
 			}
 			var n int
 			if err := c.tx.QueryRowContext(ctx, "SELECT COUNT(DISTINCT id) FROM chunks WHERE id IN ("+placeholders(len(args))+")", args...).Scan(&n); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 			if n != len(ids) {
-				return nil, false, nil
+				return nil, nil
 			}
 		}
-		return f.Chunks, true, nil
+		return f, nil
 	}
 	for _, k := range f.Chunks {
 		ok, e := c.has(ctx, k)
 		if e != nil || !ok {
-			return nil, false, e
+			return nil, e
 		}
 	}
-	return f.Chunks, true, nil
+	return f, nil
 }
 
-func (c *cache) saveFile(ctx context.Context, v *vault.Vault, id string, st fileStamp, chunks []string) error {
-	data, e := json.Marshal(cachedFile{st, chunks})
+func (c *cache) saveFile(ctx context.Context, v *vault.Vault, id string, f cachedFile) error {
+	data, e := json.Marshal(f)
 	if e != nil {
 		return e
 	}
@@ -572,6 +730,19 @@ func (c *cache) saveFile(ctx context.Context, v *vault.Vault, id string, st file
 		c.fileWrites = append(c.fileWrites, id, cipher)
 		return nil
 	}
-	_, e = c.save.ExecContext(ctx, id, cipher)
-	return e
+	if _, e = c.save.ExecContext(ctx, id, cipher); e != nil {
+		return e
+	}
+	return c.recordHints(ctx, 1)
+}
+
+// A resumed walk may read millions of files that deduplicate entirely.
+// Persist the validated hints even when no new pack needs uploading.
+// getFile always checks the stamp and each referenced chunk on reuse.
+func (c *cache) recordHints(ctx context.Context, n int) error {
+	c.unsavedFiles += n
+	if c.unsavedFiles >= 65536 || time.Since(c.lastCheckpoint) >= checkpointInterval {
+		return c.checkpoint(ctx)
+	}
+	return nil
 }
