@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -54,6 +55,9 @@ func validatePatterns(patterns []string) error {
 
 // A matching directory applies its policy to its whole subtree.
 func matches(patterns []string, name string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
 	for name != "." {
 		for _, p := range patterns {
 			ok, _ := doublestar.Match(p, name)
@@ -126,21 +130,24 @@ func protect(paths []string) (protectedPaths, error) {
 }
 func (p protectedPaths) contains(name string, info os.FileInfo) bool {
 	for _, n := range p.names {
-		if name == n || strings.HasPrefix(name, n+string(filepath.Separator)) {
+		if name == n || len(name) > len(n) && name[len(n)] == filepath.Separator && strings.HasPrefix(name, n) {
 			return true
 		}
 	}
-	if info != nil {
-		for _, f := range p.files {
-			if os.SameFile(f, info) {
-				return true
-			}
+	return info != nil && p.sameFile(info)
+}
+
+func (p protectedPaths) sameFile(info os.FileInfo) bool {
+	for _, f := range p.files {
+		if os.SameFile(f, info) {
+			return true
 		}
 	}
 	return false
 }
 
 type sourceItem struct {
+	cacheKey string // Derived from the logical path by the small-file batch.
 	Archive  *model.ArchiveFile
 	Entry    model.Entry
 	Info     os.FileInfo
@@ -158,29 +165,72 @@ func sourceEntry(name string, info os.FileInfo) model.Entry {
 }
 
 type walker struct {
-	retryChanged    bool
-	info            func(string)
-	batch           func([]sourceItem, func(sourceItem, error) error) error
-	protected       protectedPaths
-	emit            func(sourceItem) error
-	note            func(name, reason string) error
-	skipLocked      func(name string)
-	skipUnavailable func(name string, reason error)
-	dirs            []sourceItem
+	filterBeforeSort bool
+	retryChanged     bool
+	info             func(string)
+	batch            func([]sourceItem, func(sourceItem, error) error) error
+	protected        protectedPaths
+	emit             func(sourceItem) error
+	note             func(name, reason string) error
+	skipLocked       func(name string)
+	skipUnavailable  func(name string, reason error)
+	dirs             []sourceItem
 }
 
 // WalkDir reports directory listing failures after it visits the directory.
 // Retry a share or file lock there just as we do when opening file contents.
 type sourceDirectoryFS struct {
 	fs.FS
-	ctx context.Context
+	ctx      context.Context
+	includes []string
 }
 
 func (s sourceDirectoryFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	entries, err := retrySourceLock(s.ctx, func() ([]fs.DirEntry, error) {
-		return fs.ReadDir(s.FS, name)
+	return retrySourceLock(s.ctx, func() ([]fs.DirEntry, error) {
+		if len(s.includes) == 0 || matches(s.includes, name) {
+			return fs.ReadDir(s.FS, name)
+		}
+		return s.selectedFiles(name)
 	})
-	return entries, err
+}
+
+// A narrow include can select a few hundred files from a very large directory.
+// Only retain and sort the selected regular files. Keep directories, special
+// entries and Windows lock diagnostics on the ordinary walker path. The
+// original path, identity, selection and permission checks still run there.
+func (s sourceDirectoryFS) selectedFiles(name string) ([]fs.DirEntry, error) {
+	f, err := s.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	dir, ok := f.(fs.ReadDirFile)
+	if !ok {
+		return fs.ReadDir(s.FS, name)
+	}
+	var selected []fs.DirEntry
+	for {
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
+		}
+		batch, err := dir.ReadDir(1024)
+		for _, d := range batch {
+			rel := d.Name()
+			if name != "." {
+				rel = name + "/" + rel
+			}
+			if !d.Type().IsRegular() || (runtime.GOOS == "windows" && strings.EqualFold(d.Name(), ".sqlite-maintenance.lock")) || matches(s.includes, rel) {
+				selected = append(selected, d)
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				err = nil
+			}
+			slices.SortFunc(selected, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+			return selected, err
+		}
+	}
 }
 
 // unavailableRoot is reported when the contents of a source cannot be listed.
@@ -268,7 +318,12 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		batch = batch[:0]
 		return err
 	}
-	e = fs.WalkDir(sourceDirectoryFS{FS: root.FS(), ctx: ctx}, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+	directory := sourceDirectoryFS{FS: root.FS(), ctx: ctx}
+	if w.filterBeforeSort {
+		// Previews and estimates need a record of every exclusion.
+		directory.includes = rule.includes
+	}
+	e = fs.WalkDir(directory, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -350,7 +405,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		if r.CheckSource != nil && !r.CheckSource(abs, info) {
 			return fmt.Errorf("delegated source boundary changed")
 		}
-		if w.protected.contains(abs, info) {
+		// The same absolute path was checked before stat. Also catch
+		// aliases and hard links once the file identity is available.
+		if w.protected.sameFile(info) {
 			if w.note != nil {
 				if e = w.note(name, "protected local file"); e != nil {
 					return e

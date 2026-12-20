@@ -200,6 +200,16 @@ func putChecked(ctx context.Context, s store.Store, v *vault.Vault, key string, 
 		return uploaded, n, e
 	}
 	if !bytes.Equal(plain, got) {
+		// An existing authenticated index can use a different compression
+		// profile. Require identical decoded bytes. All new writes and all
+		// other object types still require an exact framed readback.
+		if uploaded == 0 && strings.HasPrefix(key, "indexes/") {
+			expected, err := unframe(plain, 2<<20)
+			existing, readErr := unframe(got, 2<<20)
+			if err == nil && readErr == nil && bytes.Equal(existing, expected) {
+				return uploaded, n, nil
+			}
+		}
 		return uploaded, n, fmt.Errorf("stored contents differ for %s", key)
 	}
 	return uploaded, n, nil

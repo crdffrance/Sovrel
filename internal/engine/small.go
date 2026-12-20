@@ -78,7 +78,7 @@ func (c *cache) prefetchChunks(ctx context.Context, reads []smallRead) error {
 	if c.small != nil {
 		return nil
 	}
-	c.batchChunks = make(map[string]bool, len(reads))
+	c.batchChunks = make(map[string]string, len(reads))
 	args := make([]any, 0, len(reads))
 	for _, r := range reads {
 		id := r.chunk
@@ -87,7 +87,7 @@ func (c *cache) prefetchChunks(ctx context.Context, reads []smallRead) error {
 		}
 		if id != "" {
 			if _, ok := c.batchChunks[id]; !ok {
-				c.batchChunks[id] = false
+				c.batchChunks[id] = ""
 				args = append(args, id)
 			}
 		}
@@ -95,19 +95,7 @@ func (c *cache) prefetchChunks(ctx context.Context, reads []smallRead) error {
 	if len(args) == 0 {
 		return nil
 	}
-	rows, err := c.tx.QueryContext(ctx, "SELECT DISTINCT id FROM chunks WHERE id IN ("+placeholders(len(args))+")", args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		c.batchChunks[id] = true
-	}
-	return rows.Err()
+	return loadChunkPacks(ctx, c.tx, args, c.batchChunks)
 }
 
 func (c *cache) flushFiles(ctx context.Context) error {
@@ -116,7 +104,10 @@ func (c *cache) flushFiles(ctx context.Context) error {
 	}
 	values := strings.TrimSuffix(strings.Repeat("(?,?,unixepoch()),", len(c.fileWrites)/2), ",")
 	_, err := c.tx.ExecContext(ctx, "INSERT OR REPLACE INTO files(id,entry,saved) VALUES "+values, c.fileWrites...)
-	return err
+	if err != nil {
+		return err
+	}
+	return c.recordHints(ctx, len(c.fileWrites)/2)
 }
 
 func (b *writer) readSmall(ctx context.Context, i sourceItem, r *smallRead) error {
@@ -235,6 +226,7 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 		}
 		r := &reads[j]
 		if r.serial {
+			i.cacheKey = r.key
 			if err := handle(i, b.entry(i)); err != nil {
 				return err
 			}
@@ -260,7 +252,7 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 			entry.Chunks = []string{id}
 		}
 		if r.stamp.Inode != 0 {
-			if err := c.saveFile(b.ctx, b.v, r.key, r.stamp, entry.Chunks); err != nil {
+			if err := b.saveFileHint(r.key, r.stamp, entry.Chunks); err != nil {
 				return err
 			}
 		}

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,6 +20,7 @@ import (
 // independently of the cache, even after subsequent normal backups.
 type changeIndex struct {
 	pages                 [][]byte
+	pageHeader            []byte
 	key                   string
 	previous              map[uint64]uint64
 	rows                  []byte
@@ -174,6 +176,9 @@ func (b *writer) saveChanges() error {
 		return err
 	}
 	defer tx.Rollback()
+	if b.sameChangePages(tx) {
+		return nil
+	}
 	if _, err = tx.ExecContext(b.ctx, "DELETE FROM change_pages WHERE job=?", x.key); err != nil {
 		return err
 	}
@@ -217,7 +222,47 @@ const changeHeader = "paged-v1:"
 func changeDomain(job, generation string, i int) string {
 	return fmt.Sprintf("change-page/%s/%s/%d", job, generation, i)
 }
+
+// A scan may span many cache transactions. Before retaining a generation,
+// authenticate it again under the writer lock and compare every row, including
+// extensions and order. Any uncertainty falls back to the atomic rewrite.
+func (b *writer) sameChangePages(tx *sql.Tx) bool {
+	x := b.changes
+	if x.pageHeader == nil || x.added != 0 || x.changed != 0 || len(x.previous) != 0 ||
+		uint64(x.count)*24 != uint64(len(x.pages))*changePageSize+uint64(len(x.rows)) {
+		return false
+	}
+	var raw []byte
+	if err := tx.QueryRowContext(b.ctx, "SELECT data FROM change_index WHERE id=?", x.key).Scan(&raw); err != nil {
+		return false
+	}
+	header, err := b.v.Open("changes/"+x.key, raw)
+	if err != nil || !bytes.Equal(header, x.pageHeader) {
+		return false
+	}
+	return b.readChangePages(b.ctx, tx, x.key, header, func(i int, data []byte) bool {
+		if i == len(x.pages) {
+			return bytes.Equal(data, x.rows)
+		}
+		return bytes.Equal(data, x.pages[i])
+	}) == nil
+}
+
 func (b *writer) loadChangePages(ctx context.Context, x *changeIndex, record []byte) error {
+	x.load(nil)
+	err := b.readChangePages(ctx, b.cache.tx, x.key, record, func(_ int, data []byte) bool {
+		x.count += len(data) / 24
+		x.loadRows(data)
+		return true
+	})
+	if err == nil {
+		x.pageHeader = record
+		x.rows = make([]byte, 0, changePageSize)
+	}
+	return err
+}
+
+func (b *writer) readChangePages(ctx context.Context, tx *sql.Tx, key string, record []byte, visit func(int, []byte) bool) error {
 	invalid := errors.New("invalid change index")
 	if len(record) != len(changeHeader)+32+8 || string(record[:len(changeHeader)]) != changeHeader {
 		return invalid
@@ -227,19 +272,32 @@ func (b *writer) loadChangePages(ctx context.Context, x *changeIndex, record []b
 	if remaining <= changePageSize || remaining%24 != 0 {
 		return invalid
 	}
-	x.load(nil)
-	for i := 0; remaining > 0; i++ {
-		var raw []byte
-		if err := b.cache.tx.QueryRowContext(ctx, "SELECT data FROM change_pages WHERE job=? AND part=?", x.key, i).Scan(&raw); err != nil {
+	rows, err := tx.QueryContext(ctx, "SELECT part,data FROM change_pages WHERE job=? ORDER BY part", key)
+	if err != nil {
+		return fmt.Errorf("load change index: %w", err)
+	}
+	defer rows.Close()
+	for i := 0; rows.Next(); i++ {
+		// Open consumes the borrowed bytes before Next advances the cursor.
+		var raw sql.RawBytes
+		var part int
+		if err := rows.Scan(&part, &raw); err != nil {
 			return fmt.Errorf("load change index: %w", err)
 		}
-		data, err := b.v.Open(changeDomain(x.key, generation, i), raw)
-		if err != nil || uint64(len(data)) != min(remaining, uint64(changePageSize)) {
+		if remaining == 0 || part != i {
 			return invalid
 		}
-		x.count += len(data) / 24
-		x.loadRows(data)
+		data, err := b.v.Open(changeDomain(key, generation, i), raw)
+		if err != nil || uint64(len(data)) != min(remaining, uint64(changePageSize)) || !visit(i, data) {
+			return invalid
+		}
 		remaining -= uint64(len(data))
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("load change index: %w", err)
+	}
+	if remaining != 0 {
+		return invalid
 	}
 	return nil
 }

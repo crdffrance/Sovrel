@@ -191,6 +191,16 @@ func (t *transferStore) PutNew(ctx context.Context, key string, data []byte) err
 		return err
 	})
 }
+
+// RequiresReplicaRepair distinguishes a real mirror from the no-op Ensure
+// on a single destination. Reconnection preserves this topology.
+func (t *transferStore) RequiresReplicaRepair() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	_, mirrored := t.current.(*store.Replica)
+	return mirrored
+}
+
 func (t *transferStore) Ensure(ctx context.Context, key string) error {
 	return t.retry(ctx, func(s store.Store) error {
 		if mirror, ok := s.(*store.Replica); ok {

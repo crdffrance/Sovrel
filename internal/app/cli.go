@@ -1448,6 +1448,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				observer(OperationProgress{Phase: PhaseCache, Job: j.Name, Done: int64(done), Total: int64(indexes)})
 			}
 			if now.Sub(lastCacheLog) >= 30*time.Second {
+				if done == 0 && indexes > 0 {
+					journal.info("Updating the shared deduplication cache. Counts refer to repository indexes, not source files. Verified batches are saved locally.")
+				}
 				lastCacheLog = now
 				journal.info("Synchronizing backup indexes for %s (%d/%d).", j.Name, done, indexes)
 			}

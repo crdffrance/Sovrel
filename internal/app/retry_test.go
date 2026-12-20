@@ -82,3 +82,17 @@ func TestTransferLostReply(t *testing.T) {
 		t.Fatal(err, keys)
 	}
 }
+
+func TestTransferStoreRepairPolicy(t *testing.T) {
+	plain, err := store.New(t.Context(), store.Config{LocalPath: filepath.Join(t.TempDir(), "repo")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.(io.Closer).Close()
+	if newTransferStore(plain, Config{}, nil, nil, nil).RequiresReplicaRepair() {
+		t.Fatal("single destination cannot defer indexes")
+	}
+	if !newTransferStore(&store.Replica{}, Config{}, nil, nil, nil).RequiresReplicaRepair() {
+		t.Fatal("replica repair was disabled")
+	}
+}

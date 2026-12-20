@@ -52,6 +52,8 @@ type writer struct {
 	cancelPacks  context.CancelFunc
 	packTasks    chan repositoryTask
 	waitingPage  []model.Entry
+	pageHints    map[string]string
+	waitingHints map[string]string
 	pageResults  []chan pageResult
 	packResults  chan packResult
 	packWorkers  sync.WaitGroup
@@ -107,6 +109,11 @@ func (b *writer) report(force bool) {
 	b.reportWait(force, 0)
 }
 func (b *writer) reportWait(force bool, wait time.Duration) {
+	// Do not report provisional deduplication totals or start transfer
+	// sampling while we might still switch to an index import.
+	if b.deferringIndexes() && b.pendingBytes > 0 {
+		return
+	}
 	if b.opt.Progress != nil && (force || time.Since(b.lastReport) >= time.Second) {
 		sample := b.stats
 		sample.PackWait = wait
@@ -200,7 +207,11 @@ func (b *writer) collectReady() error {
 }
 func (b *writer) registerPack(result packResult) error {
 	b.inflight--
-	b.stats.SavedBytes += result.stats.SavedBytes
+	// A conditional create can find an identical pack outside the local
+	// cache. Count reuse only after writePack verified both readbacks.
+	if result.stats.UploadedBytes > 0 {
+		b.stats.SavedBytes += result.stats.SavedBytes
+	}
 	b.stats.UploadedBytes += result.stats.UploadedBytes
 	b.stats.MetadataBytes += result.stats.MetadataBytes
 	b.stats.VerifiedBytes += result.stats.VerifiedBytes
@@ -212,6 +223,10 @@ func (b *writer) registerPack(result packResult) error {
 	}
 	for key, size := range result.index {
 		b.stats.PendingPackBytes -= size
+		if result.stats.UploadedBytes == 0 {
+			b.stats.NewBytes -= size
+			b.stats.ReusedBytes += size
+		}
 		delete(b.queued, key)
 	}
 	b.packs++
@@ -228,7 +243,50 @@ func (b *writer) registerPack(result packResult) error {
 	b.report(false)
 	return nil
 }
+
+// A tiny file job may avoid a large backlog of repository-wide index reads.
+// Unknown chunks stay in the normal authenticated write/readback pipeline.
+// Bound the possible redundant data even if files change during the walk.
+const smallBackupBytes = 1 << 20
+const smallBackupEntries = 128
+
+func (b *writer) deferringIndexes() bool {
+	return b.cache != nil && b.cache.catchUp != nil
+}
+
+// Resolve pending misses against newly authenticated indexes before any pack
+// or page can be queued. Repeated occurrences were already counted as reuse.
+func (b *writer) syncPending() error {
+	if !b.deferringIndexes() {
+		return nil
+	}
+	if err := b.cache.catchUp(); err != nil {
+		return fmt.Errorf("synchronize repository indexes: %w", err)
+	}
+	b.cache.catchUp = nil
+	for id, data := range b.pending {
+		known, err := b.cache.has(b.ctx, id)
+		if err != nil {
+			return err
+		}
+		if known {
+			delete(b.pending, id)
+			b.pendingBytes -= len(data)
+			b.stats.PendingPackBytes -= int64(len(data))
+			b.stats.NewBytes -= int64(len(data))
+			b.stats.ReusedBytes += int64(len(data))
+		}
+	}
+	return nil
+}
+
 func (b *writer) flush() error {
+	if len(b.pending) == 0 {
+		return nil
+	}
+	if err := b.syncPending(); err != nil {
+		return err
+	}
 	if len(b.pending) == 0 {
 		return nil
 	}
@@ -300,6 +358,11 @@ func (b *writer) acceptChunk(data []byte, owned bool, id string) (string, error)
 	b.pendingBytes += len(data)
 	b.stats.PendingPackBytes += int64(len(data))
 	b.stats.NewBytes += int64(len(data))
+	if b.deferringIndexes() && b.pendingBytes > smallBackupBytes {
+		if err := b.syncPending(); err != nil {
+			return "", err
+		}
+	}
 	if b.pendingBytes >= targetPack || len(b.pending) >= maxItems {
 		if e := b.flush(); e != nil {
 			return "", e
@@ -415,7 +478,10 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 			return entry, nil
 		}
 	}
-	id := b.v.ID("cache-path", []byte(b.opt.Host+"\x00"+filepath.Clean(i.Abs)))
+	id := i.cacheKey
+	if id == "" {
+		id = b.v.ID("cache-path", []byte(b.opt.Host+"\x00"+filepath.Clean(i.Abs)))
+	}
 	if i.Archive != nil {
 		id = b.v.ID("sql-archive-cache-v1", []byte(id+"\x00"+i.Archive.Scope))
 	}
@@ -494,7 +560,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 		multipleLinks = linked
 	}
 	if !i.Cautious && cacheStat.Inode != 0 {
-		e = b.cache.saveFile(b.ctx, b.v, id, cacheStat, chunks)
+		e = b.saveFileHint(id, cacheStat, chunks)
 	}
 	if e == nil && multipleLinks && cacheStat.Inode != 0 {
 		b.links[[2]uint64{cacheStat.Device, cacheStat.Inode}] = linkRecord{entry.Path, cacheStat}
@@ -505,12 +571,20 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	return entry, e
 }
 
+func (b *writer) saveFileHint(id string, stat fileStamp, chunks []string) error {
+	hint := cachedFile{Stat: stat, Chunks: chunks, HighEntropy: b.changes != nil && b.changes.random}
+	return b.cache.saveFile(b.ctx, b.v, id, hint)
+}
+
 func (b *writer) reuseCachedFile(entry *model.Entry, id string, stat fileStamp, large bool) (bool, error) {
-	ids, found, err := b.cache.getFile(b.ctx, b.v, id, stat)
-	if err != nil || !found {
+	hint, err := b.cache.getFile(b.ctx, b.v, id, stat)
+	if err != nil || hint == nil {
 		return false, err
 	}
-	entry.Chunks = ids
+	entry.Chunks = hint.Chunks
+	if b.changes != nil {
+		b.changes.random = hint.HighEntropy
+	}
 	b.stats.ReusedBytes += entry.Size
 	b.stats.ProcessedBytes += entry.Size
 	if large {
@@ -568,6 +642,13 @@ func (b *writer) entry(i sourceItem) error {
 }
 
 func (b *writer) finishEntry(i sourceItem, entry model.Entry) error {
+	// A fully reused tree needs no unrelated indexes, even across many
+	// manifest pages. Reconcile on the first miss beyond the small-job limit.
+	if b.deferringIndexes() && b.pendingBytes > 0 && (b.snap.Version == 2 || len(b.snap.Entries) >= smallBackupEntries || b.stats.ProcessedBytes > smallBackupBytes) {
+		if err := b.syncPending(); err != nil {
+			return err
+		}
+	}
 	if b.opt.ExtendedMetadata && (entry.Kind == "file" || entry.Kind == "dir") {
 		err := readAttributes(i, &entry)
 		if err != nil {
@@ -591,6 +672,17 @@ func (b *writer) finishEntry(i sourceItem, entry model.Entry) error {
 	}
 	b.snap.Entries = append(b.snap.Entries, entry)
 	if b.opt.StreamManifest {
+		// Keep only resolved references for this page. The next batch of
+		// small files replaces batchChunks before this page is published.
+		if len(entry.Chunks) == 1 {
+			id := entry.Chunks[0]
+			if pack := b.cache.batchChunks[id]; pack != "" {
+				if b.pageHints == nil {
+					b.pageHints = make(map[string]string)
+				}
+				b.pageHints[id] = pack
+			}
+		}
 		b.pageBytes += 256 + len(entry.Path) + len(entry.Target) + 80*len(entry.Chunks)
 		if len(b.snap.Entries) >= entriesPerPage || b.pageBytes >= 8<<20 {
 			if err := b.writePage(); err != nil {
@@ -724,7 +816,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		}
 	}
 	b.debugf("Opening local deduplication cache...")
-	c, e := openCache(ctx, s, v, opt, &b.stats)
+	c, e := openBackupCache(ctx, s, v, opt, &b.stats, job.Database == nil && job.Capture == nil)
 	if e != nil {
 		return model.Snapshot{}, b.stats, e
 	}
@@ -759,7 +851,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		var p protectedPaths
 		p, e = protect(append(append([]string{}, opt.ExcludePaths...), opt.CacheDir))
 		if e == nil {
-			w := walker{protected: p, emit: b.entry, retryChanged: true, info: opt.Info}
+			w := walker{protected: p, emit: b.entry, retryChanged: true, filterBeforeSort: true, info: opt.Info}
 			if opt.PaceSource == nil {
 				w.batch = b.smallFiles
 			}
@@ -825,6 +917,20 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 			if len(unavailable) > 0 && len(unavailable) == len(job.Roots) {
 				e = fmt.Errorf("no source folder could be read: %w", errors.Join(unavailable...))
 			}
+			if e == nil && c.catchUp != nil {
+				// A discarded read attempt can leave chunks pending even when
+				// the entry was skipped and finishEntry was never reached.
+				if b.pendingBytes > smallBackupBytes {
+					e = b.syncPending()
+				} else {
+					c.catchUp = nil
+					if opt.Info != nil && b.pendingBytes > 0 {
+						opt.Info(fmt.Sprintf("Small backup: deferred %d repository indexes. New content is verified before saving the restore point.", c.deferredIndexes))
+					} else if opt.Info != nil {
+						opt.Info(fmt.Sprintf("No new content needed. Skipped importing %d unrelated repository indexes.", c.deferredIndexes))
+					}
+				}
+			}
 			if e == nil && opt.SourceScanned != nil {
 				opt.SourceScanned(b.stats)
 			}
@@ -843,7 +949,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		if b.snap.Version == 2 || len(b.snap.Entries[0].Chunks) > 100000 {
 			e = b.writePage()
 		} else {
-			e = b.indexPage(b.snap.Entries)
+			e = b.indexPage(b.snap.Entries, b.pageHints)
 		}
 	}
 	if e == nil {
@@ -883,7 +989,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	b.report(true)
 	if e != nil {
-		return model.Snapshot{}, b.stats, e
+		return model.Snapshot{}, b.stats, cacheError(ctx, e)
 	}
 	return b.snap, b.stats, nil
 }

@@ -114,7 +114,7 @@ func TestDebugFlagsKeepSnapshotJSONOnStdout(t *testing.T) {
 		t.Fatal(err)
 	}
 	remaining := stderr.String()
-	for _, phase := range []string{"Synchronizing backup indexes for documents (0/1)", "Backup indexes synchronized for documents (1/1)", "Scanning files and backing up documents", "Saving restore point for documents", "reused 5 B (dedup 100%)", "Snapshot saved:"} {
+	for _, phase := range []string{"shared deduplication cache", "Synchronizing backup indexes for documents (0/1)", "Backup indexes synchronized for documents (1/1)", "Scanning files and backing up documents", "Saving restore point for documents", "reused 5 B (dedup 100%)", "Snapshot saved:"} {
 		_, after, found := strings.Cut(remaining, phase)
 		if !found {
 			t.Fatalf("missing or misplaced %q in %s", phase, stderr.String())

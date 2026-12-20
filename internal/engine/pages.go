@@ -15,16 +15,22 @@ const entriesPerPage = 8192
 
 // Only pack numbers repeat per chunk. Compaction may move chunks, so restore
 // always authenticates the actual indexes and falls back on a stale hint.
-func (b *writer) indexPage(entries []model.Entry) error {
+func (b *writer) indexPage(entries []model.Entry, hints map[string]string) error {
 	var chunks []string
 	for _, e := range entries {
-		chunks = append(chunks, e.Chunks...)
+		for _, id := range e.Chunks {
+			if hints[id] == "" {
+				chunks = append(chunks, id)
+			}
+		}
 	}
-	if len(chunks) == 0 {
-		return nil
+	if hints == nil {
+		if len(chunks) == 0 {
+			return nil
+		}
+		hints = make(map[string]string)
 	}
-	hints, err := chunkPacks(b.ctx, b.cache.tx, chunks, map[string]string{})
-	if err != nil {
+	if _, err := chunkPacks(b.ctx, b.cache.tx, chunks, hints); err != nil {
 		return err
 	}
 	if b.packNumbers == nil {
@@ -111,10 +117,11 @@ func (b *writer) queuePage() error {
 			}
 		}
 	}
-	if err := b.indexPage(entries); err != nil {
+	if err := b.indexPage(entries, b.waitingHints); err != nil {
 		return err
 	}
 	b.waitingPage = nil
+	b.waitingHints = nil
 	if cap(b.packResults) <= 1 {
 		return b.registerPage(b.publishPage(b.ctx, entries))
 	}
@@ -141,6 +148,7 @@ func (b *writer) writePage() error {
 	}
 	b.snap.Version = 2
 	b.waitingPage = b.snap.Entries
+	b.waitingHints, b.pageHints = b.pageHints, nil
 	b.snap.Entries = nil
 	b.pageBytes = 0
 	if cap(b.packResults) <= 1 {
