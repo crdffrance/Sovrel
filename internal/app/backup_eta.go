@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/model"
 )
 
@@ -41,15 +42,19 @@ func (f *backupForecast) sample(now, start time.Time, done int64, byFiles bool) 
 	f.at, f.done = now, done
 }
 
-func (f backupForecast) remaining(now time.Time, done, total int64) string {
+func (f backupForecast) remaining(now time.Time, done, total int64) int64 {
 	if done >= total || f.perSecond <= 0 || now.Sub(f.at) >= transferIdleTimeout {
-		return ""
+		return 0
 	}
 	seconds := float64(total-done) / f.perSecond
 	if seconds <= 0 || seconds > 365*24*3600 {
-		return ""
+		return 0
 	}
-	left := time.Duration(math.Ceil(seconds)) * time.Second
+	return int64(math.Ceil(seconds))
+}
+
+func formatRemaining(seconds int64) string {
+	left := time.Duration(seconds) * time.Second
 	if left >= time.Hour {
 		return fmt.Sprintf("ETA ~%dh%02dm", left/time.Hour, left%time.Hour/time.Minute)
 	}
@@ -73,45 +78,52 @@ func settledWork(st model.Stats, byFiles bool) int64 {
 	return max(0, st.ProcessedBytes-st.PendingPackBytes)
 }
 
-// Only the committed result may show a completed bar. An old estimate can
-// be overtaken by a growing source, at which point an ETA is misleading.
-func (p *backupProgress) projection(st model.Stats, now time.Time) (percent int, label string) {
+// The CLI, local daemon and console share the same logical work and
+// smoothed rate. No file names or formatted terminal strings cross the wire.
+func (p *backupProgress) project(st model.Stats, now time.Time) fleet.Forecast {
 	done, total, byFiles := p.work(st)
-	if total <= 0 {
+	f := fleet.Forecast{Done: done, Total: total, ByFiles: byFiles, NewBytes: st.NewBytes}
+	if total <= 0 || done > total {
+		return f
+	}
+	f.Overall = p.overall && !byFiles && p.before <= math.MaxInt64-total && p.after <= math.MaxInt64-total-p.before
+	if f.Overall {
+		f.Done += p.before
+		f.Total += p.before + p.after
+	}
+	settled := settledWork(st, byFiles)
+	if st.PackWait >= transferIdleTimeout || now.Sub(p.start) < 2*time.Second || (!byFiles && settled < st.PendingPackBytes/2) {
+		return f
+	}
+	if f.Overall {
+		settled += p.before
+	}
+	f.ETASeconds = p.forecast.remaining(now, settled, f.Total)
+	return f
+}
+
+// A full bar is reserved for a committed restore point.
+func (p *backupProgress) projection(st model.Stats, now time.Time) (percent int, label string) {
+	f := p.project(st, now)
+	if f.Total <= 0 {
 		return -1, ""
 	}
-	if done > total {
+	if f.Done > f.Total {
 		return -1, "estimate exceeded"
 	}
-	overall := p.overall && !byFiles && p.before <= math.MaxInt64-total && p.after <= math.MaxInt64-total-p.before
-	if overall {
-		done += p.before
-		total += p.before + p.after
-	}
-	ratio := float64(done) * 100 / float64(total)
+	ratio := float64(f.Done) * 100 / float64(f.Total)
 	percent = min(99, int(ratio))
 	label = fmt.Sprintf("%d%%", percent)
 	if p.approx {
 		label = fmt.Sprintf("~%.2f%%", min(99.99, ratio))
 	}
-	if overall {
+	if f.Overall {
 		label = "Overall " + label
-	} else if byFiles {
+	} else if f.ByFiles {
 		label += " files"
 	}
-	if st.PackWait < transferIdleTimeout && now.Sub(p.start) >= 2*time.Second {
-		settled := settledWork(st, byFiles)
-		// During initial queue fill, a small first completion is not
-		// representative of the sustained transfer rate.
-		if !byFiles && settled < st.PendingPackBytes/2 {
-			return percent, label
-		}
-		if overall {
-			settled += p.before
-		}
-		if eta := p.forecast.remaining(now, settled, total); eta != "" {
-			label += "  " + eta
-		}
+	if f.ETASeconds > 0 {
+		label += "  " + formatRemaining(f.ETASeconds)
 	}
 	return
 }

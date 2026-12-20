@@ -143,3 +143,55 @@ func TestInventoryLegacyAndInvalid(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestInventoryMigrationFromOlderCLI(t *testing.T) {
+	path, _, _ := folderFixture(t, "default")
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "data"), []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	folderCommand(t, path, "init")
+	folderCommand(t, path, "source", "add", src)
+	c, err := readConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, old := startCLIReport(context.WithValue(t.Context(), cliInvocation{}, true), path, path, c, "backup", c.Jobs, newRunLog(io.Discard))
+	if old == nil {
+		t.Fatal("missing reporter")
+	}
+	old.finish(context.Canceled)
+	// The previous run might have shared the cache with another CLI command.
+	if err = os.Rename(old.path, cliSlot(c.CacheDir, 1)+".json"); err != nil {
+		t.Fatal(err)
+	}
+	// pre-0.4.14 has no progress file. A fresh metadata walk must not
+	// block the retry or treat old processed bytes as a complete estimate.
+	if got := folderCommand(t, path, "backup", "--all"); !strings.Contains(got, "Counting files in the background") || !strings.Contains(got, "Snapshot saved:") {
+		t.Fatal(got)
+	}
+	if got := folderCommand(t, path, "backup", "--all"); !strings.Contains(got, "Using previous inventory") || strings.Contains(got, "Counting files in the background") {
+		t.Fatal(got)
+	}
+}
+
+func TestLocalStatusWithoutDestination(t *testing.T) {
+	path, _, _ := folderFixture(t, "default")
+	c, err := readConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(c.CacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	got := folderCommand(t, path, "status", "--local")
+	if !strings.Contains(got, "repository_checked=false") || !strings.Contains(got, "daemon=") {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(c.Repository.LocalPath); !os.IsNotExist(err) {
+		t.Fatal("opened destination", err)
+	}
+	if err := RunCLI(t.Context(), []string{"--config", path, "status"}, io.Discard, io.Discard); err == nil {
+		t.Fatal("live status must fail")
+	}
+}

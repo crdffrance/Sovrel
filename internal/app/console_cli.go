@@ -42,6 +42,7 @@ type cliObserver struct {
 	closed bool
 	state  daemonState
 	record cliJournal
+	prior  []fleet.Event
 	path   string
 	lock   *os.File
 	rate   TransferRate
@@ -187,6 +188,9 @@ func (o *cliObserver) open(base, path string, c Config, task string, jobs []mode
 		// An older status query can hold slot zero while a backup runs.
 		visible := fleet.Status{Name: o.record.Plan, Live: &fleet.LiveStatus{Ops: &fleet.Operations{}}}
 		mergeCLI(c.CacheDir, o.record.Owner, &visible)
+		if task == "backup" {
+			o.prior = visible.Events
+		}
 		if prior, _ := readDaemonState(c.CacheDir); prior.Running != "" || visible.Task != task || !visible.Live.Started.Equal(now) {
 			s.terminal = cliTarget{}
 		}
@@ -227,7 +231,7 @@ func (o *cliObserver) progress(p OperationProgress) {
 		if p.Phase == PhaseSaved {
 			done = p.Stats.ProcessedBytes
 		}
-		b := AgentBackupProgress{Phase: p.Phase, Done: done, Total: total, Files: files, Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated, Reused: p.Stats.ReusedBytes, Saved: p.Stats.SavedBytes, SQLExported: p.Stats.SQLExportedBytes, Speed: o.rate.Speed()}
+		b := AgentBackupProgress{ForecastAt: time.Now(), Forecast: p.forecast, Phase: p.Phase, Done: done, Total: total, Files: files, Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated, Reused: p.Stats.ReusedBytes, Saved: p.Stats.SavedBytes, SQLExported: p.Stats.SQLExportedBytes, Speed: o.rate.Speed()}
 		o.record.Progress = &b
 		memory := b
 		memory.Job = p.Job
@@ -348,6 +352,7 @@ func mergeCLIRecords(cache, owner string, p *fleet.Status, afterRead func()) {
 	if b := current.Progress; b != nil {
 		l.Phase, l.Files, l.Estimated = string(b.Phase), b.Files, b.Estimated
 		p.Done, p.Total, p.Uploaded, p.BytesPerSecond = b.Done, b.Total, b.Uploaded, int64(b.Speed.At(time.Now()))
+		l.Ops.Forecast = b.forecastAt(time.Now())
 		l.Ops.Reused, l.Ops.Saved, l.Ops.SQLExported = max(0, b.Reused), max(0, b.Saved), max(0, b.SQLExported)
 	}
 }
@@ -434,4 +439,52 @@ func (s *cliSamples) stop() {
 		s.timer.Stop()
 	}
 	s.emit = nil
+}
+
+// Older clients did not persist pending inventories. Use the local journal
+// solely to request a count, never to infer totals from a partial transfer.
+func (o *cliObserver) interruptedInventory(job string) bool {
+	if o == nil {
+		return false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	id := o.state.traceJobs[job]
+	if id == "" {
+		return false
+	}
+	// A concurrent status query may have occupied a different slot on
+	// either attempt. Use the latest matching event from the merged journal.
+	var latest *fleet.Event
+	for i := range o.prior {
+		ev := &o.prior[i]
+		if ev.Task != "backup" || !(ev.Source == id || ev.Trace != nil && slices.Contains(ev.Trace.Selected, id)) {
+			continue
+		}
+		if latest == nil || ev.At.After(latest.At) {
+			latest = ev
+		}
+	}
+	if latest == nil || latest.Result != "failed" || latest.Trace == nil {
+		return false
+	}
+	for _, line := range latest.Trace.Lines {
+		if line.Code == "interrupted" {
+			return true
+		}
+	}
+	return false
+}
+
+// Older consoles strictly decode reports. Drop only the projection on
+// retry, retaining permissions, live counters and update acknowledgments.
+func stripForecasts(report *fleet.Report) bool {
+	changed := false
+	for _, p := range report.Plans {
+		if l := p.Live; l != nil && l.Ops != nil && l.Ops.Forecast != nil {
+			l.Ops.Forecast = nil
+			changed = true
+		}
+	}
+	return changed
 }

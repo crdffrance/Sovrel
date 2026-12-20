@@ -200,6 +200,21 @@ To enable scheduled cleanup, review `sovrel prune --dry-run`, give the repositor
 
 In a compatible terminal, Sovrel highlights progress and information in cyan, successful operations in green, warnings and partial backups in yellow, errors in red and debug messages in magenta. To disable colors for one command, run `NO_COLOR=1 sovrel backup --all`. Set `TERM=dumb` to disable the live display as well. Redirected streams, JSON reports and `sovrel version` stay plain. For example, `sovrel backup --all > snapshots.jsonl` keeps progress visible on the terminal.
 
+## Check a running agent
+
+Use `sovrel status --local` for the agent state and schedule without opening
+the repository. The output starts with `scope=local repository_checked=false`.
+This command cannot confirm that a restore point exists.
+
+Use `sovrel status` for the latest committed points and verification state.
+On S3, Sovrel lists current commit and manifest versions on each check.
+It can reuse a locally authenticated summary for up to 24 hours when both
+versions match. Missing version information, a changed object or an unreadable
+summary forces a new read. The first check can take longer. Restore, prune
+and integrity verification never use this summary.
+
+## Follow a backup
+
 The CLI displays progress when run interactively and writes periodic status to redirected logs. A first file backup starts without counting the entire tree, even when the desktop, agent or console follows it. The bar is indeterminate until an estimate is available. Later runs use previous counts. Use `backup --all --estimate` to request a fresh pre-scan. Backup results include a JSON line on stdout for each saved snapshot. Commands that also configure a source can write a status line to stdout. Logs and progress are on stderr. Pass `--debug`, or set `SOVREL_DEBUG=1` or `SOVREL_LOG_LEVEL=debug`, for details about files, cache, pack verification and publication. Configured credentials are redacted.
 
 When Sovrel synchronizes repository indexes, it prints the final count before scanning the source. During a file backup you might see this line.

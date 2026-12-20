@@ -251,13 +251,18 @@ func TestChangedFileRechecksDelegation(t *testing.T) {
 }
 
 func TestChangingTemporaryFileIsInformational(t *testing.T) {
+	for _, name := range []string{"whois.csv.tmp", "api-v1.log", "worker.LOG"} {
+		t.Run(name, func(t *testing.T) { checkChangingFile(t, name) })
+	}
+}
+func checkChangingFile(t *testing.T, name string) {
 	f := setup(t)
-	file := filepath.Join(f.source, "whois.csv.tmp")
+	file := filepath.Join(f.source, name)
 	write(t, file, []byte("a"))
 	write(t, filepath.Join(f.source, "stable"), []byte("safe"))
 	count := 0
 	f.opt.Progress = func(st model.Stats) {
-		if st.CurrentPath == "root/whois.csv.tmp" && st.SkippedSourceEntries == 0 {
+		if st.CurrentPath == "root/"+name && st.SkippedSourceEntries == 0 {
 			count++
 			write(t, file, []byte(strings.Repeat("x", count+1)))
 		}

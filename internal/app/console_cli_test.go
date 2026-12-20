@@ -338,3 +338,42 @@ func TestCLISelectionDoesNotClaimWholePlanRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIProjectedCountersAndCompatibility(t *testing.T) {
+	ctx, base, c := manualFixture(t)
+	ctx, o := startCLIReport(ctx, base, base, c, "backup", c.Jobs, newRunLog(io.Discard))
+	if o == nil {
+		t.Fatal("missing reporter")
+	}
+	defer o.finish(nil)
+	p := newBackupProgress(io.Discard, "confidential", 20, 200)
+	now := time.Now()
+	p.start = now.Add(-10 * time.Second)
+	p.before, p.after, p.overall = 100, 100, true
+	st := model.Stats{ProcessedBytes: 100, ReusedBytes: 60, NewBytes: 40, PendingPackBytes: 20}
+	p.forecast.sample(now, p.start, 80, false)
+	f := p.project(st, now)
+	reportOperation(ctx, OperationProgress{Job: "confidential", Phase: PhaseBackup, Done: 100, Total: 200, Stats: st, forecast: &f})
+	live := manualProjection(c, "test")
+	actual := live.Live.Ops.Forecast
+	if actual == nil || actual.Done != 200 || actual.Total != 400 || !actual.Overall || actual.ETASeconds != 28 || actual.NewBytes != 40 || live.Live.Ops.Reused != 60 {
+		t.Fatalf("%+v", actual)
+	}
+	r := fleet.Report{Plans: []fleet.Status{live}}
+	if !stripForecasts(&r) || stripForecasts(&r) || r.Plans[0].Done != 100 || r.Plans[0].Live.Ops.Run == nil {
+		t.Fatal("legacy fallback")
+	}
+}
+
+func TestForecastDoesNotOutliveProgress(t *testing.T) {
+	now := time.Now()
+	b := AgentBackupProgress{ForecastAt: now, Forecast: &fleet.Forecast{Done: 7, Total: 40, ETASeconds: 2, ByFiles: true}}
+	for _, delay := range []time.Duration{-time.Second, transferIdleTimeout, time.Minute} {
+		if f := b.forecastAt(now.Add(delay)); f.ETASeconds != 0 || f.Done != 7 || f.Total != 40 {
+			t.Fatal(f)
+		}
+	}
+	if b.forecastAt(now).ETASeconds != 2 {
+		t.Fatal("original sample modified")
+	}
+}

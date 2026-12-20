@@ -2,6 +2,7 @@ package maint
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -184,5 +185,59 @@ func TestStatusS3HTTP(t *testing.T) {
 		if headers.Load() != 2 || health.Load() != int32(i) {
 			t.Fatalf("round %d: headers %d health %d", i, headers.Load(), health.Load())
 		}
+	}
+}
+
+func TestStatusIndexSmallAndVersionBound(t *testing.T) {
+	r := setup(t)
+	s := &versionedTestStore{Store: r.s, gets: map[string]int{}}
+	entries := make([]model.Entry, 4000)
+	for i := range entries {
+		entries[i] = model.Entry{Path: fmt.Sprintf("folder/%d.txt", i)}
+	}
+	id := r.snapshot(t, "one", "files", 1, entries)
+	dir := filepath.Join(r.dir, "cache")
+	run := func() error { var out strings.Builder; return Status(t.Context(), s, r.v, dir, &out) }
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	path := verifyMetadataPath(filepath.Join(dir, "status"), r.v)
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size() > 2048 {
+		t.Fatal(fi, err)
+	}
+	if err = run(); err != nil || s.gets["snapshots/"+id] != 1 {
+		t.Fatal(err, s.gets)
+	}
+	index := loadStatusIndex(path, r.v)
+	stale := index[id]
+	stale.ReadAt = time.Now().Add(-25 * time.Hour)
+	index[id] = stale
+	raw, err := json.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := r.v.Seal(statusDomain, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = run(); err != nil || s.gets["snapshots/"+id] != 2 {
+		t.Fatal("expired", err, s.gets)
+	}
+	key := "snapshots/" + id
+	data, err := r.s.Get(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := append([]byte(nil), data...)
+	changed[len(changed)-1] ^= 1
+	if err = r.s.(store.CASStore).Replace(t.Context(), key, data, changed); err != nil {
+		t.Fatal(err)
+	}
+	if err = run(); err == nil {
+		t.Fatal("changed remote manifest reused")
 	}
 }
