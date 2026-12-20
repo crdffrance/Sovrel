@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"syscall"
 	"time"
 
@@ -172,6 +173,10 @@ func operationalStatus(base string, a connection, c Config, l *fleet.LiveStatus,
 	observerDetails(base, a, c, l, s, o)
 	if g.Discovery {
 		o.Detected = discoverServices()
+		o.MySQLProcesses = localMySQLCount()
+		if o.MySQLProcesses > 0 && !slices.Contains(o.Detected, "mysql") {
+			o.Detected = append(o.Detected, "mysql")
+		}
 	}
 	var tests []DrillResult
 	if readSummary(c, "restore-tests", &tests) == nil {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"io"
+	"os"
 	"path/filepath"
 	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/model"
@@ -109,5 +110,59 @@ func TestFullSourceDetails(t *testing.T) {
 	a.ObserveOnly = true
 	if err := controlCommand(base, a, []string{"names", "full"}, io.Discard); err == nil {
 		t.Fatal("granted in monitor mode")
+	}
+}
+
+func TestConsoleDetailsConsent(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "config")
+	a := connection{ID: "agent"}
+	set := func(name, value string) {
+		t.Helper()
+		if err := controlCommand(base, a, []string{name, value}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("all", "on")
+	before := controls(base, a)
+	if before.Explore != "" || before.Names || before.FullPaths || before.Tables {
+		t.Fatal("unrequested sharing")
+	}
+	set("details", "on")
+	b := controls(base, a)
+	if b.Explore == "" || !b.Names || !b.FullPaths || !b.Tables {
+		t.Fatal("incomplete consent")
+	}
+	set("details", "on")
+	if controls(base, a) != b {
+		t.Fatal("non-idempotent sharing")
+	}
+	set("details", "off")
+	if controls(base, a) != before {
+		t.Fatal("other permissions changed")
+	}
+	a.ObserveOnly = true
+	if err := controlCommand(base, a, []string{"details", "on"}, io.Discard); err == nil || controls(base, a) != before {
+		t.Fatal("observer expanded permissions")
+	}
+}
+
+func TestConsoleSQLHints(t *testing.T) {
+	dir := t.TempDir()
+	for pid, name := range map[string]string{"10": "mariadbd", "20": "mysqld", "21": "mysqldump", "22": "mysql", "self": "mysqld", "25": "mysqld_safe"} {
+		d := filepath.Join(dir, pid)
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "comm"), []byte(name+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if visibleMySQLCount(dir) != 2 || visibleMySQLCount(filepath.Join(dir, "missing")) != 0 {
+		t.Fatal("unexpected process count")
+	}
+	ops := &fleet.Operations{MySQLProcesses: 2, Forecast: &fleet.Forecast{Total: 100}, Detected: []string{"mysql"}}
+	r := fleet.Report{Plans: []fleet.Status{{}, {Live: &fleet.LiveStatus{Ops: ops}}}}
+	if !stripSQLCount(&r) || stripSQLCount(&r) || ops.MySQLProcesses != 0 || ops.Forecast == nil || len(ops.Detected) != 1 {
+		t.Fatal("legacy fallback lost observations")
 	}
 }

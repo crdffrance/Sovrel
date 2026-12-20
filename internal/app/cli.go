@@ -113,6 +113,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
   agent control [all|schedules|immediate|discovery|protection|updates|tables|explore on|off]  inspect or change local grants
+  agent control details on|off           share or revoke full paths, SQL names and read-only browsing
   agent control names off|on|full        hide sources, share names or share absolute source paths
   agent control label PLAN NUMBER LABEL|--clear  set or remove a shared display label
   agent pair [--monitor | --manage]     enable controls by default, monitor only or add folder aliases

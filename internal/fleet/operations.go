@@ -14,6 +14,7 @@ type Forecast struct {
 
 // Agent telemetry is a closed set of codes and counters. No unrestricted log text.
 type Operations struct {
+	MySQLProcesses             int               `json:",omitempty"`
 	Forecast                   *Forecast         `json:",omitempty"`
 	Labels                     map[string]string `json:",omitempty"`
 	UTCOffset, NewOffset       int

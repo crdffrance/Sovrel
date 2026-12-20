@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -766,7 +767,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 				switch {
 				case errors.Is(reason, os.ErrPermission):
 					b.stats.DeniedOmissions++
-				case errors.Is(reason, errFileVanished), errors.Is(reason, errSourceChanged) && strings.HasSuffix(strings.ToLower(name), ".tmp"):
+				case errors.Is(reason, errFileVanished), errors.Is(reason, errSourceChanged) && (strings.EqualFold(path.Ext(name), ".tmp") || strings.EqualFold(path.Ext(name), ".log")):
 					b.stats.TransientOmissions++
 				}
 				b.stats.SkippedSourceEntries++

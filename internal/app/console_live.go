@@ -69,11 +69,22 @@ func controlCommand(base string, a connection, args []string, out io.Writer) err
 	}
 	if len(args) != 0 {
 		full := len(args) == 2 && args[0] == "names" && args[1] == "full"
-		if len(args) != 2 || (args[0] != "all" && args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates" && args[0] != "names" && args[0] != "explore" && args[0] != "tables") || (args[1] != "on" && args[1] != "off" && !full) {
-			return errors.New("agent control [all|schedules|immediate|discovery|protection|updates|tables|names|explore on|off] or agent control names full")
+		if len(args) != 2 || (args[0] != "details" && args[0] != "all" && args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates" && args[0] != "names" && args[0] != "explore" && args[0] != "tables") || (args[1] != "on" && args[1] != "off" && !full) {
+			return errors.New("agent control [all|details|schedules|immediate|discovery|protection|updates|tables|names|explore on|off] or agent control names full")
 		}
 		on := args[1] == "on"
-		if args[0] == "all" {
+		if args[0] == "details" {
+			// Explicit local consent. Do not refresh unrelated action grants.
+			if on && a.ObserveOnly {
+				return errors.New("source details require a managed console connection")
+			}
+			g.Names, g.FullPaths, g.Tables = on, on, on
+			if !on {
+				g.Explore = ""
+			} else if g.Explore == "" {
+				g.Explore = rand.Text()
+			}
+		} else if args[0] == "all" {
 			tables, explore, names, paths := g.Tables, g.Explore, g.Names, g.FullPaths
 			g = pairingControls(connection{ID: a.ID, ObserveOnly: !on})
 			g.Tables = on && tables
