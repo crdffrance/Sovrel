@@ -92,7 +92,7 @@ func TestChangedFileKeepsChanging(t *testing.T) {
 		}
 	}
 	point, stats := f.backup(t)
-	if count != 2 || stats.Files != 1 || stats.ProcessedBytes != 4 || stats.SkippedSourceEntries != 1 || point.OmittedEntries() != 1 || !slices.Equal(point.SkippedSourcePaths, []string{"root/active"}) {
+	if count != 2 || stats.TransientOmissions != 0 || stats.Files != 1 || stats.ProcessedBytes != 4 || stats.SkippedSourceEntries != 1 || point.OmittedEntries() != 1 || !slices.Equal(point.SkippedSourcePaths, []string{"root/active"}) {
 		t.Fatalf("expected one omission after two attempts: %d %+v %+v", count, stats, point)
 	}
 	if slices.ContainsFunc(point.Entries, func(e model.Entry) bool { return e.Path == "root/active" }) {
@@ -247,5 +247,43 @@ func TestChangedFileRechecksDelegation(t *testing.T) {
 		if w.retryFile(t.Context(), root, r, f.source, "folder/file", "test", protectedPaths{}) == nil {
 			t.Fatal(denied)
 		}
+	}
+}
+
+func TestChangingTemporaryFileIsInformational(t *testing.T) {
+	f := setup(t)
+	file := filepath.Join(f.source, "whois.csv.tmp")
+	write(t, file, []byte("a"))
+	write(t, filepath.Join(f.source, "stable"), []byte("safe"))
+	count := 0
+	f.opt.Progress = func(st model.Stats) {
+		if st.CurrentPath == "root/whois.csv.tmp" && st.SkippedSourceEntries == 0 {
+			count++
+			write(t, file, []byte(strings.Repeat("x", count+1)))
+		}
+	}
+	point, stats := f.backup(t)
+	if count != 2 || stats.TransientOmissions != 1 || stats.Files != 1 || point.OmittedEntries() != 1 {
+		t.Fatalf("%d %+v", count, stats)
+	}
+}
+
+func TestDeniedTemporaryFileIsNeverTransient(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX modes")
+	}
+	f := setup(t)
+	file := filepath.Join(f.source, "denied.tmp")
+	write(t, file, []byte("private"))
+	write(t, filepath.Join(f.source, "stable"), []byte("safe"))
+	if err := os.Chmod(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(file); !errors.Is(err, fs.ErrPermission) {
+		t.Skip("test process can bypass file permissions")
+	}
+	point, stats := f.backup(t)
+	if stats.DeniedOmissions != 1 || stats.TransientOmissions != 0 || stats.Files != 1 || point.OmittedEntries() != 1 {
+		t.Fatalf("%+v", stats)
 	}
 }

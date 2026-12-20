@@ -1492,6 +1492,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if snap.OmittedEntries() > 0 {
 			partial.SkippedLockedFiles += snap.SkippedLockedFiles
 			partial.SkippedSourceEntries += snap.SkippedSourceEntries
+			partial.Transient += stats.TransientOmissions
+			partial.Denied += stats.DeniedOmissions
 			journal.warn("Snapshot %s is partial. Omitted source entries: %d.", snap.ID, snap.OmittedEntries())
 		}
 		snap.Entries, snap.Pages, snap.Packs = nil, nil, nil

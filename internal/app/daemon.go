@@ -67,6 +67,7 @@ type daemonState struct {
 	LastError            string               `json:"last_error,omitempty"`
 	BackupDeferred       string               `json:"backup_deferred,omitempty"`
 	SkippedLockedFiles   int64                `json:"skipped_locked_files,omitempty"`
+	Omission             string               `json:"omission,omitempty"`
 	SkippedSourceEntries int64                `json:"skipped_source_entries,omitempty"`
 	Running              string               `json:"running,omitempty"`
 	BackupID             string               `json:"backup_id,omitempty"`
@@ -197,13 +198,14 @@ func saveManualBackup(cacheDir string, when time.Time) error {
 }
 
 type partialRecord struct {
+	Omission             string
 	When                 time.Time
 	SkippedLockedFiles   int64
 	SkippedSourceEntries int64
 }
 
 func saveManualPartial(cacheDir string, when time.Time, p PartialBackupError) error {
-	data, err := json.Marshal(partialRecord{when.UTC(), p.SkippedLockedFiles, p.SkippedSourceEntries})
+	data, err := json.Marshal(partialRecord{p.omission(), when.UTC(), p.SkippedLockedFiles, p.SkippedSourceEntries})
 	if err != nil {
 		return err
 	}
@@ -218,6 +220,7 @@ func (s daemonState) withManualBackup(cacheDir string) daemonState {
 			previous := s.LastSuccess
 			s.beforeManualPartial = &previous
 			s.LastSuccess = p.When
+			s.Omission = p.Omission
 			s.SkippedLockedFiles, s.SkippedSourceEntries = p.SkippedLockedFiles, p.SkippedSourceEntries
 			if p.When.After(s.LastAttempt) {
 				s.LastError, s.BackupDeferred = "", ""
@@ -243,6 +246,7 @@ func (s daemonState) withManualBackup(cacheDir string) daemonState {
 	}
 	if err == nil && manual.After(s.LastSuccess) {
 		s.LastSuccess = manual
+		s.Omission = ""
 		s.SkippedLockedFiles, s.SkippedSourceEntries = 0, 0
 		if manual.After(s.LastAttempt) {
 			s.LastError, s.BackupDeferred = "", ""
@@ -761,6 +765,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			} else if partial, ok := runErr.(PartialBackupError); task == "backup" && ok {
 				state.LastSuccess, state.LastError, state.SkippedLockedFiles = finished, "", partial.SkippedLockedFiles
 				state.LastPartial = finished
+				state.Omission = partial.omission()
 				state.SkippedSourceEntries = partial.SkippedSourceEntries
 				journal.warn("Scheduled %s: %v", task, partial)
 			} else if runErr == nil {
@@ -769,6 +774,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 					state.LastSuccess, state.LastError, state.SkippedLockedFiles = finished, "", 0
 					state.complete(finished, captured)
 					state.SkippedSourceEntries = 0
+					state.Omission = ""
 				case "verify":
 					state.Verify.LastSuccess, state.Verify.LastError = finished, ""
 				case "prune":

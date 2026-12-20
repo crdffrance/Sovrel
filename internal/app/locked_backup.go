@@ -10,8 +10,23 @@ import (
 
 // PartialBackupError means the run saved restore points with source omissions.
 type PartialBackupError struct {
+	Transient, Denied    int64
 	SkippedLockedFiles   int64
 	SkippedSourceEntries int64
+}
+
+func (e PartialBackupError) omission() string {
+	switch {
+	case e.Denied > 0:
+		return "access"
+	case e.SkippedSourceEntries != e.Transient:
+		return "other"
+	case e.SkippedLockedFiles > 0:
+		return "locked"
+	case e.Transient > 0:
+		return "info"
+	}
+	return ""
 }
 
 func (e PartialBackupError) OmittedEntries() int64 {

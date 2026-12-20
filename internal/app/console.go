@@ -428,6 +428,7 @@ func collectStatus(base, path string, c Config, m managedPlan, a connection) (fl
 		p.Issue = "hold"
 	case s.LastPartial.After(s.completion()):
 		p.Issue = "partial"
+		p.Omission = s.Omission
 	}
 	if m.Status == "pending" && !m.Expires.After(time.Now()) {
 		p.State = "rejected"
@@ -632,6 +633,10 @@ func rememberCycle(s *daemonState, task string, started, finished time.Time, err
 	if task == "backup" {
 		ev.Uploaded = s.cycleUploaded
 		ev.Points, ev.PointCount = s.cyclePoints, s.cyclePointCount
+		var partial PartialBackupError
+		if errors.As(err, &partial) {
+			ev.Omission = partial.omission()
+		}
 	}
 	if r := s.ActiveRun; r != nil {
 		if err != nil && result == "failed" {

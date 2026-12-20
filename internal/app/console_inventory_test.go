@@ -76,3 +76,29 @@ func TestConsoleLatestPartialCounters(t *testing.T) {
 		t.Fatal("stale omission count", err)
 	}
 }
+
+func TestPartialCauseSurvivesManualAndScheduledReport(t *testing.T) {
+	for _, tc := range []struct {
+		p    PartialBackupError
+		want string
+	}{
+		{PartialBackupError{SkippedSourceEntries: 1, Transient: 1}, "info"},
+		{PartialBackupError{SkippedLockedFiles: 1, SkippedSourceEntries: 1, Transient: 1}, "locked"},
+		{PartialBackupError{SkippedLockedFiles: 1, SkippedSourceEntries: 2, Transient: 1, Denied: 1}, "access"},
+		{PartialBackupError{SkippedSourceEntries: 2, Transient: 1}, "other"},
+	} {
+		dir := t.TempDir()
+		now := time.Now()
+		if err := saveManualPartial(dir, now, tc.p); err != nil {
+			t.Fatal(err)
+		}
+		s := daemonState{}.withManualBackup(dir)
+		if s.Omission != tc.want || !s.LastComplete.IsZero() {
+			t.Fatal(tc, s.Omission)
+		}
+		rememberCycle(&s, "backup", now, now.Add(time.Minute), tc.p)
+		if e := s.ConsoleEvents[0]; e.Result != "partial" || e.Omission != tc.want {
+			t.Fatal(tc, e)
+		}
+	}
+}
