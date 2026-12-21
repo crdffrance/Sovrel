@@ -1,0 +1,9 @@
+{"trial": 1, "stage": "restore-interrupted", "staged": 59, "published": 82}
+{"trial": 1, "version": "sovrel 0.5.0-beta.4", "binary_sha256": "94e4526faab420cfa33420dc7faa99ac60031cf379afb63bb93a774514678afe", "files": 12800, "width": 512, "workers": 2, "stage": "restore-resumed", "seconds": 4.6354, "peak_kib": 45472, "cpu_seconds": 1.4047}
+{"trial": 1, "stage": "restore-resumed-checked", "identical": 12800}
+{"trial": 2, "stage": "restore-interrupted", "staged": 173, "published": 82}
+{"trial": 2, "version": "sovrel 0.5.0-beta.4", "binary_sha256": "94e4526faab420cfa33420dc7faa99ac60031cf379afb63bb93a774514678afe", "files": 12800, "width": 512, "workers": 2, "stage": "restore-resumed", "seconds": 4.1488, "peak_kib": 43220, "cpu_seconds": 1.4032}
+{"trial": 2, "stage": "restore-resumed-checked", "identical": 12800}
+{"trial": 3, "stage": "restore-interrupted", "staged": 20, "published": 82}
+{"trial": 3, "version": "sovrel 0.5.0-beta.4", "binary_sha256": "94e4526faab420cfa33420dc7faa99ac60031cf379afb63bb93a774514678afe", "files": 12800, "width": 512, "workers": 2, "stage": "restore-resumed", "seconds": 3.9003, "peak_kib": 43072, "cpu_seconds": 1.2599}
+{"trial": 3, "stage": "restore-resumed-checked", "identical": 12800}

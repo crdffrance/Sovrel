@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.4.2"
+var Version = "0.5.0"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -1049,6 +1049,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				}
 			}
 		}
+		if c.Repository.Bucket != "" && (transfers.window == nil || cmd == "restore") {
+			transfers.window = newS3FixedCeiling(workers)
+		}
 		defer transfers.close()
 		s = transfers
 	}
@@ -1222,7 +1225,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			pos = chosen.ID
 			journal.info("Restoring %s backup from %s (snapshot %s).", chosen.Job, chosen.Created.Local().Format("2006-01-02 15:04:05 MST"), pos)
 		} else if restoreJob != "" {
-			chosen, e := engine.ReadSnapshot(ctx, s, v, pos)
+			chosen, e := engine.ReadSnapshotHeader(ctx, s, v, pos)
 			if e != nil {
 				return e
 			}
@@ -1278,7 +1281,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 			pos = chosen.ID
 		}
-		snap, e := engine.ReadSnapshot(ctx, s, v, pos)
+		listing := archiveListing{dir: dir, recursive: recursive}
+		snap, e := engine.VisitRestoreEntries(ctx, s, v, pos, workers, listing.page)
 		if e != nil {
 			return e
 		}
@@ -1289,7 +1293,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return e
 		}
 		release = func() error { return nil }
-		return printArchive(out, snap, dir, recursive)
+		return listing.print(out, snap)
 	}
 	if cmd == "snapshots" {
 		snaps, e := engine.ListSnapshots(ctx, s, v, workers)

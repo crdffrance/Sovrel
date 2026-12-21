@@ -1,0 +1,10 @@
+{"run": 1, "variant": "arm64", "sha256": "8f6f9e81a2a8179d7f307822158dbd4ce64fbb5e5fa79a7e47776fd68bf19236", "seconds": [0.759442, 0.808569, 0.842558], "median": 0.808569}
+{"run": 1, "variant": "wide", "sha256": "0f2becceacf84f4cd6759b9370425bff39001560cfd70ee4cb8b4c8b0e2ec796", "seconds": [0.785778, 1.174806, 0.745023], "median": 0.785778}
+{"run": 1, "variant": "four", "sha256": "110ed78cd39037572e7180913e85dfa695eb4c088b32877ffebae23aa32aebf9", "seconds": [0.832183, 0.804684, 0.773117], "median": 0.804684}
+{"run": 1, "variant": "widefour", "sha256": "a0b850c80be61b57573ba9855acf4bff0ffbecc86ee657abedc4ec1d22d88287", "seconds": [0.787931, 0.716214, 0.729151], "median": 0.729151}
+{"run": 2, "variant": "arm64", "sha256": "8f6f9e81a2a8179d7f307822158dbd4ce64fbb5e5fa79a7e47776fd68bf19236", "seconds": [0.878892, 0.862922, 0.836585], "median": 0.862922}
+{"run": 2, "variant": "pin", "sha256": "46bd84b7df3cc81239714a86ac636e2fb9ed95951fb999eb8e542cc3e56ac49d", "seconds": [0.831888, 0.911888, 0.907873], "median": 0.907873}
+{"run": 2, "variant": "reverse", "sha256": "0dd13060e355fb058f4dd300eacf2cd3a3ddff568a3b771a484dc568c600bcbc", "seconds": [0.906519, 0.923763, 1.3552], "median": 0.923763}
+{"run": 2, "variant": "single", "sha256": "510775b1460bb8e6aaccaf1232736ed8cd3d41c5069fd31080b0be99dde2e709", "seconds": [0.932199, 0.967763, 0.959299], "median": 0.959299}
+{"run": 2, "variant": "pipe128", "sha256": "ca9a28319617ad2d364832d4db7e4ea922fb91df7b85d4e3ca9f86f05961f410", "seconds": [1.256462, 1.014468, 1.067571], "median": 1.067571}
+{"run": 2, "variant": "pipe256", "sha256": "cd232874e190c1e661c632569580f2133ed2527f70e0949a1bbcab0613baacd3", "seconds": [0.843594, 1.032549, 0.829917], "median": 0.843594}

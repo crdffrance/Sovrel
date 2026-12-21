@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,8 @@ const minChunk = 256 << 10
 const splitPolynomial chunker.Pol = 0x3DA3358B4DC173
 
 type writer struct {
+	activity     resourceSample
+	slowRead     bool
 	readers      int
 	nextBudget   time.Time
 	changes      *changeIndex
@@ -331,6 +334,9 @@ func (b *writer) acceptChunk(data []byte, owned bool, id string) (string, error)
 	if b.changes != nil {
 		b.changes.sample(data)
 	}
+	if len(data) > smallFileLimit {
+		b.sampleResources()
+	}
 	b.stats.ReadBytes += int64(len(data))
 	b.stats.ProcessedBytes += int64(len(data))
 	_, found := b.pending[id]
@@ -565,6 +571,9 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	if e == nil && multipleLinks && cacheStat.Inode != 0 {
 		b.links[[2]uint64{cacheStat.Device, cacheStat.Inode}] = linkRecord{entry.Path, cacheStat}
 	}
+	if e == nil {
+		b.stats.SourceReadFiles++
+	}
 	if e == nil && large {
 		b.debugf("Completed large file %q (%d bytes)", entry.Path, n)
 	}
@@ -581,6 +590,7 @@ func (b *writer) reuseCachedFile(entry *model.Entry, id string, stat fileStamp, 
 	if err != nil || hint == nil {
 		return false, err
 	}
+	b.stats.CacheHitFiles++
 	entry.Chunks = hint.Chunks
 	if b.changes != nil {
 		b.changes.random = hint.HighEntropy
@@ -670,6 +680,12 @@ func (b *writer) finishEntry(i sourceItem, entry model.Entry) error {
 	if b.changes != nil {
 		b.changes.add(entry)
 	}
+	// Grow dense pages in larger steps to avoid copying thousands of entry
+	// headers repeatedly. Keep ordinary growth for short jobs and pages
+	// already near the byte limit. Never request more than one page.
+	if n := len(b.snap.Entries); b.opt.StreamManifest && n == cap(b.snap.Entries) && n >= entriesPerPage/16 && b.pageBytes <= targetPageBytes/2 {
+		b.snap.Entries = slices.Grow(b.snap.Entries, min(3*n, entriesPerPage-n))
+	}
 	b.snap.Entries = append(b.snap.Entries, entry)
 	if b.opt.StreamManifest {
 		// Keep only resolved references for this page. The next batch of
@@ -684,7 +700,7 @@ func (b *writer) finishEntry(i sourceItem, entry model.Entry) error {
 			}
 		}
 		b.pageBytes += 256 + len(entry.Path) + len(entry.Target) + 80*len(entry.Chunks)
-		if len(b.snap.Entries) >= entriesPerPage || b.pageBytes >= 8<<20 {
+		if len(b.snap.Entries) >= entriesPerPage || b.pageBytes >= targetPageBytes {
 			if err := b.writePage(); err != nil {
 				return err
 			}
@@ -854,6 +870,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 			w := walker{protected: p, emit: b.entry, retryChanged: true, filterBeforeSort: true, info: opt.Info}
 			if opt.PaceSource == nil {
 				w.batch = b.smallFiles
+				w.pipeline = cap(b.packResults) > 1
 			}
 			w.skipUnavailable = func(name string, reason error) {
 				switch {
@@ -954,6 +971,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	if e == nil {
 		e = b.finishPages()
+	}
+	if e == nil {
+		e = c.flushHints(ctx, nil)
 	}
 	if e == nil {
 		b.debugf("Committing local cache index...")

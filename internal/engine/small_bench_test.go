@@ -29,6 +29,60 @@ func (s delayedObjects) Get(ctx context.Context, key string) ([]byte, error) {
 	return s.Store.Get(ctx, key)
 }
 
+// Exercise the writer's unchanged-file path with one complete authenticated
+// hint page. Keep directory traversal and repository publication out of scope.
+func BenchmarkSmallFileCacheHits(b *testing.B) {
+	f := setup(b)
+	f.opt.StreamManifest = true
+	source, err := filepath.EvalSymlinks(f.source)
+	if err != nil {
+		b.Fatal(err)
+	}
+	root, err := os.OpenRoot(source)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer root.Close()
+	items := make([]sourceItem, smallBatchSize)
+	for i := range items {
+		name := fmt.Sprintf("item-%06d.json", i)
+		abs := filepath.Join(source, name)
+		if err := os.WriteFile(abs, []byte(name), 0600); err != nil {
+			b.Fatal(err)
+		}
+		info, err := root.Lstat(name)
+		if err != nil {
+			b.Fatal(err)
+		}
+		e := sourceEntry("root/"+name, info)
+		e.Kind, e.Size = "file", info.Size()
+		items[i] = sourceItem{Root: root, Rel: name, Abs: abs, Entry: e, Info: info}
+	}
+	if _, _, err := Backup(b.Context(), f.store, f.vault, f.opt, f.job); err != nil {
+		b.Fatal(err)
+	}
+	c, err := openCache(b.Context(), f.store, f.vault, f.opt, &model.Stats{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer c.close()
+	w := writer{ctx: b.Context(), v: f.vault, cache: c, opt: f.opt, snap: model.Snapshot{Job: f.job.Name}}
+	b.ReportAllocs()
+	for b.Loop() {
+		c.cursor = hintCursor{}
+		w.stats = model.Stats{}
+		w.pageBytes = 0
+		clear(w.pageHints)
+		w.snap.Entries = w.snap.Entries[:0]
+		if err := w.smallFiles(items, func(_ sourceItem, err error) error { return err }); err != nil {
+			b.Fatal(err)
+		}
+		if w.stats.CacheHitFiles != smallBatchSize || w.stats.ReadBytes != 0 {
+			b.Fatal(w.stats)
+		}
+	}
+}
+
 func BenchmarkSmallFiles(b *testing.B) {
 	const count = 32768
 	const size = 2048

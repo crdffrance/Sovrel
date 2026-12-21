@@ -1,0 +1,198 @@
+[
+  {
+    "version": "beta8",
+    "case": "32/text=false/parse",
+    "ns": 3866639,
+    "bytes": 8122645,
+    "allocs": 90202
+  },
+  {
+    "version": "beta9",
+    "case": "32/text=false/parse",
+    "ns": 1768009,
+    "bytes": 1312928,
+    "allocs": 8245
+  },
+  {
+    "version": "beta8",
+    "case": "32/text=false/encode",
+    "ns": 4662796,
+    "bytes": 7470892,
+    "allocs": 90167
+  },
+  {
+    "version": "beta9",
+    "case": "32/text=false/encode",
+    "ns": 2812073,
+    "bytes": 2097736,
+    "allocs": 16449
+  },
+  {
+    "version": "beta8",
+    "case": "2048/text=false/parse",
+    "ns": 7151407,
+    "bytes": 4058762,
+    "allocs": 45113
+  },
+  {
+    "version": "beta9",
+    "case": "2048/text=false/parse",
+    "ns": 6404189,
+    "bytes": 657216,
+    "allocs": 4133
+  },
+  {
+    "version": "beta8",
+    "case": "2048/text=false/encode",
+    "ns": 8732467,
+    "bytes": 23590022,
+    "allocs": 49189
+  },
+  {
+    "version": "beta9",
+    "case": "2048/text=false/encode",
+    "ns": 7124965,
+    "bytes": 9307054,
+    "allocs": 8240
+  },
+  {
+    "version": "beta8",
+    "case": "2048/text=true/parse",
+    "ns": 6327010,
+    "bytes": 12448920,
+    "allocs": 49213
+  },
+  {
+    "version": "beta9",
+    "case": "2048/text=true/parse",
+    "ns": 5499961,
+    "bytes": 9046996,
+    "allocs": 8232
+  },
+  {
+    "version": "beta8",
+    "case": "2048/text=true/encode",
+    "ns": 18615978,
+    "bytes": 14130977,
+    "allocs": 40997
+  },
+  {
+    "version": "beta9",
+    "case": "2048/text=true/encode",
+    "ns": 18234536,
+    "bytes": 9282130,
+    "allocs": 4143
+  },
+  {
+    "version": "beta8",
+    "case": "98304/text=false/parse",
+    "ns": 5634451,
+    "bytes": 79384,
+    "allocs": 955
+  },
+  {
+    "version": "beta9",
+    "case": "98304/text=false/parse",
+    "ns": 5569072,
+    "bytes": 12392,
+    "allocs": 108
+  },
+  {
+    "version": "beta8",
+    "case": "98304/text=false/encode",
+    "ns": 4076200,
+    "bytes": 17481859,
+    "allocs": 951
+  },
+  {
+    "version": "beta9",
+    "case": "98304/text=false/encode",
+    "ns": 3841825,
+    "bytes": 8378820,
+    "allocs": 196
+  },
+  {
+    "version": "beta8",
+    "case": "98304/text=true/parse",
+    "ns": 3604946,
+    "bytes": 8435634,
+    "allocs": 1041
+  },
+  {
+    "version": "beta9",
+    "case": "98304/text=true/parse",
+    "ns": 3564856,
+    "bytes": 8368682,
+    "allocs": 194
+  },
+  {
+    "version": "beta8",
+    "case": "98304/text=true/encode",
+    "ns": 4185410,
+    "bytes": 10746665,
+    "allocs": 866
+  },
+  {
+    "version": "beta9",
+    "case": "98304/text=true/encode",
+    "ns": 4206345,
+    "bytes": 8378363,
+    "allocs": 111
+  },
+  {
+    "version": "beta8",
+    "case": "1048576/text=false/parse",
+    "ns": 5533001,
+    "bytes": 7472,
+    "allocs": 99
+  },
+  {
+    "version": "beta9",
+    "case": "1048576/text=false/parse",
+    "ns": 5608554,
+    "bytes": 2400,
+    "allocs": 29
+  },
+  {
+    "version": "beta8",
+    "case": "1048576/text=false/encode",
+    "ns": 3253126,
+    "bytes": 16856929,
+    "allocs": 98
+  },
+  {
+    "version": "beta9",
+    "case": "1048576/text=false/encode",
+    "ns": 3096803,
+    "bytes": 8398738,
+    "allocs": 36
+  },
+  {
+    "version": "beta8",
+    "case": "1048576/text=true/parse",
+    "ns": 3400539,
+    "bytes": 8396484,
+    "allocs": 108
+  },
+  {
+    "version": "beta9",
+    "case": "1048576/text=true/parse",
+    "ns": 3896992,
+    "bytes": 8391407,
+    "allocs": 38
+  },
+  {
+    "version": "beta8",
+    "case": "1048576/text=true/encode",
+    "ns": 3716826,
+    "bytes": 10565425,
+    "allocs": 90
+  },
+  {
+    "version": "beta9",
+    "case": "1048576/text=true/encode",
+    "ns": 3847413,
+    "bytes": 8398690,
+    "allocs": 28
+  }
+]

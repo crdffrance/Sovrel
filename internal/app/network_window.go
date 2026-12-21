@@ -16,10 +16,13 @@ type networkWindow struct {
 	limit, active, good int
 	changed             chan struct{}
 	up, down            rateSamples
-	// S3 growth follows sustained payload transfers, never metadata calls.
-	payloadOnly bool
-	ceiling     int
-	holdUntil   time.Time
+	// Separate signal for index catch-up before any payload transfers.
+	// Tiny foreground metadata calls must not count as evidence for growth.
+	indexes      [3]latencySamples
+	s3           bool
+	fixedCeiling bool
+	ceiling      int
+	holdUntil    time.Time
 }
 
 type rateSamples struct {
@@ -27,17 +30,33 @@ type rateSamples struct {
 	slow     int
 }
 
+type latencySamples struct {
+	baseline time.Duration
+	slow     int
+	good     int
+}
+
 func newNetworkWindow() *networkWindow {
-	return &networkWindow{limit: parallel.DefaultWorkers, changed: make(chan struct{})}
+	return &networkWindow{limit: parallel.DefaultWorkers}
 }
 
 func newS3Window(workers int) *networkWindow {
 	w := newNetworkWindow()
-	w.payloadOnly = true
+	w.s3 = true
 	w.ceiling = max(1, min(workers, parallel.MaxWorkers))
 	w.limit = min(2, w.ceiling)
 	return w
 }
+
+// Start at the configured worker limit for a fixed-size S3 pool. It is
+// still safe to back off on congestion, but never exceed this limit.
+func newS3FixedCeiling(workers int) *networkWindow {
+	w := newS3Window(workers)
+	w.fixedCeiling = true
+	w.limit = w.ceiling
+	return w
+}
+
 func (w *networkWindow) acquire(ctx context.Context) error {
 	if w == nil {
 		return ctx.Err()
@@ -52,6 +71,9 @@ func (w *networkWindow) acquire(ctx context.Context) error {
 			w.mu.Unlock()
 			return nil
 		}
+		if w.changed == nil {
+			w.changed = make(chan struct{})
+		}
 		ch := w.changed
 		w.mu.Unlock()
 		select {
@@ -64,10 +86,11 @@ func (w *networkWindow) acquire(ctx context.Context) error {
 func (w *networkWindow) decrease() {
 	w.limit = max(1, w.limit/2)
 	w.good = 0
-	if w.payloadOnly {
+	if w.s3 {
 		w.holdUntil = time.Now().Add(15 * time.Second)
 	}
 	w.up, w.down = rateSamples{}, rateSamples{}
+	w.indexes = [3]latencySamples{}
 }
 func (w *networkWindow) finish(err error) {
 	if w == nil {
@@ -78,16 +101,19 @@ func (w *networkWindow) finish(err error) {
 	w.active--
 	if store.Transient(err) {
 		w.decrease()
-	} else if err == nil && !w.payloadOnly {
+	} else if err == nil && (!w.s3 || (w.fixedCeiling && w.active+1 >= w.limit && w.limit < w.ceiling && time.Now().After(w.holdUntil))) {
+		// Fixed pools must recover even on restores made of small objects.
+		// Count only concurrent demand after the cooldown. The configured
+		// ceiling is always bounded by MaxWorkers.
 		w.good++
 		if w.good >= max(8, w.limit*3) && w.limit < parallel.MaxWorkers {
 			w.good = 0
 			w.limit++
 		}
 	}
-	if w.active < w.limit {
+	if w.active < w.limit && w.changed != nil {
 		close(w.changed)
-		w.changed = make(chan struct{})
+		w.changed = nil
 	}
 }
 
@@ -108,8 +134,8 @@ func (w *networkWindow) sample(upload bool, size int, elapsed time.Duration) {
 		samples.baseline = speed
 		return
 	}
-	if (speed*4 < samples.baseline || w.payloadOnly && speed*2 < samples.baseline) && elapsed >= 200*time.Millisecond {
-		if w.payloadOnly {
+	if (speed*4 < samples.baseline || w.s3 && speed*2 < samples.baseline) && elapsed >= 200*time.Millisecond {
+		if w.s3 {
 			w.good = 0
 		}
 		samples.slow++
@@ -120,12 +146,59 @@ func (w *networkWindow) sample(upload bool, size int, elapsed time.Duration) {
 	}
 	samples.slow = 0
 	samples.baseline = samples.baseline*0.875 + speed*0.125
-	if w.payloadOnly && upload && w.limit < w.ceiling && time.Now().After(w.holdUntil) {
+	if w.s3 && upload && !w.fixedCeiling && w.limit < w.ceiling && time.Now().After(w.holdUntil) {
 		w.good++
 		if w.good >= max(4, w.limit*2) {
 			w.limit++
 			w.good = 0
 			// finish wakes blocked attempts once this request has returned.
 		}
+	}
+}
+
+// Index catch-up can be the longest network phase of a backup. Throughput
+// in bytes/s is misleading for small objects on a high-latency connection.
+// Compare like-sized GETs and require concurrent demand before growing.
+// Exclude the caller's transfer pacing and outer reconnect delays.
+func (w *networkWindow) sampleIndex(size int, elapsed time.Duration) {
+	if w == nil || !w.s3 || size <= 0 || elapsed <= 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var bucket int
+	switch {
+	case size < 16<<10:
+		bucket = 0
+	case size < 128<<10:
+		bucket = 1
+	default:
+		bucket = 2
+	}
+	s := &w.indexes[bucket]
+	if s.baseline == 0 {
+		s.baseline = elapsed
+		return
+	}
+	// A consistently distant destination is not congestion. React to a
+	// sustained relative jump over its own healthy response time.
+	if elapsed >= 200*time.Millisecond && elapsed >= s.baseline*3 {
+		s.good = 0
+		s.slow++
+		if s.slow >= 3 {
+			w.decrease()
+		}
+		return
+	}
+	s.slow = 0
+	s.baseline += (elapsed - s.baseline) / 8
+	if w.fixedCeiling || w.active < w.limit || w.limit >= w.ceiling || time.Now().Before(w.holdUntil) {
+		return
+	}
+	s.good++
+	if s.good >= max(8, w.limit*3) {
+		w.limit++
+		w.good = 0
+		w.indexes = [3]latencySamples{}
 	}
 }

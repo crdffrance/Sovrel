@@ -1,11 +1,30 @@
-# Backing up large file trees
+# Backing up and restoring large file trees
 
 Run your usual backup command. A new source starts with live counts. A later
 run uses the previous estimate. Add `--estimate` if you need a count before
 the backup starts and can afford an additional walk. File changes during a
 backup can still make an estimate inaccurate.
 
+This guide covers Sovrel 0.5.0. See the [release candidate benchmarks](snaper-benchmark.md#beta-14-results). Existing repositories and restore points
+use the same format. Keep the local cache between runs. Even an unchanged
+tree requires a metadata walk to detect changes.
+
 ## Reading progress
+
+Example file counters for a run with 32 changed files out of 3,200
+
+```text
+Source files · cache 3168/3200 (99.0%)  read 32 files (64.0 KiB)  metadata sent 134.1 KiB
+```
+
+A cache hit avoids a file content read after its identity and chunk references
+pass validation. The denominator counts successful file reads and cache hits.
+Hard-link aliases do not require another read. Deduplication is measured in
+bytes. A file with changed timestamps can require a full read even when the
+resulting backup reuses every byte. Source byte counts include data processed
+on a discarded attempt. Metadata uploads are separate from content uploads.
+On Linux, cache disk activity measures the whole cache device where available.
+Older consoles can still receive progress without these extra counters.
 
 A normal first run makes one pass. Sovrel stores the file count and logical
 size in the local repository cache as soon as the source walk finishes,
@@ -14,7 +33,8 @@ saves its complete inventory immediately. A dry run leaves this cache alone.
 
 If the first walk is interrupted without a known total, the next run uses
 one additional metadata reader alongside the backup. This can increase
-disk activity until the count finishes. A partial walk never replaces a
+disk activity until the count finishes. This optional walk slows down under
+pressure and stops when the main scan finishes. A partial walk never replaces a
 complete count. Changing the source selection invalidates the corresponding
 estimate. Existing backups and older completed estimates remain readable.
 If an older CLI left an interruption in the same plan's local journal,
@@ -75,6 +95,7 @@ can happen partway through a scan, even if the first files were unchanged.
 Database exports, stream captures and mirrored
 repositories always perform the initial synchronization. The reader can
 queue up to two decoded indexes while SQLite saves the preceding ones.
+A delayed request no longer blocks importing completed independent indexes.
 One worker keeps the process sequential.
 
 Sovrel commits verified batches to the local cache during both index import
@@ -98,41 +119,194 @@ scan slower.
 
 ## Resource use and verification
 
-Sovrel batches up to 128 selected regular files of at most 64 KiB each.
-Readers check file identity, size and timestamps. The writer processes the
-results in source order. The read limit respects the worker setting and
-periodically rechecks available memory and the runtime CPU limit. Paced
-source reads and cautious roots use the regular path. Hard links retain
-their identity checks. Set `--workers 1` for serial reads and publication.
+### Scanning large directories
 
-One writer owns the cache across transactions. File hints are authenticated and
-validated against the chunk index before reuse. Packs and manifest pages
-share a bounded pool. Up to two page uploads can be pending. Each page
-waits for its referenced packs. The snapshot is published only after all
-pack and page checks succeed.
+On Linux and macOS, Sovrel sorts names in groups of up to 8,192. For a
+larger directory it stores shared prefixes compactly in memory and merges
+the groups in name order. It reads metadata as needed. Memory use still
+grows with the number and length of names. Windows uses the
+metadata supplied by directory enumeration. Very deep paths use the
+ordinary listing. With include filters, the backup can filter before
+sorting. Previews and estimates still account for exclusions. If a directory
+becomes a named pipe between inspection and descent, the Unix scanner
+reports the change instead of waiting for a writer.
 
-During a filtered backup, Sovrel reads large directory listings in batches
-and sorts only matching regular files plus the directories and special
-entries needed for traversal. The full directory still has to be enumerated.
-Previews and estimates still account for exclusions. The writer reuses
-validated pack references for small files in the current and waiting
-manifest pages, avoiding a second SQLite lookup per cached chunk.
+Sovrel batches up to 128 regular files of at most 256 KiB each.
+A batch contains at most 8 MiB of source data. The reader starts a new
+batch before exceeding either limit. This includes files that still
+fit in one chunk and previously interrupted the batch. Eligible
+scans overlap metadata lookup with the previous batch. Readers check
+identity, size and timestamps. Hard links retain their identity checks.
+The writer preserves source order. Read concurrency adjusts to memory,
+CPU and observed latency within the worker limit. Paced reads and cautious
+roots use the ordinary path. Use `--workers 1` for serial reads and publication.
 
-The repository format is unchanged. Large local change baselines are split
-into authenticated 6 MiB pages. Sovrel skips rewriting an identical baseline
-only after authenticating the header and comparing every page under the
-writer lock. Changed baselines are replaced in one transaction. Each page
-is bound to the job, generation and position. A missing or unreadable page
-triggers the existing cleanup safeguard. See [downgrades and unusual
-changes](cli.md#unusual-changes). Memory and cache storage for change
-tracking still grow with the number of files. The batch limit only bounds
-source read-ahead.
+### Reusing files and chunks
+
+One writer owns the cache across transactions. Authenticated pages group
+16 to 128 small-file hints. Pages containing files larger than 64 KiB
+have a separate local key prefix. Older versions ignore these pages
+and can reread source files during the first scan after a downgrade.
+Original pages keep their 64 KiB validation limit. Snapshot formats
+and chunk boundaries are unchanged. When an insertion or deletion shifts later
+files, Sovrel can look up to eight pages in either direction. Each hit
+must match the keyed absolute path and file stamp. Reuse requires a
+registered pack with its index present. Misses can fall back to older
+individual hints or a fresh read. Unchanged pages avoid re-encoding and
+SQLite writes. An empty file cache skips lookups for older records and
+still writes hints for the next run.
+
+The writer keeps up to 16,384 recently verified chunk locations for
+manifest assembly and batched duplicate lookup. A location can be reused
+only while its pack is still registered. A cache miss or eviction falls
+back to the usual index lookup. If a complete in-memory chunk index outgrows its budget,
+a Bloom filter of up to 16 MiB can identify new chunks without a database
+query. Possible matches still require a lookup. Sovrel skips building this
+filter from an already large on-disk index. The SQLite page cache targets
+1 to 512 MiB according to available memory. The in-memory chunk tables
+have a separate budget. They shrink at a memory check even when the
+SQLite setting stays unchanged. Total process memory can be higher.
+
+Packs and manifest pages share a bounded pool. Up to two page uploads can
+be pending. Each page waits for its referenced packs. Sovrel publishes
+the snapshot only after all pack and page checks succeed.
+
+For direct S3 backups, a previously reused manifest page can make a
+read-first check worthwhile. The full stored page must authenticate and
+match exactly. Missing pages still go through conditional creation and
+readback. Mirrored and retention-locked stores retain their write policy.
+
+### Detecting unusual changes
+
+Sovrel compares each run with an authenticated local baseline. Above
+524,288 records it can index the previous 6 MiB pages directly and reuse
+their memory as it consumes them. Large deletions or a different traversal
+order can keep old and new pages in memory together. Memory and cache
+storage still grow with file count.
+
+The writer checks every old page before reusing it. Sparse edits use
+authenticated patches. Dense edits replace pages. The update commits
+atomically and binds pages to their job, generation and position.
+Omissions leave the baseline unchanged. Missing or unreadable pages
+pause cleanup pending review. See [unusual changes](cli.md#unusual-changes).
+
+## Restoring a large tree
+
+Use [a selective restore](cli.md#browse-and-restore-a-folder) to recover
+a few paths. Sovrel still authenticates the manifest and checks all names,
+parents and hard-link targets. It retains full metadata only for selected
+entries and required targets. A hard link can require rereading its target
+page. When several locations are recorded for a chunk, Sovrel can try
+another authenticated index if the first index has disappeared or no
+longer lists that chunk. If the hints are exhausted, the full index scan
+is still available. Integrity checks also apply to the alternate copy.
+
+Selecting a large folder reuses the validated path table and fully
+selected manifest pages. A small selection releases unrelated metadata
+before content downloads. Full restores and automated restore drills
+both keep decoded pages without assembling a second array of entries.
+The path table and decoded entries still grow with the size of the tree.
+
+With multiple workers and at least 2 GiB of estimated memory available,
+Sovrel can decode two manifest pages concurrently. It groups interleaved
+files by pack to reduce repeated downloads and verifies restored bytes
+against the repository. Independent files can finish in any order.
+
+On Linux AMD64 and ARM64, Sovrel can overlap individual file syncs
+when at least 512 regular files are pending and at least two workers
+are available.
+Groups hold 32 to 256 files, up to 16 MiB total and at most 32 directory
+runs. Each file must fit within 512 KiB and at most one chunk. A few
+medium files can now share the same group as their smaller neighbors.
+Sovrel holds a handle for each parent directory and checks its identity
+again after syncing, before publishing any file in the group. At most
+two groups are active. Each group waits for every sync result
+before publishing any file. A short submission uses ordinary syncs for
+the remaining files. A failed sync stops the restore and leaves the
+restore marker in place. The next pack can be fetched while the current
+group is written. This shares the download limit and the verified cache.
+
+On Linux x64 and ARM64, a fresh restore can also publish whole
+directories on Btrfs, ext4, XFS and OverlayFS. This requires support for
+no-replace renames and private parent directories. The planner looks for
+at least two selected directories with 128 to 4,096 regular files each,
+up to 16 MiB per directory, without subdirectories or hard links.
+A directory can span up to four packs, including two original packs
+and two incremental packs. A writer that needs all four cache slots
+gets exclusive access while publishing that directory. Otherwise two
+writers and read-ahead can run concurrently. Directories with more
+than four packs use the ordinary restore path. If the planned order
+would revisit an evicted pack, Sovrel falls back to grouping files
+by pack.
+
+A file outside these directories can share a pack with the directory
+writers. For a single-chunk file, the writers retain a copy of just
+the requested chunk after verifying the whole pack and its index. The
+ordinary file writer can then use it even if the original pack has
+left the four-pack cache. This is limited to 2,048 distinct chunks
+and 4 MiB of payload per restore. Repeated content counts once.
+If either limit is exceeded or a shared file needs multiple chunks,
+the original pack grouping handles the complete selection. This
+temporary data is never written to the repository or kept for a
+subsequent attempt. Resume continues to verify existing output.
+
+After a verified pack read takes at least 40 ms, two writers waiting
+on the same pack can benefit from fetching another selected pack up to two
+directories ahead. Only one such request can be active. It uses the same
+download slots, pack authentication and four-pack cache. Faster reads turn
+off this extra work again. Files outside the selection cannot trigger
+a speculative request. If a pack cannot be read, concurrent writers
+share the error until this folder group stops. The next restore
+attempt can fetch the pack again.
+
+Each writer builds one private sibling directory at a time. Once all
+content and metadata writes are complete, the directory sync can run
+concurrently with the final batch of file syncs. Both must succeed and
+each file must close successfully. The writer checks the parent,
+membership and file identities again before renaming the directory
+without replacing existing data. The file counter advances at that point.
+At most two writers run, each with up to 256 data files open at once.
+
+After an interruption, leave the restore marker and hidden staging
+directories in place. Retry the same restore with beta 11 or a compatible
+newer version. Sovrel checks each staged file against the snapshot
+before reusing it through normal partial-file recovery. Unknown entries,
+changed data or conflicting destinations stop the restore. The space
+check can count pending files again, so allow up to 32 MiB extra for
+the two directories, plus filesystem overhead. This changes local
+staging only. The repository and older restore points remain unchanged.
+
+On a compatible Linux volume, grouped files up to 64 KiB without prior
+partial copies can be written to unnamed inodes. The writer is closed and the
+inode identity checked before a file is linked at its final name without
+replacement. An interruption discards any unpublished anonymous files.
+Rerun the same restore in the same directory. Sovrel checks completed
+files and reads missing files from the repository. On resume, Sovrel
+checks both authenticated staging names under the open parent directory.
+If either is present or a lookup is inconclusive, the file goes through
+the named resume checks. Larger files use named staging. If the kernel or
+filesystem operations are unavailable, Sovrel also uses named staging.
+
+Memory-backed destinations, limited descriptor budgets and systems
+without the required kernel support use individual syncs. On this path,
+up to 16 local file operations can overlap for fresh restores of many
+small files. The worker limit still caps downloads and content writes.
+Individual syncs on resumed and single-worker restores use the configured
+limit. See [measurements on disk and S3](snaper-benchmark.md#beta-8-results).
+
+Each file is synced and closed before publication. For named staging,
+Linux uses an atomic no-replace rename where supported and can fall back
+to a hard link. Existing files are preserved. Links and final directory
+metadata wait for file workers to finish.
 
 ## Reproducing the benchmark
 
-Use the same hardware, Go toolchain and worker settings for both revisions.
-Copy `internal/engine/small_bench_test.go` into a clean checkout of v0.4.12
-and run this command in each tree independently.
+See [beta 2 measurements](engine-050-beta2.md), [beta 1 results](engine-050-results.md)
+and [the isolated S3 comparison](snaper-benchmark.md).
+
+Keep the hardware, Go toolchain, worker settings and
+`internal/engine/small_bench_test.go` identical across revisions.
+Run this command in each checkout independently.
 
 ```sh
 go test ./internal/engine -run '^$' -bench '^BenchmarkSmallFiles$' -benchtime=1x -count=3 -timeout=15m
@@ -147,13 +321,14 @@ pre-scans are outside the timer. Delay scenarios add 165 ms per object
 write and read using a local store. They model latency without simulating
 provider throttling or network bandwidth.
 
-Optional scale tests exercise a million synthetic manifest entries and a
-1,064,993,784-byte local baseline. The latter uses repeated input buffers
-and requires at least 3 GiB of temporary disk space. These tests exercise
-formats and limits independently of file enumeration.
+Optional scale tests exercise a million synthetic manifest entries,
+1,048,576 generated names and a 1,064,993,784-byte local baseline. The
+baseline uses repeated input buffers and requires at least 3 GiB of
+temporary disk space. These tests exercise formats and limits independently
+of file enumeration.
 
 ```sh
-SOVREL_MILLION=1 go test -count=1 -run '^TestStreamCommittedDirectory$' ./internal/engine
+SOVREL_MILLION=1 go test -count=1 -run '^Test(StreamCommittedDirectory|MillionDirectoryNames)$' ./internal/engine
 SOVREL_CHANGE_VOLUME=1 go test -count=1 -run '^TestLargeChangeIndex$' ./internal/engine
 ```
 

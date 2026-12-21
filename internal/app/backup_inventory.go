@@ -86,6 +86,7 @@ func (inv fileInventory) rebuild(ctx context.Context, opt model.Options, job mod
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	opt.Workers = 1
+	opt.BackgroundEstimate = true
 	inv.log.info("Previous inventory interrupted. Counting files in the background while backing up %s...", job.Name)
 	go func() {
 		defer close(done)

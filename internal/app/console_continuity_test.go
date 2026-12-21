@@ -99,6 +99,10 @@ func TestConsoleContinuity(t *testing.T) {
 				t.Error("report")
 			}
 			reports <- p
+			if len(p.Plans) == 1 && p.Plans[0].Name == "legacy" && p.Plans[0].Live.Ops.FileMetrics != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			io.WriteString(w, "{}")
 		default:
 			w.WriteHeader(404)
@@ -117,6 +121,20 @@ func TestConsoleContinuity(t *testing.T) {
 	srv.TLS.Certificates = []tls.Certificate{{Certificate: [][]byte{serverCert, der}, PrivateKey: serverKey}}
 	srv.StartTLS()
 	defer srv.Close()
+	// An authenticated older console rejects unknown JSON fields. Only the
+	// new file counters should be dropped, with the original identity,
+	// estimate and update barrier intact.
+	old := fleet.Report{Plans: []fleet.Status{{Name: "legacy", Task: "backup", Live: &fleet.LiveStatus{Phase: string(PhaseBackup), Ops: &fleet.Operations{
+		FileMetrics: &fleet.FileMetrics{CacheHitFiles: 14}, Forecast: &fleet.Forecast{Done: 7, Total: 14}, MySQLProcesses: 2,
+	}}}}, Update: &fleet.UpdateStatus{Busy: true, Pending: true}}
+	if ok, e := a.exchange(ctx, false, old, &fleet.Answer{}); !ok || e != nil {
+		t.Fatal("legacy retry failed", e)
+	}
+	original, retried := <-reports, <-reports
+	if original.Plans[0].Live.Ops.FileMetrics.CacheHitFiles != 14 || retried.Plans[0].Live.Ops.FileMetrics != nil ||
+		retried.Plans[0].Live.Ops.MySQLProcesses != 2 || retried.Plans[0].Live.Ops.Forecast.Done != 7 || !retried.Update.Pending {
+		t.Fatal("legacy retry discarded unrelated fields")
+	}
 	journal := newRunLog(io.Discard)
 	run, o := startCLIReport(ctx, base, base, c, "backup", c.Jobs, journal)
 	if o == nil {

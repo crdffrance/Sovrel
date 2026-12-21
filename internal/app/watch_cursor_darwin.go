@@ -73,6 +73,7 @@ import (
 )
 
 type appleChangeSink struct {
+	ctx  context.Context
 	skip func(string) bool
 	out  chan struct{}
 }
@@ -80,8 +81,10 @@ type appleChangeSink struct {
 //export sovrelChange
 func sovrelChange(token C.uintptr_t, path *C.char, lost C.int) {
 	sink := cgo.Handle(token).Value().(appleChangeSink)
-	if lost != 0 || path == nil || !sink.skip(C.GoString(path)) {
-		requestScan(sink.out)
+	if lost != 0 || path == nil {
+		requestChange(sink.ctx, sink.out, "")
+	} else if name := C.GoString(path); !sink.skip(name) {
+		requestChange(sink.ctx, sink.out, name)
 	}
 }
 
@@ -100,7 +103,7 @@ func nativeWatch(ctx context.Context, roots []string, previous string, catchUp b
 		if ok && scope == watchScope(roots) && e == nil && value != 0 && value <= since {
 			since = value
 		} else {
-			requestScan(out)
+			requestChange(ctx, out, "")
 		}
 	}
 	paths := C.sovrelPaths()
@@ -116,7 +119,7 @@ func nativeWatch(ctx context.Context, roots []string, previous string, catchUp b
 			return false
 		}
 	}
-	handle := cgo.NewHandle(appleChangeSink{skip, out})
+	handle := cgo.NewHandle(appleChangeSink{ctx, skip, out})
 	defer handle.Delete()
 	w := C.sovrelOpen(paths, C.uintptr_t(handle), C.uint64_t(since))
 	if w == nil {

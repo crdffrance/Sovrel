@@ -17,6 +17,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -42,6 +43,7 @@ type s3Store struct {
 	days           int
 	client         *s3.Client
 	bucket, prefix string
+	pageExisted    atomic.Bool
 }
 
 // tcpGuard also checks the actual endpoint selected by the AWS SDK, which may
@@ -231,6 +233,14 @@ func (s *s3Store) GetVersion(ctx context.Context, key string) ([]byte, ObjectVer
 	data, err := readObject(res.Body, size, maxObjectSizeForKey(key))
 	return data, ObjectVersion{aws.ToString(res.ETag), size, aws.ToTime(res.LastModified).UTC()}, err
 }
+
+// PreferPageRead is only a prediction. After finding a duplicate page,
+// authenticate subsequent page contents before attempting to create them.
+// A miss switches back to conditional creation. Object Lock always needs
+// the PUT and the explicit server retention check below.
+func (s *s3Store) PreferPageRead() bool {
+	return s.mode == "" && s.pageExisted.Load()
+}
 func (s *s3Store) PutNew(ctx context.Context, key string, value []byte) error {
 	if err := validate(key); err != nil {
 		return err
@@ -245,6 +255,9 @@ func (s *s3Store) PutNew(ctx context.Context, key string, value []byte) error {
 	}
 	_, err := s.client.PutObject(ctx, input)
 	err = translate(err)
+	if s.mode == "" && strings.HasPrefix(key, "pages/") && (err == nil || errors.Is(err, ErrExists)) {
+		s.pageExisted.Store(err != nil)
+	}
 	if s.mode != "" && (err == nil || errors.Is(err, ErrExists)) {
 		// A compatible endpoint may ignore retention headers. Fail closed even
 		// when the write was retried after losing the first response.

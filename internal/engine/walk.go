@@ -165,6 +165,7 @@ func sourceEntry(name string, info os.FileInfo) model.Entry {
 }
 
 type walker struct {
+	pipeline         bool
 	filterBeforeSort bool
 	retryChanged     bool
 	info             func(string)
@@ -181,8 +182,9 @@ type walker struct {
 // Retry a share or file lock there just as we do when opening file contents.
 type sourceDirectoryFS struct {
 	fs.FS
-	ctx      context.Context
-	includes []string
+	ctx          context.Context
+	includes     []string
+	parallelStat bool
 }
 
 func (s sourceDirectoryFS) ReadDir(name string) ([]fs.DirEntry, error) {
@@ -308,33 +310,78 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 		return err
 	}
-	var batch []sourceItem
+	// One batch owns the writer while the walker collects metadata for
+	// the next. Join at every writer callback and on every exit so the
+	// source handle, retries and snapshot order have a single owner.
+	var batch, spare []sourceItem
+	var batchBytes int64
+	var pending chan error
+	waitBatch := func() error {
+		if pending == nil {
+			return nil
+		}
+		err := <-pending
+		pending = nil
+		clear(spare)
+		spare = spare[:0]
+		return err
+	}
 	flush := func() error {
+		if err := waitBatch(); err != nil {
+			return err
+		}
 		if len(batch) == 0 {
 			return nil
 		}
+		batchBytes = 0
 		err := w.batch(batch, handle)
 		clear(batch)
 		batch = batch[:0]
 		return err
 	}
-	directory := sourceDirectoryFS{FS: root.FS(), ctx: ctx}
+	dispatch := func() error {
+		if w.pipeline && r.CheckSource == nil {
+			if err := waitBatch(); err != nil {
+				return err
+			}
+			batchBytes = 0
+			batch, spare = spare, batch
+			pending = make(chan error, 1)
+			go func(items []sourceItem, done chan<- error) {
+				done <- w.batch(items, handle)
+			}(spare, pending)
+			return nil
+		}
+		return flush()
+	}
+	directory := sourceDirectoryFS{FS: root.FS(), ctx: ctx,
+		parallelStat: w.pipeline && !r.Cautious && r.CheckSource == nil && runtime.GOMAXPROCS(0) > 1}
 	if w.filterBeforeSort {
 		// Previews and estimates need a record of every exclusion.
 		directory.includes = rule.includes
 	}
-	e = fs.WalkDir(directory, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+	namePrefix := r.Name + "/"
+	absPrefix := strings.TrimSuffix(logical, string(filepath.Separator)) + string(filepath.Separator)
+	e = directory.walk(root, start, func(rel string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		name := path.Join(r.Name, rel)
-		abs := filepath.Join(logical, filepath.FromSlash(rel))
+		name, abs := r.Name, logical
+		if rel != "." {
+			// Paths come directly from the rooted listing in slash-separated
+			// form. Neither base is relative and no entry is "." or "..".
+			name = namePrefix + rel
+			abs = absPrefix + filepath.FromSlash(rel)
+		}
 		for len(w.dirs) > 0 && !strings.HasPrefix(name, w.dirs[len(w.dirs)-1].Entry.Path+"/") {
 			w.dirs = w.dirs[:len(w.dirs)-1]
 		}
 		// Apply path exclusions before stat or opening an excluded directory.
 		if matches(rule.excludes, rel) || w.protected.contains(abs, nil) {
 			if w.note != nil {
+				if err := waitBatch(); err != nil {
+					return err
+				}
 				if e := w.note(name, "excluded"); e != nil {
 					return e
 				}
@@ -347,6 +394,10 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		if walkErr != nil {
 			if rel == "." {
 				return unavailableRoot{fmt.Errorf("read source %s at %s: %w", r.Name, logical, walkErr)}
+			}
+
+			if err := waitBatch(); err != nil {
+				return err
 			}
 			if w.skipSourceIssue(name, sourceFilesystemError(walkErr)) {
 				if d != nil && d.IsDir() {
@@ -361,6 +412,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		if runtime.GOOS == "windows" && d.Type().IsRegular() &&
 			strings.EqualFold(path.Base(rel), ".sqlite-maintenance.lock") && strings.EqualFold(filepath.Base(filepath.Dir(abs)), ".codex") {
 			if w.note != nil {
+				if err := waitBatch(); err != nil {
+					return err
+				}
 				return w.note(name, codexMaintenanceLock)
 			}
 			return nil
@@ -368,6 +422,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		selected := len(rule.includes) == 0 || matches(rule.includes, rel)
 		if !selected && (!d.IsDir() || !rule.mayDescend(rel)) {
 			if w.note != nil {
+				if err := waitBatch(); err != nil {
+					return err
+				}
 				if e := w.note(name, "outside include rules"); e != nil {
 					return e
 				}
@@ -380,6 +437,10 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		// A path with undecodable bytes cannot be represented in a v1 manifest.
 		// Check before stat so the omission carries the actual reason.
 		if !utf8.ValidString(name) {
+
+			if err := waitBatch(); err != nil {
+				return err
+			}
 			if rel != "." && w.skipSourceIssue(name, errSourceEncoding) {
 				if d.IsDir() {
 					return fs.SkipDir
@@ -393,6 +454,10 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			reason := sourceFilesystemError(e)
 			if d.Type().IsRegular() {
 				reason = fileReadIssue(reason)
+			}
+
+			if err := waitBatch(); err != nil {
+				return err
 			}
 			if rel != "." && w.skipSourceIssue(name, reason) {
 				if d.IsDir() {
@@ -409,6 +474,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		// aliases and hard links once the file identity is available.
 		if w.protected.sameFile(info) {
 			if w.note != nil {
+				if err := waitBatch(); err != nil {
+					return err
+				}
 				if e = w.note(name, "protected local file"); e != nil {
 					return e
 				}
@@ -420,6 +488,10 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 		reparse, e := retrySourceLock(ctx, func() (sourceReparse, error) { return sourceReparseType(real, rel, info) })
 		if e != nil {
+
+			if err := waitBatch(); err != nil {
+				return err
+			}
 			if w.skipSourceIssue(name, sourceFilesystemError(&os.PathError{Op: "read reparse attributes", Path: abs, Err: e})) {
 				if d.IsDir() {
 					return fs.SkipDir
@@ -430,6 +502,9 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 		if reparse == junctionSource {
 			if w.note != nil {
+				if err := waitBatch(); err != nil {
+					return err
+				}
 				if err := w.note(name, windowsDirectoryJunction); err != nil {
 					return err
 				}
@@ -440,6 +515,10 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			return nil
 		}
 		if reparse == offlineCloudSource {
+
+			if err := waitBatch(); err != nil {
+				return err
+			}
 			if w.skipSourceIssue(name, errOfflineSource) {
 				return nil
 			}
@@ -456,6 +535,10 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			entry.Kind = "symlink"
 			entry.Target, e = retrySourceLock(ctx, func() (string, error) { return root.Readlink(rel) })
 			if e != nil {
+
+				if err := waitBatch(); err != nil {
+					return err
+				}
 				if w.skipSourceIssue(name, sourceFilesystemError(e)) {
 					return nil
 				}
@@ -466,16 +549,27 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 		case info.Mode()&(fs.ModeSocket|fs.ModeNamedPipe|fs.ModeDevice) != 0:
 			if w.note != nil {
+				if err := waitBatch(); err != nil {
+					return err
+				}
 				return w.note(name, systemSpecialEntry)
 			}
 			return nil
 		default:
+
+			if err := waitBatch(); err != nil {
+				return err
+			}
 			if w.skipSourceIssue(name, ErrUnsupportedSourceType) {
 				return nil
 			}
 			return fmt.Errorf("%s: %w; exclude it explicitly", name, ErrUnsupportedSourceType)
 		}
 		if !utf8.ValidString(entry.Target) {
+
+			if err := waitBatch(); err != nil {
+				return err
+			}
 			if rel != "." && w.skipSourceIssue(name, errSourceEncoding) {
 				if info.IsDir() {
 					return fs.SkipDir
@@ -489,7 +583,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			w.dirs = append(w.dirs, item)
 			return nil
 		}
-		small := w.batch != nil && !item.Cautious && entry.Kind == "file" && entry.Size >= 0 && entry.Size <= smallFileLimit && hardlinkCount(info) == 1
+		small := w.batch != nil && !item.Cautious && entry.Kind == "file" && entry.Size >= 0 && entry.Size <= minChunk && hardlinkCount(info) == 1
 		if !small || len(w.dirs) > 0 {
 			if err := flush(); err != nil {
 				return err
@@ -502,9 +596,15 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 		w.dirs = nil
 		if small {
+			if entry.Size > smallBatchBytes-batchBytes {
+				if err := dispatch(); err != nil {
+					return err
+				}
+			}
+			batchBytes += entry.Size
 			batch = append(batch, item)
 			if len(batch) == smallBatchSize {
-				return flush()
+				return dispatch()
 			}
 			return nil
 		}
@@ -512,6 +612,8 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	})
 	if e == nil {
 		e = flush()
+	} else if err := waitBatch(); err != nil {
+		e = errors.Join(e, err)
 	}
 	if e != nil {
 		return fmt.Errorf("scan %s: %w", r.Name, e)
@@ -616,10 +718,14 @@ func EstimateSelection(ctx context.Context, opt model.Options, job model.Job) (f
 	nextReport := int64(50000)
 	err = parallel.Each(ctx, opt.Workers, len(job.Roots), func(ctx context.Context, i int) (estimateResult, error) {
 		var result estimateResult
+		var pace inventoryPacer
 		w := walker{protected: p, emit: func(item sourceItem) error {
 			if item.Entry.Kind == "file" {
 				result.files++
 				result.bytes += item.Entry.Size
+				if opt.BackgroundEstimate && result.files%512 == 0 {
+					return pace.yield(ctx, opt.CacheDir)
+				}
 			}
 			return nil
 		}, note: func(name, reason string) error {

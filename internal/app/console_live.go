@@ -217,6 +217,9 @@ func liveReport(base string, a connection, c Config, s daemonState, p *fleet.Sta
 		}
 		if b := s.BackupProgress; b != nil {
 			l.Phase, l.Files, l.Estimated = string(b.Phase), b.Files, b.Estimated
+			if l.Ops.Forecast != nil {
+				l.Ops.FileMetrics = b.fileMetricsAt(time.Now())
+			}
 			for i, j := range c.Jobs {
 				if j.Name == b.Job {
 					l.Current = l.Jobs[i].ID

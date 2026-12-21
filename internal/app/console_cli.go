@@ -231,7 +231,11 @@ func (o *cliObserver) progress(p OperationProgress) {
 		if p.Phase == PhaseSaved {
 			done = p.Stats.ProcessedBytes
 		}
-		b := AgentBackupProgress{ForecastAt: time.Now(), Forecast: p.forecast, Phase: p.Phase, Done: done, Total: total, Files: files, Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated, Reused: p.Stats.ReusedBytes, Saved: p.Stats.SavedBytes, SQLExported: p.Stats.SQLExportedBytes, Speed: o.rate.Speed()}
+		b := AgentBackupProgress{
+			ForecastAt: now, Forecast: p.forecast, FileMetrics: fileMetrics(p),
+			Phase: p.Phase, Done: done, Total: total, Files: files, Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated,
+			Reused: p.Stats.ReusedBytes, Saved: p.Stats.SavedBytes, SQLExported: p.Stats.SQLExportedBytes, Speed: o.rate.Speed(),
+		}
 		o.record.Progress = &b
 		memory := b
 		memory.Job = p.Job
@@ -351,8 +355,10 @@ func mergeCLIRecords(cache, owner string, p *fleet.Status, afterRead func()) {
 	p.Task = ev.Task
 	if b := current.Progress; b != nil {
 		l.Phase, l.Files, l.Estimated = string(b.Phase), b.Files, b.Estimated
-		p.Done, p.Total, p.Uploaded, p.BytesPerSecond = b.Done, b.Total, b.Uploaded, int64(b.Speed.At(time.Now()))
-		l.Ops.Forecast = b.forecastAt(time.Now())
+		now := time.Now()
+		p.Done, p.Total, p.Uploaded, p.BytesPerSecond = b.Done, b.Total, b.Uploaded, int64(b.Speed.At(now))
+		l.Ops.Forecast = b.forecastAt(now)
+		l.Ops.FileMetrics = b.fileMetricsAt(now)
 		l.Ops.Reused, l.Ops.Saved, l.Ops.SQLExported = max(0, b.Reused), max(0, b.Saved), max(0, b.SQLExported)
 	}
 }
@@ -474,6 +480,19 @@ func (o *cliObserver) interruptedInventory(job string) bool {
 		}
 	}
 	return false
+}
+
+// A console supporting forecasts but not file counters can keep its
+// progress display, including ETA and deduplication.
+func stripFileMetrics(report *fleet.Report) bool {
+	changed := false
+	for _, p := range report.Plans {
+		if l := p.Live; l != nil && l.Ops != nil && l.Ops.FileMetrics != nil {
+			l.Ops.FileMetrics = nil
+			changed = true
+		}
+	}
+	return changed
 }
 
 // Older consoles strictly decode reports. Drop only the projection on

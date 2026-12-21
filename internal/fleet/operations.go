@@ -12,10 +12,21 @@ type Forecast struct {
 	Overall, ByFiles                  bool
 }
 
+// FileMetrics contains only counters for the current file job. A zero
+// disk sample means the cache device was idle or could not be measured.
+type FileMetrics struct {
+	CacheHitFiles, SourceReadFiles, ReadBytes, MetadataBytes, DiskBusyPercent int64
+}
+
+func (m *FileMetrics) Valid() bool {
+	return m == nil || min(m.CacheHitFiles, m.SourceReadFiles, m.ReadBytes, m.MetadataBytes, m.DiskBusyPercent) >= 0 && m.DiskBusyPercent <= 100
+}
+
 // Agent telemetry is a closed set of codes and counters. No unrestricted log text.
 type Operations struct {
 	MySQLProcesses             int               `json:",omitempty"`
 	Forecast                   *Forecast         `json:",omitempty"`
+	FileMetrics                *FileMetrics      `json:",omitempty"`
 	Labels                     map[string]string `json:",omitempty"`
 	UTCOffset, NewOffset       int
 	Transition                 int64     `json:",omitempty"`

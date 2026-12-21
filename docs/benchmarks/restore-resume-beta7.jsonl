@@ -1,0 +1,16 @@
+{"trial": 1, "stage": "restore-start", "version": "sovrel 0.5.0-beta.7", "binary_sha256": "5917b247fd5a72c84bfd4cbb3134b9a029f81cc97568406152964be82131ba64"}
+{"trial": 1, "stage": "restore-interrupted", "staged": 0, "anonymous_before_stop": 331, "published": 230}
+{"trial": 1, "version": "sovrel 0.5.0-beta.7", "binary_sha256": "5917b247fd5a72c84bfd4cbb3134b9a029f81cc97568406152964be82131ba64", "files": 12800, "width": 512, "workers": 2, "stage": "restore-resumed", "seconds": 0.5076, "peak_kib": 49608, "cpu_seconds": 0.4094}
+{"trial": 1, "stage": "restore-resumed-checked", "identical": 12800}
+{"trial": 2, "stage": "restore-start", "version": "sovrel 0.5.0-beta.7", "binary_sha256": "5917b247fd5a72c84bfd4cbb3134b9a029f81cc97568406152964be82131ba64"}
+{"trial": 2, "stage": "restore-interrupted", "staged": 0, "anonymous_before_stop": 447, "published": 67}
+{"trial": 2, "version": "sovrel 0.5.0-beta.7", "binary_sha256": "5917b247fd5a72c84bfd4cbb3134b9a029f81cc97568406152964be82131ba64", "files": 12800, "width": 512, "workers": 2, "stage": "restore-resumed", "seconds": 0.4709, "peak_kib": 41208, "cpu_seconds": 0.3863}
+{"trial": 2, "stage": "restore-resumed-checked", "identical": 12800}
+{"trial": 3, "stage": "restore-start", "version": "sovrel 0.5.0-beta.7", "binary_sha256": "5917b247fd5a72c84bfd4cbb3134b9a029f81cc97568406152964be82131ba64"}
+{"trial": 3, "stage": "restore-interrupted", "staged": 0, "anonymous_before_stop": 254, "published": 262}
+{"trial": 3, "version": "sovrel 0.5.0-beta.7", "binary_sha256": "5917b247fd5a72c84bfd4cbb3134b9a029f81cc97568406152964be82131ba64", "files": 12800, "width": 512, "workers": 2, "stage": "restore-resumed", "seconds": 0.4529, "peak_kib": 43988, "cpu_seconds": 0.3845}
+{"trial": 3, "stage": "restore-resumed-checked", "identical": 12800}
+{"trial": 4, "stage": "restore-start", "version": "sovrel 0.5.0-beta.4", "binary_sha256": "94e4526faab420cfa33420dc7faa99ac60031cf379afb63bb93a774514678afe"}
+{"trial": 4, "stage": "restore-interrupted", "staged": 251, "anonymous_before_stop": 0, "published": 82}
+{"trial": 4, "version": "sovrel 0.5.0-beta.7", "binary_sha256": "5917b247fd5a72c84bfd4cbb3134b9a029f81cc97568406152964be82131ba64", "files": 12800, "width": 512, "workers": 2, "stage": "restore-resumed", "seconds": 0.5593, "peak_kib": 44808, "cpu_seconds": 0.402}
+{"trial": 4, "stage": "restore-resumed-checked", "identical": 12800}

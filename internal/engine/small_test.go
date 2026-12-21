@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,39 @@ func TestReaderLimit(t *testing.T) {
 		if got := readerLimit(c.workers, c.cpu, uint64(c.mib)<<20); got != c.want {
 			t.Fatal(c, got)
 		}
+	}
+}
+
+func TestSmallBatchMatchesSingleFileCacheKeys(t *testing.T) {
+	f := setup(t)
+	f.opt.StreamManifest = true
+	f.opt.Host = strings.Repeat("host-", 12)
+	// A full page followed by a short batch using individual records.
+	// Alternate long and short keys to expose any stale suffix in the buffer.
+	const count = smallBatchSize + 9
+	for i := range count {
+		name := fmt.Sprintf("item-%03d-%s.bin", i, strings.Repeat("x", 64*(i%2)))
+		write(t, filepath.Join(f.source, name), []byte(name))
+	}
+	// Source pacing routes each file through the ordinary single-file writer.
+	f.opt.PaceSource = func(context.Context, int) error { return nil }
+	first, _ := f.backup(t)
+	f.opt.PaceSource = nil
+	for range 2 {
+		snap, st := f.backup(t)
+		if st.CacheHitFiles != count || st.SourceReadFiles != 0 || st.ReadBytes != 0 || len(snap.Entries) != len(first.Entries) {
+			t.Fatal(st)
+		}
+		for i, entry := range first.Entries {
+			got := snap.Entries[i]
+			if got.Path != entry.Path || !slices.Equal(got.Chunks, entry.Chunks) {
+				t.Fatalf("entry %q differs: %+v", entry.Path, got)
+			}
+		}
+	}
+	f.opt.Host += "other"
+	if _, st := f.backup(t); st.CacheHitFiles != 0 || st.SourceReadFiles != count {
+		t.Fatal(st)
 	}
 }
 
@@ -350,5 +384,68 @@ func TestSmallBatchCancellation(t *testing.T) {
 	point, st := f.backup(t)
 	if point.OmittedEntries() != 0 || st.Files != smallBatchSize {
 		t.Fatal(st)
+	}
+}
+
+func TestBatchReads(t *testing.T) {
+	f := setup(t)
+	root, err := os.OpenRoot(f.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	items := make([]sourceItem, smallBatchSize)
+	var miss []int
+	for j := range items {
+		// Leave the cached slots without a readable source. Visiting one
+		// would turn an authenticated cache hit into a failed read.
+		if j%3 == 0 {
+			continue
+		}
+		name := fmt.Sprintf("item-%03d", j)
+		abs := filepath.Join(f.source, name)
+		write(t, abs, []byte(name))
+		info, err := root.Lstat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := sourceEntry("root/"+name, info)
+		e.Kind, e.Size = "file", info.Size()
+		items[j] = sourceItem{Root: root, Rel: name, Abs: abs, Entry: e, Info: info}
+		miss = append(miss, j)
+	}
+	if err := os.Remove(items[7].Abs); err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(miss)
+	w := &writer{ctx: t.Context(), v: f.vault, opt: f.opt}
+	for _, workers := range []int{1, 2, 4, 16} {
+		reads := make([]smallRead, len(items))
+		if err := w.readMisses(items, reads, miss, workers); err != nil {
+			t.Fatal(err)
+		}
+		for j, r := range reads {
+			switch {
+			case j%3 == 0:
+				if r.err != nil || r.chunk != "" || r.data != nil {
+					t.Fatalf("visited cached slot %d", j)
+				}
+			case j == 7:
+				if !errors.Is(r.err, os.ErrNotExist) || r.chunk != "" {
+					t.Fatalf("missing file: %+v", r)
+				}
+			default:
+				name := items[j].Rel
+				if r.err != nil || string(r.data) != name || r.chunk != f.vault.ID("chunk", []byte(name)) {
+					t.Fatalf("workers=%d slot=%d: %v", workers, j, r.err)
+				}
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w.ctx = ctx
+	if err := w.readMisses(items, make([]smallRead, len(items)), miss, 4); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

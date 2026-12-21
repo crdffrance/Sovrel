@@ -1,0 +1,42 @@
+{"version": "candidate", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/cold-11", "iterations": 1, "ns/op": 32775750.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1067080.0, "allocs/op": 5087.0}
+{"version": "candidate", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/interrupted-11", "iterations": 1, "ns/op": 30215292.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1077712.0, "allocs/op": 4719.0}
+{"version": "candidate", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/warm-11", "iterations": 1, "ns/op": 17309125.0, "GET/op": 2.0, "LIST/op": 2.0, "PUT/op": 2.0, "indexGET/op": 0.0, "B/op": 958264.0, "allocs/op": 4545.0}
+{"version": "candidate", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/cold-11", "iterations": 1, "ns/op": 30792542.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1065704.0, "allocs/op": 5081.0}
+{"version": "candidate", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/interrupted-11", "iterations": 1, "ns/op": 28176499.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1028576.0, "allocs/op": 4705.0}
+{"version": "candidate", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/warm-11", "iterations": 1, "ns/op": 15970626.0, "GET/op": 2.0, "LIST/op": 2.0, "PUT/op": 2.0, "indexGET/op": 0.0, "B/op": 1010520.0, "allocs/op": 4537.0}
+{"version": "candidate", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/cold-11", "iterations": 1, "ns/op": 30757167.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1068864.0, "allocs/op": 5089.0}
+{"version": "candidate", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/interrupted-11", "iterations": 1, "ns/op": 27560417.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1028496.0, "allocs/op": 4707.0}
+{"version": "candidate", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/warm-11", "iterations": 1, "ns/op": 15625958.0, "GET/op": 2.0, "LIST/op": 2.0, "PUT/op": 2.0, "indexGET/op": 0.0, "B/op": 1007592.0, "allocs/op": 4533.0}
+{"version": "v0.4.16", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/cold-11", "iterations": 1, "ns/op": 30730792.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1066888.0, "allocs/op": 5079.0}
+{"version": "v0.4.16", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/interrupted-11", "iterations": 1, "ns/op": 28253583.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 971064.0, "allocs/op": 4699.0}
+{"version": "v0.4.16", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/warm-11", "iterations": 1, "ns/op": 15885917.0, "GET/op": 2.0, "LIST/op": 2.0, "PUT/op": 2.0, "indexGET/op": 0.0, "B/op": 1009552.0, "allocs/op": 4540.0}
+{"version": "v0.4.16", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/cold-11", "iterations": 1, "ns/op": 28962458.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1062992.0, "allocs/op": 5070.0}
+{"version": "v0.4.16", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/interrupted-11", "iterations": 1, "ns/op": 27328458.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1031456.0, "allocs/op": 4707.0}
+{"version": "v0.4.16", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/warm-11", "iterations": 1, "ns/op": 15290751.0, "GET/op": 2.0, "LIST/op": 2.0, "PUT/op": 2.0, "indexGET/op": 0.0, "B/op": 1014488.0, "allocs/op": 4550.0}
+{"version": "v0.4.16", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/cold-11", "iterations": 1, "ns/op": 32349167.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1066944.0, "allocs/op": 5080.0}
+{"version": "v0.4.16", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/interrupted-11", "iterations": 1, "ns/op": 27681250.0, "GET/op": 4.0, "LIST/op": 2.0, "PUT/op": 4.0, "indexGET/op": 1.0, "B/op": 1031096.0, "allocs/op": 4704.0}
+{"version": "v0.4.16", "test": "BenchmarkSingleFileIndexSync/indexes=3566/delay=2ms/warm-11", "iterations": 1, "ns/op": 15706750.0, "GET/op": 2.0, "LIST/op": 2.0, "PUT/op": 2.0, "indexGET/op": 0.0, "B/op": 952432.0, "allocs/op": 4528.0}
+{"version": "candidate", "test": "BenchmarkSmallFiles/latency=0s/warm=false-11", "iterations": 1, "ns/op": 1393724999.0, "MB/s": 48.15, "files/s": 23511.0, "B/op": 793562024.0, "allocs/op": 2623907.0}
+{"version": "candidate", "test": "BenchmarkSmallFiles/latency=0s/warm=true-11", "iterations": 1, "ns/op": 232725167.0, "MB/s": 288.36, "files/s": 140801.0, "B/op": 178572496.0, "allocs/op": 1072519.0}
+{"version": "candidate", "test": "BenchmarkSmallFiles/latency=0s/warm=false-11", "iterations": 1, "ns/op": 1143961041.0, "MB/s": 58.66, "files/s": 28644.0, "B/op": 798148232.0, "allocs/op": 2623948.0}
+{"version": "candidate", "test": "BenchmarkSmallFiles/latency=0s/warm=true-11", "iterations": 1, "ns/op": 222789750.0, "MB/s": 301.22, "files/s": 147080.0, "B/op": 199758792.0, "allocs/op": 1072612.0}
+{"version": "candidate", "test": "BenchmarkSmallFiles/latency=0s/warm=false-11", "iterations": 1, "ns/op": 1193376000.0, "MB/s": 56.23, "files/s": 27458.0, "B/op": 798131704.0, "allocs/op": 2623911.0}
+{"version": "candidate", "test": "BenchmarkSmallFiles/latency=0s/warm=true-11", "iterations": 1, "ns/op": 283309209.0, "MB/s": 236.87, "files/s": 115662.0, "B/op": 199763832.0, "allocs/op": 1072632.0}
+{"version": "v0.4.16", "test": "BenchmarkSmallFiles/latency=0s/warm=false-11", "iterations": 1, "ns/op": 1385501959.0, "MB/s": 48.44, "files/s": 23651.0, "B/op": 897051488.0, "allocs/op": 3433378.0}
+{"version": "v0.4.16", "test": "BenchmarkSmallFiles/latency=0s/warm=true-11", "iterations": 1, "ns/op": 480744250.0, "MB/s": 139.59, "files/s": 68161.0, "B/op": 282521808.0, "allocs/op": 2021539.0}
+{"version": "v0.4.16", "test": "BenchmarkSmallFiles/latency=0s/warm=false-11", "iterations": 1, "ns/op": 1432794958.0, "MB/s": 46.84, "files/s": 22870.0, "B/op": 897058456.0, "allocs/op": 3433426.0}
+{"version": "v0.4.16", "test": "BenchmarkSmallFiles/latency=0s/warm=true-11", "iterations": 1, "ns/op": 461023917.0, "MB/s": 145.56, "files/s": 71077.0, "B/op": 293077312.0, "allocs/op": 2021496.0}
+{"version": "v0.4.16", "test": "BenchmarkSmallFiles/latency=0s/warm=false-11", "iterations": 1, "ns/op": 1380806875.0, "MB/s": 48.6, "files/s": 23731.0, "B/op": 897057424.0, "allocs/op": 3433463.0}
+{"version": "v0.4.16", "test": "BenchmarkSmallFiles/latency=0s/warm=true-11", "iterations": 1, "ns/op": 419632708.0, "MB/s": 159.92, "files/s": 78087.0, "B/op": 293086792.0, "allocs/op": 2021523.0}
+{"version": "candidate", "test": "BenchmarkSparseChangePages/rewrite=false-11", "iterations": 3, "ns/op": 21408569.0, "MB/s": 1175.5, "B/op": 52256850.0, "allocs/op": 777.0}
+{"version": "candidate", "test": "BenchmarkSparseChangePages/rewrite=false-11", "iterations": 3, "ns/op": 21449264.0, "MB/s": 1173.27, "B/op": 52258317.0, "allocs/op": 773.0}
+{"version": "candidate", "test": "BenchmarkSparseChangePages/rewrite=false-11", "iterations": 3, "ns/op": 21250486.0, "MB/s": 1184.25, "B/op": 52254080.0, "allocs/op": 765.0}
+{"version": "candidate", "test": "BenchmarkSparseChangePages/rewrite=true-11", "iterations": 3, "ns/op": 86487111.0, "MB/s": 290.98, "B/op": 25222208.0, "allocs/op": 237.0}
+{"version": "candidate", "test": "BenchmarkSparseChangePages/rewrite=true-11", "iterations": 3, "ns/op": 87682236.0, "MB/s": 287.01, "B/op": 25220306.0, "allocs/op": 233.0}
+{"version": "candidate", "test": "BenchmarkSparseChangePages/rewrite=true-11", "iterations": 3, "ns/op": 82937805.0, "MB/s": 303.43, "B/op": 25221269.0, "allocs/op": 236.0}
+{"version": "candidate", "test": "BenchmarkIndexTailLatency/ordered-11", "iterations": 3, "ns/op": 118793417.0}
+{"version": "candidate", "test": "BenchmarkIndexTailLatency/ordered-11", "iterations": 3, "ns/op": 118964153.0}
+{"version": "candidate", "test": "BenchmarkIndexTailLatency/ordered-11", "iterations": 3, "ns/op": 119502986.0}
+{"version": "candidate", "test": "BenchmarkIndexTailLatency/completion-11", "iterations": 3, "ns/op": 47191000.0}
+{"version": "candidate", "test": "BenchmarkIndexTailLatency/completion-11", "iterations": 3, "ns/op": 47190500.0}
+{"version": "candidate", "test": "BenchmarkIndexTailLatency/completion-11", "iterations": 3, "ns/op": 47265583.0}

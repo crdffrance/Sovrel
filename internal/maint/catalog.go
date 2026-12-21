@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"math"
 	"path"
@@ -104,60 +105,161 @@ func catalogFromIDs(ctx context.Context, s store.Store, v *vault.Vault, workers 
 // packs. The remote indexes are authenticated before any location is trusted.
 // Callers fall back to readCatalog if a hint is absent or stale.
 func readSelectedCatalog(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, snap model.Snapshot, workers int) (*catalog, error) {
-	var chunks []string
-	for _, entry := range snap.Entries {
-		if entry.Kind == "file" {
-			chunks = append(chunks, entry.Chunks...)
+	return hintedCatalog(ctx, s, v, cacheDir, snap.Packs, func(yield func(*model.Entry) bool) {
+		for i := range snap.Entries {
+			if !yield(&snap.Entries[i]) {
+				return
+			}
 		}
-	}
-	hints := make(map[string]string)
-	if len(snap.Packs) > 0 {
-		for _, entry := range snap.Entries {
+	}, workers)
+}
+
+// A current manifest already contains the pack offsets. Reuse the final
+// location map to avoid building an extra list and map of all chunk IDs.
+// No location becomes usable until its remote index has authenticated.
+// The in-memory entries can be iterated again if a duplicate hint is stale.
+func hintedCatalog(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, table []string, entries iter.Seq[*model.Entry], workers int) (*catalog, error) {
+	locations := make(map[string]location)
+	packs := make(map[string]bool)
+	multipleCopies := false
+	if len(table) > 0 {
+		for entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			for i, id := range entry.Chunks {
-				if i >= len(entry.PackRefs) || uint64(entry.PackRefs[i]) >= uint64(len(snap.Packs)) {
+				if i >= len(entry.PackRefs) || uint64(entry.PackRefs[i]) >= uint64(len(table)) {
 					return nil, errors.New("invalid pack hint")
 				}
-				pack := snap.Packs[entry.PackRefs[i]]
-				if len(pack) != 64 {
-					return nil, errors.New("invalid hinted pack")
+				pack := table[entry.PackRefs[i]]
+				if !packs[pack] {
+					if len(pack) != 64 {
+						return nil, errors.New("invalid hinted pack")
+					}
+					if _, err := hex.DecodeString(pack); err != nil {
+						return nil, err
+					}
+					packs[pack] = true
 				}
-				if _, err := hex.DecodeString(pack); err != nil {
-					return nil, err
+				// Duplicate chunks can have multiple copies after compaction.
+				// Choose deterministically even when input is a path map.
+				old, ok := locations[id]
+				if ok && pack != old.pack {
+					multipleCopies = true
 				}
-				hints[id] = pack
+				if !ok || pack < old.pack {
+					locations[id] = location{pack: pack}
+				}
+			}
+		}
+		if multipleCopies {
+			clear(packs)
+			for _, loc := range locations {
+				packs[loc.pack] = true
 			}
 		}
 	} else {
 		if cacheDir == "" {
 			return nil, errors.New("no local pack hints")
 		}
-		var err error
-		hints, err = engine.CachedChunkPacks(ctx, cacheDir, v, chunks)
+		var chunks []string
+		for entry := range entries {
+			if entry.Kind == "file" {
+				chunks = append(chunks, entry.Chunks...)
+			}
+		}
+		hints, err := engine.CachedChunkPacks(ctx, cacheDir, v, chunks)
 		if err != nil {
 			return nil, err
 		}
-	}
-	packs := make(map[string]bool)
-	for _, pack := range hints {
-		packs[pack] = true
+		locations = make(map[string]location, len(hints))
+		for chunk, pack := range hints {
+			locations[chunk] = location{pack: pack}
+			packs[pack] = true
+		}
 	}
 	ids := slices.Sorted(maps.Keys(packs))
-	c := &catalog{packs: ids, index: make(map[string]map[string]int64, len(ids)), chunks: make(map[string]location, len(hints))}
+	c := &catalog{packs: ids, index: make(map[string]map[string]int64, len(ids)), chunks: locations}
+	read := func(ctx context.Context, pack string) (map[string]int64, error) {
+		index, err := engine.ReadIndex(ctx, s, v, pack)
+		if multipleCopies && errors.Is(err, store.ErrNotFound) {
+			// Cache a missing index too, so another chunk will not retry it.
+			return nil, nil
+		}
+		return index, err
+	}
 	if err := parallel.Each(ctx, workers, len(ids), func(ctx context.Context, i int) (map[string]int64, error) {
-		return engine.ReadIndex(ctx, s, v, ids[i])
-	}, func(i int, index map[string]int64) error {
-		c.index[ids[i]] = index
-		return nil
-	}); err != nil {
+		return read(ctx, ids[i])
+	}, func(i int, index map[string]int64) error { c.index[ids[i]] = index; return nil }); err != nil {
 		return nil, err
 	}
-	for chunk, pack := range hints {
-		size, ok := c.index[pack][chunk]
-		if !ok || size <= 0 {
-			return nil, fmt.Errorf("cached chunk location is stale")
+	var stale map[string][]string
+	for chunk, loc := range locations {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		c.chunks[chunk] = location{pack: pack, size: size}
+		loc.size = c.index[loc.pack][chunk]
+		if loc.size <= 0 {
+			if !multipleCopies {
+				return nil, errors.New("cached chunk location is stale")
+			}
+			if stale == nil {
+				stale = make(map[string][]string)
+			}
+			stale[chunk] = nil
+			continue
+		}
+		locations[chunk] = loc
 	}
+	if len(stale) == 0 {
+		return c, nil
+	}
+
+	// Collect extra hints only for unresolved chunks. The common path keeps
+	// one location per chunk, even when many files have identical contents.
+	for entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		for i, chunk := range entry.Chunks {
+			if candidates, ok := stale[chunk]; ok {
+				pack := table[entry.PackRefs[i]]
+				if pack != locations[chunk].pack && !slices.Contains(candidates, pack) {
+					stale[chunk] = append(candidates, pack)
+				}
+			}
+		}
+	}
+	for chunk, candidates := range stale {
+		slices.Sort(candidates)
+		for _, pack := range candidates {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			index, loaded := c.index[pack]
+			if !loaded {
+				var err error
+				index, err = read(ctx, pack)
+				if err != nil {
+					return nil, err
+				}
+				c.index[pack] = index
+			}
+			if size := index[chunk]; size > 0 {
+				locations[chunk] = location{pack: pack, size: size}
+				break
+			}
+		}
+		if locations[chunk].size <= 0 {
+			return nil, errors.New("cached chunk location is stale")
+		}
+	}
+	clear(packs)
+	for _, loc := range locations {
+		packs[loc.pack] = true
+	}
+	maps.DeleteFunc(c.index, func(pack string, _ map[string]int64) bool { return !packs[pack] })
+	c.packs = slices.Sorted(maps.Keys(packs))
 	return c, nil
 }
 
@@ -189,46 +291,71 @@ func (c *catalog) validateEntries(snapshot model.Snapshot) (map[string]*model.En
 	byPath := make(map[string]*model.Entry, len(snapshot.Entries))
 	for i := range snapshot.Entries {
 		e := &snapshot.Entries[i]
-		if !validPath(e.Path) || byPath[e.Path] != nil {
-			return nil, fmt.Errorf("invalid or duplicate archive path %q", e.Path)
+		if err := validateEntryName(byPath, e); err != nil {
+			return nil, err
 		}
 		byPath[e.Path] = e
-		switch e.Kind {
-		case "file":
-			var size int64
-			for _, chunk := range e.Chunks {
-				loc, ok := c.chunks[chunk]
-				if !ok {
-					return nil, fmt.Errorf("%s: missing chunk %s", e.Path, chunk)
-				}
-				if loc.size > math.MaxInt64-size {
-					return nil, errors.New("invalid reconstructed size")
-				}
-				size += loc.size
+		if e.Kind == "file" {
+			if err := c.validateSize(e); err != nil {
+				return nil, err
 			}
-			if size != e.Size {
-				return nil, fmt.Errorf("%s: expected %d bytes, index contains %d", e.Path, e.Size, size)
-			}
-		case "dir", "hardlink", "symlink":
-			if len(e.Chunks) != 0 {
-				return nil, fmt.Errorf("%s: unexpected chunk references", e.Path)
-			}
-			if e.Kind == "symlink" && (e.Target == "" || strings.ContainsRune(e.Target, 0)) {
-				return nil, fmt.Errorf("%s: invalid symbolic link", e.Path)
-			}
-		default:
-			return nil, fmt.Errorf("unknown entry type %q", e.Kind)
 		}
 	}
-	for name, e := range byPath {
-		if parent := path.Dir(name); parent != "." && (byPath[parent] == nil || byPath[parent].Kind != "dir") {
-			return nil, fmt.Errorf("%s: missing directory parent", name)
-		}
-		if e.Kind == "hardlink" && (byPath[e.Target] == nil || byPath[e.Target].Kind != "file") {
-			return nil, fmt.Errorf("%s: invalid hard link to %q", name, e.Target)
-		}
+	if err := validateParents(byPath); err != nil {
+		return nil, err
 	}
 	return byPath, nil
+}
+
+func (c *catalog) validateSize(e *model.Entry) error {
+	var size int64
+	for _, chunk := range e.Chunks {
+		loc, ok := c.chunks[chunk]
+		if !ok {
+			return fmt.Errorf("%s: missing chunk %s", e.Path, chunk)
+		}
+		if loc.size > math.MaxInt64-size {
+			return errors.New("invalid reconstructed size")
+		}
+		size += loc.size
+	}
+	if size != e.Size {
+		return fmt.Errorf("%s: expected %d bytes, index contains %d", e.Path, e.Size, size)
+	}
+
+	return nil
+}
+
+func validateEntryName(byPath map[string]*model.Entry, e *model.Entry) error {
+	if !validPath(e.Path) || byPath[e.Path] != nil {
+		return fmt.Errorf("invalid or duplicate archive path %q", e.Path)
+	}
+	switch e.Kind {
+	case "file":
+	case "dir", "hardlink", "symlink":
+		if len(e.Chunks) != 0 {
+			return fmt.Errorf("%s: unexpected chunk references", e.Path)
+		}
+		if e.Kind == "symlink" && (e.Target == "" || strings.ContainsRune(e.Target, 0)) {
+			return fmt.Errorf("%s: invalid symbolic link", e.Path)
+		}
+	default:
+		return fmt.Errorf("unknown entry type %q", e.Kind)
+	}
+
+	return nil
+}
+func validateParents(byPath map[string]*model.Entry) error {
+	for name, e := range byPath {
+		if parent := path.Dir(name); parent != "." && (byPath[parent] == nil || byPath[parent].Kind != "dir") {
+			return fmt.Errorf("%s: missing directory parent", name)
+		}
+		if e.Kind == "hardlink" && (byPath[e.Target] == nil || byPath[e.Target].Kind != "file") {
+			return fmt.Errorf("%s: invalid hard link to %q", name, e.Target)
+		}
+	}
+
+	return nil
 }
 
 func scanSnapshots(ctx context.Context, s store.Store, v *vault.Vault, c *catalog, workers int, visit func(model.Snapshot) error) error {
