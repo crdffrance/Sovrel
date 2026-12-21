@@ -105,7 +105,7 @@ type Stats struct {
 	Files                               int64  `json:"files"`
 	SkippedLockedFiles                  int64  `json:"skipped_locked_files,omitempty"`
 	SkippedSourceEntries                int64  `json:"skipped_source_entries,omitempty"`
-	PendingPackBytes                    int64  `json:"-"`
+	PendingPackBytes, PendingChunks     int64  `json:"-"`
 	SQLExportedBytes                    int64  `json:"-"`
 	ProcessedBytes                      int64  `json:"-"` // bytes visited, including files reused without reading
 	CurrentPath                         string `json:"-"`

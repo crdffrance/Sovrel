@@ -5,7 +5,7 @@ run uses the previous estimate. Add `--estimate` if you need a count before
 the backup starts and can afford an additional walk. File changes during a
 backup can still make an estimate inaccurate.
 
-This guide covers Sovrel 0.5.0. See the [release candidate benchmarks](snaper-benchmark.md#beta-14-results). Existing repositories and restore points
+See the [small-file I/O comparison](small-io-results.md) and the [release candidate benchmarks](snaper-benchmark.md#beta-14-results). Existing repositories and restore points
 use the same format. Keep the local cache between runs. Even an unchanged
 tree requires a metadata walk to detect changes.
 
@@ -26,21 +26,31 @@ on a discarded attempt. Metadata uploads are separate from content uploads.
 On Linux, cache disk activity measures the whole cache device where available.
 Older consoles can still receive progress without these extra counters.
 
-A normal first run makes one pass. Sovrel stores the file count and logical
-size in the local repository cache as soon as the source walk finishes,
-before the final transfers and publication. An explicit `--estimate` also
-saves its complete inventory immediately. A dry run leaves this cache alone.
+The first run begins copying immediately. On Linux and macOS, a large new
+directory tree gets a background count after 4,096 files. If the first run
+stopped without a total, the retry starts counting right away. This extra
+reader yields under pressure. It uses directory entry types where available,
+checks directory identity and respects path exclusions. It never reads file
+contents. Filesystems without type information may require metadata lookups.
 
-If the first walk is interrupted without a known total, the next run uses
-one additional metadata reader alongside the backup. This can increase
-disk activity until the count finishes. This optional walk slows down under
-pressure and stops when the main scan finishes. A partial walk never replaces a
-complete count. Changing the source selection invalidates the corresponding
-estimate. Existing backups and older completed estimates remain readable.
-If an older CLI left an interruption in the same plan's local journal,
-Sovrel can also count that source in the background on the next attempt.
-If neither an inventory nor a matching interruption survives, the total
-stays unknown until a walk finishes. Use `--estimate` for a pre-count.
+The count is an estimate. A protected hard link can appear in the count
+and still be excluded during backup. The normal scan independently checks
+every file and its identity. Delegated, marker-based, cautious, snapshot
+and include-filtered sources use the full estimator on retry, as do
+platforms without the fast count. Use `--estimate` for a detailed pre-scan.
+
+The local repository cache retains completed counts across interruptions.
+A completed source walk without omissions records actual totals before
+the final uploads finish. Partial counts never replace a good inventory.
+Changing sources or filters invalidates scoped estimates. A dry run leaves
+the inventory alone.
+
+For new caches, SQLite keeps encrypted file records separate from the
+search keys. Older caches stay readable. On access, the agent can move
+up to 64 authenticated groups per second into the new layout. It pauses
+these optional moves under resource pressure or below 512 MiB of free
+cache space. Keep the existing cache in place. Downgrading can cause
+additional source reads while rebuilding local hints.
 
 A compatible console receives the same estimates as the CLI. The overall
 percentage covers all selected file jobs when their sizes are known. The
@@ -48,12 +58,16 @@ current job's reuse and deduplication describe its processed content. An
 idle or disconnected agent cannot provide a reliable remaining time.
 An interrupted run does not confirm the creation of a restore point.
 
-* **Progress** uses logical bytes across the selected files. For several
-  file jobs, `Overall` combines actual bytes from completed jobs with the
+* **Progress** uses file counts for a single job with at least 4,096
+  files averaging up to 32 KiB each, or when only a count is known.
+  The CLI marks these estimates with `files`. For several file jobs, `Overall` combines actual bytes from completed jobs with the
   current and remaining estimates when sizes are known.
 * **ETA** extrapolates recent work after index synchronization. Data waiting
   for upload or verification still counts as outstanding work. The rate
   can change sharply when moving from cached files to new content.
+  While counting files, each queued unique chunk represents approximately
+  one outstanding small file. Mixed file sizes can make this conservative.
+  The display reserves 100% for a committed restore point.
 * **Files per second** helps compare trees with many small files.
 * **Processed** includes both new and reused file contents.
 * **Sent** tracks uploaded content. Compression and deduplication can

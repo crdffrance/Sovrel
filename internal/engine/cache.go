@@ -26,10 +26,15 @@ import (
 // completed, authenticated packs are registered. File hints are never enough
 // to skip reading a source: all their chunks must also be present.
 type cache struct {
+	promotion                      pagePromotion
+	scratch                        smallScratch
+	separatePages                  bool
+	oldPages                       bool
 	recent                         recentChunks
 	filter                         chunkFilter
 	noLegacyHints                  bool
 	staged                         []stagedHint
+	stagedRows                     int
 	nextTuning                     time.Time
 	cacheBudget                    int
 	cursor                         hintCursor
@@ -189,7 +194,7 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 	}
 	db.SetMaxOpenConns(1)
 	memory := parallel.MemoryBudget()
-	c := &cache{db: db, residentLimit: residentLimit(memory)}
+	c := &cache{db: db, residentLimit: residentLimit(memory), promotion: pagePromotion{dir: dir}}
 	if e = c.tuneCache(ctx, db, time.Now(), memory); e != nil {
 		db.Close()
 		return nil, e
@@ -201,7 +206,7 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
  CREATE TABLE IF NOT EXISTS packs(id TEXT PRIMARY KEY) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS chunks(id TEXT NOT NULL, pack TEXT NOT NULL, PRIMARY KEY(id,pack)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS chunk_pack ON chunks(pack);
- CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, entry BLOB NOT NULL) WITHOUT ROWID;`); e != nil {
+ CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY NOT NULL, entry BLOB NOT NULL);`); e != nil {
 		db.Close()
 		return nil, e
 	}
@@ -213,6 +218,14 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 	}
 	if e == nil {
 		_, e = db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS files_age ON files(saved)")
+	}
+	// Keep wide encrypted pages out of the B-tree used for key comparisons.
+	// Older WITHOUT ROWID caches stay readable without a full table rebuild.
+	if e == nil {
+		e = db.QueryRowContext(ctx, "SELECT wr FROM pragma_table_list WHERE schema='main' AND name='files'").Scan(&c.separatePages)
+	}
+	if e == nil && c.separatePages {
+		_, e = db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS file_pages(id TEXT PRIMARY KEY NOT NULL,entry BLOB NOT NULL,saved INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS file_pages_age ON file_pages(saved)")
 	}
 	// A batch of file hints can spill SQLite's statement journal into
 	// /var/tmp, even though the agent can open its private cache and WAL.
@@ -236,6 +249,12 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 	if e = c.tx.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM files)").Scan(&c.cold); e != nil {
 		c.close()
 		return nil, e
+	}
+	if c.separatePages {
+		if e = c.tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM files WHERE id>='g1:'),NOT EXISTS(SELECT 1 FROM file_pages) AND ?", c.cold).Scan(&c.oldPages, &c.cold); e != nil {
+			c.close()
+			return nil, e
+		}
 	}
 	// All individual file hints are keyed by lowercase hex IDs. Find
 	// whether any exist with a bounded index seek, even on huge trees.
@@ -291,11 +310,16 @@ func (c *cache) checkpointDue() bool {
 }
 
 func (c *cache) checkpoint(ctx context.Context) error {
-	if err := c.flushHints(ctx, nil); err != nil {
-		return err
-	}
 	if c.unsavedPacks == 0 && c.unsavedFiles == 0 {
 		return nil
+	}
+	// An interrupted backup still gets the file stamps. Keep the bounded
+	// window in memory so indexing can fill in verified pack references
+	// after this transaction commits, even across a checkpoint.
+	for _, page := range c.staged {
+		if err := c.writeHint(ctx, page); err != nil {
+			return err
+		}
 	}
 	if err := c.tx.Commit(); err != nil {
 		return cacheError(ctx, err)

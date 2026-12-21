@@ -165,6 +165,7 @@ func sourceEntry(name string, info os.FileInfo) model.Entry {
 }
 
 type walker struct {
+	countOnly        func(bool) error // display estimate only, never on a backup or preview
 	pipeline         bool
 	filterBeforeSort bool
 	retryChanged     bool
@@ -185,6 +186,7 @@ type sourceDirectoryFS struct {
 	ctx          context.Context
 	includes     []string
 	parallelStat bool
+	countOnly    bool
 }
 
 func (s sourceDirectoryFS) ReadDir(name string) ([]fs.DirEntry, error) {
@@ -354,7 +356,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 		return flush()
 	}
-	directory := sourceDirectoryFS{FS: root.FS(), ctx: ctx,
+	directory := sourceDirectoryFS{FS: root.FS(), ctx: ctx, countOnly: w.countOnly != nil,
 		parallelStat: w.pipeline && !r.Cautious && r.CheckSource == nil && runtime.GOMAXPROCS(0) > 1}
 	if w.filterBeforeSort {
 		// Previews and estimates need a record of every exclusion.
@@ -448,6 +450,12 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 				return nil
 			}
 			return fmt.Errorf("%q: %w", name, errSourceEncoding)
+		}
+		if w.countOnly != nil && !d.IsDir() {
+			if d.Type().IsRegular() {
+				return w.countOnly(false)
+			}
+			return nil
 		}
 		info, e := retrySourceLock(ctx, d.Info)
 		if e != nil {

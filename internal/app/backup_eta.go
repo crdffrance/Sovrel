@@ -62,7 +62,11 @@ func formatRemaining(seconds int64) string {
 }
 
 func (p *backupProgress) work(st model.Stats) (done, total int64, byFiles bool) {
-	if p.bytes == 0 && p.files > 0 {
+	// Learn the file rate while a count is in flight. On a large tree
+	// of tiny files, metadata work dominates and byte sizes can be skewed.
+	// Multi-job forecasts must retain a common unit across jobs.
+	manySmall := p.single && p.files >= largeInventory && p.bytes/p.files <= 32<<10
+	if manySmall || p.bytes == 0 && (p.files > 0 || p.single) {
 		return st.Files, p.files, true
 	}
 	return st.ProcessedBytes, p.bytes, false
@@ -73,7 +77,9 @@ func (p *backupProgress) work(st model.Stats) (done, total int64, byFiles bool) 
 // read back and registered. Cached bytes count immediately.
 func settledWork(st model.Stats, byFiles bool) int64 {
 	if byFiles {
-		return st.Files
+		// A tiny file occupies at most one chunk. In mixed trees this is
+		// a conservative estimate. Never count a queued chunk as settled.
+		return max(0, st.Files-st.PendingChunks)
 	}
 	return max(0, st.ProcessedBytes-st.PendingPackBytes)
 }
@@ -92,7 +98,7 @@ func (p *backupProgress) project(st model.Stats, now time.Time) fleet.Forecast {
 		f.Total += p.before + p.after
 	}
 	settled := settledWork(st, byFiles)
-	if st.PackWait >= transferIdleTimeout || now.Sub(p.start) < 2*time.Second || (!byFiles && settled < st.PendingPackBytes/2) {
+	if st.PackWait >= transferIdleTimeout || now.Sub(p.start) < 2*time.Second || (byFiles && settled < st.PendingChunks/2) || (!byFiles && settled < st.PendingPackBytes/2) {
 		return f
 	}
 	if f.Overall {
@@ -117,9 +123,12 @@ func (p *backupProgress) projection(st model.Stats, now time.Time) (percent int,
 	if p.approx {
 		label = fmt.Sprintf("~%.2f%%", min(99.99, ratio))
 	}
-	if f.Overall {
+	// A single selection is the whole command. Keep Overall and ByFiles
+	// mutually exclusive on the wire for older consoles.
+	if f.Overall || p.single {
 		label = "Overall " + label
-	} else if f.ByFiles {
+	}
+	if f.ByFiles {
 		label += " files"
 	}
 	if f.ETASeconds > 0 {

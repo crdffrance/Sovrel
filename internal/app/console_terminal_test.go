@@ -127,3 +127,18 @@ func TestSlowPackTerminalProgress(t *testing.T) {
 		}
 	})
 }
+
+func TestTerminalFileCountKeepsByteUnits(t *testing.T) {
+	f := &cliFeed{target: cliTarget{at: time.Now()}, queue: make(chan fleet.TerminalLine, 1)}
+	p := newBackupProgress(&strings.Builder{}, "docs", 10000, 0)
+	p.single, p.approx = true, true
+	f.progress(p, model.Stats{Files: 1250, ProcessedBytes: 2048})
+	select {
+	case l := <-f.queue:
+		if l.Code != "progress" || l.Values[0] != "12%" || l.Values[1] != "2.0 KiB" || l.Values[2] != "--" || l.Values[3] != "1250" {
+			t.Fatal(l)
+		}
+	default:
+		t.Fatal("no progress event")
+	}
+}

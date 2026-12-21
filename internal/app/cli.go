@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.5.0"
+var Version = "0.5.1"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -1399,6 +1399,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		var e error
 		progress := newBackupProgress(log, j.Name, count, total)
 		progress.approx = cachedEstimate
+		progress.single = len(jobs) == 1 && j.Database == nil && j.Capture == nil
 		if future != nil {
 			progress.overall = true
 			progress.before, progress.after = completedBytes, future[jobIndex]
@@ -1512,8 +1513,26 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				stop = inventory.rebuild(ctx, opt, j, progress)
 			}
 			fileOpt := opt
+			// File progress and SourceScanned are serialized by the writer.
+			// Avoid taking the journal, relay and observer locks per tiny file.
+			// Keep the first sample, stalled pack reports and the final totals.
+			var lastFile time.Time
+			counted := rebuild || estimate
+			fileOpt.Progress = func(st model.Stats) {
+				if st.PackWait == 0 && time.Since(lastFile) < 100*time.Millisecond {
+					return
+				}
+				lastFile = time.Now()
+				if !counted && st.Files >= largeInventory && (!cachedEstimate || count > 0 && st.Files > count) {
+					counted = true
+					stop = inventory.count(ctx, opt, j, progress, false)
+				}
+				opt.Progress(st)
+			}
 			fileOpt.SourceScanned = func(st model.Stats) {
+				counted = true
 				stop()
+				opt.Progress(st)
 				if st.SkippedSourceEntries == 0 && st.SkippedLockedFiles == 0 {
 					inventory.save(progressEstimate{Files: st.Files, Bytes: st.ProcessedBytes})
 				} else if inventory.previous().Pending {

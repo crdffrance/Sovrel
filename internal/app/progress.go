@@ -83,12 +83,13 @@ type backupProgress struct {
 	files                                int64
 	bytes                                int64
 	terminalMode
-	overall       bool
-	before, after int64
-	approx        bool
-	lineActive    bool
-	redact        func(string) string
-	logLine       func(string, ...any)
+	overall              bool
+	single, announcedETA bool
+	before, after        int64
+	approx               bool
+	lineActive           bool
+	redact               func(string) string
+	logLine              func(string, ...any)
 }
 
 type progressEstimate struct {
@@ -275,6 +276,10 @@ func (p *backupProgress) update(st model.Stats) {
 		interval = 250 * time.Millisecond
 	} else if live, ok := p.out.(interface{ LiveProgress() bool }); ok && live.LiveProgress() {
 		interval = 250 * time.Millisecond
+	}
+	if p.sql == nil && !p.announcedETA && p.forecast.perSecond > 0 && p.project(st, time.Now()).ETASeconds > 0 {
+		p.announcedETA = true
+		p.last = time.Time{}
 	}
 	if !p.last.IsZero() && time.Since(p.last) < interval {
 		return

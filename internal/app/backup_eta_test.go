@@ -152,3 +152,63 @@ func TestETAWarmup(t *testing.T) {
 		st.ProcessedBytes += 32 << 20
 	}
 }
+
+func TestSingleTreeForecastSkewAndPendingPacks(t *testing.T) {
+	p := newBackupProgress(io.Discard, "home", 0, 0)
+	p.single, p.approx = true, true
+	st := model.Stats{Files: 30000, ProcessedBytes: 800 << 20, PendingChunks: 5000}
+	at := p.start.Add(10 * time.Second)
+	_, _, files := p.work(st)
+	p.forecast.sample(at, p.start, settledWork(st, files), files)
+	if n, label := p.projection(st, at); n != -1 || label != "" {
+		t.Fatal("invented progress", n, label)
+	}
+	p.files = 100000
+	for _, size := range []int64{0, 1 << 30} {
+		p.bytes = size
+		f := p.project(st, at)
+		if f.Overall || !f.ByFiles || f.Done != 30000 || f.Total != 100000 || f.ETASeconds != 30 {
+			t.Fatal(f)
+		}
+		if n, label := p.projection(st, at); n != 30 || label != "Overall ~30.00% files  ETA ~30s" {
+			t.Fatal(n, label)
+		}
+	}
+	st.PendingChunks = st.Files
+	if f := p.project(st, at); f.ETASeconds != 0 {
+		t.Fatal(f)
+	}
+	st.PendingChunks = 0
+	st.Files = 100000
+	if n, label := p.projection(st, at); n != 99 || strings.Contains(label, "100%") {
+		t.Fatal(n, label)
+	}
+	st.Files++
+	if n, label := p.projection(st, at); n != -1 || label != "estimate exceeded" {
+		t.Fatal(n, label)
+	}
+	p.bytes = 10 << 30
+	if _, _, files := p.work(st); files {
+		t.Fatal("large files should use byte rates")
+	}
+}
+
+func TestFirstEstimatePrintedBeforePeriodicLog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		p := newBackupProgress(&buf, "tree", 1000000, 0)
+		p.single, p.approx = true, true
+		p.update(model.Stats{})
+		time.Sleep(2 * time.Second)
+		p.update(model.Stats{Files: 20000})
+		if !strings.Contains(buf.String(), "Overall ~2.00% files  ETA ~1m38s") {
+			t.Fatal(buf.String())
+		}
+		buf.Reset()
+		time.Sleep(time.Second)
+		p.update(model.Stats{Files: 30000})
+		if buf.Len() != 0 {
+			t.Fatal("log flooded", buf.String())
+		}
+	})
+}
