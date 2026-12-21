@@ -18,11 +18,13 @@ import (
 // Notifications are hints only. Never use a missing notification as evidence
 // that a file is unchanged, and never replace the scheduled scan.
 type backupTriggers struct {
-	cancel  context.CancelFunc
-	changed chan struct{}
-	info    os.FileInfo
-	missing string
-	dirty   time.Time
+	scope     *changeScope
+	lastExtra time.Time
+	cancel    context.CancelFunc
+	changed   chan struct{}
+	info      os.FileInfo
+	missing   string
+	dirty     time.Time
 }
 
 func (t *backupTriggers) stop() {
@@ -48,7 +50,8 @@ func (t *backupTriggers) check(ctx context.Context, c Config, path string, info 
 		t.info = info
 		if c.WatchChanges {
 			var watchCtx context.Context
-			watchCtx, t.cancel = context.WithCancel(ctx)
+			t.scope = scopeFor(c)
+			watchCtx, t.cancel = context.WithCancel(context.WithValue(ctx, changeScopeKey{}, t.scope))
 			t.changed = make(chan struct{}, 1)
 			roots := watchRoots(c)
 			if len(roots) > 0 {
@@ -59,6 +62,7 @@ func (t *backupTriggers) check(ctx context.Context, c Config, path string, info 
 	// Keep a coalesced rescan request across restarts. A lost watcher or
 	// disabled watch mode never cancels ordinary scheduled scans.
 	if c.WatchChanges && t.dirty.IsZero() && !state.PendingChanges.IsZero() {
+		t.scope.note("")
 		t.dirty = state.PendingChanges
 		if t.dirty.After(now) {
 			t.dirty = now
@@ -73,6 +77,7 @@ func (t *backupTriggers) check(ctx context.Context, c Config, path string, info 
 		}
 		if err == nil && st.Mode().IsRegular() && t.missing == dir {
 			t.missing = ""
+			t.scope.note("")
 			return true
 		}
 		if err != nil {
@@ -86,7 +91,7 @@ func (t *backupTriggers) check(ctx context.Context, c Config, path string, info 
 		}
 	default:
 	}
-	return !t.dirty.IsZero() && now.Sub(t.dirty) >= time.Minute && now.Sub(state.LastAttempt) >= daemonRetry && now.Sub(state.lastHandledBackup()) >= daemonRetry
+	return !t.dirty.IsZero() && now.Sub(t.dirty) >= time.Minute && now.Sub(t.lastExtra) >= daemonRetry && now.Sub(state.LastAttempt) >= daemonRetry && now.Sub(state.lastHandledBackup()) >= daemonRetry
 }
 func watchRoots(c Config) []string {
 	var roots []string
@@ -123,7 +128,7 @@ func validateWatchPaths(c Config, paths []string) error {
 }
 
 // Ancestors must remain watched. Editors often publish by replacing a file
-// or moving a whole directory. A trigger always requests a normal full scan.
+// or moving a whole directory. Each selected job still gets a normal scan.
 func watchMatches(paths []string, p string) bool {
 	if len(paths) == 0 {
 		return true
@@ -196,7 +201,7 @@ func watchWithRecovery(ctx context.Context, c Config, path string, out chan stru
 			return
 		}
 		if catchUp && !gap && (previous == "" || sourceCursor(roots) != previous) {
-			requestScan(out)
+			requestChange(ctx, out, "")
 			gap = true
 		}
 		if ctx.Err() != nil {
@@ -204,7 +209,7 @@ func watchWithRecovery(ctx context.Context, c Config, path string, out chan stru
 		}
 		watchDirectories(ctx, roots, skip, out, log, func() {
 			if gap || catchUp && (previous == "" || sourceCursor(roots) != previous) {
-				requestScan(out)
+				requestChange(ctx, out, "")
 			}
 			gap = false
 			delay = time.Minute
@@ -215,7 +220,7 @@ func watchWithRecovery(ctx context.Context, c Config, path string, out chan stru
 		// Never allow an overflow or an unavailable root to silently disable
 		// notifications. Retry with backoff and reconcile the gap once.
 		if !gap {
-			requestScan(out)
+			requestChange(ctx, out, "")
 			gap = true
 		}
 		select {
@@ -274,13 +279,10 @@ func watchDirectories(ctx context.Context, roots []string, skip func(string) boo
 			if !ok {
 				return
 			}
-			if skip(e.Name) || e.Op == fsnotify.Chmod {
+			if skip(e.Name) {
 				continue
 			}
-			select {
-			case out <- struct{}{}:
-			default:
-			}
+			requestChange(ctx, out, e.Name)
 			if e.Has(fsnotify.Remove) || e.Has(fsnotify.Rename) {
 				for _, root := range roots {
 					if filepath.Clean(e.Name) == root {
@@ -297,10 +299,7 @@ func watchDirectories(ctx context.Context, roots []string, skip func(string) boo
 			}
 		case _, ok := <-w.Errors:
 			if ok {
-				select {
-				case out <- struct{}{}:
-				default:
-				}
+				requestChange(ctx, out, "")
 				log.warn("Change monitoring interrupted. Scheduled scans continue.")
 			}
 			return

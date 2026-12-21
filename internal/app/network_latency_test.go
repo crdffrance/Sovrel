@@ -1,0 +1,110 @@
+package app
+
+import (
+	"context"
+	"syscall"
+	"testing"
+	"time"
+
+	"sovrel.local/sovrel/internal/parallel"
+	"sovrel.local/sovrel/internal/store"
+)
+
+func TestS3IndexLatencyWindow(t *testing.T) {
+	w := newS3Window(6)
+	samples := func(n, size int, full bool, elapsed time.Duration) {
+		t.Helper()
+		for range n {
+			active := 1
+			if full {
+				active = w.limit
+			}
+			for range active {
+				if err := w.acquire(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.sampleIndex(size, elapsed)
+			for range active {
+				w.finish(nil)
+			}
+		}
+	}
+	const steady = 350 * time.Millisecond
+	samples(60, 1024, false, steady)
+	if w.limit != 2 {
+		t.Fatalf("serial demand opened window %d", w.limit)
+	}
+	samples(80, 1024, true, steady)
+	if w.limit != 6 {
+		t.Fatalf("stable RTT did not reach ceiling %d", w.limit)
+	}
+	samples(5, 512<<10, true, steady*5)
+	samples(2, 1024, true, steady*4)
+	if w.limit != 6 {
+		t.Fatal("overreacted to different size or transient spikes")
+	}
+	samples(1, 1024, true, steady*4)
+	samples(80, 1024, true, steady)
+	if w.limit != 3 {
+		t.Fatalf("no sustained backoff or cooldown %d", w.limit)
+	}
+	w.holdUntil = time.Time{}
+	samples(80, 1024, true, steady)
+	if w.limit != 6 {
+		t.Fatalf("window did not recover %d", w.limit)
+	}
+}
+
+func TestS3FixedCeilingRecovery(t *testing.T) {
+	for _, workers := range []int{1, 2, 7, parallel.MaxWorkers + 1} {
+		w := newS3FixedCeiling(workers)
+		want := min(workers, parallel.MaxWorkers)
+		if w.limit != want {
+			t.Fatalf("initial limit %d for %d", w.limit, workers)
+		}
+		if err := w.acquire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		w.finish(syscall.ECONNRESET)
+		if w.limit != max(1, want/2) {
+			t.Fatalf("failure ignored %d", w.limit)
+		}
+		w.holdUntil = time.Time{}
+		for range 400 {
+			busy := w.limit
+			for range busy {
+				if err := w.acquire(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.sample(false, 4096, 100*time.Millisecond)
+			for range busy {
+				w.finish(nil)
+			}
+		}
+		if w.limit != want {
+			t.Fatalf("restore recovery limit %d, want %d", w.limit, want)
+		}
+	}
+}
+
+type pageHintBackend struct{ store.Store }
+
+func (pageHintBackend) PreferPageRead() bool { return true }
+
+func TestS3PageHintTransferScope(t *testing.T) {
+	s := &transferStore{current: pageHintBackend{}}
+	if !s.PreferPageRead() {
+		t.Fatal("missing prediction")
+	}
+	s.aborted = context.Canceled
+	if s.PreferPageRead() {
+		t.Fatal("aborted store can never skip publication")
+	}
+	s.aborted = nil
+	s.current = store.NewReplica(nil, pageHintBackend{})
+	if s.PreferPageRead() {
+		t.Fatal("mirror must run conditional PUT and repair")
+	}
+}

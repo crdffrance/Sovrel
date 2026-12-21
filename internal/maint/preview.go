@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"sovrel.local/sovrel/internal/engine"
+
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -12,28 +12,18 @@ import (
 // Decode verified chunks directly into memory. Never launch a viewer or
 // materialize a symlink, executable or archive path on the user's machine.
 func Preview(ctx context.Context, s store.Store, v *vault.Vault, id, name string) ([]byte, error) {
-	snap, err := engine.ReadSnapshot(ctx, s, v, id)
-	if err != nil {
-		return nil, err
-	}
-	selected, err := snapshotForSelection(snap, name)
-	if err != nil {
-		return nil, err
-	}
-	c, err := readSelectedCatalog(ctx, s, v, "", selected, 2)
-	if err != nil {
-		c, err = readCatalog(ctx, s, v, 2)
-		if err != nil {
-			return nil, err
-		}
-	}
-	entries, err := c.validateEntries(selected)
+	snap, entries, err := readRestoreTree(ctx, s, v, id, 2, true, func(p string) bool { return p == name })
 	if err != nil {
 		return nil, err
 	}
 	entry := entries[name]
 	if entry == nil || entry.Kind != "file" || entry.Size < 0 || entry.Size > 1<<20 {
 		return nil, errors.New("select a regular file up to 1 MiB")
+	}
+	// Preview only needs sizes for this file, including on legacy snapshots.
+	c, err := restoreCatalog(ctx, s, v, snap, entries, "", 2, false)
+	if err != nil {
+		return nil, err
 	}
 	r := newBlockReader(s, v, c, 2)
 	var out bytes.Buffer

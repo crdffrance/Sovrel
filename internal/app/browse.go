@@ -36,26 +36,47 @@ func restoreCatalog(path string, c Config) []model.Job {
 	return jobs
 }
 
-func printArchive(out io.Writer, snap model.Snapshot, dir string, recursive bool) error {
+// Keep only display fields of matching rows. Never retain entire manifest
+// pages or stream to a potentially closed pipe while the repository is locked.
+type archiveRow struct {
+	kind, path string
+	size       int64
+}
+
+type archiveListing struct {
+	dir       string
+	recursive bool
+	found     bool
+	rows      []archiveRow
+}
+
+func (l *archiveListing) page(entries []model.Entry) error {
 	prefix := ""
-	if dir != "" {
-		if !fs.ValidPath(dir) || dir == "." {
-			return fmt.Errorf("invalid archive directory %q", dir)
+	if l.dir != "" {
+		if !fs.ValidPath(l.dir) || l.dir == "." {
+			return fmt.Errorf("invalid archive directory %q", l.dir)
 		}
-		found := false
-		for _, entry := range snap.Entries {
-			if entry.Path == dir {
-				if entry.Kind != "dir" {
-					return fmt.Errorf("%q is not a directory", dir)
-				}
-				found = true
-				break
+		prefix = l.dir + "/"
+	}
+	for i := range entries {
+		e := &entries[i]
+		if l.dir != "" && e.Path == l.dir {
+			if e.Kind != "dir" {
+				return fmt.Errorf("%q is not a directory", l.dir)
 			}
+			l.found = true
 		}
-		if !found {
-			return fmt.Errorf("directory %q not found in snapshot %s", dir, snap.ID)
+		rel, ok := strings.CutPrefix(e.Path, prefix)
+		if ok && rel != "" && (l.recursive || !strings.Contains(rel, "/")) {
+			l.rows = append(l.rows, archiveRow{e.Kind, e.Path, e.Size})
 		}
-		prefix = dir + "/"
+	}
+	return nil
+}
+
+func (l *archiveListing) print(out io.Writer, snap model.Snapshot) error {
+	if l.dir != "" && !l.found {
+		return fmt.Errorf("directory %q not found in snapshot %s", l.dir, snap.ID)
 	}
 	w := bufio.NewWriter(out)
 	fmt.Fprintf(w, "Snapshot %s  %q  %s\n", snap.ID, snap.Job, snap.Created.Local().Format("2006-01-02 15:04:05 MST"))
@@ -63,12 +84,8 @@ func printArchive(out io.Writer, snap model.Snapshot, dir string, recursive bool
 		fmt.Fprintf(w, "WARNING: partial backup (%d skipped entries)\n", n)
 	}
 	fmt.Fprintln(w, "TYPE\tBYTES\tARCHIVE PATH")
-	for _, entry := range snap.Entries {
-		rel, ok := strings.CutPrefix(entry.Path, prefix)
-		if !ok || rel == "" || (!recursive && strings.Contains(rel, "/")) {
-			continue
-		}
-		fmt.Fprintf(w, "%s\t%d\t%q\n", entry.Kind, entry.Size, entry.Path)
+	for _, entry := range l.rows {
+		fmt.Fprintf(w, "%s\t%d\t%q\n", entry.kind, entry.size, entry.path)
 	}
 	return w.Flush()
 }

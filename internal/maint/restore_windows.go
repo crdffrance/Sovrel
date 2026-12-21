@@ -13,7 +13,6 @@ import (
 
 	"golang.org/x/sys/windows"
 	"sovrel.local/sovrel/internal/model"
-	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -88,7 +87,7 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 	reader := newBlockReader(s, v, c, workers)
 
 	type linkTask struct{ name, source string }
-	var files []restoreFile
+	files := make([]restoreFile, 0, len(names)-len(state.existing))
 	var totalBytes int64
 	var links []linkTask
 	var symlinks []linkTask
@@ -98,7 +97,7 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		name := outputNames[original]
+		name := restoreName(outputNames, original)
 		e := entries[original]
 		if err := ensureParent(root, name); err != nil {
 			return fmt.Errorf("restore %s: %w", name, err)
@@ -123,7 +122,9 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 					links = append(links, linkTask{name, previous})
 				}
 			} else {
-				materialized[canonical] = name
+				if state.linkTargets[canonical] {
+					materialized[canonical] = name
+				}
 				if !state.existing[name] {
 					files = append(files, restoreFile{name, entries[canonical]})
 					totalBytes += entries[canonical].Size
@@ -134,18 +135,19 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 			return fmt.Errorf("restore %s: %w", name, err)
 		}
 	}
-	groupRestoreFiles(files, c)
+	if err := groupRestoreFiles(ctx, files, c); err != nil {
+		return err
+	}
 	progress := startRestoreProgress(report, len(files), totalBytes)
-	if err := parallel.Each(ctx, workers, len(files), func(ctx context.Context, i int) (string, error) {
-		task := files[i]
-		return task.name, reader.file(ctx, root, task.name, *task.entry, progress, state, task.name)
-	}, func(_ int, _ string) error {
-		progress.fileDone()
-		return nil
+	if err := reader.publishFiles(ctx, files, state.resuming, progress, func(ctx context.Context, task restoreFile) error {
+		return reader.file(ctx, root, task.name, *task.entry, progress, state, task.name)
 	}); err != nil {
 		return fmt.Errorf("restore file: %w", err)
 	}
 	for _, link := range links {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := root.Link(link.source, link.name); err != nil {
 			return fmt.Errorf("restore %s: %w", link.name, err)
 		}
@@ -155,7 +157,7 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		name := outputNames[link.name]
+		name := restoreName(outputNames, link.name)
 		if err := root.Symlink(link.source, name); err != nil {
 			if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) || errors.Is(err, windows.ERROR_NOT_SUPPORTED) || errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, os.ErrPermission) {
 				omittedLinks++
@@ -167,7 +169,10 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 	}
 	slices.Reverse(dirs)
 	for _, original := range dirs {
-		name := outputNames[original]
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := restoreName(outputNames, original)
 		e := entries[original]
 		if err := root.Chmod(name, os.FileMode(e.Mode).Perm()); err != nil {
 			return err
@@ -177,6 +182,9 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		}
 	}
 	progress.finish()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if omittedLinks > 0 {
 		return PartialRestoreError{OmittedLinks: omittedLinks}
 	}

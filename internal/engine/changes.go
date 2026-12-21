@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,8 +22,11 @@ type changeIndex struct {
 	pageHeader            []byte
 	key                   string
 	previous              map[uint64]uint64
+	history               *changeHistory
 	rows                  []byte
 	extensions            map[uint64]int
+	lastSuffix            string
+	suffixDigest          uint64
 	added, changed, count int
 	highChanged           int
 	suffixes              map[uint64]uint64
@@ -33,8 +35,32 @@ type changeIndex struct {
 }
 
 func shortHash(s string) uint64 {
+	// A conversion to []byte can allocate for each 64-byte chunk ID and
+	// most real paths. Keep the common case on the stack, preserving the
+	// original full-input digest even for long paths and multi-chunk files.
+	if len(s) <= 192 {
+		var data [192]byte
+		copy(data[:], s)
+		d := sha256.Sum256(data[:len(s)])
+		return binary.LittleEndian.Uint64(d[:])
+	}
 	d := sha256.Sum256([]byte(s))
 	return binary.LittleEndian.Uint64(d[:])
+}
+
+var emptyExtension = shortHash("")
+
+// Large directory batches commonly consist of one suffix. Cache only the
+// last comparison, without keeping the paths of all distinct extensions.
+func (x *changeIndex) extensionDigest(suffix string) uint64 {
+	if suffix == "" {
+		return emptyExtension
+	}
+	if suffix != x.lastSuffix {
+		x.lastSuffix = strings.Clone(suffix)
+		x.suffixDigest = shortHash(strings.ToLower(suffix))
+	}
+	return x.suffixDigest
 }
 
 // Inspect only bytes already read by the backup. A uniform sample alone
@@ -52,24 +78,24 @@ func (x *changeIndex) add(e model.Entry) {
 	}
 	name := shortHash(e.Path)
 	content := shortHash(strings.Join(e.Chunks, "") + e.Target)
-	ext := shortHash(strings.ToLower(path.Ext(e.Path)))
+	suffix := path.Ext(e.Path)
+	ext := x.extensionDigest(suffix)
 	if len(x.rows) == changePageSize {
 		x.pages = append(x.pages, x.rows)
-		x.rows = make([]byte, 0, changePageSize)
+		x.rows = x.history.nextRows()
 	}
 	x.rows = binary.LittleEndian.AppendUint64(x.rows, name)
 	x.rows = binary.LittleEndian.AppendUint64(x.rows, content)
 	x.rows = binary.LittleEndian.AppendUint64(x.rows, ext)
-	if old, ok := x.previous[name]; !ok {
+	if old, ok := x.previousFile(name, true); !ok {
 		x.added++
 		// Look for a common suffix appended to multiple existing names,
 		// including on small trees where the percentage-only test is noisy.
 		// Retain digests only. The original must still be missing at the end.
 		if x.count >= 8 && e.Kind == "file" {
-			suffix := path.Ext(e.Path)
 			if suffix != "" {
 				original := shortHash(strings.TrimSuffix(e.Path, suffix))
-				if old, ok := x.previous[original]; ok && old != content {
+				if old, ok := x.previousFile(original, false); ok && old != content {
 					if x.suffixes == nil {
 						x.suffixes = make(map[uint64]uint64)
 					}
@@ -92,10 +118,10 @@ func (x *changeIndex) add(e model.Entry) {
 			x.highChanged++
 		}
 	}
-	delete(x.previous, name)
 	x.extensions[ext]++
 }
 func (x *changeIndex) load(data []byte) {
+	x.history = nil
 	x.count = len(data) / 24
 	x.previous = make(map[uint64]uint64, x.count)
 	x.extensions = make(map[uint64]int)
@@ -113,7 +139,7 @@ func (x *changeIndex) warning() string {
 	if len(x.suffixes) >= 6 {
 		bySuffix := make(map[uint64]int)
 		for original, suffix := range x.suffixes {
-			if _, gone := x.previous[original]; gone {
+			if _, gone := x.previousFile(original, false); gone {
 				bySuffix[suffix]++
 			}
 		}
@@ -123,7 +149,7 @@ func (x *changeIndex) warning() string {
 			}
 		}
 	}
-	if x.changed+len(x.previous) >= 6 {
+	if x.changed+x.missingFiles() >= 6 {
 		for _, n := range x.noteCopies {
 			if n >= 5 {
 				return fmt.Sprintf("Unusual changes compared with %d files: an identical new document appeared in %d folders while files changed or disappeared. Cleanup paused pending review.", x.count, n)
@@ -136,7 +162,7 @@ func (x *changeIndex) warning() string {
 	if x.count < 100 {
 		return ""
 	}
-	missing := len(x.previous)
+	missing := x.missingFiles()
 	surge := 0
 	for _, n := range x.extensions {
 		surge = max(surge, n)
@@ -176,8 +202,20 @@ func (b *writer) saveChanges() error {
 		return err
 	}
 	defer tx.Rollback()
-	if b.sameChangePages(tx) {
-		return nil
+	if len(x.pages) > 0 && x.pageHeader != nil {
+		record, err := b.updateChangePages(tx)
+		switch {
+		case errors.Is(err, errChangeInvalid):
+			// A scan can span many transactions. If another writer replaced
+			// or damaged the cached generation, rebuild it from this complete
+			// backup in the same transaction, including any parts just staged.
+		case err != nil:
+			return err
+		case record == nil:
+			return nil // identical baseline, roll back the read-only transaction
+		default:
+			return b.commitChanges(tx, record)
+		}
 	}
 	if _, err = tx.ExecContext(b.ctx, "DELETE FROM change_pages WHERE job=?", x.key); err != nil {
 		return err
@@ -203,6 +241,11 @@ func (b *writer) saveChanges() error {
 			}
 		}
 	}
+	return b.commitChanges(tx, record)
+}
+
+func (b *writer) commitChanges(tx *sql.Tx, record []byte) error {
+	x := b.changes
 	data, err := b.v.Seal("changes/"+x.key, record)
 	if err != nil {
 		return err
@@ -223,81 +266,24 @@ func changeDomain(job, generation string, i int) string {
 	return fmt.Sprintf("change-page/%s/%s/%d", job, generation, i)
 }
 
-// A scan may span many cache transactions. Before retaining a generation,
-// authenticate it again under the writer lock and compare every row, including
-// extensions and order. Any uncertainty falls back to the atomic rewrite.
-func (b *writer) sameChangePages(tx *sql.Tx) bool {
-	x := b.changes
-	if x.pageHeader == nil || x.added != 0 || x.changed != 0 || len(x.previous) != 0 ||
-		uint64(x.count)*24 != uint64(len(x.pages))*changePageSize+uint64(len(x.rows)) {
-		return false
-	}
-	var raw []byte
-	if err := tx.QueryRowContext(b.ctx, "SELECT data FROM change_index WHERE id=?", x.key).Scan(&raw); err != nil {
-		return false
-	}
-	header, err := b.v.Open("changes/"+x.key, raw)
-	if err != nil || !bytes.Equal(header, x.pageHeader) {
-		return false
-	}
-	return b.readChangePages(b.ctx, tx, x.key, header, func(i int, data []byte) bool {
-		if i == len(x.pages) {
-			return bytes.Equal(data, x.rows)
-		}
-		return bytes.Equal(data, x.pages[i])
-	}) == nil
-}
-
 func (b *writer) loadChangePages(ctx context.Context, x *changeIndex, record []byte) error {
 	x.load(nil)
-	err := b.readChangePages(ctx, b.cache.tx, x.key, record, func(_ int, data []byte) bool {
-		x.count += len(data) / 24
-		x.loadRows(data)
-		return true
+	err := b.readChangePages(ctx, b.cache.tx, x.key, record, func(i int, page changePage) error {
+		if i == 0 {
+			x.prepareHistory(page.totalRows)
+		}
+		page.apply()
+		x.count += len(page.base) / changeRowBytes
+		if x.history != nil {
+			x.indexHistoryPage(page.base)
+		} else {
+			x.loadRows(page.base)
+		}
+		return nil
 	})
 	if err == nil {
 		x.pageHeader = record
 		x.rows = make([]byte, 0, changePageSize)
 	}
 	return err
-}
-
-func (b *writer) readChangePages(ctx context.Context, tx *sql.Tx, key string, record []byte, visit func(int, []byte) bool) error {
-	invalid := errors.New("invalid change index")
-	if len(record) != len(changeHeader)+32+8 || string(record[:len(changeHeader)]) != changeHeader {
-		return invalid
-	}
-	generation := string(record[len(changeHeader) : len(record)-8])
-	remaining := binary.LittleEndian.Uint64(record[len(record)-8:])
-	if remaining <= changePageSize || remaining%24 != 0 {
-		return invalid
-	}
-	rows, err := tx.QueryContext(ctx, "SELECT part,data FROM change_pages WHERE job=? ORDER BY part", key)
-	if err != nil {
-		return fmt.Errorf("load change index: %w", err)
-	}
-	defer rows.Close()
-	for i := 0; rows.Next(); i++ {
-		// Open consumes the borrowed bytes before Next advances the cursor.
-		var raw sql.RawBytes
-		var part int
-		if err := rows.Scan(&part, &raw); err != nil {
-			return fmt.Errorf("load change index: %w", err)
-		}
-		if remaining == 0 || part != i {
-			return invalid
-		}
-		data, err := b.v.Open(changeDomain(key, generation, i), raw)
-		if err != nil || uint64(len(data)) != min(remaining, uint64(changePageSize)) || !visit(i, data) {
-			return invalid
-		}
-		remaining -= uint64(len(data))
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("load change index: %w", err)
-	}
-	if remaining != 0 {
-		return invalid
-	}
-	return nil
 }

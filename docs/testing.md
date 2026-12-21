@@ -74,6 +74,8 @@ After installation, test with a fresh home directory that has no `.cache`. Run `
 
 ## Reliability checks
 
+For large directories, full and selective restores, see the [large-tree workloads and measurements](engine-050-beta2.md). Use a separate disposable volume for each run.
+
 The [beta test report](beta-validation.md) records the platforms exercised and the remaining manual checks. For system capture tests, use a throwaway Docker engine with `debian:bookworm-slim` preloaded. Use a host CLI for Docker and a statically linked Linux CLI matching the container architecture for the synthetic Proxmox test. Run inventory tests only on disposable systems.
 
 ```sh

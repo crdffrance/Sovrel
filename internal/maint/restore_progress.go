@@ -62,6 +62,20 @@ func (p *restoreProgress) fileDone() {
 	}
 }
 
+// A no-replace directory rename publishes all of its children at once.
+func (p *restoreProgress) folderDone(files int, bytes int64) {
+	if p.report == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.counts.BytesDone += bytes
+	p.counts.FilesDone += files
+	if p.counts.FilesDone < p.counts.FilesTotal {
+		p.sample()
+	}
+}
+
 func (p *restoreProgress) sample() {
 	now := time.Now()
 	if now.Sub(p.last) >= 500*time.Millisecond {

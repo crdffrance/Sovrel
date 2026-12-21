@@ -100,7 +100,35 @@ func planRestoreNames(root *os.Root, names []string, report func(RestoreProgress
 	if err != nil {
 		return nil, fmt.Errorf("check destination filename rules: %w", err)
 	}
+	// Exact-name destinations with ordinary components need no second
+	// path map. Names and parents have already been validated for uniqueness.
+	if !policy.windows && !policy.foldCase && !policy.normalize && exactRestoreNames(names) {
+		return nil, nil
+	}
 	return mapRestoreNames(names, policy, report), nil
+}
+
+func exactRestoreNames(names []string) bool {
+	for _, name := range names {
+		if name == restoreMarker || strings.HasPrefix(name, restoreMarker+"/") {
+			return false
+		}
+		if len(name) > 255 {
+			for part := range strings.SplitSeq(name, "/") {
+				if len(part) > 255 {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func restoreName(outputs map[string]string, name string) string {
+	if outputs == nil {
+		return name
+	}
+	return outputs[name]
 }
 
 func mapRestoreNames(names []string, policy restoreNamePolicy, report func(RestoreProgress)) map[string]string {
@@ -164,7 +192,7 @@ func mapRestoreNames(names []string, policy restoreNamePolicy, report func(Resto
 // Rebase an internal relative symlink if a component was renamed. An external
 // or unselected target keeps the original link text.
 func restoredLinkTarget(original, target string, names map[string]string) string {
-	if path.IsAbs(target) {
+	if names == nil || path.IsAbs(target) {
 		return target
 	}
 	parent := path.Dir(original)

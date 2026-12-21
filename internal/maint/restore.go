@@ -15,7 +15,6 @@ import (
 	"golang.org/x/sys/unix"
 	"sovrel.local/sovrel/internal/filemeta"
 	"sovrel.local/sovrel/internal/model"
-	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -65,70 +64,146 @@ func fileMetadata(ctx context.Context, parent *os.File, name string, f *os.File,
 	if err := f.Chmod(os.FileMode(e.Mode)); err != nil {
 		return err
 	}
-	return setTimes(parent, name, e)
+	return setFileTimes(parent, name, f, e)
 }
 
-func (r *blockReader) file(ctx context.Context, parent *os.File, name string, e model.Entry, progress *restoreProgress, state *restoreState, output string) (result error) {
-	stage, err := state.stage(ctx, r, output, e)
+// A staged file stays private until its data and metadata have been
+// synced and the descriptor has been closed successfully.
+type pendingFile struct {
+	out   *os.File
+	stage *restoreStage
+	name  string
+}
+
+func (r *blockReader) stageFile(ctx context.Context, parent *os.File, task restoreFile, progress *restoreProgress, state *restoreState) (pendingFile, error) {
+	e := *task.entry
+	stage, err := state.stage(ctx, r, task.name, e)
 	if err != nil {
-		return err
+		return pendingFile{}, err
 	}
 	tmp := path.Base(stage.name)
+	fd, err := unix.Openat(int(parent.Fd()), tmp, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return pendingFile{}, err
+	}
+	p := pendingFile{out: os.NewFile(uintptr(fd), tmp), stage: stage, name: path.Base(task.name)}
+	if err = state.write(ctx, r, p.out, stage, task.name, e, progress); err == nil {
+		err = fileMetadata(ctx, parent, tmp, p.out, e)
+	}
+	return p, err
+}
+
+func (p *pendingFile) finish(parent *os.File, publish bool) error {
+	if p.out == nil {
+		return nil
+	}
+	out := p.out
+	p.out = nil
+	if p.stage == nil {
+		if !publish {
+			return out.Close()
+		}
+		return publishAnonymous(parent, out, p.name)
+	}
+	tmp := out.Name()
 	dirfd := int(parent.Fd())
-	fd, err := unix.Openat(dirfd, tmp, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
+	var original, now unix.Stat_t
+	err := unix.Fstat(int(out.Fd()), &original)
+	if err == nil {
+		err = unix.Fstatat(dirfd, tmp, &now, unix.AT_SYMLINK_NOFOLLOW)
+	}
+	if err == nil && (now.Dev != original.Dev || now.Ino != original.Ino || now.Mode&unix.S_IFMT != unix.S_IFREG) {
+		err = fmt.Errorf("restore staging file changed for %s", p.name)
+	}
+	if err != nil {
+		return errors.Join(err, out.Close())
+	}
+	err = out.Close()
+	if publish && err == nil {
+		p.stage.keep, err = publishStaged(dirfd, tmp, p.name)
+	}
+	if !p.stage.keep {
+		err = errors.Join(err, unix.Unlinkat(dirfd, tmp, 0))
+	}
+	return err
+}
+
+func (r *blockReader) restoreOne(ctx context.Context, root *os.Root, task restoreFile, progress *restoreProgress, state *restoreState) error {
+	parent, err := anchor(root, path.Dir(task.name), false)
 	if err != nil {
 		return err
 	}
-	out := os.NewFile(uintptr(fd), tmp)
-	defer func() {
-		if !stage.keep {
-			result = errors.Join(result, unix.Unlinkat(dirfd, tmp, 0))
-		}
-	}()
-	defer out.Close()
-	if err := state.write(ctx, r, out, stage, output, e, progress); err != nil {
-		return err
+	defer parent.Close()
+	p, err := r.stageFile(ctx, parent, task, progress, state)
+	if err == nil {
+		err = p.out.Sync()
 	}
-	if err := fileMetadata(ctx, parent, tmp, out, e); err != nil {
-		return err
+	if err == nil {
+		err = ctx.Err()
 	}
-	if err := out.Sync(); err != nil {
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	// Linkat publishes the whole verified file with a no-replace guarantee.
-	return unix.Linkat(dirfd, tmp, dirfd, name, 0)
+	return errors.Join(err, p.finish(parent, err == nil))
+}
+
+// A leaf is a complete directory of single-chunk files. Its optional
+// read-ahead hint always belongs to another selected file in this plan.
+type restoreLeaf struct {
+	names     []string
+	ahead     string
+	fullCache bool
 }
 
 func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vault, c *catalog, names []string, outputNames map[string]string, entries map[string]*model.Entry, report func(RestoreProgress), workers int, state *restoreState) error {
 	r := newBlockReader(s, v, c, workers)
 
+	leaves, grouped, err := r.planLeaves(ctx, state, names, outputNames, entries)
+	if err != nil {
+		return err
+	}
+	var leafOrder []string
 	type linkTask struct{ name, source string }
-	var files []restoreFile
+	files := make([]restoreFile, 0, len(names)-len(state.existing)-grouped)
 	var totalBytes int64
 	var links []linkTask
 	var symlinks []linkTask
 	materialized := make(map[string]string)
 	var dirs []string
+	var lastParent string
 	for _, original := range names {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		name := outputNames[original]
+		name := restoreName(outputNames, original)
 		e := entries[original]
-		parent, err := anchor(root, path.Dir(name), true)
-		if err != nil {
-			return err
+		if leaves != nil {
+			if e.Kind == "dir" && leaves[name] != nil {
+				leafOrder = append(leafOrder, name)
+				dirs = append(dirs, original)
+				continue
+			}
+			if e.Kind == "file" && leaves[path.Dir(name)] != nil {
+				totalBytes += e.Size
+				continue
+			}
 		}
-		base := path.Base(name)
-		dirfd := int(parent.Fd())
+		// Opening a parent on every preflight iteration is redundant.
+		// Re-open every component without following links at publication.
+		var err error
+		if e.Kind == "dir" || path.Dir(name) != lastParent {
+			parent, openErr := anchor(root, path.Dir(name), true)
+			if openErr != nil {
+				return openErr
+			}
+			if e.Kind == "dir" && !state.existing[name] {
+				err = unix.Mkdirat(int(parent.Fd()), path.Base(name), 0700)
+			}
+			if err == nil && state.resuming && e.Kind == "dir" {
+				err = r.recoverLeaf(ctx, parent, state, name, names, entries)
+			}
+			parent.Close()
+			lastParent = path.Dir(name)
+		}
 		switch e.Kind {
 		case "dir":
-			if !state.existing[name] {
-				err = unix.Mkdirat(dirfd, base, 0700)
-			}
 			dirs = append(dirs, original)
 		case "symlink":
 			if !state.existing[name] {
@@ -144,35 +219,35 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 					links = append(links, linkTask{name: name, source: previous})
 				}
 			} else {
-				materialized[canonical] = name
+				if state.linkTargets[canonical] {
+					materialized[canonical] = name
+				}
 				if !state.existing[name] {
 					files = append(files, restoreFile{name: name, entry: entries[canonical]})
 					totalBytes += entries[canonical].Size
 				}
 			}
 		}
-		parent.Close()
 		if err != nil {
 			return fmt.Errorf("restore %s: %w", name, err)
 		}
 	}
-	groupRestoreFiles(files, c)
-	progress := startRestoreProgress(report, len(files), totalBytes)
-	if err := parallel.Each(ctx, workers, len(files), func(ctx context.Context, i int) (string, error) {
-		task := files[i]
-		parent, err := anchor(root, path.Dir(task.name), false)
-		if err != nil {
-			return task.name, err
+	if err := groupRestoreFiles(ctx, files, c); err != nil {
+		return err
+	}
+	progress := startRestoreProgress(report, len(files)+grouped, totalBytes)
+	if len(leafOrder) > 0 {
+		if err := r.publishLeaves(ctx, state, leafOrder, leaves, entries, progress); err != nil {
+			return fmt.Errorf("restore folder: %w", err)
 		}
-		defer parent.Close()
-		return task.name, r.file(ctx, parent, path.Base(task.name), *task.entry, progress, state, task.name)
-	}, func(_ int, _ string) error {
-		progress.fileDone()
-		return nil
-	}); err != nil {
+	}
+	if err := r.publishUnix(ctx, root, files, state, progress); err != nil {
 		return fmt.Errorf("restore file: %w", err)
 	}
 	for _, link := range links {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		from, err := anchor(root, path.Dir(link.source), false)
 		if err != nil {
 			return fmt.Errorf("restore %s: %w", link.name, err)
@@ -192,7 +267,7 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		name := outputNames[link.name]
+		name := restoreName(outputNames, link.name)
 		parent, err := anchor(root, path.Dir(name), false)
 		if err != nil {
 			return err
@@ -221,7 +296,10 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 	// Apply directory modes and timestamps only after all children exist.
 	slices.Reverse(dirs)
 	for _, original := range dirs {
-		name := outputNames[original]
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := restoreName(outputNames, original)
 		parent, err := anchor(root, path.Dir(name), false)
 		if err != nil {
 			return err
@@ -237,6 +315,9 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		}
 	}
 	progress.finish()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if omittedLinks > 0 {
 		return PartialRestoreError{OmittedLinks: omittedLinks}
 	}

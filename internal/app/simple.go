@@ -468,14 +468,25 @@ func findLatestSnapshot(ctx context.Context, s store.Store, v *vault.Vault, host
 		if selection == "" {
 			return snap, nil
 		}
-		full, err := engine.ReadSnapshot(ctx, s, v, snap.ID)
-		if err != nil {
+		// This is only candidate discovery. Both browse and restore read
+		// the committed snapshot again in full before producing any output.
+		match := errors.New("matched snapshot path")
+		_, err := engine.VisitRestoreEntries(ctx, s, v, snap.ID, workers, func(page []model.Entry) error {
+			for i := range page {
+				if page[i].Path == selection {
+					return match
+				}
+			}
+			return ctx.Err()
+		})
+		if err != nil && err != match {
 			return model.Snapshot{}, err
 		}
-		for _, entry := range full.Entries {
-			if entry.Path == selection {
-				return snap, nil
+		if err == match {
+			if err := ctx.Err(); err != nil {
+				return model.Snapshot{}, err
 			}
+			return snap, nil
 		}
 	}
 	return model.Snapshot{}, errors.New("no matching snapshot found; run restore list to see available backups")

@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
-	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"sovrel.local/sovrel/internal/parallel"
@@ -18,6 +20,7 @@ import (
 // transaction and all snapshot state remain on the caller goroutine.
 const smallBatchSize = 128
 const smallFileLimit = 64 << 10
+const smallBatchBytes = smallBatchSize * smallFileLimit
 
 type smallRead struct {
 	key    string
@@ -43,12 +46,14 @@ func decodeFile(v *vault.Vault, id string, cipher []byte) (*cachedFile, error) {
 // Distinguish an absent record from an oversized record. Large records still
 // go through the normal single-row authenticated lookup.
 func (c *cache) prefetchFiles(ctx context.Context, v *vault.Vault, args []any) error {
-	if c.cold {
-		return nil
+	if c.prefetched == nil {
+		c.prefetched = make(map[string]*cachedFile, len(args))
 	}
-	c.prefetched = make(map[string]*cachedFile, len(args))
 	for _, a := range args {
 		c.prefetched[a.(string)] = nil
+	}
+	if c.noLegacyHints {
+		return nil
 	}
 	rows, err := c.tx.QueryContext(ctx, "SELECT id,CASE WHEN length(entry)<=8192 THEN entry END FROM files WHERE id IN ("+placeholders(len(args))+")", args...)
 	if err != nil {
@@ -57,7 +62,7 @@ func (c *cache) prefetchFiles(ctx context.Context, v *vault.Vault, args []any) e
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		var value []byte
+		var value sql.RawBytes
 		if err := rows.Scan(&id, &value); err != nil {
 			return err
 		}
@@ -78,19 +83,35 @@ func (c *cache) prefetchChunks(ctx context.Context, reads []smallRead) error {
 	if c.small != nil {
 		return nil
 	}
-	c.batchChunks = make(map[string]string, len(reads))
-	args := make([]any, 0, len(reads))
+	if c.batchChunks == nil {
+		c.batchChunks = make(map[string]string, len(reads))
+	}
+	var args []any
 	for _, r := range reads {
 		id := r.chunk
 		if f := c.prefetched[r.key]; r.serial && f != nil && len(f.Chunks) == 1 {
 			id = f.Chunks[0]
 		}
-		if id != "" {
-			if _, ok := c.batchChunks[id]; !ok {
-				c.batchChunks[id] = ""
-				args = append(args, id)
-			}
+		if id == "" {
+			continue
 		}
+		if _, ok := c.batchChunks[id]; ok {
+			continue
+		}
+		c.batchChunks[id] = ""
+		if c.filter.absent(id) {
+			continue
+		}
+		// Only locally verified, registered packs populate this window.
+		// A stale or evicted location still needs the ordinary lookup.
+		if pack := c.recent.find(id); pack != "" && c.livePacks[pack] {
+			c.batchChunks[id] = pack
+			continue
+		}
+		if args == nil {
+			args = make([]any, 0, len(reads))
+		}
+		args = append(args, id)
 	}
 	if len(args) == 0 {
 		return nil
@@ -110,7 +131,7 @@ func (c *cache) flushFiles(ctx context.Context) error {
 	return c.recordHints(ctx, len(c.fileWrites)/2)
 }
 
-func (b *writer) readSmall(ctx context.Context, i sourceItem, r *smallRead) error {
+func (b *writer) readSmall(ctx context.Context, i sourceItem, r *smallRead, chunkID func([]byte) string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -153,7 +174,7 @@ func (b *writer) readSmall(ctx context.Context, i sourceItem, r *smallRead) erro
 	}
 	if n > 0 {
 		r.data = data[:n]
-		r.chunk = b.v.ID("chunk", r.data)
+		r.chunk = chunkID(r.data)
 	}
 	return nil
 }
@@ -165,10 +186,7 @@ func readerLimit(limit, cpus int, memory uint64) int {
 	return max(1, min(limit, cpus, int(min(memory/(64<<20), uint64(parallel.MaxWorkers)))))
 }
 func (b *writer) readConcurrency() int {
-	if b.readers == 0 || time.Now().After(b.nextBudget) {
-		b.readers = readerLimit(cap(b.packResults), runtime.GOMAXPROCS(0), parallel.MemoryBudget())
-		b.nextBudget = time.Now().Add(5 * time.Second)
-	}
+	b.sampleResources()
 	return b.readers
 }
 
@@ -181,39 +199,44 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 		}
 		return nil
 	}
+	b.sampleResources()
 	c := b.cache
-	defer func() { c.prefetched = nil; c.batchChunks = nil; c.fileWrites = nil }()
+	defer func() { c.group = nil; c.prefetched = nil; c.batchChunks = nil; c.fileWrites = nil }()
 	reads := make([]smallRead, len(items))
-	args := make([]any, len(items))
-	for j, i := range items {
-		id := b.v.ID("cache-path", []byte(b.opt.Host+"\x00"+filepath.Clean(i.Abs)))
-		reads[j].key = id
-		args[j] = id
+	// ID consumes its input synchronously. Reuse the host prefix and path
+	// buffer within this batch, retaining only the complete keyed IDs.
+	key := []byte(b.opt.Host + "\x00")
+	prefix := len(key)
+	cacheID := b.v.BatchID("cache-path")
+	for j := range items {
+		key = append(key[:prefix], filepath.Clean(items[j].Abs)...)
+		reads[j].key = cacheID(key)
 	}
-	if err := c.prefetchFiles(b.ctx, b.v, args); err != nil {
+	if err := c.beginHints(b, items, reads); err != nil {
 		return err
 	}
 	var miss []int
 	for j, i := range items {
-		cached, ok := c.prefetched[reads[j].key]
-		// Authenticated hits must still pass getFile's stamp and chunk checks.
-		st := stamp(i.Info)
-		if !c.cold && (!ok || cached != nil && (st.Inode == 0 || cached.Stat == st)) {
-			reads[j].serial = true
-			continue
+		if !c.cold {
+			cached, ok := c.prefetched[reads[j].key]
+			// Authenticated hits must still pass getFile's stamp and chunk checks.
+			st := stamp(i.Info)
+			if !ok || cached != nil && (st.Inode == 0 || cached.Stat == st) {
+				reads[j].serial = true
+				continue
+			}
 		}
 		b.stats.CurrentPath = i.Entry.Path
 		b.report(true)
 		miss = append(miss, j)
 	}
 	if len(miss) > 0 {
-		err := parallel.Each(b.ctx, b.readConcurrency(), len(miss), func(ctx context.Context, k int) (struct{}, error) {
-			j := miss[k]
-			reads[j].err = b.readSmall(ctx, items[j], &reads[j])
-			return struct{}{}, nil
-		}, func(int, struct{}) error { return nil })
-		if err != nil {
+		start := time.Now()
+		if err := b.readMisses(items, reads, miss, b.readConcurrency()); err != nil {
 			return err
+		}
+		if time.Since(start) > time.Duration(max(8, len(miss)))*4*time.Millisecond {
+			b.slowRead = true
 		}
 	}
 	if err := c.prefetchChunks(b.ctx, reads); err != nil {
@@ -257,9 +280,37 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 			}
 		}
 		b.stats.Files++
+		b.stats.SourceReadFiles++
 		if err := b.finishEntry(i, entry); err != nil {
 			return err
 		}
 	}
-	return c.flushFiles(b.ctx)
+	return c.saveHints(b.ctx, b.v, reads)
+}
+
+// readMisses uses the existing bounded batch as its result queue. Unlike
+// parallel.Each, no in-order consumer needs to hold up the next read.
+func (b *writer) readMisses(items []sourceItem, reads []smallRead, miss []int, workers int) error {
+	// Workers write distinct slots. Replay errors and update the
+	// repository in source order only after all readers have exited.
+	var next atomic.Int32
+	read := func() {
+		chunkID := b.v.BatchID("chunk")
+		for b.ctx.Err() == nil {
+			k := int(next.Add(1)) - 1
+			if k >= len(miss) {
+				return
+			}
+			j := miss[k]
+			reads[j].err = b.readSmall(b.ctx, items[j], &reads[j], chunkID)
+		}
+	}
+	var group sync.WaitGroup
+	for n := min(workers, len(miss)); n > 1; n-- {
+		group.Go(read)
+	}
+	read()
+	group.Wait()
+
+	return b.ctx.Err()
 }

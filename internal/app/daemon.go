@@ -694,11 +694,21 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				continue
 			}
 			state.Running = task
-			state.beginReport(base, configPath, updated, task, now, len(updated.Jobs), 0)
+			var picked map[string]bool
+			count := len(updated.Jobs)
+			if task == "backup" {
+				picked = triggers.selectChanged(configPath, updated, state, now, forced)
+				if len(picked) > 0 {
+					count = len(picked)
+				}
+			}
+			state.beginReport(base, configPath, updated, task, now, count, 0)
+			state.reportChanged(updated, picked)
 			switch task {
 			case "backup":
-				triggers.consume()
-				state.LastAttempt, state.Next = now, time.Time{}
+				if len(picked) == 0 {
+					state.LastAttempt, state.Next = now, time.Time{}
+				}
 				state.BackupDeferred = ""
 				state.BackupID = rand.Text()
 			case "verify":
@@ -720,9 +730,16 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			finishTask := func() {}
 			switch task {
 			case "backup":
-				journal.info("Starting scheduled backup of all configured jobs...")
+				if len(picked) > 0 {
+					journal.info("Change detected. Backing up %d of %d configured jobs. The full schedule is unchanged.", len(picked), len(updated.Jobs))
+				} else {
+					journal.info("Starting scheduled backup of all configured jobs...")
+				}
 				command = []string{"--config", configPath, "backup", "--all"}
 				taskCtx, finishTask = watchBackupCancellation(ctx, c.CacheDir, state.BackupID)
+				if len(picked) > 0 {
+					taskCtx = context.WithValue(taskCtx, liveSelectionKey{}, liveSelection{Binding: binding(updated), Jobs: picked})
+				}
 				taskCtx = observeDaemonBackup(taskCtx, c.CacheDir, &state, journal)
 			case "verify":
 				journal.info("Starting scheduled repository verification...")
@@ -744,6 +761,23 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			}
 			finished := time.Now()
 			finishScheduledCycle(&state, task, now, finished, runErr)
+			if len(picked) > 0 {
+				state.Live.Started, state.Live.Origin, state.Live.Source = time.Time{}, "", ""
+				triggers.lastExtra = finished
+				if runErr == nil || cancelled {
+					state.Running, state.BackupID, state.BackupProgress = "", "", nil
+					state.PendingChanges = time.Time{}
+					nextReport = time.Time{}
+					if cancelled {
+						journal.info("Change-triggered backup cancelled. The schedule remains active.")
+					} else {
+						journal.success("Changed jobs backed up. The full schedule is unchanged.")
+					}
+					continue
+				}
+				// Keep the durable pending marker. A retry must cover the whole plan.
+				triggers.scope.note("")
+			}
 			if _, e := os.Lstat(readRecordPath(configPath + ".console")); e == nil {
 				if runErr == nil && !forced && (task == "backup" || task == "verify") {
 					if e = promoteAfterSuccess(configPath, task, now, finished); e != nil {
@@ -763,7 +797,10 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				state.LastCancelled, state.LastError = finished, ""
 				journal.info("Scheduled backup cancelled. The schedule remains active.")
 			} else if partial, ok := runErr.(PartialBackupError); task == "backup" && ok {
-				state.LastSuccess, state.LastError, state.SkippedLockedFiles = finished, "", partial.SkippedLockedFiles
+				if len(picked) == 0 {
+					state.LastSuccess = finished
+				}
+				state.LastError, state.SkippedLockedFiles = "", partial.SkippedLockedFiles
 				state.LastPartial = finished
 				state.Omission = partial.omission()
 				state.SkippedSourceEntries = partial.SkippedSourceEntries

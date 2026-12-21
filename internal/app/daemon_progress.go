@@ -11,20 +11,21 @@ import (
 // AgentBackupProgress is the small, displayable part of the current backup.
 // The state file never needs individual file paths or snapshot contents.
 type AgentBackupProgress struct {
-	ForecastAt   time.Time       `json:"forecast_at,omitzero"`
-	Forecast     *fleet.Forecast `json:"forecast,omitempty"`
-	Phase        OperationPhase  `json:"phase"`
-	Job          string          `json:"job,omitempty"`
-	Files        int64           `json:"files"`
-	Done         int64           `json:"bytes_done"`
-	Total        int64           `json:"bytes_total"`
-	PendingPacks int64           `json:"pending_pack_bytes,omitempty"`
-	SQLExported  int64           `json:"sql_exported,omitempty"`
-	Reused       int64           `json:"bytes_reused,omitempty"`
-	Saved        int64           `json:"compression_saved,omitempty"`
-	Uploaded     int64           `json:"bytes_uploaded"`
-	Estimated    bool            `json:"estimated,omitempty"`
-	Speed        TransferSpeed   `json:"speed"`
+	ForecastAt   time.Time          `json:"forecast_at,omitzero"`
+	Forecast     *fleet.Forecast    `json:"forecast,omitempty"`
+	FileMetrics  *fleet.FileMetrics `json:"file_metrics,omitempty"`
+	Phase        OperationPhase     `json:"phase"`
+	Job          string             `json:"job,omitempty"`
+	Files        int64              `json:"files"`
+	Done         int64              `json:"bytes_done"`
+	Total        int64              `json:"bytes_total"`
+	PendingPacks int64              `json:"pending_pack_bytes,omitempty"`
+	SQLExported  int64              `json:"sql_exported,omitempty"`
+	Reused       int64              `json:"bytes_reused,omitempty"`
+	Saved        int64              `json:"compression_saved,omitempty"`
+	Uploaded     int64              `json:"bytes_uploaded"`
+	Estimated    bool               `json:"estimated,omitempty"`
+	Speed        TransferSpeed      `json:"speed"`
 }
 
 // Heartbeats may continue while the worker is waiting for storage.
@@ -40,8 +41,32 @@ func (p AgentBackupProgress) forecastAt(now time.Time) *fleet.Forecast {
 	return &f
 }
 
+// File jobs emit a forecast even before their total is known. Database
+// exports, capture jobs and other phases use different counters.
+func fileMetrics(p OperationProgress) *fleet.FileMetrics {
+	if p.Phase != PhaseBackup || p.forecast == nil {
+		return nil
+	}
+	s := p.Stats
+	return &fleet.FileMetrics{
+		CacheHitFiles: s.CacheHitFiles, SourceReadFiles: s.SourceReadFiles,
+		ReadBytes: s.ReadBytes, MetadataBytes: s.MetadataBytes, DiskBusyPercent: s.DiskBusyPercent,
+	}
+}
+
+func (p AgentBackupProgress) fileMetricsAt(now time.Time) *fleet.FileMetrics {
+	if p.Phase != PhaseBackup || p.Forecast == nil || p.FileMetrics == nil || !p.FileMetrics.Valid() {
+		return nil
+	}
+	m := *p.FileMetrics
+	if age := now.Sub(p.ForecastAt); age < 0 || age >= transferIdleTimeout {
+		m.DiskBusyPercent = 0
+	}
+	return &m
+}
+
 func (p AgentBackupProgress) Operation() OperationProgress {
-	return OperationProgress{
+	op := OperationProgress{
 		Phase: p.Phase, Job: p.Job, Done: p.Done, Total: p.Total, Estimated: p.Estimated,
 		Stats: model.Stats{
 			Files: p.Files, ProcessedBytes: p.Done, UploadedBytes: p.Uploaded,
@@ -49,6 +74,11 @@ func (p AgentBackupProgress) Operation() OperationProgress {
 			ReusedBytes: p.Reused, SavedBytes: p.Saved,
 		},
 	}
+	if m := p.fileMetricsAt(time.Now()); m != nil {
+		op.Stats.CacheHitFiles, op.Stats.SourceReadFiles = m.CacheHitFiles, m.SourceReadFiles
+		op.Stats.ReadBytes, op.Stats.MetadataBytes, op.Stats.DiskBusyPercent = m.ReadBytes, m.MetadataBytes, m.DiskBusyPercent
+	}
+	return op
 }
 
 func observeDaemonBackup(ctx context.Context, cache string, state *daemonState, journal *runLog) context.Context {
@@ -89,7 +119,8 @@ func observeDaemonBackup(ctx context.Context, cache string, state *daemonState, 
 			state.BackupProgress = &AgentBackupProgress{
 				Phase: p.Phase, Job: p.Job, Files: p.Stats.Files, Done: done, Total: p.Total,
 				SQLExported: p.Stats.SQLExportedBytes, Reused: p.Stats.ReusedBytes, Saved: p.Stats.SavedBytes,
-				ForecastAt: now, Forecast: p.forecast, PendingPacks: p.Stats.PendingPackBytes, Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated, Speed: rate.Speed(),
+				ForecastAt: now, Forecast: p.forecast, FileMetrics: fileMetrics(p),
+				PendingPacks: p.Stats.PendingPackBytes, Uploaded: p.Stats.UploadedBytes, Estimated: p.Estimated, Speed: rate.Speed(),
 			}
 			err := saveDaemonState(cache, *state)
 			if err != nil && !writeFailed {

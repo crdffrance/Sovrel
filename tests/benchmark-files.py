@@ -49,6 +49,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("directory", type=Path, help="existing empty scratch directory")
     parser.add_argument("--binary", required=True, type=Path, help="sovrel executable to test")
+    parser.add_argument("--previous", type=Path, help="create the first point with this older CLI, then verify both versions")
     parser.add_argument("--files", type=int, default=100_000, help="multiple of 100; default 100000")
     parser.add_argument("--full-restore", action="store_true", help="restore and check every file at each point")
     parser.add_argument("--ci", action="store_true", help="enforce the 3200-file smoke-test budgets")
@@ -57,6 +58,7 @@ def main():
         parser.error("--ci requires --files 3200 --full-restore")
     base = args.directory
     binary = args.binary.resolve(strict=True)
+    previous = args.previous.resolve(strict=True) if args.previous else binary
     if base.is_symlink() or not base.is_dir() or any(base.iterdir()):
         parser.error("scratch directory must be an existing, empty, non-symlink directory")
     if args.files < 100 or args.files % 100:
@@ -88,7 +90,8 @@ def main():
                      "roots": [{"name": "files", "path": str(source)}]}],
     }))
     def run(label, *cmd):
-        return run_command(binary, config, work, label, cmd)
+        cli = previous if label in ("keygen", "init", "cold") else binary
+        return run_command(cli, config, work, label, cmd)
 
     run("keygen", "keygen", "--private", str(keys / "private"), "--public", str(public))
     run("init", "init")
@@ -140,6 +143,17 @@ def main():
         if data != content(0, stage == "changed-1pct"):
             raise RuntimeError(f"{stage}: restored sample differs from expected bytes")
         result["restored_sample_sha256"] = hashlib.sha256(data).hexdigest()
+    if args.previous:
+        # Downgrade safety is tested against the same objects and local cache.
+        # Neither CLI should have to rewrite the restore point.
+        run_command(previous, config, work, "verify-previous", ["verify", "--full"])
+        for row in results:
+            dest = work / ("previous-" + row["stage"])
+            run_command(previous, config, work, dest.name,
+                        ["restore", row["snapshot"], "--path", "files/" + filename(0).as_posix(), "--to", str(dest)])
+            if (dest / "files" / filename(0)).read_bytes() != content(0, row["stage"] == "changed-1pct"):
+                raise RuntimeError("previous CLI returned incorrect content")
+        print("Previous CLI verified the repository and restored a sample from every point.")
     (work / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     for row in results:
         print(f"{row['stage']} backup {row['seconds']}s, restore {row['restore_seconds']}s, "

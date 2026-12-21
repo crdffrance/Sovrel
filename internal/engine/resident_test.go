@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResidentChunkIndex(t *testing.T) {
@@ -51,5 +52,44 @@ func TestEntropyHoldThreshold(t *testing.T) {
 	x.highChanged++
 	if !strings.Contains(x.warning(), "high entropy") {
 		t.Fatal("no alert")
+	}
+}
+
+func TestShrinkNegativeCacheBeforeNextPack(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c := cache{filter: chunkFilter{words: make([]uint64, 1<<16), count: 1}}
+	if err := c.tuneCache(t.Context(), db, time.Now(), 16<<20); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.filter.words) != 0 || c.filter.count != 0 {
+		t.Fatal("over-budget hints retained until next pack")
+	}
+}
+
+func TestMembershipShrinksWithinSQLiteBudgetBand(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, tc := range []struct{ from, to uint64 }{{32 << 20, 0}, {128 << 20, 112 << 20}} {
+		c := new(cache)
+		now := time.Now()
+		if err := c.tuneCache(t.Context(), db, now, tc.from); err != nil {
+			t.Fatal(err)
+		}
+		old := c.cacheBudget
+		c.filter = chunkFilter{words: make([]uint64, 2*c.residentLimit), count: 1}
+		c.small = map[[32]byte]struct{}{{}: {}}
+		if err := c.tuneCache(t.Context(), db, now.Add(11*time.Second), tc.to); err != nil {
+			t.Fatal(err)
+		}
+		if c.cacheBudget != old || c.residentLimit != residentLimit(tc.to) || len(c.filter.words) != 0 || (c.small == nil) != (tc.to == 0) {
+			t.Errorf("budget %d -> %d: SQLite %d -> %d, limit %d, filter words %d, exact entries %d", tc.from, tc.to, old, c.cacheBudget, c.residentLimit, len(c.filter.words), len(c.small))
+		}
 	}
 }

@@ -85,6 +85,12 @@ func compressedMedia(data []byte) bool {
 
 // frame encodes the clear length and codec before wrapping the object in AEAD.
 func frame(data []byte, profile string) ([]byte, int, error) {
+	return frameInto(nil, data, profile)
+}
+
+// frameInto may use the caller's free space for either representation.
+// The packer supplies only the tail beyond all previously encoded frames.
+func frameInto(dst, data []byte, profile string) ([]byte, int, error) {
 	if len(data) > maxManifest {
 		return nil, 0, errors.New("frame exceeds size limit")
 	}
@@ -107,7 +113,10 @@ func frame(data []byte, profile string) ([]byte, int, error) {
 		// Reserve the framing bytes in the compressor's destination. Avoid
 		// allocating an input-sized output and copying the compressed result.
 		capacity := min(len(data)+32, min(512<<10, max(512, len(data)/4)))
-		encoded = encoder.EncodeAll(data, make([]byte, headerSize, headerSize+capacity))
+		if cap(dst) < headerSize+capacity {
+			dst = make([]byte, headerSize, headerSize+capacity)
+		}
+		encoded = encoder.EncodeAll(data, dst[:headerSize])
 		if len(encoded)-headerSize < len(data) {
 			encoded[0] = 1
 			binary.BigEndian.PutUint32(encoded[1:headerSize], uint32(len(data)))
@@ -116,6 +125,10 @@ func frame(data []byte, profile string) ([]byte, int, error) {
 	}
 	var header [headerSize]byte
 	binary.BigEndian.PutUint32(header[1:], uint32(len(data)))
+	if cap(dst) >= len(data)+headerSize {
+		copy(dst[:headerSize], header[:])
+		return append(dst[:headerSize], data...), 0, nil
+	}
 	if cap(encoded) >= len(data)+headerSize {
 		copy(encoded, header[:])
 		return append(encoded[:headerSize], data...), 0, nil
@@ -154,12 +167,24 @@ func unframe(b []byte, limit int) ([]byte, error) {
 	}
 }
 
+var lowerHex = func() [256]bool {
+	var valid [256]bool
+	for _, c := range "0123456789abcdef" {
+		valid[c] = true
+	}
+	return valid
+}()
+
 func validID(s string) bool {
-	if len(s) != 64 || strings.ToLower(s) != s {
+	if len(s) != 64 {
 		return false
 	}
-	_, e := hex.DecodeString(s)
-	return e == nil
+	for i := 0; i < len(s); i++ {
+		if !lowerHex[s[i]] {
+			return false
+		}
+	}
+	return true
 }
 
 func getObject(ctx context.Context, s store.Store, v *vault.Vault, key string) ([]byte, int, error) {
@@ -174,6 +199,20 @@ func getObject(ctx context.Context, s store.Store, v *vault.Vault, key string) (
 	return out, len(b), nil
 }
 
+func checkedRead(ctx context.Context, s store.Store, v *vault.Vault, key string) ([]byte, int, error) {
+	got, n, err := getObject(ctx, s, v, key)
+	// Retry only the immutable readback, never the write.
+	for retry := 0; retry < 2 && store.Transient(err); retry++ {
+		select {
+		case <-ctx.Done():
+			return nil, n, ctx.Err()
+		case <-time.After(250 * time.Millisecond << retry):
+		}
+		got, n, err = getObject(ctx, s, v, key)
+	}
+	return got, n, err
+}
+
 // Round-trip every new object. An immutable object left by an interrupted
 // attempt is reusable only after authenticating its actual stored contents.
 func putChecked(ctx context.Context, s store.Store, v *vault.Vault, key string, plain []byte) (uploaded, checked int, err error) {
@@ -186,16 +225,7 @@ func putChecked(ctx context.Context, s store.Store, v *vault.Vault, key string, 
 	} else if !errors.Is(e, store.ErrExists) {
 		return 0, 0, e
 	}
-	got, n, e := getObject(ctx, s, v, key)
-	// Retry only the immutable readback, never the write.
-	for retry := 0; retry < 2 && store.Transient(e); retry++ {
-		select {
-		case <-ctx.Done():
-			return uploaded, n, ctx.Err()
-		case <-time.After(250 * time.Millisecond << retry):
-		}
-		got, n, e = getObject(ctx, s, v, key)
-	}
+	got, n, e := checkedRead(ctx, s, v, key)
 	if e != nil {
 		return uploaded, n, e
 	}
@@ -231,54 +261,64 @@ func encodePack(v *vault.Vault, chunks map[string][]byte, profile string) (pack 
 			return nil, nil, 0, errors.New("invalid pack size")
 		}
 	}
-	var buf bytes.Buffer
-	buf.Grow(rawSize)
-	buf.WriteString("RPK1")
+	buf := make([]byte, 4, rawSize)
+	copy(buf, "RPK1")
+	chunkID := v.BatchID("chunk")
 	index = make(map[string]int64, len(ids))
 	total := 0
 	for _, id := range ids {
 		b := chunks[id]
 		total += len(b)
-		if !validID(id) || len(b) == 0 || len(b) > maxChunk || total > maxPackRaw || v.ID("chunk", b) != id {
+		if !validID(id) || len(b) == 0 || len(b) > maxChunk || total > maxPackRaw || chunkID(b) != id {
 			return nil, nil, 0, errors.New("invalid pack chunk")
 		}
-		enc, gain, e := frame(b, profile)
+		pos := len(buf)
+		buf = buf[:pos+36]
+		enc, gain, e := frameInto(buf[len(buf):], b, profile)
 		if e != nil {
 			return nil, nil, 0, e
 		}
-		var header [36]byte
-		_, _ = hex.Decode(header[:32], []byte(id))
-		binary.BigEndian.PutUint32(header[32:], uint32(len(enc)))
-		buf.Write(header[:])
-		buf.Write(enc)
+		_, _ = hex.Decode(buf[pos:pos+32], []byte(id))
+		binary.BigEndian.PutUint32(buf[pos+32:], uint32(len(enc)))
+		buf = append(buf, enc...)
 		saved += int64(gain)
 		index[id] = int64(len(b))
 	}
-	return buf.Bytes(), index, saved, nil
+	return buf[:len(buf):len(buf)], index, saved, nil
 }
 
 func parsePack(v *vault.Vault, data []byte, id string) (map[string][]byte, error) {
 	if len(data) < 4 || string(data[:4]) != "RPK1" || v.ID("pack", data) != id {
 		return nil, errors.New("pack identity mismatch")
 	}
-	out := make(map[string][]byte)
+	// Count the bounded record headers before allocating the map. A single
+	// tiny first record is not a useful size estimate for mixed packs.
+	count := 0
+	for rest := data[4:]; len(rest) > 0; count++ {
+		if count >= maxItems || len(rest) < 36 {
+			return nil, errors.New("invalid pack header")
+		}
+		n := int64(binary.BigEndian.Uint32(rest[32:36]))
+		if n > int64(len(rest)-36) || n > maxChunk+5 {
+			return nil, errors.New("invalid encoded chunk length")
+		}
+		rest = rest[36+n:]
+	}
+	out := make(map[string][]byte, count)
+	chunkID := v.BatchID("chunk")
 	left := data[4:]
 	total := 0
 	for len(left) > 0 {
-		if len(out) >= maxItems || len(left) < 36 {
-			return nil, errors.New("invalid pack header")
-		}
-		cid := hex.EncodeToString(left[:32])
+		var header [64]byte
+		hex.Encode(header[:], left[:32])
 		n := int64(binary.BigEndian.Uint32(left[32:36]))
 		left = left[36:]
-		if n > int64(len(left)) || n > maxChunk+5 {
-			return nil, errors.New("invalid encoded chunk length")
-		}
-		b, e := unframe(left[:n], min(maxChunk, maxPackRaw-total))
+		b, e := unframe(left[:n:n], min(maxChunk, maxPackRaw-total))
 		if e != nil {
 			return nil, e
 		}
-		if len(b) == 0 || v.ID("chunk", b) != cid {
+		cid := chunkID(b)
+		if len(b) == 0 || cid != string(header[:]) {
 			return nil, errors.New("chunk authentication mismatch")
 		}
 		if _, dup := out[cid]; dup {
@@ -357,9 +397,15 @@ func ReadIndex(ctx context.Context, s store.Store, v *vault.Vault, id string) (m
 	if e != nil {
 		return nil, e
 	}
-	var out map[string]int64
-	if e = json.Unmarshal(b, &out); e != nil {
-		return nil, e
+	return decodeIndex(b)
+}
+
+func decodeIndex(b []byte) (map[string]int64, error) {
+	// A compact record uses at least 69 bytes (a quoted 64-character ID,
+	// colon, size and comma). Bound the estimate even for malformed input.
+	out := make(map[string]int64, min(len(b)/69, maxItems))
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
 	}
 	if len(out) == 0 || len(out) > maxItems {
 		return nil, errors.New("invalid index entry count")

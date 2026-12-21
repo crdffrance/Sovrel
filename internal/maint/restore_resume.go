@@ -27,11 +27,12 @@ type restoreFile struct {
 }
 
 type restoreState struct {
-	root     *os.Root
-	marker   *os.File
-	tag      string
-	existing map[string]bool
-	resuming bool
+	root        *os.Root
+	marker      *os.File
+	tag         string
+	existing    map[string]bool
+	linkTargets map[string]bool
+	resuming    bool
 }
 
 func (s *restoreState) close() {
@@ -61,8 +62,8 @@ func removeSame(root *os.Root, name string, info os.FileInfo) error {
 	return root.Remove(name)
 }
 
-// Even ordinary files are published with a hard link so a concurrent file
-// cannot be overwritten. Probe the actual destination before reading packs,
+// Hard links provide no-replace publication on platforms without atomic
+// no-replace rename. Probe the actual destination before reading packs,
 // including on resume if there are still files or hard links to publish.
 func checkRestorePublication(root *os.Root, link func(string, string) error) (err error) {
 	name := ".sovrel-link-test-" + rand.Text()
@@ -202,11 +203,15 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 	parents := map[string]bool{".": true}
 	var checkDir func(string) error
 	checkDir = func(dir string) error {
-		if parents[dir] {
+		if _, seen := parents[dir]; seen {
 			return nil
 		}
 		if err := checkDir(path.Dir(dir)); err != nil {
 			return err
+		}
+		if !parents[path.Dir(dir)] {
+			parents[dir] = false
+			return nil
 		}
 		info, err := root.Lstat(dir)
 		if err == nil && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
@@ -215,12 +220,24 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		parents[dir] = true
+		parents[dir] = err == nil
 		return nil
 	}
 	var required int64
 	var needsPublication bool
-	first := make(map[string]os.FileInfo)
+	// Only hard link targets need an identity retained across files.
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if e := entries[name]; e.Kind == "hardlink" {
+			if s.linkTargets == nil {
+				s.linkTargets = make(map[string]bool)
+			}
+			s.linkTargets[e.Target] = true
+		}
+	}
+	first := make(map[string]os.FileInfo, len(s.linkTargets))
 	var scratch []byte
 	var lastCheck time.Time
 	for i, original := range names {
@@ -231,13 +248,19 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 			report(RestoreProgress{Checking: true, Checked: i, ToCheck: len(names)})
 			lastCheck = time.Now()
 		}
-		name := outputs[original]
+		name := restoreName(outputs, original)
 		if err := checkDir(path.Dir(name)); err != nil {
 			return nil, err
 		}
-		info, err := root.Lstat(name)
-		exists := err == nil
-		if !exists && !errors.Is(err, os.ErrNotExist) {
+		// A missing parent makes all of its children absent at preflight.
+		// Creation still uses anchored, no-replace operations even if a path appears.
+		var info os.FileInfo
+		var err error
+		if parents[path.Dir(name)] {
+			info, err = root.Lstat(name)
+		}
+		exists := info != nil
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 		if exists && !s.resuming {
@@ -268,7 +291,9 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 					return nil, fmt.Errorf("hard link changed at %q", name)
 				}
 			} else {
-				first[canonical] = info
+				if s.linkTargets[canonical] {
+					first[canonical] = info
+				}
 				if !exists {
 					// Include allocation slack for a typical 4 KiB filesystem.
 					if e.Size > math.MaxInt64-4095 {
@@ -502,23 +527,66 @@ func (s *restoreState) write(ctx context.Context, r *blockReader, out restoreOut
 }
 
 // Keep related small files together, reducing evictions in the verified pack cache.
-func groupRestoreFiles(files []restoreFile, c *catalog) {
-	if len(files) < 32 {
-		return
+func groupRestoreFiles(ctx context.Context, files []restoreFile, c *catalog) error {
+	if len(files) < 32 || uint64(len(files)) > math.MaxUint32 {
+		return ctx.Err()
 	}
-	buckets := make(map[string][]restoreFile)
+	pack := func(f restoreFile) string {
+		if len(f.entry.Chunks) == 0 {
+			return ""
+		}
+		return c.chunks[f.entry.Chunks[0]].pack
+	}
+	// A normal first backup is already in pack order. Avoid a second
+	// file-sized array unless incremental changes interleave packs.
+	positions := make(map[string]int)
 	var order []string
+	var previous string
+	interleaved := false
 	for _, f := range files {
-		key := ""
-		if len(f.entry.Chunks) > 0 {
-			key = c.chunks[f.entry.Chunks[0]].pack
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if _, ok := buckets[key]; !ok {
+		key := pack(f)
+		if positions[key] == 0 {
 			order = append(order, key)
+		} else if key != "" && previous != key {
+			interleaved = true
 		}
-		buckets[key] = append(buckets[key], f)
+		positions[key]++
+		if key != "" {
+			previous = key
+		}
 	}
+	if !interleaved {
+		return nil
+	}
+	start := 0
 	for _, key := range order {
-		files = files[copy(files, buckets[key]):]
+		n := positions[key]
+		positions[key] = start
+		start += n
 	}
+	// Permute in place. Four bytes per file replace a second array of
+	// names and pointers. Keep the original order within each pack.
+	dest := make([]uint32, len(files))
+	for i, f := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		key := pack(f)
+		dest[i] = uint32(positions[key])
+		positions[key]++
+	}
+	for i := range files {
+		for int(dest[i]) != i {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			j := dest[i]
+			files[i], files[j] = files[j], files[i]
+			dest[i], dest[j] = dest[j], dest[i]
+		}
+	}
+	return ctx.Err()
 }

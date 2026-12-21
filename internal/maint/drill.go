@@ -71,18 +71,13 @@ func RestoreDrill(ctx context.Context, s store.Store, v *vault.Vault, cache, hos
 }
 
 func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id string, job model.Job, workers int, sql SQLDrill) (err error) {
-	snap, err := engine.ReadSnapshot(ctx, s, v, id)
+	// Exercise the same paged manifest and authenticated index lookup as
+	// a full restore. A drill must not assemble the manifest a second time.
+	snap, entries, err := readRestoreTree(ctx, s, v, id, workers, false, nil)
 	if err != nil {
 		return err
 	}
-	c, err := readSelectedCatalog(ctx, s, v, cache, snap, workers)
-	if err != nil {
-		c, err = readCatalog(ctx, s, v, workers)
-	}
-	if err != nil {
-		return err
-	}
-	entries, err := c.validateEntries(snap)
+	c, err := restoreCatalog(ctx, s, v, snap, entries, cache, workers, false)
 	if err != nil {
 		return err
 	}
@@ -99,7 +94,7 @@ func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id stri
 			if e.Kind != "file" && e.Kind != "dir" {
 				continue
 			}
-			info, err := root.Lstat(outputs[path])
+			info, err := root.Lstat(restoreName(outputs, path))
 			if err != nil {
 				return err
 			}
@@ -132,7 +127,7 @@ func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id stri
 		if e := entries[name]; e == nil || e.Kind != "file" || e.Size == 0 || len(entries) != 1 {
 			return errors.New("expected a single SQL dump")
 		}
-		f, err := root.Open(outputs[name])
+		f, err := root.Open(restoreName(outputs, name))
 		if err != nil {
 			return err
 		}

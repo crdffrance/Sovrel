@@ -91,12 +91,16 @@ type Options struct {
 	CacheProgress           func(done, total int) // authenticated index count, not source bytes
 	Progress                func(Stats)
 	PaceSource              func(context.Context, int) error
+	BackgroundEstimate      bool        // an optional parallel count may yield to the real backup
 	SourceScanned           func(Stats) // complete file walk, before draining uploads
 	BeforeCommit            func()
 	Debug                   func(string)
 	Dump                    func(context.Context, Job, func(io.Reader, time.Time) error) error
 }
 type Stats struct {
+	CacheHitFiles                       int64  `json:"cache_hit_files,omitempty"`
+	SourceReadFiles                     int64  `json:"source_read_files,omitempty"`
+	DiskBusyPercent                     int64  `json:"disk_busy_percent,omitempty"`
 	TransientOmissions, DeniedOmissions int64  `json:"-"`
 	Files                               int64  `json:"files"`
 	SkippedLockedFiles                  int64  `json:"skipped_locked_files,omitempty"`

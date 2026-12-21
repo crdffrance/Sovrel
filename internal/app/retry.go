@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -156,12 +157,20 @@ func (t *transferStore) retry(ctx context.Context, action func(store.Store) erro
 	return err
 }
 func (t *transferStore) Get(ctx context.Context, key string) (data []byte, err error) {
+	var attempt store.ReadAttempt
+	retried := false
 	err = t.retry(ctx, func(s store.Store) error {
 		var e error
 		started := time.Now()
-		data, e = s.Get(ctx, key)
-		if e == nil {
-			t.window.sample(false, len(data), time.Since(started))
+		data, e = attempt.Get(ctx, s, key)
+		if e != nil {
+			retried = true
+		} else if !retried {
+			if t.window != nil && t.window.s3 && strings.HasPrefix(key, "indexes/") {
+				t.window.sampleIndex(len(data), time.Since(started))
+			} else {
+				t.window.sample(false, len(data), time.Since(started))
+			}
 		}
 		return e
 	})
@@ -190,6 +199,15 @@ func (t *transferStore) PutNew(ctx context.Context, key string, data []byte) err
 		}
 		return err
 	})
+}
+
+// PreferPageRead is never forwarded through a mirror. Reconnection
+// validates and reinstates the original topology before resuming I/O.
+func (t *transferStore) PreferPageRead() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	hint, ok := t.current.(interface{ PreferPageRead() bool })
+	return ok && t.aborted == nil && hint.PreferPageRead()
 }
 
 // RequiresReplicaRepair distinguishes a real mirror from the no-op Ensure

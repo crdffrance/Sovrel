@@ -237,6 +237,23 @@ func reuseSummary(st model.Stats) string {
 	return fmt.Sprintf("reused %s (dedup %s)", readableBytes(st.ReusedBytes), rate)
 }
 
+func sourceReadSummary(st model.Stats) string {
+	total := st.CacheHitFiles + st.SourceReadFiles
+	if total == 0 {
+		return ""
+	}
+	pct := 100 * float64(st.CacheHitFiles) / float64(total)
+	ratio := fmt.Sprintf("%.1f%%", pct)
+	if st.SourceReadFiles > 0 && pct > 99.9 {
+		ratio = ">99.9%"
+	}
+	details := fmt.Sprintf("cache %d/%d (%s)  read %d file%s (%s)  metadata sent %s", st.CacheHitFiles, total, ratio, st.SourceReadFiles, pluralSuffix(st.SourceReadFiles), readableBytes(st.ReadBytes), readableBytes(st.MetadataBytes))
+	if st.DiskBusyPercent > 0 {
+		details += fmt.Sprintf("  cache disk %d%% busy", st.DiskBusyPercent)
+	}
+	return details
+}
+
 func (p *backupProgress) log(format string, args ...any) {
 	if p.logLine != nil {
 		p.logLine(format, args...)
@@ -292,6 +309,9 @@ func (p *backupProgress) update(st model.Stats) {
 		if _, label := p.projection(st, p.last); label != "" {
 			phase += " " + label
 		}
+		if detail := sourceReadSummary(st); detail != "" {
+			rate += " · " + detail
+		}
 		p.log("Backup %s: %s  %s processed  %s  %s  uploaded %s (%s)", p.job, phase, progress, files, reuseSummary(st), readableBytes(st.UploadedBytes), rate)
 		return
 	}
@@ -337,6 +357,14 @@ func (p *backupProgress) liveLine(st model.Stats, columns int, phase, progress, 
 		}
 		body += "  " + speed
 	}
+	if detail := sourceReadSummary(st); detail != "" {
+		for _, piece := range strings.Split(detail, "  ") {
+			if !fits(len(body) + 2 + len(piece)) {
+				break
+			}
+			body += "  " + piece
+		}
+	}
 	if st.PackWait == 0 && st.CurrentPath != "" {
 		path := st.CurrentPath
 		if p.redact != nil {
@@ -369,6 +397,9 @@ func (p *backupProgress) finish(success bool, st model.Stats) {
 		fmt.Fprint(p.out, "\r\033[2K")
 	}
 	p.lineActive = false
+	if detail := sourceReadSummary(st); success && detail != "" {
+		p.log("Source files · %s", detail)
+	}
 }
 
 func fileProgressLog(ctx context.Context, journal *runLog, phase OperationPhase, label, unit string) func(done, total int) {

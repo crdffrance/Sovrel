@@ -99,6 +99,23 @@ func (v *Vault) ID(domain string, b []byte) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
+// BatchID returns a sequential ID function for one domain. Each call
+// starts a separate HMAC, with the same label and key as ID. Keep the
+// function local to one batch and one goroutine.
+func (v *Vault) BatchID(domain string) func([]byte) string {
+	mac := hmac.New(sha256.New, v.idKey)
+	label := sha256.Sum256([]byte(domain))
+	var digest [sha256.Size]byte
+	return func(b []byte) string {
+		mac.Reset()
+		mac.Write(label[:])
+		mac.Write(b)
+		var id [sha256.Size * 2]byte
+		hex.Encode(id[:], mac.Sum(digest[:0]))
+		return string(id[:])
+	}
+}
+
 func newAEAD(secret []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(secret)
 	if err != nil {

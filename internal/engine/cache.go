@@ -26,6 +26,15 @@ import (
 // completed, authenticated packs are registered. File hints are never enough
 // to skip reading a source: all their chunks must also be present.
 type cache struct {
+	recent                         recentChunks
+	filter                         chunkFilter
+	noLegacyHints                  bool
+	staged                         []stagedHint
+	nextTuning                     time.Time
+	cacheBudget                    int
+	cursor                         hintCursor
+	group                          *hintPage
+	livePacks                      map[string]bool
 	prefetched                     map[string]*cachedFile
 	batchChunks                    map[string]string
 	fileWrites                     []any
@@ -181,13 +190,9 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 	db.SetMaxOpenConns(1)
 	memory := parallel.MemoryBudget()
 	c := &cache{db: db, residentLimit: residentLimit(memory)}
-	// Keep frequently accessed B-tree pages resident for large, randomly
-	// keyed file indexes. This connection-local hint changes no durable settings.
-	if kib := min(memory/(64*1024), uint64(64*1024)); kib > 2048 {
-		if _, e = db.ExecContext(ctx, fmt.Sprintf("PRAGMA cache_size=-%d", kib)); e != nil {
-			db.Close()
-			return nil, e
-		}
+	if e = c.tuneCache(ctx, db, time.Now(), memory); e != nil {
+		db.Close()
+		return nil, e
 	}
 	if _, e = db.ExecContext(ctx, `
  PRAGMA journal_mode=WAL;
@@ -231,6 +236,15 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 	if e = c.tx.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM files)").Scan(&c.cold); e != nil {
 		c.close()
 		return nil, e
+	}
+	// All individual file hints are keyed by lowercase hex IDs. Find
+	// whether any exist with a bounded index seek, even on huge trees.
+	// Avoid randomly probing for legacy entries in page-only caches.
+	if !c.cold {
+		if e = c.tx.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM files WHERE id < 'g1:')").Scan(&c.noLegacyHints); e != nil {
+			c.close()
+			return nil, e
+		}
 	}
 	return c, nil
 }
@@ -277,6 +291,9 @@ func (c *cache) checkpointDue() bool {
 }
 
 func (c *cache) checkpoint(ctx context.Context) error {
+	if err := c.flushHints(ctx, nil); err != nil {
+		return err
+	}
 	if c.unsavedPacks == 0 && c.unsavedFiles == 0 {
 		return nil
 	}
@@ -284,6 +301,11 @@ func (c *cache) checkpoint(ctx context.Context) error {
 		return cacheError(ctx, err)
 	}
 	c.unsavedPacks, c.unsavedChunks, c.unsavedFiles = 0, 0, 0
+	if !time.Now().Before(c.nextTuning) {
+		if err := c.tuneCache(ctx, c.db, time.Now(), parallel.MemoryBudget()); err != nil {
+			return cacheError(ctx, err)
+		}
+	}
 	return cacheError(ctx, c.begin(ctx))
 }
 
@@ -349,7 +371,7 @@ func (c *cache) has(ctx context.Context, id string) (bool, error) {
 		return pack != "", nil
 	}
 	c.probes++
-	if c.small == nil && (c.probes == 2048 || c.probes == 32768) {
+	if c.small == nil && len(c.filter.words) == 0 && (c.probes == 2048 || c.probes == 32768) {
 		if err := c.warmIndex(ctx); err != nil {
 			return false, err
 		}
@@ -360,6 +382,9 @@ func (c *cache) has(ctx context.Context, id string) (bool, error) {
 			return found, nil
 		}
 	}
+	if c.filter.absent(id) {
+		return false, nil
+	}
 	var one int
 	e := c.known.QueryRowContext(ctx, id).Scan(&one)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -368,6 +393,16 @@ func (c *cache) has(ctx context.Context, id string) (bool, error) {
 	return e == nil, e
 }
 func (c *cache) register(ctx context.Context, id string, index map[string]int64) error {
+	if err := c.registerIndex(ctx, id, index); err != nil {
+		return err
+	}
+	// The upload and its readback succeeded, as did local registration.
+	// Importing unrelated remote indexes should never populate this window.
+	c.recent.remember(id, index)
+	return nil
+}
+
+func (c *cache) registerIndex(ctx context.Context, id string, index map[string]int64) error {
 	if len(index) < 16 {
 		for chunk := range index {
 			if _, err := c.add.ExecContext(ctx, chunk, id); err != nil {
@@ -399,22 +434,12 @@ func (c *cache) register(ctx context.Context, id string, index map[string]int64)
 			}
 		}
 	}
-	if c.small != nil {
-		if len(c.small)+len(index) > c.residentLimit {
-			c.small = nil
-		} else {
-			for chunk := range index {
-				key, ok := compactID(chunk)
-				if !ok {
-					c.small = nil
-					break
-				}
-				c.small[key] = struct{}{}
-			}
-		}
-	}
+	c.updateMembership(index)
 	if _, err := c.tx.ExecContext(ctx, "INSERT OR IGNORE INTO packs(id) VALUES(?)", id); err != nil {
 		return err
+	}
+	if c.livePacks != nil {
+		c.livePacks[id] = true
 	}
 	c.unsavedPacks++
 	c.unsavedChunks += len(index)
@@ -497,7 +522,11 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 	if e = rows.Close(); e != nil {
 		return e
 	}
+	c.livePacks = make(map[string]bool, len(cached))
 	for id := range cached {
+		if remote[id] {
+			c.livePacks[id] = true
+		}
 		if _, ok := remote[id]; !ok {
 			if _, e = c.tx.ExecContext(ctx, "DELETE FROM chunks WHERE pack=?", id); e != nil {
 				return e
@@ -597,56 +626,28 @@ func (c *cache) importIndexes(ctx context.Context, s store.Store, v *vault.Vault
 		result.metadata, result.verified = int64(up), int64(down)
 		return result, err
 	}
+	completed := 0
 	apply := func(i int, result indexResult) error {
 		stats.MetadataBytes += result.metadata
 		stats.VerifiedBytes += result.verified
 		if result.recovered && debug != nil {
 			debug("Recovered an index for an interrupted pack")
 		}
-		if err := c.register(ctx, ids[i], result.index); err != nil {
+		if err := c.registerIndex(ctx, ids[i], result.index); err != nil {
 			return err
 		}
-		if i+1 == len(ids) {
+		completed++
+		if completed == len(ids) {
 			if err := c.checkpoint(ctx); err != nil {
 				return err
 			}
 		}
 		if report != nil {
-			report(i+1, len(ids))
+			report(completed, len(ids))
 		}
 		return nil
 	}
-	if workers == 1 || len(ids) <= 2 {
-		return parallel.Each(ctx, workers, len(ids), fetch, apply)
-	}
-
-	// Overlap network reads with SQLite inserts. Only the caller writes
-	// SQLite and reports progress. Join the fetchers on every exit.
-	readCtx, cancel := context.WithCancel(ctx)
-	results := make(chan indexResult, 2)
-	done := make(chan error, 1)
-	go func() {
-		defer close(results)
-		done <- parallel.Each(readCtx, workers, len(ids), fetch, func(_ int, result indexResult) error {
-			select {
-			case results <- result:
-				return nil
-			case <-readCtx.Done():
-				return readCtx.Err()
-			}
-		})
-	}()
-	defer cancel()
-	i := 0
-	for result := range results {
-		if err := apply(i, result); err != nil {
-			cancel()
-			<-done
-			return err
-		}
-		i++
-	}
-	return <-done
+	return pipelineIndexes(ctx, workers, len(ids), fetch, apply)
 }
 
 type fileStamp struct {
@@ -717,6 +718,12 @@ func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileS
 }
 
 func (c *cache) saveFile(ctx context.Context, v *vault.Vault, id string, f cachedFile) error {
+	if c.group != nil && len(f.Chunks) <= 1 && f.Stat.Size <= c.group.maxSize() {
+		c.prefetched[id] = &f
+		c.group.unchanged = false
+		return nil
+	}
+	c.noLegacyHints = false
 	data, e := json.Marshal(f)
 	if e != nil {
 		return e

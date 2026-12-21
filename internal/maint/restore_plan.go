@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/filemeta"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
@@ -56,35 +55,31 @@ func RestorePathsWithProgress(ctx context.Context, s store.Store, v *vault.Vault
 	return restorePaths(ctx, s, v, id, paths, dest, cacheDir, progress, nil, workerLimit...)
 }
 
-func snapshotForSelection(snap model.Snapshot, selection string) (model.Snapshot, error) {
-	needed := make(map[string]bool)
-	found := false
-	for _, entry := range snap.Entries {
-		if entry.Path == selection {
-			found = true
-		}
-		if entry.Path == selection || strings.HasPrefix(entry.Path, selection+"/") {
-			needed[entry.Path] = true
-			if entry.Kind == "hardlink" {
-				needed[entry.Target] = true
+// Paths have already passed validPath. With many selections, lookup is
+// proportional to path depth instead of the number of selected roots.
+func restoreMatcher(paths []string) func(string) bool {
+	if len(paths) == 0 {
+		return func(string) bool { return true }
+	}
+	if len(paths) == 1 {
+		name := paths[0]
+		prefix := name + "/"
+		return func(p string) bool { return p == name || strings.HasPrefix(p, prefix) }
+	}
+	selected := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		selected[p] = true
+	}
+	return func(p string) bool {
+		for !selected[p] {
+			i := strings.LastIndexByte(p, '/')
+			if i < 0 {
+				return false
 			}
+			p = p[:i]
 		}
+		return true
 	}
-	if !found {
-		return snap, fmt.Errorf("path %q does not exist in snapshot", selection)
-	}
-	filtered := snap
-	filtered.Entries = append([]model.Entry(nil), snap.Entries...)
-	for i := range filtered.Entries {
-		entry := &filtered.Entries[i]
-		if entry.Kind == "file" && !needed[entry.Path] {
-			// Validate the full namespace while checking chunk sizes only for
-			// files that can be materialized by this selection.
-			entry.Size = 0
-			entry.Chunks = nil
-		}
-	}
-	return filtered, nil
 }
 
 func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, dest, cacheDir string, report func(RestoreProgress), workerLimit ...int) error {
@@ -109,18 +104,8 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 		}
 	}
 	selectionKey := RestoreSelectionKey(selections)
-	chosen := func(name string) bool {
-		if len(selections) == 0 {
-			return true
-		}
-		for _, selection := range selections {
-			if name == selection || strings.HasPrefix(name, selection+"/") {
-				return true
-			}
-		}
-		return false
-	}
-	snap, err := engine.ReadSnapshot(ctx, s, v, id)
+	chosen := restoreMatcher(selections)
+	snap, entries, err := readRestoreTree(ctx, s, v, id, workers, len(selections) > 0, chosen)
 	if err != nil {
 		return err
 	}
@@ -130,41 +115,9 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	if notify, _ := ctx.Value(restoreSourceKey{}).(func(string, string)); notify != nil {
 		notify(snap.Host, snap.Job)
 	}
-	var c *catalog
-	var entries map[string]*model.Entry
-	if cacheDir != "" || len(snap.Packs) > 0 {
-		selected := snap
-		if len(selections) > 0 {
-			selected = snap
-			selected.Entries = append([]model.Entry(nil), snap.Entries...)
-			neededTarget := make(map[string]bool)
-			for _, entry := range snap.Entries {
-				if chosen(entry.Path) && entry.Kind == "hardlink" {
-					neededTarget[entry.Target] = true
-				}
-			}
-			for i := range selected.Entries {
-				entry := &selected.Entries[i]
-				if entry.Kind == "file" && !chosen(entry.Path) && !neededTarget[entry.Path] {
-					entry.Size, entry.Chunks = 0, nil
-				}
-			}
-		}
-		if candidate, hintErr := readSelectedCatalog(ctx, s, v, cacheDir, selected, workers); hintErr == nil {
-			if checked, checkErr := candidate.validateEntries(selected); checkErr == nil {
-				c, entries = candidate, checked
-			}
-		}
-	}
-	if c == nil {
-		c, err = readCatalog(ctx, s, v, workers)
-		if err != nil {
-			return failIntegrity(ctx, s, v, err)
-		}
-		entries, err = c.validateEntries(snap)
-		if err != nil {
-			return failIntegrity(ctx, s, v, err)
-		}
+	c, err := restoreCatalog(ctx, s, v, snap, entries, cacheDir, workers, len(selections) > 0)
+	if err != nil {
+		return err
 	}
 	for _, selection := range selections {
 		if entries[selection] == nil {
@@ -259,6 +212,9 @@ func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 		var missed int
 		seen := map[string]bool{}
 		for i := len(names) - 1; i >= 0; i-- {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			original := names[i]
 			e := entries[original]
 			if e.Kind == "hardlink" {
@@ -268,13 +224,16 @@ func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 				continue
 			}
 			seen[e.Path] = true
-			if err := applyAttributes(root, outputNames[original], e); err != nil {
+			if err := applyAttributes(root, restoreName(outputNames, original), e); err != nil {
 				missed++
 				restoreNotice(report, fmt.Sprintf("Could not restore metadata for %q: %v", original, err))
 			}
 		}
 		partial.OmittedMetadata += missed
 		incomplete = incomplete || missed > 0
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if incomplete {
 		if cleanup := state.finish(); cleanup != nil {

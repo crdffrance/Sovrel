@@ -1,0 +1,116 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"runtime"
+	"time"
+
+	"sovrel.local/sovrel/internal/parallel"
+)
+
+// A connection-local ceiling, not a reservation. Leave memory for the OS
+// file cache, other plans and pack workers. Shrink at checkpoint boundaries.
+func cacheKiB(memory uint64) int {
+	return max(1024, min(512*1024, int(memory/(32*1024))))
+}
+func (c *cache) tuneCache(ctx context.Context, conn *sql.DB, now time.Time, memory uint64) error {
+	if now.Before(c.nextTuning) {
+		return nil
+	}
+	c.nextTuning = now.Add(10 * time.Second)
+	// SQLite uses a floor and a tolerance band. Recheck the independent
+	// Go-side membership budget even when SQLite needs no adjustment.
+	c.residentLimit = residentLimit(memory)
+	if len(c.small) > c.residentLimit {
+		c.small = nil
+	}
+	// A read-only pass may not register another pack. Release oversized
+	// negative hints at this checkpoint, even on an unchanged tree.
+	if len(c.filter.words) > 2*c.residentLimit {
+		c.filter = chunkFilter{}
+	}
+	budget := cacheKiB(memory)
+	if c.cacheBudget != 0 && budget > c.cacheBudget*3/4 && budget < c.cacheBudget*5/4 {
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA cache_size=-%d", budget)); err != nil {
+		return err
+	}
+	c.cacheBudget = budget
+	return nil
+}
+
+type resourceSample struct {
+	dev   string
+	at    time.Time
+	ticks uint64
+}
+
+func (r *resourceSample) activity(now time.Time, ticks uint64) int64 {
+	prior, elapsed := r.ticks, now.Sub(r.at).Milliseconds()
+	first := r.at.IsZero()
+	r.ticks, r.at = ticks, now
+	if first || ticks < prior || elapsed <= 0 {
+		return 0
+	}
+	return min(100, int64((ticks-prior)*100/uint64(elapsed)))
+}
+
+func adjustReaders(previous, limit int, slow, congested bool) int {
+	if congested {
+		return 1
+	}
+	if previous == 0 {
+		return limit
+	}
+	if slow {
+		return max(1, min(limit, previous/2))
+	}
+	return min(limit, previous+1)
+}
+
+// The writer owns sampling. No probing the source volume, benchmark writes
+// or timers per file. A slow read batch is a portable backpressure signal.
+func (b *writer) sampleResources() {
+	if !b.nextBudget.IsZero() && time.Until(b.nextBudget) > 0 {
+		return
+	}
+	now := time.Now()
+	budget := parallel.MemoryBudget()
+	load, busy := b.activity.sample(now, b.opt.CacheDir)
+	b.stats.DiskBusyPercent = busy
+	limit := readerLimit(cap(b.packResults), runtime.GOMAXPROCS(0), budget)
+	b.readers = adjustReaders(b.readers, limit, b.slowRead || busy >= 92, load)
+	b.slowRead = false
+	b.nextBudget = now.Add(5 * time.Second)
+}
+
+// A second walk for the ETA must not compete with the backup on a saturated
+// disk. Only the optional background inventory yields, never the main walk.
+type inventoryPacer struct {
+	activity resourceSample
+	next     time.Time
+	slow     bool
+}
+
+func (p *inventoryPacer) yield(ctx context.Context, dir string) error {
+	now := time.Now()
+	if !now.Before(p.next) {
+		pressure, busy := p.activity.sample(now, dir)
+		p.slow = pressure || busy >= 92 || parallel.MemoryBudget() < 128<<20
+		p.next = now.Add(5 * time.Second)
+	}
+	if !p.slow {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
