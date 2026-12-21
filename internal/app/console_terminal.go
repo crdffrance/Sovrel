@@ -232,7 +232,9 @@ func (f *cliFeed) progress(p *backupProgress, st model.Stats) {
 			size = "~" + size
 		}
 	}
-	f.emit("INFO", "progress", p.job, pct(), readableBytes(n), size, fmt.Sprint(st.Files), readableBytes(st.UploadedBytes), sqlRate(st.UploadedBytes, max(time.Second, now.Sub(p.start))))
+	projection := p.project(st, now)
+	n, total = projection.Done, projection.Total
+	f.emit("INFO", "progress", p.job, pct(), readableBytes(st.ProcessedBytes), size, fmt.Sprint(st.Files), readableBytes(st.UploadedBytes), sqlRate(st.UploadedBytes, max(time.Second, now.Sub(p.start))))
 }
 
 func (f *cliFeed) awaitPairing(ctx context.Context) bool {

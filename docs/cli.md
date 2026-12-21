@@ -225,15 +225,15 @@ When Sovrel synchronizes repository indexes, it prints the final count before sc
 
 Here, Sovrel has reused all 8 GiB processed so far. The job is still running. **Wait for `Snapshot saved`** to confirm the new restore point, and check for warnings about omitted files. The `dedup` percentage divides reused bytes by the sum of reused and new bytes before compression. It starts at `--` until there is data to measure. SQL backups show this figure in the transfer details. On narrow terminals the CLI prioritizes the phase and reuse counters over speeds and file names.
 
-With a previous inventory, the CLI estimates progress and time remaining as the backup runs.
+With an inventory, the CLI estimates progress and time remaining as the backup runs. For a single large tree of small files, the label `files` means the percentage uses file counts. The separate `dedup` figure measures reused data.
 
 ```text
-[==========>       ] ~56.25%  ETA ~12s Backing up  72.0 MiB / ~128.0 MiB  1152/~2048 files  reused 0 B (dedup 0%)  sent 64.0 MiB
+[==========>       ] Overall ~56.25% files  ETA ~12s Backing up  72.0 MiB / ~128.0 MiB  9216/~16384 files  reused 72.0 MiB (dedup 100%)  sent 0 B
 ```
 
-The percentage tracks logical source bytes, falling back to file counts for an inventory of empty files. The ETA uses recent progress, including reuse, and allows for data awaiting upload and verification. It disappears when progress stalls or the source outgrows its estimate. For a batch of file jobs with known sizes, `Overall` includes the other jobs. With mixed job types or unknown sizes, the CLI reports the current job. Only a saved restore point earns a completed bar.
+Other inventories use logical bytes when available. The ETA uses recent progress, including reuse, and allows for data awaiting upload and verification. It disappears when progress stalls or the source outgrows its estimate. For a batch of file jobs with known sizes, `Overall` includes the other jobs. With mixed job types or unknown sizes, the CLI reports the current job. Only a saved restore point earns a completed bar.
 
-**After an interruption**, rerun the same backup command. A completed file inventory is saved locally even if the transfer fails. If the first walk stopped before producing totals, the retry starts immediately and counts metadata in the background. The percentage appears once a complete estimate is available. These counts never authorize skipping files. See [how progress estimates work](backup-throughput.md#reading-progress).
+**After an interruption**, rerun the same backup command. A completed file inventory is saved locally even if the transfer fails. If the first walk stopped before producing totals, the retry starts immediately and counts files in the background. The percentage appears once a complete estimate is available. These counts never authorize skipping files. See [how progress estimates work](backup-throughput.md#reading-progress).
 
 For file backups, `files/s` counts recently processed files. The `processed` rate includes reused data. The `sent` rate counts uploaded content, which can stay at zero for unchanged data. Neither rate measures link capacity. See [large file trees and performance tests](backup-throughput.md).
 

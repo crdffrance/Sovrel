@@ -71,6 +71,10 @@ func (inv fileInventory) prepare(ctx context.Context, opt model.Options, job mod
 		}
 	}
 	if prev.Files > 0 || prev.Bytes > 0 {
+		if prev.Bytes == 0 {
+			inv.log.info("Using previous inventory for %s: about %d files.", job.Name, prev.Files)
+			return prev
+		}
 		inv.log.info("Using previous inventory for %s: %d file%s, about %s.", job.Name, prev.Files, pluralSuffix(prev.Files), readableBytes(prev.Bytes))
 	} else if !prev.Pending {
 		// If we lose power before finishing the first walk, the next run
@@ -80,17 +84,41 @@ func (inv fileInventory) prepare(ctx context.Context, opt model.Options, job mod
 	return prev
 }
 
-// Only a retry with no complete inventory needs an extra metadata walk.
-// Limit it to one reader and join it before finalizing or leaving the job.
+const largeInventory = 4096
+
+// A retry can use the full, paced estimator on platforms or selections
+// without cheap directory counts. First runs never add a second stat walk.
 func (inv fileInventory) rebuild(ctx context.Context, opt model.Options, job model.Job, p *backupProgress) func() {
+	return inv.count(ctx, opt, job, p, true)
+}
+
+func (inv fileInventory) count(ctx context.Context, opt model.Options, job model.Job, p *backupProgress, retry bool) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	opt.Workers = 1
 	opt.BackgroundEstimate = true
-	inv.log.info("Previous inventory interrupted. Counting files in the background while backing up %s...", job.Name)
+	if retry {
+		inv.log.info("Previous inventory interrupted. Counting files in the background while backing up %s...", job.Name)
+	}
 	go func() {
 		defer close(done)
-		e, err := inv.scan(ctx, opt, job)
+		files, ok, err := engine.EstimateFileCount(ctx, opt, job)
+		if ctx.Err() != nil {
+			return
+		}
+		var e progressEstimate
+		switch {
+		case err != nil:
+			// A failed listing cannot supply a denominator.
+		case ok && files >= largeInventory:
+			e.Files = files
+			inv.save(e)
+			inv.log.info("Estimated %d files for %s. Progress is based on file count.", files, job.Name)
+		case retry:
+			e, err = inv.scan(ctx, opt, job)
+		default:
+			return
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				inv.log.warn("Background size estimate unavailable: %v", err)

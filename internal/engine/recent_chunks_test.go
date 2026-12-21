@@ -247,7 +247,8 @@ func TestLegacyHintFallbackAndMigration(t *testing.T) {
 	if _, err = c.tx.Exec("DELETE FROM files"); err != nil {
 		t.Fatal(err)
 	}
-	for id, row := range page.rows {
+	for i, row := range page.rows {
+		id := fmt.Sprintf("%x", page.raw[i*hintRecordBytes:][:32])
 		if err = c.saveFile(ctx, f.vault, id, row.file); err != nil {
 			t.Fatal(err)
 		}

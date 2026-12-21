@@ -120,6 +120,7 @@ func (b *writer) reportWait(force bool, wait time.Duration) {
 	if b.opt.Progress != nil && (force || time.Since(b.lastReport) >= time.Second) {
 		sample := b.stats
 		sample.PackWait = wait
+		sample.PendingChunks = int64(len(b.pending) + len(b.queued))
 		if u, ok := b.s.(*uploadTiming); ok {
 			u.mu.Lock()
 			sample.UploadedBytes, sample.UploadTime = u.sent, u.elapsed
@@ -949,7 +950,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 				}
 			}
 			if e == nil && opt.SourceScanned != nil {
-				opt.SourceScanned(b.stats)
+				sample := b.stats
+				sample.PendingChunks = int64(len(b.pending) + len(b.queued))
+				opt.SourceScanned(sample)
 			}
 		}
 	}
@@ -997,6 +1000,11 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 			// Evict disposable hints only after the new restore point is committed.
 			if _, e := c.db.ExecContext(ctx, "DELETE FROM files WHERE id IN (SELECT id FROM files WHERE saved<unixepoch()-90*86400 ORDER BY saved LIMIT 4096)"); e != nil && opt.Warning != nil {
 				opt.Warning("Could not expire old local file hints: " + e.Error())
+			}
+			if c.separatePages {
+				if _, e := c.db.ExecContext(ctx, "DELETE FROM file_pages WHERE id IN (SELECT id FROM file_pages WHERE saved<unixepoch()-90*86400 ORDER BY saved LIMIT 4096)"); e != nil && opt.Warning != nil {
+					opt.Warning("Could not expire old local file pages: " + e.Error())
+				}
 			}
 			if err := b.saveChanges(); err != nil && opt.Warning != nil {
 				opt.Warning("Could not save change baseline: " + err.Error())

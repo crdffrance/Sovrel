@@ -22,6 +22,14 @@ const smallBatchSize = 128
 const smallFileLimit = 64 << 10
 const smallBatchBytes = smallBatchSize * smallFileLimit
 
+// Single-writer workspace. Keep only the bounded containers between
+// batches, never source buffers or results from a previous lookup.
+type smallScratch struct {
+	reads  []smallRead
+	files  map[string]*cachedFile
+	chunks map[string]string
+}
+
 type smallRead struct {
 	key    string
 	stamp  fileStamp
@@ -79,8 +87,19 @@ func (c *cache) prefetchFiles(ctx context.Context, v *vault.Vault, args []any) e
 	return rows.Err()
 }
 
+// When every row is present in its original slot with a live pack,
+// beginHints has already populated the entire chunk lookup window.
+func allSerial(reads []smallRead) bool {
+	for i := range reads {
+		if !reads[i].serial {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *cache) prefetchChunks(ctx context.Context, reads []smallRead) error {
-	if c.small != nil {
+	if c.small != nil || c.group != nil && c.group.unchanged && allSerial(reads) {
 		return nil
 	}
 	if c.batchChunks == nil {
@@ -201,8 +220,19 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 	}
 	b.sampleResources()
 	c := b.cache
-	defer func() { c.group = nil; c.prefetched = nil; c.batchChunks = nil; c.fileWrites = nil }()
-	reads := make([]smallRead, len(items))
+	if cap(c.scratch.reads) < len(items) {
+		c.scratch.reads = make([]smallRead, smallBatchSize)
+	}
+	reads := c.scratch.reads[:len(items)]
+	defer func() {
+		clear(reads)
+		clear(c.scratch.files)
+		clear(c.scratch.chunks)
+		c.group = nil
+		c.prefetched = nil
+		c.batchChunks = nil
+		c.fileWrites = nil
+	}()
 	// ID consumes its input synchronously. Reuse the host prefix and path
 	// buffer within this batch, retaining only the complete keyed IDs.
 	key := []byte(b.opt.Host + "\x00")

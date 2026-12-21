@@ -273,3 +273,164 @@ func TestMixedBatchCache(t *testing.T) {
 		t.Fatal("accepted altered cache data")
 	}
 }
+
+func TestLegacyPagePromotionAndRollback(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t)
+	f.opt.StreamManifest = true
+	for i := range 2 * smallBatchSize {
+		write(t, filepath.Join(f.source, fmt.Sprintf("tiny-%04d", i)), []byte(fmt.Sprint(i)))
+	}
+	_, _ = f.backup(t)
+	open := func() *cache {
+		c, err := openCache(ctx, f.store, f.vault, f.opt, &model.Stats{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.close)
+		return c
+	}
+	c := open()
+	if c.separatePages {
+		t.Fatal("new cache uses wide keys")
+	}
+	_, err := c.tx.ExecContext(ctx, "ALTER TABLE files RENAME TO fresh; CREATE TABLE files(id TEXT PRIMARY KEY, entry BLOB NOT NULL, saved INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;INSERT INTO files SELECT id,entry,saved FROM fresh;DROP TABLE fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	c.close()
+	c = open()
+	var key string
+	if err = c.tx.QueryRow("SELECT id FROM files WHERE id LIKE 'g1:%' LIMIT 1").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	check := func(c *cache, old, fresh int) {
+		t.Helper()
+		var a, b int
+		if err := c.tx.QueryRow("SELECT (SELECT count(*) FROM files WHERE id>= 'g1:'),(SELECT count(*) FROM file_pages)").Scan(&a, &b); err != nil || a != old || b != fresh {
+			t.Fatal(a, b, err)
+		}
+	}
+	read := func(c *cache, left int) {
+		t.Helper()
+		c.promotion.next = time.Now().Add(time.Hour)
+		c.promotion.left = left
+		page, err := c.loadHints(ctx, f.vault, key)
+		if err != nil || len(page.rows) != smallBatchSize {
+			t.Fatal(err, page)
+		}
+	}
+	if !c.oldPages || !c.separatePages || c.cold {
+		t.Fatal("legacy hints missing")
+	}
+	read(c, 0)
+	check(c, 2, 0)
+	read(c, 1)
+	check(c, 1, 1)
+	c.close() // cancellation before commit must leave the original intact
+	c = open()
+	check(c, 2, 0)
+	read(c, 1)
+	if err = c.tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	c.close()
+	c = open()
+	check(c, 1, 1)
+	if _, err = c.tx.Exec("UPDATE files SET entry=zeroblob(128)"); err != nil {
+		t.Fatal(err)
+	}
+	var corrupt string
+	if err = c.tx.QueryRow("SELECT id FROM files LIMIT 1").Scan(&corrupt); err != nil {
+		t.Fatal(err)
+	}
+	c.promotion.next = time.Now().Add(time.Hour)
+	c.promotion.left = 1
+	if _, err = c.loadHints(ctx, f.vault, corrupt); err == nil {
+		t.Fatal("moved unauthenticated data")
+	}
+	check(c, 1, 1)
+	c.close()
+	_, st := f.backup(t)
+	if st.CacheHitFiles != 2*smallBatchSize || st.ReadBytes != 0 || st.UploadedBytes != 0 {
+		t.Fatal(st)
+	}
+	write(t, filepath.Join(f.source, "tiny-0000"), []byte("changed"))
+	_, st = f.backup(t)
+	if st.SourceReadFiles != 1 || st.ReadBytes != 7 {
+		t.Fatal(st)
+	}
+	_, st = f.backup(t)
+	if st.SourceReadFiles != 0 || st.CacheHitFiles != 2*smallBatchSize {
+		t.Fatal(st)
+	}
+}
+
+func TestHintLookupOnlyIndexesDisplacedRows(t *testing.T) {
+	p := &hintPage{raw: make([]byte, 2*hintRecordBytes), rows: []hintRow{{}, {index: 1}}}
+	p.raw[hintRecordBytes+31] = 1
+	a, b := fmt.Sprintf("%064x", 0), fmt.Sprintf("%064x", 1)
+	if p.lookup(0, a) != &p.rows[0] || p.lookup(1, b) != &p.rows[1] || p.byID != nil {
+		t.Fatal("aligned page built an index")
+	}
+	if p.lookup(0, b) != &p.rows[1] || p.lookup(1, a) != &p.rows[0] || p.byID == nil {
+		t.Fatal("displaced rows not found")
+	}
+	if p.lookup(2, fmt.Sprintf("%064x", 2)) != nil || p.lookup(0, "bad") != nil {
+		t.Fatal("matched incorrect ID")
+	}
+}
+
+func TestHintAcrossManifestAndCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t)
+	c, err := openCache(ctx, f.store, f.vault, f.opt, &model.Stats{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	c.cold = false
+	const key = "g1:split"
+	c.group = &hintPage{key: key}
+	c.prefetched = make(map[string]*cachedFile)
+	reads := make([]smallRead, 2)
+	var chunks, packs [2]string
+	for i := range reads {
+		reads[i].key = fmt.Sprintf("%064x", 10+i)
+		chunks[i] = fmt.Sprintf("%064x", 20+i)
+		packs[i] = fmt.Sprintf("%064x", 30+i)
+		c.prefetched[reads[i].key] = &cachedFile{Stat: fileStamp{Size: 1, Inode: uint64(i + 1)}, Chunks: []string{chunks[i]}}
+	}
+	if err = c.saveHints(ctx, f.vault, reads); err != nil {
+		t.Fatal(err)
+	}
+	c.livePacks = map[string]bool{packs[0]: true}
+	if err = c.flushHints(ctx, map[string]string{chunks[0]: packs[0]}); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.checkpoint(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check := func(expected string) {
+		t.Helper()
+		p, e := c.loadHints(ctx, f.vault, key)
+		if e != nil || len(p.rows) != 2 || p.rows[0].pack != packs[0] || p.rows[1].pack != expected {
+			t.Fatalf("incorrect cached locations: %+v %v", p, e)
+		}
+	}
+	check("")
+	if c.stagedRows != 2 || len(c.staged) != 1 {
+		t.Fatal("dropped half-resolved group")
+	}
+	c.livePacks[packs[1]] = true
+	if err = c.flushHints(ctx, map[string]string{chunks[1]: packs[1]}); err != nil {
+		t.Fatal(err)
+	}
+	check(packs[1])
+	if c.stagedRows != 0 || len(c.staged) != 0 {
+		t.Fatal("retained resolved group")
+	}
+}

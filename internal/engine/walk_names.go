@@ -90,6 +90,9 @@ func (s sourceDirectoryFS) children(root *os.Root, rel string, info os.FileInfo,
 		}
 		return visit(path, fs.FileInfoToDirEntry(item), nil)
 	}
+	if s.countOnly && list == "." {
+		return s.countChildren(f, dir, prefix, consume, visit)
+	}
 	if list != "." {
 		// Very deep paths use the original eager listing, with stats
 		// pinned to the same descriptor as the read. Close it before
