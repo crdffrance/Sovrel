@@ -187,12 +187,29 @@ func validID(s string) bool {
 	return true
 }
 
+func recordSpan(s store.Store, phase string) func() {
+	u, ok := s.(*uploadTiming)
+	if !ok || u.stages == nil {
+		return func() {}
+	}
+	start := time.Now()
+	return func() {
+		u.mu.Lock()
+		u.stages[phase] += time.Since(start)
+		u.mu.Unlock()
+	}
+}
+
 func getObject(ctx context.Context, s store.Store, v *vault.Vault, key string) ([]byte, int, error) {
+	stop := recordSpan(s, "repository_read")
 	b, e := s.Get(ctx, key)
+	stop()
 	if e != nil {
 		return nil, 0, e
 	}
+	stop = recordSpan(s, "open")
 	out, e := v.Open(key, b)
+	stop()
 	if e != nil {
 		return nil, len(b), fmt.Errorf("open %s: %w", key, e)
 	}
@@ -216,7 +233,9 @@ func checkedRead(ctx context.Context, s store.Store, v *vault.Vault, key string)
 // Round-trip every new object. An immutable object left by an interrupted
 // attempt is reusable only after authenticating its actual stored contents.
 func putChecked(ctx context.Context, s store.Store, v *vault.Vault, key string, plain []byte) (uploaded, checked int, err error) {
+	stop := recordSpan(s, "seal")
 	b, e := v.Seal(key, plain)
+	stop()
 	if e != nil {
 		return 0, 0, e
 	}
@@ -335,7 +354,9 @@ func parsePack(v *vault.Vault, data []byte, id string) (map[string][]byte, error
 }
 
 func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte, profile string, stats *model.Stats) (string, map[string]int64, error) {
+	stop := recordSpan(s, "pack_encode_compress")
 	pack, index, saved, e := encodePack(v, chunks, profile)
+	stop()
 	if e != nil {
 		return "", nil, e
 	}

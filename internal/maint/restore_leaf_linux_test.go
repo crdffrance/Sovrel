@@ -215,7 +215,12 @@ func TestLeafRecovery(t *testing.T) {
 }
 
 func TestLeafPlanning(t *testing.T) {
-	r, s, names, entries := leafFixture(t, syncWindow)
+	for _, width := range []int{syncWindow, 8192} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) { checkLeafPlanning(t, width) })
+	}
+}
+func checkLeafPlanning(t *testing.T, width int) {
+	r, s, names, entries := leafFixture(t, width)
 	for _, name := range names {
 		e := *entries[name]
 		e.Path = "tree/extra/" + path.Base(name)
@@ -238,7 +243,7 @@ func TestLeafPlanning(t *testing.T) {
 		t.Helper()
 		plan, count, err := r.planLeaves(t.Context(), s, names, outputs, entries)
 		leafOK(t, err)
-		if len(plan) != want || count != want*syncWindow {
+		if len(plan) != want || count != want*width {
 			t.Fatalf("planned %d directories and %d files", len(plan), count)
 		}
 	}

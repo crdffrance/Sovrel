@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,11 +29,18 @@ import (
 // Timed only in debug mode on the ordered cache writer. Registration
 // includes any nested checkpoints, so these spans must not be summed.
 type cacheTiming struct {
+	smallReads                                time.Duration
+	hintBytes, deltaBytes, deltas             int64
 	batches, keys, packs, chunks, checkpoints int64
 	lookup, registration, checkpoint          time.Duration
 }
 
 type cache struct {
+	member                             membership
+	packed, textIndex                  bool
+	denseInsert, denseHas              *sql.Stmt
+	hasDeltas                          bool
+	deltaLookup, deltaSave             *sql.Stmt
 	timing                             *cacheTiming
 	promotion                          pagePromotion
 	scratch                            smallScratch
@@ -110,10 +116,14 @@ func CachedChunkPacks(ctx context.Context, cacheDir string, v *vault.Vault, chun
 		return nil, err
 	}
 	defer tx.Rollback()
-	return chunkPacks(ctx, tx, chunks, result)
+	c := cache{tx: tx, textIndex: true}
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='packed' AND type='table')").Scan(&c.packed); err != nil {
+		return nil, err
+	}
+	return c.chunkPacks(ctx, chunks, result)
 }
 
-func chunkPacks(ctx context.Context, tx *sql.Tx, chunks []string, result map[string]string) (map[string]string, error) {
+func (c *cache) chunkPacks(ctx context.Context, chunks []string, result map[string]string) (map[string]string, error) {
 	for batch := range slices.Chunk(chunks, 256) {
 		args := make([]any, 0, len(batch))
 		for _, id := range batch {
@@ -124,7 +134,7 @@ func chunkPacks(ctx context.Context, tx *sql.Tx, chunks []string, result map[str
 		if len(args) == 0 {
 			continue
 		}
-		if err := loadChunkPacks(ctx, tx, args, result); err != nil {
+		if err := c.lookupPacks(ctx, args, result); err != nil {
 			return nil, err
 		}
 		for _, id := range batch {
@@ -143,18 +153,7 @@ func loadChunkPacks(ctx context.Context, tx *sql.Tx, args []any, result map[stri
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, pack string
-		if err := rows.Scan(&id, &pack); err != nil {
-			return err
-		}
-		if !validID(pack) {
-			return fmt.Errorf("invalid cached pack ID")
-		}
-		result[id] = pack
-	}
-	return rows.Err()
+	return scanLocations(rows, result)
 }
 
 func placeholders(n int) string { return strings.Repeat("?,", n-1) + "?" }
@@ -206,8 +205,8 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 	}
 	db.SetMaxOpenConns(1)
 	memory := parallel.MemoryBudget()
-	c := &cache{db: db, residentLimit: residentLimit(memory), promotion: pagePromotion{dir: dir}}
-	if opt.Debug != nil {
+	c := &cache{member: membership{vault: v}, db: db, residentLimit: residentLimit(memory), promotion: pagePromotion{dir: dir}}
+	if opt.Debug != nil || opt.Timings != nil {
 		c.timing = &cacheTiming{}
 	}
 	if e = c.tuneCache(ctx, db, time.Now(), memory); e != nil {
@@ -215,7 +214,11 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 		return nil, e
 	}
 	if _, e = db.ExecContext(ctx, `
- PRAGMA journal_mode=WAL;
+ PRAGMA journal_mode=WAL;`+packedSchema+`
+ CREATE TABLE IF NOT EXISTS page_placement(id TEXT PRIMARY KEY,data BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS membership(part INTEGER PRIMARY KEY,generation TEXT NOT NULL,data BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS hint_deltas(id TEXT PRIMARY KEY, entry BLOB NOT NULL,saved INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS hint_delta_age ON hint_deltas(saved);
  CREATE TABLE IF NOT EXISTS change_index(id TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS change_pages(job TEXT NOT NULL,part INTEGER NOT NULL,data BLOB NOT NULL,PRIMARY KEY(job,part)) WITHOUT ROWID;
  CREATE TABLE IF NOT EXISTS packs(id TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -254,6 +257,10 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 		return nil, e
 	}
 	if e = c.begin(ctx); e != nil {
+		c.close()
+		return nil, e
+	}
+	if e = c.tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM hint_deltas)").Scan(&c.hasDeltas); e != nil {
 		c.close()
 		return nil, e
 	}
@@ -305,6 +312,10 @@ func (c *cache) begin(ctx context.Context) error {
 		ptr **sql.Stmt
 		q   string
 	}{
+		{&c.denseInsert, packedValues(chunkBatch)},
+		{&c.denseHas, "SELECT 1 FROM packed WHERE id=unhex(?) LIMIT 1"},
+		{&c.deltaLookup, "SELECT CASE WHEN length(entry)<=? THEN entry END FROM hint_deltas WHERE id=?"},
+		{&c.deltaSave, "INSERT OR REPLACE INTO hint_deltas(id,entry,saved) VALUES(?,?,unixepoch())"},
 		{&c.legacyLookup, "SELECT CASE WHEN length(entry)<=? THEN entry END FROM files WHERE id=?"},
 		{&c.known, "SELECT 1 FROM chunks WHERE id=? LIMIT 1"},
 		{&c.lookup, "SELECT entry FROM files WHERE id=?"},
@@ -386,6 +397,9 @@ func compactID(id string) (key [32]byte, ok bool) {
 }
 
 func (c *cache) warmIndex(ctx context.Context) error {
+	if c.packed {
+		return nil
+	}
 	// Count before allocating. Do not warm a large database for short jobs.
 	var count int
 	limit := c.residentLimit
@@ -438,10 +452,19 @@ func (c *cache) has(ctx context.Context, id string) (bool, error) {
 			return found, nil
 		}
 	}
-	if c.filter.absent(id) {
+	if c.absent(ctx, id) {
 		return false, nil
 	}
 	var one int
+	if c.packed {
+		e := c.denseHas.QueryRowContext(ctx, id).Scan(&one)
+		if !errors.Is(e, sql.ErrNoRows) {
+			return e == nil, e
+		}
+		if !c.textIndex {
+			return false, nil
+		}
+	}
 	e := c.known.QueryRowContext(ctx, id).Scan(&one)
 	if errors.Is(e, sql.ErrNoRows) {
 		return false, nil
@@ -465,7 +488,12 @@ func (c *cache) registerIndex(ctx context.Context, id string, index map[string]i
 		start := time.Now()
 		defer func() { p.registration += time.Since(start) }()
 	}
-	if len(index) < 16 {
+	dense := len(index) >= 512
+	if dense {
+		if err := c.registerDense(ctx, id, index); err != nil {
+			return err
+		}
+	} else if len(index) < 16 {
 		for chunk := range index {
 			if _, err := c.add.ExecContext(ctx, chunk, id); err != nil {
 				return err
@@ -474,13 +502,7 @@ func (c *cache) registerIndex(ctx context.Context, id string, index map[string]i
 	} else {
 		args := make([]any, 1, chunkBatch+1)
 		args[0] = id
-		// Chunk IDs are uniformly distributed. Visit adjacent B-tree leaves
-		// together even though the pack's authenticated map is unordered.
-		keys := maps.Keys(index)
-		if c.small == nil && (!c.cold || len(c.filter.words) > 0) && len(index) >= 512 {
-			keys = slices.Values(slices.Sorted(keys))
-		}
-		for chunk := range keys {
+		for chunk := range index {
 			args = append(args, chunk)
 			if len(args) == cap(args) {
 				if err := c.addBatch(ctx, args); err != nil {
@@ -502,9 +524,13 @@ func (c *cache) registerIndex(ctx context.Context, id string, index map[string]i
 			}
 		}
 	}
+	c.extendFilter(index)
 	c.updateMembership(index)
-	if _, err := c.tx.ExecContext(ctx, "INSERT OR IGNORE INTO packs(id) VALUES(?)", id); err != nil {
-		return err
+	if !dense {
+		c.textIndex = true
+		if _, err := c.tx.ExecContext(ctx, "INSERT OR IGNORE INTO packs(id) VALUES(?)", id); err != nil {
+			return err
+		}
 	}
 	if c.livePacks != nil {
 		c.livePacks[id] = true
@@ -549,9 +575,6 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 	if e != nil {
 		return e
 	}
-	if len(packs) == 0 {
-		c.small = make(map[[32]byte]struct{})
-	}
 	if debug != nil {
 		debug(fmt.Sprintf("Remote cache index: %d packs, %d indexes", len(packs), len(indexes)))
 	}
@@ -570,16 +593,22 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 		}
 		remote[id] = true
 	}
-	rows, e := c.tx.QueryContext(ctx, "SELECT id FROM packs")
+	rows, e := c.tx.QueryContext(ctx, "SELECT id,0 FROM packs UNION ALL SELECT pack,1 FROM pack_keys")
 	if e != nil {
 		return e
 	}
 	cached := map[string]bool{}
 	for rows.Next() {
 		var id string
-		if e = rows.Scan(&id); e != nil {
+		var dense bool
+		if e = rows.Scan(&id, &dense); e != nil {
 			rows.Close()
 			return e
+		}
+		if dense {
+			c.packed = true
+		} else {
+			c.textIndex = true
 		}
 		cached[id] = true
 	}
@@ -590,12 +619,20 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 	if e = rows.Close(); e != nil {
 		return e
 	}
+	if len(cached) == 0 {
+		c.small = make(map[[32]byte]struct{})
+	}
 	c.livePacks = make(map[string]bool, len(cached))
 	for id := range cached {
 		if remote[id] {
 			c.livePacks[id] = true
 		}
 		if _, ok := remote[id]; !ok {
+			if c.packed {
+				if err := c.forgetDense(ctx, id); err != nil {
+					return err
+				}
+			}
 			if _, e = c.tx.ExecContext(ctx, "DELETE FROM chunks WHERE pack=?", id); e != nil {
 				return e
 			}
@@ -765,6 +802,16 @@ func (c *cache) getFile(ctx context.Context, v *vault.Vault, id string, st fileS
 					ids[id] = true
 					args = append(args, id)
 				}
+			}
+			if c.packed {
+				found := make(map[string]string, len(args))
+				if err := c.lookupPacks(ctx, args, found); err != nil {
+					return nil, err
+				}
+				if len(found) != len(ids) {
+					return nil, nil
+				}
+				continue
 			}
 			var n int
 			if err := c.tx.QueryRowContext(ctx, "SELECT COUNT(DISTINCT id) FROM chunks WHERE id IN ("+placeholders(len(args))+")", args...).Scan(&n); err != nil {

@@ -26,7 +26,7 @@ func verifyCommitted(ctx context.Context, s store.Store, v *vault.Vault, c *cata
 		id := ids[i]
 		var picker pageSamples
 		want := drill && (targets == nil || targets[id])
-		inspect := func(page []model.Entry) error {
+		inspect := func(page []model.Entry, _ int) error {
 			for i := range page {
 				if page[i].Kind == "file" {
 					if err := c.validateSize(&page[i]); err != nil {

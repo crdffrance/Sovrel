@@ -31,6 +31,7 @@ type hintRow struct {
 	index int
 }
 type hintPage struct {
+	base      []byte
 	key       string
 	raw       []byte
 	rows      []hintRow
@@ -138,6 +139,11 @@ func (c *cache) loadHints(ctx context.Context, v *vault.Vault, key string) (*hin
 	}
 	if len(data) == 0 || len(data)%hintRecordBytes != 0 || len(data) > smallBatchSize*hintRecordBytes {
 		return nil, errors.New("invalid local cache page")
+	}
+	page.base = data
+	data, err = c.overlay(ctx, v, key, data)
+	if err != nil {
+		return nil, err
 	}
 	page.raw = data
 	count := len(data) / hintRecordBytes
@@ -385,7 +391,7 @@ func (c *cache) saveHints(ctx context.Context, v *vault.Vault, reads []smallRead
 	// A new pack is still in flight. Its verified location becomes
 	// available when assigning manifest references. Avoid an extra query
 	// per chunk on the next backup, without forcing a pack flush here.
-	page := stagedHint{key: c.group.key, raw: buf, missing: missing, v: v}
+	page := stagedHint{base: c.group.base, key: c.group.key, raw: buf, missing: missing, v: v}
 	if missing == "" {
 		if err := c.writeHint(ctx, page); err != nil {
 			return err
@@ -408,15 +414,27 @@ func (c *cache) saveHints(ctx context.Context, v *vault.Vault, reads []smallRead
 }
 
 type stagedHint struct {
+	base         []byte
 	key, missing string
 	raw          []byte
 	v            *vault.Vault
 }
 
 func (c *cache) writeHint(ctx context.Context, page stagedHint) error {
+	if d := hintDelta(page.base, page.raw); len(d) != 0 {
+		return c.persistDelta(ctx, page, d)
+	}
+	if c.hasDeltas {
+		if _, err := c.tx.ExecContext(ctx, "DELETE FROM hint_deltas WHERE id=?", page.key); err != nil {
+			return err
+		}
+	}
 	cipher, err := page.v.Seal("cache-hints-v1/"+page.key, page.raw)
 	if err != nil {
 		return err
+	}
+	if c.timing != nil {
+		c.timing.hintBytes += int64(len(cipher))
 	}
 	if c.separatePages {
 		_, err = c.pageSave.ExecContext(ctx, page.key, cipher)

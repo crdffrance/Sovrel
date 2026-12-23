@@ -31,6 +31,11 @@ func (c *cache) tuneCache(ctx context.Context, conn *sql.DB, now time.Time, memo
 	if len(c.filter.words) > 2*c.residentLimit {
 		c.filter = chunkFilter{}
 	}
+	for i := range c.member.parts {
+		if len(c.member.parts[i].words) > 2*c.residentLimit/filterShards {
+			c.member.parts[i] = chunkFilter{}
+		}
+	}
 	budget := cacheKiB(memory)
 	if c.cacheBudget != 0 && budget > c.cacheBudget*3/4 && budget < c.cacheBudget*5/4 {
 		return nil

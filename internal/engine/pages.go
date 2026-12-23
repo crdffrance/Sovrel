@@ -48,7 +48,7 @@ func (b *writer) indexPage(entries []model.Entry, hints map[string]string) error
 		}
 		hints = make(map[string]string)
 	}
-	if _, err := chunkPacks(b.ctx, b.cache.tx, chunks, hints); err != nil {
+	if _, err := b.cache.chunkPacks(b.ctx, chunks, hints); err != nil {
 		return err
 	}
 	if b.packNumbers == nil {
@@ -64,6 +64,9 @@ func (b *writer) indexPage(entries []model.Entry, hints map[string]string) error
 		}
 		for j, id := range e.Chunks {
 			pack := hints[id]
+			if b.layout != nil {
+				b.layout.used[pack] = true
+			}
 			n, ok := b.packNumbers[pack]
 			if !ok {
 				n = uint32(len(b.snap.Packs))
@@ -107,7 +110,10 @@ func (b *writer) publishPage(ctx context.Context, entries []model.Entry) pageRes
 	if timed, ok := backend.(*uploadTiming); ok {
 		backend = timed.Store
 	}
-	if hint, ok := backend.(interface{ PreferPageRead() bool }); ok && hint.PreferPageRead() {
+	hint, ok := backend.(interface{ PreferPageRead() bool })
+	// Stable placement is enabled only on single destinations. A prior
+	// manifest predicts a duplicate even before the first conditional PUT.
+	if ok && (hint.PreferPageRead() || b.layout != nil && b.layout.priorIDs[id]) {
 		existing, n, e := checkedRead(ctx, b.s, b.v, key)
 		if e == nil {
 			if !bytes.Equal(existing, encoded) {

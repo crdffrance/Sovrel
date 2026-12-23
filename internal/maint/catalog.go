@@ -82,7 +82,7 @@ func catalogFromIDs(ctx context.Context, s store.Store, v *vault.Vault, workers 
 func loadCatalogIDs(ctx context.Context, s store.Store, v *vault.Vault, workers int, packs, indices []string, compact bool) (*catalog, error) {
 	c := &catalog{packs: packs, index: make(map[string]map[string]int64), chunks: make(map[string]location)}
 	if compact && len(indices) >= 32 && uint64(len(indices)) <= math.MaxUint32 {
-		c.compact = &compactIndex{slots: make(map[chunkID]packSlot), ordinals: make(map[string]uint32)}
+		c.compact = &compactIndex{ordinals: make(map[string]uint32, len(indices))}
 	}
 	err := parallel.Each(ctx, workers, len(indices), func(ctx context.Context, i int) (map[string]int64, error) {
 		id := indices[i]
@@ -97,6 +97,13 @@ func loadCatalogIDs(ctx context.Context, s store.Store, v *vault.Vault, workers 
 	}, func(i int, m map[string]int64) error {
 		id := indices[i]
 		if c.compact != nil {
+			if i == 0 {
+				// Only use the authenticated first index as a bounded capacity
+				// hint. Never allocate in proportion to an unchecked object list.
+				capacity := min(len(m), 8192) * min(len(indices), 128)
+				capacity = min(capacity, int(min(parallel.MemoryBudget()>>11, 1<<20)))
+				c.compact.slots = make(map[chunkID]packSlot, capacity)
+			}
 			return c.compact.add(id, m)
 		}
 		c.index[id] = m

@@ -22,7 +22,10 @@ import (
 
 // Only whole sibling runs are eligible. Limit each writer to one directory
 // and the same byte/descriptor budget as ordinary grouped restore.
-const maxLeafFiles = 4096
+// Even a wide fan-out uses the same fixed descriptor windows and total
+// byte budget. At 16K files each writer retains at most 512 KiB of inode
+// identities. Larger or heavily fragmented runs use ordinary publication.
+const maxLeafFiles = 16384
 const minLeafFiles = 128
 
 // A few loose files often share a pack with an otherwise regular tree.

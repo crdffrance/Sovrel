@@ -104,7 +104,12 @@ func TestChangedFileRetryRejectsReplacements(t *testing.T) {
 	for _, kind := range []string{"protected", "file-link", "parent-link", "directory"} {
 		t.Run(kind, func(t *testing.T) {
 			if runtime.GOOS == "windows" && strings.HasSuffix(kind, "link") {
-				t.Skip("requires symlink privilege")
+				// Windows can create links with the required privilege or
+				// Developer Mode. Probe only inside a disposable test directory.
+				dir := t.TempDir()
+				if err := os.Symlink(dir, filepath.Join(t.TempDir(), "probe")); err != nil {
+					t.Skipf("symlink creation unavailable: %v", err)
+				}
 			}
 			f := setup(t)
 			folder := filepath.Join(f.source, "selected")

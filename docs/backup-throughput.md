@@ -1,6 +1,9 @@
 # Backing up and restoring large file trees
 
-See the [0.6.0 qualification report](benchmarks/engine-060-r2.md) for timings and limitations.
+See the [0.7.0 backup measurements](benchmarks/engine-070.md) and
+[restore and verification results](benchmarks/engine-070-r2.md) for timings,
+workload sizes and limitations. The [0.6.0 report](benchmarks/engine-060-r2.md)
+provides the earlier baseline.
 
 Run your usual backup command. A new source starts with live counts. A later
 run uses the previous estimate. Add `--estimate` if you need a count before

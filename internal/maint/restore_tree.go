@@ -23,8 +23,31 @@ func readRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 // An optional page consumer may inspect metadata before unselected entries
 // are reduced to their namespace placeholders. No result can be used until
 // the full walk (including cross-page link and parent checks) succeeds.
-func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, selective bool, chosen func(string) bool, inspect func([]model.Entry) error) (model.Snapshot, map[string]*model.Entry, error) {
-	namespace := make(map[string]*model.Entry)
+func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, selective bool, chosen func(string) bool, inspect func([]model.Entry, int) error) (model.Snapshot, map[string]*model.Entry, error) {
+	var namespace map[string]*model.Entry
+	// A strictly increasing prefix proves uniqueness without inserting every
+	// unselected file in the namespace. Keep its exact names by page in case
+	// an older or mixed-order tree, or a hard link, needs the full map.
+	type skippedPage struct {
+		file  *model.Entry
+		names []string
+	}
+	var skipped []skippedPage
+	ordered := selective
+	expand := func() error {
+		for _, batch := range skipped {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			for _, name := range batch.names {
+				namespace[name] = batch.file
+			}
+		}
+		skipped = nil
+		ordered = false
+		return nil
+	}
+	var previous string
 	// A validated archive path can never be empty. Only unselected
 	// placeholders have an empty Path, even for the legacy inline format.
 	selected := 0
@@ -43,11 +66,15 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 	pageOf := make(map[*model.Entry]int)
 	var dir, link = model.Entry{Kind: "dir"}, model.Entry{Kind: "symlink"}
 	snap, err := engine.VisitRestoreNamespace(ctx, s, v, id, workers, func(page []model.Entry, capacity int) error {
-		if len(namespace) == 0 && selective {
+		hint := capacity
+		if namespace == nil {
+			if selective {
+				capacity = min(capacity, 4096)
+			}
 			namespace = make(map[string]*model.Entry, capacity)
 		}
 		if inspect != nil {
-			if err := inspect(page); err != nil {
+			if err := inspect(page, hint); err != nil {
 				return err
 			}
 		}
@@ -56,9 +83,18 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 		if selective {
 			file = &model.Entry{Kind: "file"}
 			pageOf[file] = len(pageOf)
+			if ordered {
+				skipped = append(skipped, skippedPage{file, make([]string, 0, len(page))})
+			}
 		}
 		for i := range page {
 			e := &page[i]
+			if ordered && (e.Path <= previous || e.Kind == "hardlink") {
+				if err := expand(); err != nil {
+					return err
+				}
+			}
+			previous = e.Path
 			if err := validateEntryName(namespace, e); err != nil {
 				return failIntegrity(ctx, s, v, err)
 			}
@@ -69,6 +105,11 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 					lastParent = e.Path[:sep]
 					parent := namespace[lastParent]
 					deferredValidation = parent == nil || parent.Kind != "dir"
+					if ordered && deferredValidation {
+						if err := expand(); err != nil {
+							return err
+						}
+					}
 				}
 			}
 			if !selective {
@@ -88,7 +129,12 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 			case "dir":
 				namespace[e.Path] = &dir
 			case "file":
-				namespace[e.Path] = file
+				if ordered {
+					batch := &skipped[len(skipped)-1]
+					batch.names = append(batch.names, e.Path)
+				} else {
+					namespace[e.Path] = file
+				}
 			case "symlink":
 				namespace[e.Path] = &link
 			case "hardlink":
@@ -208,7 +254,7 @@ func restoreCatalog(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 	// additional location map and a copy of every string key for each pack.
 	// The pack table is only a hint. Authenticate every index and validate
 	// every file size, falling back to repository discovery after compaction.
-	large := !recheckAllSizes && len(entries) >= 1<<20
+	large := !recheckAllSizes && (len(entries) >= 1<<20 || len(entries) >= 1<<18 && len(snap.Packs) >= 32)
 	if large && len(snap.Packs) > 0 {
 		ids := slices.Clone(snap.Packs)
 		slices.Sort(ids)

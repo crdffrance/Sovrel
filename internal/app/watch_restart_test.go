@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -78,5 +79,37 @@ func TestWatchSelectedPaths(t *testing.T) {
 	}
 	if watchMatches(watch, file+".bak") || watchMatches(watch, folder+"-old") || !watchMatches(nil, file) {
 		t.Fatal("unexpected match")
+	}
+}
+
+func TestRegisterTreeBounded(t *testing.T) {
+	dir := t.TempDir()
+	skip := filepath.Join(dir, "skip")
+	sub := filepath.Join(dir, "sub")
+	for _, d := range []string{skip, sub, filepath.Join(sub, "nested")} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 520 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprint(i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(sub, filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var paths []string
+	if err := registerTree(t.Context(), dir, func(p string) bool { return p == skip }, func(p string) error { paths = append(paths, p); return nil }); err != nil || len(paths) != 3 || paths[0] != dir || paths[1] != sub {
+		t.Fatal(paths, err)
+	}
+	if err := registerTree(t.Context(), dir, func(string) bool { return false }, func(string) error { return os.ErrPermission }); err != os.ErrPermission {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := registerTree(ctx, dir, func(string) bool { return false }, func(string) error { cancel(); return nil }); err != context.Canceled {
+		t.Fatal(err)
 	}
 }

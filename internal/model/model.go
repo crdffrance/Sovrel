@@ -95,6 +95,7 @@ type Options struct {
 	BackgroundEstimate      bool        // an optional parallel count may yield to the real backup
 	SourceScanned           func(Stats) // complete file walk, before draining uploads
 	BeforeCommit            func()
+	Timings                 func(map[string]time.Duration) // Optional diagnostics, spans can overlap.
 	Debug                   func(string)
 	Dump                    func(context.Context, Job, func(io.Reader, time.Time) error) error
 }

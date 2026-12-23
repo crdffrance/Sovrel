@@ -393,3 +393,37 @@ func TestRestoreCancelAtPublicationBoundary(t *testing.T) {
 		t.Fatalf("resume failed: %v", err)
 	}
 }
+
+func TestOrderedPrefixValidation(t *testing.T) {
+	file := func(p string) model.Entry { return model.Entry{Path: p, Kind: "file"} }
+	dir := func(p string) model.Entry { return model.Entry{Path: p, Kind: "dir"} }
+	for _, tc := range []struct {
+		name  string
+		extra []model.Entry
+		valid bool
+	}{
+		{"duplicate across pages", []model.Entry{file("a"), file("z")}, false},
+		{"file replaced with directory", []model.Entry{dir("b")}, false},
+		{"ordinary file as parent", []model.Entry{file("b/child")}, false},
+		{"missing parent", []model.Entry{file("d/child")}, false},
+		{"child before parent", []model.Entry{file("d/child"), dir("d")}, true},
+		{"previous page target", []model.Entry{{Kind: "hardlink", Path: "x", Target: "a"}}, true},
+		{"missing target", []model.Entry{{Kind: "hardlink", Path: "x", Target: "c"}}, false},
+		{"legacy order", []model.Entry{file("d"), file("c")}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := setup(t)
+			id := pagedRestorePoint(t, r, nil, []model.Entry{file("a"), file("b")}, tc.extra)
+			for _, selective := range []bool{false, true} {
+				_, _, err := readRestoreTree(t.Context(), r.s, r.v, id, 2, selective, func(string) bool { return false })
+				if (err == nil) != tc.valid {
+					t.Fatalf("selective=%v error=%v", selective, err)
+				}
+			}
+			err := Verify(t.Context(), r.s, r.v, filepath.Join(r.dir, "ledger"), 30, true, 2)
+			if (err == nil) != tc.valid {
+				t.Fatalf("verify error=%v", err)
+			}
+		})
+	}
+}
