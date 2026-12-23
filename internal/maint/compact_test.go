@@ -37,3 +37,26 @@ func TestCompactMembership(t *testing.T) {
 		t.Fatal("conflicting duplicate accepted")
 	}
 }
+
+func TestDecodeChunkCanonicalBytes(t *testing.T) {
+	const alphabet = "0123456789abcdef"
+	id := []byte(strings.Repeat("0", 64))
+	for i := range id {
+		for b := range 256 {
+			id[i] = byte(b)
+			key, ok := decodeChunk(string(id))
+			digit := strings.IndexByte(alphabet, byte(b))
+			if ok != (digit >= 0) {
+				t.Fatalf("offset %d byte %#x valid=%v", i, b, ok)
+			}
+			if ok {
+				var want chunkID
+				want[i/2] = byte(digit) << (4 * (1 - i%2))
+				if key != want {
+					t.Fatalf("offset %d byte %#x got %x", i, b, key)
+				}
+			}
+		}
+		id[i] = '0'
+	}
+}

@@ -102,6 +102,8 @@ Use `sovrel backup --all --dry-run` to preview all jobs, `sovrel backup --all` t
 
 **Databases.** [Set up a database job](docs/cli.md#back-up-a-local-database) for MariaDB, MySQL or PostgreSQL and [test an import](docs/cli.md#test-a-sql-restore). For MySQL and MariaDB, new local socket jobs default to `best-effort`. Concurrent writes to MyISAM or MEMORY tables can produce a mixed-time export. Review [consistency settings](docs/cli.md#existing-jobs-and-upgrades) before relying on it.
 
+To [measure performance locally](docs/cli.md#measure-backup-and-restore-performance), run `sovrel benchmark`. It creates a temporary repository, backs up generated data, verifies it and compares every restored file.
+
 ## Recovery and integrity
 
 - **Lost computer.** Select **Restore → Open backup…**, test the original destination and use the phrase or kit. Older repositories need the kit until phrase recovery has been enabled on the original machine. [Headless recovery](docs/cli.md#recover-from-another-machine) · [Disconnected local copy](docs/cli.md#guided-local-recovery)

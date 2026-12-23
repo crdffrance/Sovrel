@@ -89,7 +89,7 @@ func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id stri
 	if err = privatefile.Restrict(dir, 0700); err != nil {
 		return err
 	}
-	return restoreEntries(ctx, s, v, snap, "", dir, func(string) bool { return true }, entries, c, nil, workers, func(root *os.Root, outputs map[string]string) error {
+	return restoreEntries(ctx, s, v, snap, "", dir, func(string) bool { return true }, nil, entries, c, nil, workers, func(root *os.Root, outputs map[string]string) error {
 		for path, e := range entries {
 			if e.Kind != "file" && e.Kind != "dir" {
 				continue

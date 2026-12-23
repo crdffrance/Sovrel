@@ -33,6 +33,7 @@ const splitPolynomial chunker.Pol = 0x3DA3358B4DC173
 
 type writer struct {
 	activity     resourceSample
+	layout       *pagePlacement
 	slowRead     bool
 	readers      int
 	nextBudget   time.Time
@@ -73,6 +74,7 @@ type packResult struct {
 // parallel writes are not counted twice and idle time between writes is excluded.
 type uploadTiming struct {
 	store.Store
+	stages  map[string]time.Duration
 	mu      sync.Mutex
 	active  int
 	start   time.Time
@@ -710,7 +712,7 @@ func (b *writer) finishEntry(i sourceItem, entry model.Entry) error {
 			}
 		}
 		b.pageBytes += 256 + len(entry.Path) + len(entry.Target) + 80*len(entry.Chunks)
-		if len(b.snap.Entries) >= entriesPerPage || b.pageBytes >= targetPageBytes {
+		if b.endPage(entry.Path) {
 			if err := b.writePage(); err != nil {
 				return err
 			}
@@ -849,17 +851,34 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	defer c.close()
 	ready := time.Now()
+	var uploads *uploadTiming
 	var scanned time.Time
 	if p := c.timing; p != nil {
 		defer func() {
 			if scanned.IsZero() {
 				return
 			}
+			if opt.Timings != nil && uploads != nil {
+				times := uploads.stages
+				times["cache_open"] = ready.Sub(cacheStart)
+				times["scan_pipeline"] = scanned.Sub(ready)
+				times["finalize"] = time.Since(scanned)
+				times["small_reads"] = p.smallReads
+				times["cache_lookup"] = p.lookup
+				times["cache_register"] = p.registration
+				times["checkpoint"] = p.checkpoint
+				times["repository_write"] = uploads.elapsed
+				opt.Timings(times)
+			}
+			b.debugf("Cache hints: base=%d bytes delta=%d bytes in %d patches.", p.hintBytes, p.deltaBytes, p.deltas)
 			b.debugf("Backup timings: cache-open=%s source=%s finalize=%s. Overlapping spans: chunk-lookups=%d/%d keys in %s, registration=%d packs/%d chunks in %s, checkpoints=%d in %s.",
 				ready.Sub(cacheStart), scanned.Sub(ready), time.Since(scanned), p.batches, p.keys, p.lookup, p.packs, p.chunks, p.registration, p.checkpoints, p.checkpoint)
 		}()
 	}
 	b.cache = c
+	if remote, ok := s.(interface{ StableManifestPages() bool }); ok && remote.StableManifestPages() && opt.StreamManifest && job.Database == nil && job.Capture == nil {
+		b.initPlacement(job.Name)
+	}
 	if job.Database == nil && job.Capture == nil {
 		if err := b.beginChanges(ctx); err != nil {
 			b.snap.ChangeAlert = "Change baseline unavailable. Cleanup paused pending review."
@@ -871,9 +890,11 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 			b.changes = x
 		}
 	}
-	var uploads *uploadTiming
-	if job.Database != nil || opt.Progress != nil {
+	if job.Database != nil || opt.Progress != nil || opt.Timings != nil {
 		uploads = &uploadTiming{Store: s}
+		if opt.Timings != nil {
+			uploads.stages = make(map[string]time.Duration)
+		}
 		b.s = uploads
 	}
 	b.debugf("Local deduplication cache ready.")
@@ -1002,7 +1023,9 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	if e == nil {
 		b.debugf("Committing local cache index...")
-		e = c.tx.Commit()
+		if e = c.saveMembership(ctx); e == nil {
+			e = c.tx.Commit()
+		}
 	}
 	if e == nil {
 		if opt.BeforeCommit != nil {
@@ -1013,15 +1036,24 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		if b.changes != nil && b.snap.ChangeAlert == "" {
 			b.snap.ChangeAlert = b.changes.warning()
 		}
+		b.finishPlacement()
 		b.debugf("Publishing snapshot manifest...")
 		e = publish(ctx, b.s, v, &b.snap, &b.stats, opt.Compression)
 		if e == nil {
+			if err := b.savePlacement(); err != nil {
+				b.debugf("Could not save page placement hints: %v", err)
+			}
 			if uploads != nil {
 				b.stats.UploadTime = uploads.elapsed
 			}
 			// Evict disposable hints only after the new restore point is committed.
 			if _, e := c.db.ExecContext(ctx, "DELETE FROM files WHERE id IN (SELECT id FROM files WHERE saved<unixepoch()-90*86400 ORDER BY saved LIMIT 4096)"); e != nil && opt.Warning != nil {
 				opt.Warning("Could not expire old local file hints: " + e.Error())
+			}
+			if c.hasDeltas {
+				if _, e := c.db.ExecContext(ctx, "DELETE FROM hint_deltas WHERE id IN (SELECT id FROM hint_deltas WHERE saved<unixepoch()-90*86400 ORDER BY saved LIMIT 4096)"); e != nil && opt.Warning != nil {
+					opt.Warning("Could not expire hint deltas: " + e.Error())
+				}
 			}
 			if c.separatePages {
 				if _, e := c.db.ExecContext(ctx, "DELETE FROM file_pages WHERE id IN (SELECT id FROM file_pages WHERE saved<unixepoch()-90*86400 ORDER BY saved LIMIT 4096)"); e != nil && opt.Warning != nil {

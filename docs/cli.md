@@ -173,6 +173,24 @@ Use `--include` or `--exclude` with `backup files --path DIR` for comma-separate
 
 Create separate plans with `sovrel plan create photos`. Use `sovrel plan list` to see destinations and schedules. Put `--plan photos` before a command to use that plan. The default configuration continues to be the `default` plan. A named plan can be reconnected using `sovrel plan recover photos --kit DIR`. Use `--config FILE` or the `SOVREL_CONFIG` environment variable when an installation uses a custom configuration path.
 
+## Measure backup and restore performance
+
+Run the development build locally with no configuration or network access required.
+
+```sh
+sovrel benchmark
+sovrel benchmark --files 32000 --workers 4 --json
+sovrel --config /etc/sovrel/config.yaml benchmark --repository
+```
+
+The default run generates 3,200 compressible 2 KiB files, creates a disposable AES-256-GCM repository on the temporary volume and measures an initial backup, a repeat with no changes, a 1% rewrite, full verification and a full restore. A successful exit requires every restored file to match the expected bytes. The command cleans up its own directory on return. Use a multiple of 100 between 100 and 100,000 files, with 1 to 16 workers. Leave sufficient free space and avoid running benchmarks alongside production work.
+
+The optional `--repository` flag adds three read-only fetches of the configured recovery header. It requires the usual destination access. It does not write to the destination or inspect snapshots. The samples measure request latency including connection setup on the first fetch. They do not measure upload bandwidth, validate the recovery key or check the integrity of your existing backups.
+
+Elapsed time is wall time. CPU time can exceed elapsed time across workers. Heap usage is a sample at the end of each phase. Disk samples include a 4 KiB write and file sync. The JSON report includes cache setup, scan pipeline, reads, index registration, checkpoints, pack encoding with compression, object sealing and opening, repository writes, readback and finalization. Timings overlap and some aggregate concurrent operations. The largest timed component is a starting point for investigation. Compare multiple runs on the same machine and volume with the same flags.
+
+[Engine experiments, compatibility and limitations](benchmarks/engine-070.md)
+
 ## Schedule and monitor
 
 After a successful restore test, set the intervals and enable the Debian service. These administrative commands target the default plan.

@@ -91,7 +91,7 @@ func TestS3Bench(t *testing.T) {
 	check(t, os.Mkdir(src, 0700))
 	count, size := 40960, 1300
 	switch kind {
-	case "small":
+	case "small", "insert":
 	case "bulk":
 		count, size = 96, 1<<20
 	case "sparse":
@@ -140,7 +140,7 @@ func TestS3Bench(t *testing.T) {
 			return nil
 		}
 	}
-	var lists, gets, puts, heads atomic.Int64
+	var lists, gets, puts, heads, pagePuts, pageBytes atomic.Int64
 	reportCalls := func(stage string) {
 		t.Logf("Calls %s list=%d get=%d put=%d head=%d", stage, lists.Swap(0), gets.Swap(0), puts.Swap(0), heads.Swap(0))
 	}
@@ -156,6 +156,10 @@ func TestS3Bench(t *testing.T) {
 				}
 			case http.MethodPut:
 				puts.Add(1)
+				if strings.Contains(r.URL.Path, "/pages/") {
+					pagePuts.Add(1)
+					pageBytes.Add(r.ContentLength)
+				}
 			case http.MethodHead:
 				heads.Add(1)
 			}
@@ -232,7 +236,14 @@ func TestS3Bench(t *testing.T) {
 	run("keygen", "--private", filepath.Join(root, "offline"), "--public", public)
 	run("--config", file, "init")
 	var first string
-	for _, stage := range []string{"cold", "warm"} {
+	stages := []string{"cold", "warm"}
+	if kind == "insert" {
+		stages = append(stages, "insert")
+	}
+	for _, stage := range stages {
+		if stage == "insert" {
+			check(t, os.WriteFile(filepath.Join(src, "-inserted"), []byte("inserted"), 0600))
+		}
 		requests.Store(0)
 		packs.Store(0)
 		peak.Store(0)
@@ -252,10 +263,15 @@ func TestS3Bench(t *testing.T) {
 			}
 		}
 		check(t, json.Unmarshal(bytes.TrimSpace(out), &report))
-		if peak.Load() > 4 || report.Snapshot == "" || report.Stats.Files != count || report.Stats.Verified < report.Stats.Uploaded || (stage == "warm" && report.Stats.Uploaded != 0) {
+		expected := count
+		if stage == "insert" {
+			expected++
+		}
+		if peak.Load() > 4 || report.Snapshot == "" || report.Stats.Files != expected || report.Stats.Verified < report.Stats.Uploaded || (stage == "warm" && report.Stats.Uploaded != 0) {
 			t.Fatalf("bad report %s", out)
 		}
-		if stage == "cold" {
+		t.Logf("Manifest %s PUTs=%d bytes=%d", stage, pagePuts.Swap(0), pageBytes.Swap(0))
+		if stage == "cold" || stage == "insert" {
 			first = report.Snapshot
 		}
 		reportCalls(stage)
@@ -263,7 +279,7 @@ func TestS3Bench(t *testing.T) {
 	}
 	if reader := os.Getenv("SOVREL_BENCH_READER"); reader != "" {
 		cli = reader
-		t.Log("reading both snapshots with", filepath.Base(cli))
+		t.Log("reading snapshots with", filepath.Base(cli))
 	}
 	// Keep the same link for both readers, including verification and restore.
 	measureRead := func(stage string, args ...string) {
@@ -294,6 +310,11 @@ func TestS3Bench(t *testing.T) {
 		_, e = io.Copy(h, f)
 		check(t, e)
 		return string(h.Sum(nil))
+	}
+	if kind == "insert" && os.Getenv("SOVREL_BENCH_SELECTIVE") != "1" {
+		if digest(filepath.Join(src, "-inserted")) != digest(filepath.Join(dest, "tree", "-inserted")) {
+			t.Fatal("missing insertion")
+		}
 	}
 	for i := range count {
 		name := fmt.Sprintf("%05d", i)

@@ -1,10 +1,6 @@
 package maint
 
-import (
-	"encoding/hex"
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 // Compact the authenticated index once. Keep the entire binary chunk ID,
 // its size and its pack ordinal. A pack may contain a second copy after
@@ -23,12 +19,28 @@ type compactIndex struct {
 	packs    []string
 }
 
+// Decode the full ID in one pass. Only canonical lowercase hex is valid.
+var chunkDigits = func() (digits [256]byte) {
+	for i := range digits {
+		digits[i] = 0xff
+	}
+	for i, b := range []byte("0123456789abcdef") {
+		digits[b] = byte(i)
+	}
+	return
+}()
+
 func decodeChunk(id string) (key chunkID, ok bool) {
-	if len(id) != 64 || strings.IndexAny(id, "ABCDEF") >= 0 {
+	if len(id) != 2*len(key) {
 		return key, false
 	}
-	_, err := hex.Decode(key[:], []byte(id))
-	return key, err == nil
+	var invalid byte
+	for i := range key {
+		hi, lo := chunkDigits[id[i*2]], chunkDigits[id[i*2+1]]
+		invalid |= hi | lo
+		key[i] = hi<<4 | lo
+	}
+	return key, invalid < 16
 }
 
 func (x *compactIndex) add(id string, m map[string]int64) error {

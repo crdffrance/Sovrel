@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure a real large directory tree on a disposable Linux filesystem.
+"""Measure a real large directory tree on a disposable Linux or macOS filesystem.
 
 python3 tests/benchmark-million.py /empty/private/scratch /path/to/sovrel
 Use a new empty directory per run. The caller owns cleanup. No network required.
@@ -13,6 +13,7 @@ import re
 import signal
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -82,6 +83,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--size", type=int, default=32, choices=(32, 2048), help="bytes per ordinary file")
     parser.add_argument("--files", type=int, default=2_000_000)
     parser.add_argument("--width", type=int, default=32_768)
     parser.add_argument("--workers", type=int, default=2)
@@ -95,12 +97,19 @@ def main():
     parser.add_argument("--interrupt-restore", action="store_true",
                         help="kill the disposable full restore during a group of syncs, then resume it")
     parser.add_argument("--compare", type=Path, help="also alternate unchanged passes with this compatible CLI")
+    parser.add_argument("--restore-compare", type=Path, help="restore the changed point in ABBA order with a compatible second binary")
+    parser.add_argument("--reader-matrix", type=Path, nargs=2, metavar=("BASE", "PREVIOUS"),
+                        help="compare two references and the candidate on the same point in ABCCBA order")
     parser.add_argument("--restore-parent", type=Path, help="empty private directory on a separate filesystem")
     args = parser.parse_args()
     base = args.scratch
     if base.is_symlink() or not base.is_dir() or any(base.iterdir()) or base.stat().st_mode & 0o077:
         parser.error("use an empty private scratch directory")
     files, width = args.files, args.width
+    if args.reader_matrix and (not args.full_restore or not args.full_verify or args.restore_compare or args.interrupt_restore):
+        parser.error("--reader-matrix requires --full-verify and --full-restore without --restore-compare or interruption")
+    if args.restore_compare and (not args.full_restore or args.interrupt_restore):
+        parser.error("--restore-compare needs --full-restore without interruption")
     if args.interrupt_with and not args.interrupt_restore:
         parser.error("--interrupt-with requires --interrupt-restore")
     if args.interrupt_restore and (not args.full_restore or files < 4096 or width < 256 or args.workers < 2):
@@ -123,11 +132,13 @@ def main():
         seed = f"{i}/{int(modified and i % stride == 0)}".encode()
         if args.mixed and i % 16 == 7:
             return hashlib.shake_256(seed).digest(96 << 10)
-        return hashlib.sha256(seed).digest()
+        return hashlib.sha256(seed).digest() if args.size == 32 else hashlib.shake_256(seed).digest(args.size)
 
-    copies = (files if args.full_restore else 0) + width + 1
+    copies = (files if args.full_restore else 0) * (4 if args.restore_compare else 1) + width + 1
+    if args.reader_matrix:
+        copies *= 6
     # Include the repository, sources and restored copies in the budget.
-    overhead = (16 << 10) if args.mixed else 0
+    overhead = ((16 << 10) if args.mixed else 0) + 2 * args.size
     check(base, files if output else files + copies, 5500 + overhead)
     if output:
         check(output, copies, 4300 + overhead)
@@ -166,8 +177,8 @@ def main():
                 p.returncode = os.waitstatus_to_exitcode(status)
                 if p.returncode:
                     raise RuntimeError(f"{stage} failed, see {err.name}")
-        timing = dict(version=version, binary_sha256=digest, files=files, width=width, workers=args.workers, stage=stage,
-                      seconds=round(time.monotonic()-start, 4), peak_kib=usage.ru_maxrss,
+        timing = dict(version=version, binary_sha256=digest, files=files, size=args.size, width=width, workers=args.workers, stage=stage,
+                      seconds=round(time.monotonic()-start, 4), peak_kib=usage.ru_maxrss // (1024 if sys.platform == "darwin" else 1),
                       input_blocks=usage.ru_inblock, output_blocks=usage.ru_oublock,
                       major_faults=usage.ru_majflt, voluntary_switches=usage.ru_nvcsw,
                       cpu_seconds=round(usage.ru_utime+usage.ru_stime, 4))
@@ -183,12 +194,12 @@ def main():
             expected = {"initial": files, changed_stage: files // stride}.get(stage, 0)
             # Even strides cannot hit index 7 modulo 16. A complete rewrite does.
             medium = (files + 8) // 16 if args.mixed and expected == files else 0
-            read_bytes = expected * 32 + medium * ((96 << 10) - 32)
+            read_bytes = expected * args.size + medium * ((96 << 10) - args.size)
             if stage == "baseline-cache-warmup":
                 # Only this extra pass may rebuild local hints after a downgrade.
                 # It must still deduplicate all content. Every paired run below
                 # must have zero source reads and zero content uploads.
-                maximum = files * 32 + ((files + 8) // 16) * ((96 << 10) - 32)
+                maximum = files * args.size + ((files + 8) // 16) * ((96 << 10) - args.size)
                 if not 0 <= stats["read_bytes"] <= maximum or stats["reused_bytes"] != maximum:
                     raise RuntimeError(f"unexpected downgrade counters {stats}")
             elif stats["read_bytes"] != read_bytes:
@@ -222,12 +233,23 @@ def main():
     for i in range(0, files, stride):
         (src / name(i)).write_bytes(body(i, True))
     latest = run(changed_stage, "backup", "tree", *worker_flag)
-    if args.full_verify:
+    if args.full_verify and not args.reader_matrix:
         run("verify-all", "verify", "--full", *worker_flag)
-    for stage, snap, pattern, count in [
-            ("restore-one", initial, "files/" + name(0), 1),
-            ("restore-group", latest, "files/d000000", width),
-            *([("restore-all", latest, "", files)] if args.full_restore else [])]:
+    other = identify(args.restore_compare) if args.restore_compare else None
+    readers = (candidate, other, other, candidate) if other else (candidate,)
+    actions = [
+            ("restore-one", initial, "files/" + name(0), 1, candidate),
+            ("restore-group", latest, "files/d000000", width, candidate),
+            *((f"restore-all-{i}" if other else "restore-all", latest, "", files, build)
+              for i, build in enumerate(readers, 1) if args.full_restore)]
+    if args.reader_matrix:
+        a, b = map(identify, args.reader_matrix)
+        actions = [(f"{label}-{i}", snap, pattern, count, reader)
+                   for i, reader in enumerate((a, b, candidate, candidate, b, a), 1)
+                   for label, snap, pattern, count, _ in actions]
+    for stage, snap, pattern, count, reader in actions:
+        if args.reader_matrix and stage.startswith("restore-one-"):
+            run("verify-all-" + stage.split("-")[-1], "verify", "--full", *worker_flag, build=reader)
         dest = (output or work) / stage
         selection = ["--path", pattern] if pattern else []
         action = ["restore", snap, "--to", str(dest), *selection, *worker_flag]
@@ -242,7 +264,7 @@ def main():
             print(json.dumps(dict(stage="restore-start", version=version, binary_sha256=digest)), flush=True)
             interrupt_restore([child, *cli[1:], *action], work, dest, snap)
             stage = "restore-resumed"
-        run(stage, *action)
+        run(stage, *action, build=reader)
         seen = 0
         for parent, directories, children in os.walk(dest):
             if any((Path(parent) / d).is_symlink() for d in directories):

@@ -118,7 +118,7 @@ func (c *cache) prefetchChunks(ctx context.Context, reads []smallRead) error {
 			continue
 		}
 		c.batchChunks[id] = ""
-		if c.filter.absent(id) {
+		if c.absent(ctx, id) {
 			continue
 		}
 		// Only locally verified, registered packs populate this window.
@@ -141,7 +141,7 @@ func (c *cache) prefetchChunks(ctx context.Context, reads []smallRead) error {
 		start := time.Now()
 		defer func() { p.lookup += time.Since(start) }()
 	}
-	return loadChunkPacks(ctx, c.tx, args, c.batchChunks)
+	return c.lookupPacks(ctx, args, c.batchChunks)
 }
 
 func (c *cache) flushFiles(ctx context.Context) error {
@@ -287,19 +287,60 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 		}
 		miss = append(miss, j)
 	}
-	if len(miss) > 0 {
-		start := time.Now()
-		if err := b.readMisses(items, reads, miss, b.readConcurrency()); err != nil {
+	c.fileWrites = make([]any, 0, 2*len(miss))
+	workers := b.readConcurrency()
+	start := time.Now()
+	var readTime time.Duration
+	// Keep ownership of SQLite, stats and pack publication on this thread.
+	// The second half reads only its own slots, within the original byte cap.
+	// Wait for every speculative read before returning or recycling buffers.
+	if len(miss) >= 64 && workers >= 3 && !b.slowRead && b.stats.DiskBusyPercent < 92 {
+		half := len(miss) / 2
+		split := miss[half]
+		if err := b.readMisses(items, reads, miss[:half], workers); err != nil {
 			return err
 		}
-		if time.Since(start) > time.Duration(max(8, len(miss)))*4*time.Millisecond {
-			b.slowRead = true
+		var readErr error
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			readErr = b.readMisses(items, reads, miss[half:], workers-1)
+			readTime = time.Since(start)
+		})
+		err := b.consumeSmall(items[:split], reads[:split], handle)
+		wg.Wait()
+		if err != nil {
+			return err
+		}
+		if readErr != nil {
+			return readErr
+		}
+		if err = b.consumeSmall(items[split:], reads[split:], handle); err != nil {
+			return err
+		}
+	} else {
+		if len(miss) > 0 {
+			if err := b.readMisses(items, reads, miss, workers); err != nil {
+				return err
+			}
+			readTime = time.Since(start)
+		}
+		if err := b.consumeSmall(items, reads, handle); err != nil {
+			return err
 		}
 	}
-	if err := c.prefetchChunks(b.ctx, reads); err != nil {
+	if readTime > time.Duration(max(8, len(miss)))*4*time.Millisecond {
+		b.slowRead = true
+	}
+	if c.timing != nil {
+		c.timing.smallReads += readTime
+	}
+	return c.saveHints(b.ctx, b.v, reads)
+}
+
+func (b *writer) consumeSmall(items []sourceItem, reads []smallRead, handle func(sourceItem, error) error) error {
+	if err := b.cache.prefetchChunks(b.ctx, reads); err != nil {
 		return err
 	}
-	c.fileWrites = make([]any, 0, 2*len(miss))
 	for j, i := range items {
 		if err := b.ctx.Err(); err != nil {
 			return err
@@ -342,7 +383,7 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 			return err
 		}
 	}
-	return c.saveHints(b.ctx, b.v, reads)
+	return nil
 }
 
 // readMisses uses the existing bounded batch as its result queue. Unlike

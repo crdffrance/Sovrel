@@ -18,10 +18,11 @@ type watchedRoot struct{ dir, job string }
 // to grant access to new paths, select individual files or declare a file
 // unchanged. Unknown paths and journal discontinuities always win.
 type changeScope struct {
-	mu    sync.Mutex
-	roots []watchedRoot
-	jobs  map[string]bool
-	full  bool
+	mu        sync.Mutex
+	roots     []watchedRoot
+	jobs      map[string]bool
+	full      bool
+	wholePlan bool
 }
 
 func scopeFor(c Config) *changeScope {
@@ -38,13 +39,22 @@ func scopeFor(c Config) *changeScope {
 	return s
 }
 
+func (s *changeScope) requireFull() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.wholePlan = true
+	s.mu.Unlock()
+}
+
 func (s *changeScope) note(path string) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.full {
+	if s.full || s.wholePlan {
 		return
 	}
 	if !filepath.IsAbs(path) {
@@ -73,7 +83,7 @@ func (s *changeScope) take() map[string]bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	jobs := s.jobs
-	if s.full {
+	if s.full || s.wholePlan {
 		jobs = nil
 	}
 	s.jobs, s.full = nil, false

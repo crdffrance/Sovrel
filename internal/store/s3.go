@@ -412,3 +412,5 @@ func (s *s3Store) Replace(ctx context.Context, key string, old, next []byte) err
 	}
 	return err
 }
+
+func (*s3Store) StableManifestPages() bool { return true }

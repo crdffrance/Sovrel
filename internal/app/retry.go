@@ -267,3 +267,10 @@ func checkDestinationSpace(ctx context.Context, s store.Store) error {
 	}
 	return nil
 }
+
+func (t *transferStore) StableManifestPages() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	backend, ok := t.current.(interface{ StableManifestPages() bool })
+	return ok && t.aborted == nil && backend.StableManifestPages()
+}

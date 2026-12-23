@@ -67,6 +67,14 @@ func (r *blockReader) file(ctx context.Context, root *os.Root, name string, e mo
 	if err := state.write(ctx, r, out, stage, output, e, progress); err != nil {
 		return err
 	}
+	// Set access and modification times on the same staged inode, before
+	// the final sync. A zero timestamp retains the OS defaults.
+	if !e.Mtime.IsZero() {
+		stamp := windows.NsecToFiletime(e.Mtime.UnixNano())
+		if err := windows.SetFileTime(windows.Handle(out.Fd()), nil, &stamp, &stamp); err != nil {
+			return err
+		}
+	}
 	if err := out.Chmod(os.FileMode(e.Mode).Perm()); err != nil {
 		return err
 	}
@@ -74,9 +82,6 @@ func (r *blockReader) file(ctx context.Context, root *os.Root, name string, e mo
 		return err
 	}
 	if err := out.Close(); err != nil {
-		return err
-	}
-	if err := root.Chtimes(temp, e.Mtime, e.Mtime); err != nil {
 		return err
 	}
 	return root.Link(temp, name) // no-replace publication on the same volume
@@ -93,17 +98,25 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 	var symlinks []linkTask
 	var dirs []string
 	materialized := make(map[string]string)
+	// This is the single-threaded preflight. Consecutive siblings have
+	// the same parent and no files are published until the loop finishes.
+	// Recheck after each directory operation. All writes stay rooted.
+	var checkedParent string
 	for _, original := range names {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		name := restoreName(outputNames, original)
 		e := entries[original]
-		if err := ensureParent(root, name); err != nil {
-			return fmt.Errorf("restore %s: %w", name, err)
+		if parent := path.Dir(name); parent != checkedParent || e.Kind == "dir" {
+			if err := ensureParent(root, name); err != nil {
+				return fmt.Errorf("restore %s: %w", name, err)
+			}
+			checkedParent = parent
 		}
 		switch e.Kind {
 		case "dir":
+			checkedParent = ""
 			if !state.existing[name] {
 				err = root.Mkdir(name, 0700)
 			}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -166,6 +167,21 @@ func watchWithRecovery(ctx context.Context, c Config, path string, out chan stru
 	if len(roots) == 0 {
 		return
 	}
+	// A remote mount can change without reporting a local event. Never use
+	// a journal cursor or a subset as proof of coverage on these plans.
+	local := true
+	for _, root := range roots {
+		if !localWatchVolume(root) {
+			local = false
+			break
+		}
+	}
+	if !local {
+		previous = ""
+		if scope, ok := ctx.Value(changeScopeKey{}).(*changeScope); ok {
+			scope.requireFull()
+		}
+	}
 	paths := c.WatchPaths
 	if validateWatchPaths(c, paths) != nil {
 		log.warn("Watched paths no longer match the source folders. Monitoring all configured folders.")
@@ -197,7 +213,7 @@ func watchWithRecovery(ctx context.Context, c Config, path string, out chan stru
 	delay := time.Minute
 	gap := false
 	for ctx.Err() == nil {
-		if nativeWatch(ctx, roots, previous, catchUp, skip, out, log) {
+		if local && nativeWatch(ctx, roots, previous, catchUp, skip, out, log) {
 			return
 		}
 		if catchUp && !gap && (previous == "" || sourceCursor(roots) != previous) {
@@ -234,7 +250,7 @@ func watchWithRecovery(ctx context.Context, c Config, path string, out chan stru
 }
 
 func watchDirectories(ctx context.Context, roots []string, skip func(string) bool, out chan struct{}, log *runLog, ready func()) {
-	w, err := fsnotify.NewWatcher()
+	w, err := fsnotify.NewBufferedWatcher(1024)
 	if err != nil {
 		log.warn("Change monitoring unavailable. Scheduled scans continue.")
 		return
@@ -242,19 +258,7 @@ func watchDirectories(ctx context.Context, roots []string, skip func(string) boo
 	defer w.Close()
 	count := 0
 	add := func(dir string) error {
-		return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if err != nil {
-				return err
-			}
-			if !d.IsDir() {
-				return nil
-			}
-			if skip(p) {
-				return fs.SkipDir
-			}
+		return registerTree(ctx, dir, skip, func(p string) error {
 			count++
 			if runtime.GOOS == "darwin" && count > 2048 {
 				return fs.ErrInvalid
@@ -305,4 +309,73 @@ func watchDirectories(ctx context.Context, roots []string, skip func(string) boo
 			return
 		}
 	}
+}
+
+// Install each parent before enumerating its children. A large flat
+// directory must not allocate and sort millions of filenames just to arm
+// inotify or ReadDirectoryChangesW. A lost or replaced directory forces
+// reconciliation via watchWithRecovery. Never descend into symlinks.
+func registerTree(ctx context.Context, root string, skip func(string) bool, add func(string) error) error {
+	pending := []string{root}
+	for len(pending) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		last := len(pending) - 1
+		dir := pending[last]
+		pending[last] = ""
+		pending = pending[:last]
+		if skip(dir) {
+			continue
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if dir == root && info.Mode().IsRegular() {
+			return add(dir)
+		}
+		if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+			return fs.ErrInvalid
+		}
+		if err = add(dir); err != nil {
+			return err
+		}
+		d, err := os.Open(dir)
+		if err != nil {
+			return err
+		}
+		opened, err := d.Stat()
+		if err != nil || !os.SameFile(info, opened) {
+			d.Close()
+			return fs.ErrInvalid
+		}
+		for {
+			if err := ctx.Err(); err != nil {
+				d.Close()
+				return err
+			}
+			batch, err := d.ReadDir(256)
+			for _, child := range batch {
+				if child.IsDir() && child.Type()&fs.ModeSymlink == 0 {
+					pending = append(pending, filepath.Join(dir, child.Name()))
+				}
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				d.Close()
+				return err
+			}
+		}
+		if err = d.Close(); err != nil {
+			return err
+		}
+		current, err := os.Lstat(dir)
+		if err != nil || !os.SameFile(info, current) {
+			return fs.ErrInvalid
+		}
+	}
+	return nil
 }

@@ -35,16 +35,26 @@ func (r *recentChunks) find(id string) string {
 // chunk. Only a complete set may seed it. Never construct one by reading
 // the whole database. A possible hit always goes to the ordinary lookup.
 type chunkFilter struct {
-	words []uint64
-	count int
+	words       []uint64
+	count       int
+	partitioned bool
 }
 
 // Use at most 16 MiB and less than one quarter of the exact set budget.
 // The input is an existing domain-separated, uniformly distributed ID.
+func (f *chunkFilter) part(id [32]byte) []uint64 {
+	if !f.partitioned {
+		return f.words
+	}
+	n := len(f.words) / filterShards
+	start := n * int(id[0])
+	return f.words[start : start+n]
+}
 func (f *chunkFilter) add(id [32]byte) {
-	for i := 0; i < 12; i += 4 {
+	words := f.part(id)
+	for i := 4; i < 16; i += 4 {
 		v := binary.LittleEndian.Uint32(id[i:])
-		f.words[int(v>>6)%len(f.words)] |= uint64(1) << (v & 63)
+		words[int(v>>6)%len(words)] |= uint64(1) << (v & 63)
 	}
 	f.count++
 }
@@ -57,9 +67,10 @@ func (f *chunkFilter) absent(id string) bool {
 	if !ok {
 		return false
 	}
-	for i := 0; i < 12; i += 4 {
+	words := f.part(key)
+	for i := 4; i < 16; i += 4 {
 		v := binary.LittleEndian.Uint32(key[i:])
-		if f.words[int(v>>6)%len(f.words)]&(uint64(1)<<(v&63)) == 0 {
+		if words[int(v>>6)%len(words)]&(uint64(1)<<(v&63)) == 0 {
 			return true
 		}
 	}
@@ -69,7 +80,7 @@ func (f *chunkFilter) absent(id string) bool {
 func (c *cache) updateMembership(chunks map[string]int64) {
 	if c.small != nil && len(c.small)+len(chunks) > c.residentLimit {
 		if c.residentLimit >= 4096 {
-			c.filter = chunkFilter{words: make([]uint64, 2*c.residentLimit)}
+			c.filter = chunkFilter{partitioned: true, words: make([]uint64, 2*c.residentLimit/filterShards*filterShards)}
 			for key := range c.small {
 				c.filter.add(key)
 			}

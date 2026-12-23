@@ -105,7 +105,23 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	}
 	selectionKey := RestoreSelectionKey(selections)
 	chosen := restoreMatcher(selections)
-	snap, entries, err := readRestoreTree(ctx, s, v, id, workers, len(selections) > 0, chosen)
+	// Current snapshots are usually already in publication order. Keep
+	// that order while decoding instead of iterating a randomized map and
+	// sorting millions of names. Legacy and multi-root trees still sort.
+	var ordered []string
+	var collect func([]model.Entry, int) error
+	if len(selections) == 0 {
+		collect = func(page []model.Entry, capacity int) error {
+			if len(ordered) == 0 {
+				ordered = make([]string, 0, capacity)
+			}
+			for i := range page {
+				ordered = append(ordered, page[i].Path)
+			}
+			return ctx.Err()
+		}
+	}
+	snap, entries, err := walkCheckedTree(ctx, s, v, id, workers, len(selections) > 0, chosen, collect)
 	if err != nil {
 		return err
 	}
@@ -134,7 +150,7 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 		}
 		return file.publish(ctx, newBlockReader(s, v, c, workers), *entry, report)
 	}
-	return restoreEntries(ctx, s, v, snap, selectionKey, dest, chosen, entries, c, report, workers, nil)
+	return restoreEntries(ctx, s, v, snap, selectionKey, dest, chosen, ordered, entries, c, report, workers, nil)
 }
 
 type metadataKey struct{}
@@ -175,7 +191,7 @@ func applyAttributes(root *os.Root, name string, e *model.Entry) error {
 
 type restoredCheck func(*os.Root, map[string]string) error
 
-func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap model.Snapshot, selectionKey, dest string, chosen func(string) bool, entries map[string]*model.Entry, c *catalog, report func(RestoreProgress), workers int, check restoredCheck) error {
+func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap model.Snapshot, selectionKey, dest string, chosen func(string) bool, names []string, entries map[string]*model.Entry, c *catalog, report func(RestoreProgress), workers int, check restoredCheck) error {
 	if err := space.Check(dest, 1); err != nil {
 		return err
 	}
@@ -184,13 +200,17 @@ func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 		return err
 	}
 	defer root.Close()
-	names := make([]string, 0, len(entries))
-	for name := range entries {
-		if chosen(name) {
-			names = append(names, name)
+	if names == nil {
+		names = make([]string, 0, len(entries))
+		for name := range entries {
+			if chosen(name) {
+				names = append(names, name)
+			}
 		}
 	}
-	slices.Sort(names)
+	if !slices.IsSorted(names) {
+		slices.Sort(names)
+	}
 	outputNames, err := planRestoreNames(root, names, report)
 	if err != nil {
 		return err

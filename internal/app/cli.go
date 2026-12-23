@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.6.0"
+var Version = "0.7.0"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -147,6 +147,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   update [--check | --yes | --rollback] [--channel stable|preview]
                                           install a signed newer release
   uninstall [--keep-data]               remove the application and local keys
+  benchmark [--files N] [--workers N] [--repository] [--json]  benchmark a disposable local repository
   version                                display the binary version
 
 Use --workers N (1-16) with backup, restore, verify, prune, status or snapshots.
@@ -221,6 +222,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	args = a[1:]
 	if err = validatePrivilegedOperationConfig(baseConfig, *file, cmd, args); err != nil {
 		return err
+	}
+	if cmd == "benchmark" {
+		if *identity != "" || *fingerprint != "" || *phraseFile != "" {
+			return errors.New("benchmark does not accept recovery credentials")
+		}
+		return benchmark(ctx, *file, args, out, log)
 	}
 	if cmd == "rescue" {
 		invalid := false

@@ -75,6 +75,13 @@ func TestChangeScopeDiscontinuity(t *testing.T) {
 	if got := selectJobs(ready, true); got != nil {
 		t.Fatal(got)
 	}
+	tr.scope.requireFull()
+	for range 2 {
+		note("docs/a")
+		if got := selectJobs(ready, true); got != nil {
+			t.Fatal("network mount must retain full selection", got)
+		}
+	}
 }
 func TestSourceReadSummary(t *testing.T) {
 	if sourceReadSummary(model.Stats{}) != "" {
