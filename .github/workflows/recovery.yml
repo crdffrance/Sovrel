@@ -187,3 +187,19 @@ jobs:
           for test in ThousandsOfFilesRoundTrip OneGiBRecovery LedgerBeyondLegacyLimit; do
             grep -q "^--- PASS: Test$test " "$RUNNER_TEMP/volume.log"
           done
+      - name: Check selective recovery and unchanged-content counters
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          SOVREL_SELECTIVE_SCALE: '1'
+          SOVREL_HISTORY_SCALE: '1'
+          SOVREL_VERIFY_ENTRIES: '33000'
+        run: |
+          set -euo pipefail
+          go test -mod=readonly -count=1 -v -timeout=5m -run '^Test((SelectiveNamespace|RetentionHistory)Scale|VerifyVolume)$' ./internal/maint | tee "$RUNNER_TEMP/namespace.log"
+          grep -q '^--- PASS: TestSelectiveNamespaceScale ' "$RUNNER_TEMP/namespace.log"
+          grep -q '^--- PASS: TestRetentionHistoryScale ' "$RUNNER_TEMP/namespace.log"
+          grep -q '^--- PASS: TestVerifyVolume ' "$RUNNER_TEMP/namespace.log"
+          CGO_ENABLED=0 go build -mod=readonly -o "$RUNNER_TEMP/sovrel" ./cmd/sovrel
+          scratch=$(mktemp -d "$RUNNER_TEMP/volume.XXXXXXXX")
+          python3 tests/benchmark-million.py "$scratch" "$RUNNER_TEMP/sovrel" \
+            --files 128000 --width 4097 --workers 4 --change-percent 1 --full-verify --full-restore

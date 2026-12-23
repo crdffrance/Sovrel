@@ -108,3 +108,68 @@ func TestS3PageHintTransferScope(t *testing.T) {
 		t.Fatal("mirror must run conditional PUT and repair")
 	}
 }
+
+type distantStore struct{ store.Store }
+
+func (distantStore) HighLatencyS3() bool { return true }
+
+type nearbyStore struct{ store.Store }
+
+func (nearbyStore) HighLatencyS3() bool { return false }
+
+func TestS3PageWindowLimits(t *testing.T) {
+	w := newS3FixedCeiling(4)
+	s := &transferStore{current: nearbyStore{}, window: w}
+	if s.S3PageWindow() != 2 {
+		t.Fatal("short-link page limit")
+	}
+	s.current = distantStore{}
+	if s.S3PageWindow() != 4 {
+		t.Fatal("no overlap on the long link")
+	}
+	s.pace.rate = 1
+	if s.S3PageWindow() != 1 {
+		t.Fatal("expanded a rate-limited transfer")
+	}
+	s.pace.rate = 0
+	s.current = store.NewReplica(nil, distantStore{})
+	if s.S3PageWindow() != 1 {
+		t.Fatal("expanded a mirror")
+	}
+	s.current = distantStore{}
+	if err := w.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w.finish(syscall.ECONNRESET)
+	if s.S3PageWindow() != 1 {
+		t.Fatal("ignored cooldown")
+	}
+	w.holdUntil = time.Time{}
+	if s.S3PageWindow() != 2 {
+		t.Fatal("ignored reduced limit")
+	}
+	s.aborted = context.Canceled
+	if s.S3PageWindow() != 1 {
+		t.Fatal("aborted transfer")
+	}
+}
+
+func TestS3MixedPayloadSizes(t *testing.T) {
+	for _, upload := range []bool{false, true} {
+		w := newS3FixedCeiling(4)
+		for range 10 {
+			w.sample(upload, 8<<20, 450*time.Millisecond)
+			w.sample(upload, 320<<10, 430*time.Millisecond)
+		}
+		if w.limit != 4 {
+			t.Fatal("page mistaken for congested pack")
+		}
+		for range 3 {
+			w.sample(upload, 8<<20, 2*time.Second)
+			w.sample(upload, 320<<10, 430*time.Millisecond)
+		}
+		if w.limit != 2 {
+			t.Fatal("missed repeated slowdown in packs")
+		}
+	}
+}

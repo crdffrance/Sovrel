@@ -43,9 +43,10 @@ func (c *cache) tuneCache(ctx context.Context, conn *sql.DB, now time.Time, memo
 }
 
 type resourceSample struct {
-	dev   string
-	at    time.Time
-	ticks uint64
+	dev         string
+	at          time.Time
+	ticks       uint64
+	busySamples int
 }
 
 func (r *resourceSample) activity(now time.Time, ticks uint64) int64 {
@@ -71,6 +72,17 @@ func adjustReaders(previous, limit int, slow, congested bool) int {
 	return min(limit, previous+1)
 }
 
+func (r *resourceSample) sustainedBusy(busy int64) bool {
+	// A busy device can still be delivering low-latency reads. Avoid
+	// repeatedly halving the queue for isolated spikes in activity.
+	if busy >= 92 {
+		r.busySamples = min(r.busySamples+1, 2)
+	} else {
+		r.busySamples = 0
+	}
+	return r.busySamples >= 2
+}
+
 // The writer owns sampling. No probing the source volume, benchmark writes
 // or timers per file. A slow read batch is a portable backpressure signal.
 func (b *writer) sampleResources() {
@@ -82,7 +94,13 @@ func (b *writer) sampleResources() {
 	load, busy := b.activity.sample(now, b.opt.CacheDir)
 	b.stats.DiskBusyPercent = busy
 	limit := readerLimit(cap(b.packResults), runtime.GOMAXPROCS(0), budget)
-	b.readers = adjustReaders(b.readers, limit, b.slowRead || busy >= 92, load)
+	saturated := b.activity.sustainedBusy(busy)
+	b.readers = adjustReaders(b.readers, limit, b.slowRead || saturated, load)
+	// On a continuously active SSD retain a second outstanding read when
+	// latency is low. PSI, low memory and a slow batch always win.
+	if saturated && !load && !b.slowRead && limit >= 2 {
+		b.readers = max(2, b.readers)
+	}
 	b.slowRead = false
 	b.nextBudget = now.Add(5 * time.Second)
 }

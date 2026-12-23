@@ -68,6 +68,7 @@ func reportOperation(ctx context.Context, event OperationProgress) {
 }
 
 type backupProgress struct {
+	history                              forecastHistory
 	forecast                             backupForecast
 	sampleAt                             time.Time
 	sampleFiles, sampleBytes, sampleSent int64
@@ -264,13 +265,17 @@ func (p *backupProgress) log(format string, args ...any) {
 }
 
 func (p *backupProgress) update(st model.Stats) {
-	p.feed.progress(p, st)
 	if p.sql != nil {
 		p.sql.latest = st
 	} else {
 		_, _, byFiles := p.work(st)
-		p.forecast.sample(time.Now(), p.start, settledWork(st, byFiles), byFiles)
+		now := time.Now()
+		p.forecast.sample(now, p.start, settledWork(st, byFiles), byFiles)
+		if p.single {
+			p.history.observe(now, st)
+		}
 	}
+	p.feed.progress(p, st)
 	interval := 30 * time.Second
 	if p.terminal {
 		interval = 250 * time.Millisecond

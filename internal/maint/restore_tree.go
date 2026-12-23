@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 
 	"sovrel.local/sovrel/internal/engine"
 	"sovrel.local/sovrel/internal/model"
@@ -15,10 +17,24 @@ import (
 // slices in place for a full restore. A selective restore keeps only the
 // chosen metadata, names and the types needed to validate parent/link edges.
 func readRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, selective bool, chosen func(string) bool) (model.Snapshot, map[string]*model.Entry, error) {
+	return walkCheckedTree(ctx, s, v, id, workers, selective, chosen, nil)
+}
+
+// An optional page consumer may inspect metadata before unselected entries
+// are reduced to their namespace placeholders. No result can be used until
+// the full walk (including cross-page link and parent checks) succeeds.
+func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, selective bool, chosen func(string) bool, inspect func([]model.Entry) error) (model.Snapshot, map[string]*model.Entry, error) {
 	namespace := make(map[string]*model.Entry)
 	// A validated archive path can never be empty. Only unselected
 	// placeholders have an empty Path, even for the legacy inline format.
 	selected := 0
+	// Names are unique and canonical. In a parent-first stream a validated
+	// directory cannot change type later. Fall back to the full pass for
+	// out-of-order archives and hard links (including legacy manifests).
+	var lastParent string
+	var deferredValidation bool
+	const sparseLimit = 4096
+	var sparse []string
 	var selectedLinks bool
 	type linkEdge struct{ path, target string }
 	var skippedLinks []linkEdge
@@ -26,7 +42,15 @@ func readRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 	// extra cost per unselected file.
 	pageOf := make(map[*model.Entry]int)
 	var dir, link = model.Entry{Kind: "dir"}, model.Entry{Kind: "symlink"}
-	snap, err := engine.VisitRestoreEntries(ctx, s, v, id, workers, func(page []model.Entry) error {
+	snap, err := engine.VisitRestoreNamespace(ctx, s, v, id, workers, func(page []model.Entry, capacity int) error {
+		if len(namespace) == 0 && selective {
+			namespace = make(map[string]*model.Entry, capacity)
+		}
+		if inspect != nil {
+			if err := inspect(page); err != nil {
+				return err
+			}
+		}
 		before := selected
 		var file *model.Entry
 		if selective {
@@ -38,12 +62,24 @@ func readRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 			if err := validateEntryName(namespace, e); err != nil {
 				return failIntegrity(ctx, s, v, err)
 			}
+			if !deferredValidation {
+				if e.Kind == "hardlink" {
+					deferredValidation = true
+				} else if sep := strings.LastIndexByte(e.Path, '/'); sep > 0 && e.Path[:sep] != lastParent {
+					lastParent = e.Path[:sep]
+					parent := namespace[lastParent]
+					deferredValidation = parent == nil || parent.Kind != "dir"
+				}
+			}
 			if !selective {
 				namespace[e.Path] = e
 				continue
 			}
 			if chosen(e.Path) {
 				selected++
+				if selected <= sparseLimit {
+					sparse = append(sparse, e.Path)
+				}
 				selectedLinks = selectedLinks || e.Kind == "hardlink"
 				namespace[e.Path] = e
 				continue
@@ -77,7 +113,10 @@ func readRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 	if err != nil {
 		return model.Snapshot{}, nil, err
 	}
-	if err = validateParents(namespace); err != nil {
+	if deferredValidation {
+		err = validateParents(namespace)
+	}
+	if err != nil {
 		return model.Snapshot{}, nil, failIntegrity(ctx, s, v, err)
 	}
 	if !selective || selected == len(namespace) {
@@ -111,7 +150,12 @@ func readRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 	// Reuse the namespace for broad selections. For a small selection
 	// drop the large table before downloading any more metadata.
 	kept := namespace
-	if selected <= len(namespace)/4 {
+	if selected <= sparseLimit {
+		kept = make(map[string]*model.Entry, selected+len(needed))
+		for _, name := range sparse {
+			kept[name] = namespace[name]
+		}
+	} else if selected <= len(namespace)/4 {
 		kept = make(map[string]*model.Entry, selected+len(needed))
 		for name, e := range namespace {
 			if e.Path != "" {
@@ -160,7 +204,20 @@ func (c *catalog) checkRestoreSizes(ctx context.Context, entries map[string]*mod
 }
 
 func restoreCatalog(ctx context.Context, s store.Store, v *vault.Vault, snap model.Snapshot, entries map[string]*model.Entry, cacheDir string, workers int, recheckAllSizes bool) (*catalog, error) {
-	if cacheDir != "" || len(snap.Packs) > 0 {
+	// Large full restores already have every entry in memory. Avoid an
+	// additional location map and a copy of every string key for each pack.
+	// The pack table is only a hint. Authenticate every index and validate
+	// every file size, falling back to repository discovery after compaction.
+	large := !recheckAllSizes && len(entries) >= 1<<20
+	if large && len(snap.Packs) > 0 {
+		ids := slices.Clone(snap.Packs)
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		if c, err := loadCatalogIDs(ctx, s, v, workers, ids, ids, true); err == nil && c.checkRestoreSizes(ctx, entries) == nil {
+			return c, nil
+		}
+	}
+	if !large && (cacheDir != "" || len(snap.Packs) > 0) {
 		if c, err := hintedCatalog(ctx, s, v, cacheDir, snap.Packs, maps.Values(entries), workers); err == nil && c.checkRestoreSizes(ctx, entries) == nil {
 			return c, nil
 		}
@@ -168,7 +225,7 @@ func restoreCatalog(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c, err := readCatalog(ctx, s, v, workers)
+	c, err := loadCatalog(ctx, s, v, workers, large)
 	if err != nil {
 		return nil, failIntegrity(ctx, s, v, err)
 	}

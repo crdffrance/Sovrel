@@ -117,11 +117,11 @@ func (c *cache) loadHints(ctx context.Context, v *vault.Vault, key string) (*hin
 	const limit = hintRecordBytes*smallBatchSize + 256
 	var err error
 	if c.separatePages {
-		err = c.tx.QueryRowContext(ctx, "SELECT CASE WHEN length(entry)<=? THEN entry END FROM file_pages WHERE id=?", limit, key).Scan(&cipher)
+		err = c.pageLookup.QueryRowContext(ctx, limit, key).Scan(&cipher)
 	}
 	legacy := c.separatePages && c.oldPages && errors.Is(err, sql.ErrNoRows)
 	if !c.separatePages || legacy {
-		err = c.tx.QueryRowContext(ctx, "SELECT CASE WHEN length(entry)<=? THEN entry END FROM files WHERE id=?", limit, key).Scan(&cipher)
+		err = c.legacyLookup.QueryRowContext(ctx, limit, key).Scan(&cipher)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return page, nil
@@ -394,7 +394,9 @@ func (c *cache) saveHints(ctx context.Context, v *vault.Vault, reads []smallRead
 		// Charge allocated slots even when locked files left holes in a
 		// group. Allow one group to straddle a manifest page boundary.
 		n := cap(buf) / hintRecordBytes
-		if c.stagedRows+n > 2*entriesPerPage+smallBatchSize {
+		// Include the bounded S3 look-ahead. Forcing these hints out
+		// before readback would cause thousands of extra lookups next run.
+		if c.stagedRows+n > (2+c.extraHintPages)*entriesPerPage+smallBatchSize {
 			if err := c.flushHints(ctx, nil); err != nil {
 				return err
 			}
@@ -417,7 +419,7 @@ func (c *cache) writeHint(ctx context.Context, page stagedHint) error {
 		return err
 	}
 	if c.separatePages {
-		_, err = c.tx.ExecContext(ctx, "INSERT OR REPLACE INTO file_pages(id,entry,saved) VALUES(?,?,unixepoch())", page.key, cipher)
+		_, err = c.pageSave.ExecContext(ctx, page.key, cipher)
 		return err
 	}
 	_, err = c.save.ExecContext(ctx, page.key, cipher)

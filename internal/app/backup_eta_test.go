@@ -212,3 +212,48 @@ func TestFirstEstimatePrintedBeforePeriodicLog(t *testing.T) {
 		}
 	})
 }
+
+func TestForecastBetweenPacks(t *testing.T) {
+	p := newBackupProgress(io.Discard, "home", 100000, 100000000)
+	p.single = true
+	begin := time.Unix(1000, 0)
+	p.start = begin
+	var st model.Stats
+	for i := int64(0); i <= 50; i++ {
+		st = model.Stats{Files: i * 100, ProcessedBytes: i * 50000, PendingChunks: i % 10 * 100, PendingPackBytes: i % 10 * 50000}
+		now := begin.Add(time.Duration(i) * time.Second)
+		p.forecast.sample(now, begin, settledWork(st, true), true)
+		p.history.observe(now, st)
+		if i == 49 {
+			f := p.project(st, now)
+			if f.ETASeconds != 2401 {
+				t.Fatalf("expected slower byte forecast over 49s between verified packs, got %+v", f)
+			}
+			if p.project(st, now.Add(transferIdleTimeout)).ETASeconds != 0 {
+				t.Fatal("stale throughput")
+			}
+			st.PackWait = transferIdleTimeout
+			if p.project(st, now).ETASeconds != 0 {
+				t.Fatal("stalled upload retained ETA")
+			}
+		}
+	}
+	p.history.observe(begin.Add(time.Minute), model.Stats{Files: 1})
+	if n := p.history.estimate(begin.Add(time.Minute), st, p.files, p.bytes); n != 0 {
+		t.Fatal("stale retry history", n)
+	}
+}
+
+func TestLargeTreeShowsSkewWithoutInventingProgress(t *testing.T) {
+	p := newBackupProgress(io.Discard, "home", 44_000_000, 460<<30)
+	p.single, p.approx = true, true
+	st := model.Stats{Files: 11_000_000, ProcessedBytes: 46 << 30}
+	n, label := p.projection(st, p.start)
+	if n != 25 || label != "Overall ~25.00% files · ~10.00% bytes" {
+		t.Fatal(n, label)
+	}
+	p.bytes = 0
+	if _, label = p.projection(st, p.start); strings.Contains(label, "bytes") {
+		t.Fatal(label)
+	}
+}

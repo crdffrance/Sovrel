@@ -276,19 +276,13 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 			}()
 		}
 	}
-	c, err := readCatalog(ctx, s, v, workers)
+	c, err := loadCatalog(ctx, s, v, workers, true)
 	if err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
 	committed := make(map[string]bool)
 	samples := make(map[sampleKey]sample)
-	if err := scanSnapshots(ctx, s, v, c, workers, func(snap model.Snapshot) error {
-		committed[snap.ID] = true
-		if test != nil && (targets == nil || targets[snap.ID]) {
-			chooseSample(samples, snap, c, now.Unix()/86400)
-		}
-		return nil
-	}); err != nil {
+	if err := verifyCommitted(ctx, s, v, c, workers, committed, samples, test != nil, targets, now.Unix()/86400); err != nil {
 		return failIntegrity(ctx, s, v, err)
 	}
 	_, retiring, err := detached(ctx, s, v, c, committed, workers, nil)

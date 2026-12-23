@@ -15,7 +15,7 @@ type networkWindow struct {
 	mu                  sync.Mutex
 	limit, active, good int
 	changed             chan struct{}
-	up, down            rateSamples
+	up, down            [6]rateSamples
 	// Separate signal for index catch-up before any payload transfers.
 	// Tiny foreground metadata calls must not count as evidence for growth.
 	indexes      [3]latencySamples
@@ -89,7 +89,8 @@ func (w *networkWindow) decrease() {
 	if w.s3 {
 		w.holdUntil = time.Now().Add(15 * time.Second)
 	}
-	w.up, w.down = rateSamples{}, rateSamples{}
+	clear(w.up[:])
+	clear(w.down[:])
 	w.indexes = [3]latencySamples{}
 }
 func (w *networkWindow) finish(err error) {
@@ -126,9 +127,17 @@ func (w *networkWindow) sample(upload bool, size int, elapsed time.Duration) {
 	speed := float64(size) / elapsed.Seconds()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	samples := &w.down
+	// On distant S3, a 300 KiB page can take nearly as long as an 8 MiB
+	// pack. Compare transfers of similar size, separately in each direction.
+	bucket := 0
+	if w.s3 {
+		for n := size >> 18; n > 1 && bucket < len(w.up)-1; n >>= 1 {
+			bucket++
+		}
+	}
+	samples := &w.down[bucket]
 	if upload {
-		samples = &w.up
+		samples = &w.up[bucket]
 	}
 	if samples.baseline == 0 {
 		samples.baseline = speed

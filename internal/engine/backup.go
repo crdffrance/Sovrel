@@ -54,9 +54,8 @@ type writer struct {
 	packCtx      context.Context
 	cancelPacks  context.CancelFunc
 	packTasks    chan repositoryTask
-	waitingPage  []model.Entry
+	waitingPages []pendingPage
 	pageHints    map[string]string
-	waitingHints map[string]string
 	pageResults  []chan pageResult
 	packResults  chan packResult
 	packWorkers  sync.WaitGroup
@@ -234,6 +233,14 @@ func (b *writer) registerPack(result packResult) error {
 		delete(b.queued, key)
 	}
 	b.packs++
+	// Give an interrupted first upload a usable checkpoint as soon as
+	// there is a substantial verified group. Subsequent commits retain
+	// the normal time and size budget. Never commit a change baseline here.
+	if b.packs == 1 && b.cache.unsavedFiles >= entriesPerPage && b.cache.unsavedPacks > 0 && time.Since(b.cache.lastCheckpoint) >= time.Second {
+		if err := b.cache.checkpoint(b.ctx); err != nil {
+			return err
+		}
+	}
 	if b.packs == 1 || b.packs%16 == 0 {
 		packSuffix, chunkSuffix := "s", "s"
 		if b.packs == 1 {
@@ -430,7 +437,7 @@ func openChecked(ctx context.Context, i sourceItem, stat fileStamp) (*os.File, e
 	// O_NOFOLLOW rejects a symlink substitution between Lstat and open, and
 	// NONBLOCK avoids getting stuck on a FIFO substituted for a regular file.
 	f, e := retrySourceLock(ctx, func() (*os.File, error) {
-		return openSource(i.Root, i.Rel)
+		return i.openForRead()
 	})
 	if e != nil {
 		return nil, sourceFilesystemError(e)
@@ -453,7 +460,7 @@ func checkRead(i sourceItem, f *os.File, stat fileStamp, n int64) error {
 	if e != nil {
 		return sourceFilesystemError(e)
 	}
-	atPath, e := i.Root.Lstat(i.Rel)
+	atPath, e := i.statAfterRead()
 	if e != nil {
 		return sourceFilesystemError(e)
 	}
@@ -466,7 +473,9 @@ func checkRead(i sourceItem, f *os.File, stat fileStamp, n int64) error {
 func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	entry := i.Entry
 	b.stats.CurrentPath = entry.Path
-	b.report(true)
+	// Do not lock the progress sink for every tiny cached entry. The
+	// ordinary time limit still applies, as do all identity checks below.
+	b.report(i.cacheKey == "" || !b.opt.BatchProgress || b.stats.Files%smallBatchSize == 0)
 	large := entry.Size >= 256<<20
 	if large {
 		b.debugf("Processing large file %q (%d bytes)", entry.Path, entry.Size)
@@ -833,11 +842,23 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 		}
 	}
 	b.debugf("Opening local deduplication cache...")
+	cacheStart := time.Now()
 	c, e := openBackupCache(ctx, s, v, opt, &b.stats, job.Database == nil && job.Capture == nil)
 	if e != nil {
 		return model.Snapshot{}, b.stats, e
 	}
 	defer c.close()
+	ready := time.Now()
+	var scanned time.Time
+	if p := c.timing; p != nil {
+		defer func() {
+			if scanned.IsZero() {
+				return
+			}
+			b.debugf("Backup timings: cache-open=%s source=%s finalize=%s. Overlapping spans: chunk-lookups=%d/%d keys in %s, registration=%d packs/%d chunks in %s, checkpoints=%d in %s.",
+				ready.Sub(cacheStart), scanned.Sub(ready), time.Since(scanned), p.batches, p.keys, p.lookup, p.packs, p.chunks, p.registration, p.checkpoints, p.checkpoint)
+		}()
+	}
 	b.cache = c
 	if job.Database == nil && job.Capture == nil {
 		if err := b.beginChanges(ctx); err != nil {
@@ -956,6 +977,7 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 			}
 		}
 	}
+	scanned = time.Now()
 	if e == nil {
 		e = b.flush()
 	}

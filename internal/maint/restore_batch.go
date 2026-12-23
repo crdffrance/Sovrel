@@ -338,7 +338,7 @@ func (r *blockReader) nextSmallPack(files []restoreFile, previous *string) strin
 		if len(task.entry.Chunks) != 1 || task.entry.Size > maxSyncFile {
 			return ""
 		}
-		key := r.c.chunks[task.entry.Chunks[0]].pack
+		key := r.c.at(task.entry.Chunks[0]).pack
 		if i == 0 {
 			if key == *previous {
 				return ""

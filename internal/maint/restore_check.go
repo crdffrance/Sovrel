@@ -35,42 +35,18 @@ func chooseSample(samples map[sampleKey]sample, snap model.Snapshot, c *catalog,
 		return
 	}
 	pick := sample{created: snap.Created, result: RestoreTestResult{Host: snap.Host, Job: snap.Job, Snapshot: snap.ID, Skipped: true}}
-	var small, big int64
-	for _, e := range snap.Entries {
-		if e.Kind != "file" || e.Size == 0 {
-			continue
-		}
-		if e.Size <= 16<<20 && len(e.Chunks) <= 4096 {
-			small++
+	// The page sampler has already applied the daily rotation globally.
+	if len(snap.Entries) == 1 {
+		e := &snap.Entries[0]
+		pick.result.Skipped = false
+		if sampleClass(e) == 1 {
+			id := e.Chunks[day%int64(len(e.Chunks))]
+			pick.entry = model.Entry{Size: c.at(id).size, Chunks: []string{id}}
+			pick.result.Partial = true
 		} else {
-			big++
+			pick.entry = model.Entry{Size: e.Size, Chunks: e.Chunks}
 		}
-	}
-	count := small
-	if count == 0 {
-		count = big
-	}
-	if count > 0 {
-		target := day % count
-		for _, e := range snap.Entries {
-			if e.Kind != "file" || e.Size == 0 || (e.Size <= 16<<20 && len(e.Chunks) <= 4096) != (small > 0) {
-				continue
-			}
-			if target > 0 {
-				target--
-				continue
-			}
-			pick.result.Skipped = false
-			if small == 0 {
-				id := e.Chunks[day%int64(len(e.Chunks))]
-				pick.entry = model.Entry{Size: c.chunks[id].size, Chunks: []string{id}}
-				pick.result.Partial = true
-			} else {
-				pick.entry = model.Entry{Size: e.Size, Chunks: e.Chunks}
-			}
-			pick.result.Bytes = pick.entry.Size
-			break
-		}
+		pick.result.Bytes = pick.entry.Size
 	}
 	samples[key] = pick
 }

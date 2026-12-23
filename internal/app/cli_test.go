@@ -381,9 +381,25 @@ func TestExclusiveRepositoryAccess(t *testing.T) {
 	if finishedOwner(dir, v, next.busy) {
 		t.Fatal("release proof was not consumed")
 	}
-	if err = recovered.release(); err != nil {
+	// Simulate a process that cannot finish its final network request.
+	// No deferred handler gets a chance to write a second receipt.
+	recovered.cas = failedRelease{recovered.cas}
+	if err = recovered.releaseFinished(dir); !errors.Is(err, store.ErrConflict) || !finishedOwner(dir, v, recovered.busy) {
+		t.Fatal("missing proof after failed release", err)
+	}
+	retry, err := acquireWithRecovery(ctx, s, v, "two", "backup", store.Config{}, dir)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err = retry.release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type failedRelease struct{ store.CASStore }
+
+func (failedRelease) Replace(context.Context, string, []byte, []byte) error {
+	return store.ErrConflict
 }
 
 func TestOneFailedJobKeepsOtherSnapshotAndFailsTask(t *testing.T) {

@@ -44,17 +44,47 @@ type s3Store struct {
 	client         *s3.Client
 	bucket, prefix string
 	pageExisted    atomic.Bool
+	longReads      atomic.Int32
 }
 
 // tcpGuard also checks the actual endpoint selected by the AWS SDK, which may
 // come from the standard AWS shared configuration rather than our YAML.
-type tcpGuard struct{ transport http.RoundTripper }
+type tcpGuard struct {
+	transport http.RoundTripper
+	store     *s3Store
+}
+
+// Use successful GET response headers, including listings. This measures
+// request latency rather than object size or time spent pacing the body.
+// A single cold connection, failure or retry must not select a wider window.
+func (s *s3Store) observeRead(d time.Duration) {
+	for {
+		prev := s.longReads.Load()
+		next := min(4, prev+1)
+		if d < 120*time.Millisecond {
+			next = max(0, prev-1)
+		}
+		if next == prev || s.longReads.CompareAndSwap(prev, next) {
+			return
+		}
+	}
+}
+
+func (s *s3Store) HighLatencyS3() bool { return s.longReads.Load() >= 2 }
 
 func (g tcpGuard) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !secureEndpoint(req.URL) {
 		return nil, errors.New("S3 requires HTTPS (except loopback)")
 	}
-	return g.transport.RoundTrip(req)
+	if req.Method != http.MethodGet || g.store == nil {
+		return g.transport.RoundTrip(req)
+	}
+	start := time.Now()
+	resp, err := g.transport.RoundTrip(req)
+	if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		g.store.observeRead(time.Since(start))
+	}
+	return resp, err
 }
 func secureEndpoint(u *url.URL) bool {
 	ip := net.ParseIP(u.Hostname())
@@ -176,7 +206,8 @@ func newS3WithPrivilege(ctx context.Context, c Config, privileged bool) (Store, 
 			return nil, errors.New("S3 endpoint requires HTTPS (HTTP is permitted on loopback for tests)")
 		}
 	}
-	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+	result := &s3Store{bucket: c.Bucket, days: c.ObjectLockDays, mode: types.ObjectLockMode(strings.ToUpper(c.ObjectLockMode))}
+	result.client = s3.NewFromConfig(cfg, func(o *s3.Options) {
 		o.UsePathStyle = c.PathStyle
 		var transport *http.Transport
 		if privileged {
@@ -191,7 +222,7 @@ func newS3WithPrivilege(ctx context.Context, c Config, privileged bool) (Store, 
 		transport.ResponseHeaderTimeout = 90 * time.Second
 		transport.MaxIdleConns = 32
 		transport.MaxIdleConnsPerHost = 16
-		o.HTTPClient = &http.Client{Transport: tcpGuard{transport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		o.HTTPClient = &http.Client{Transport: tcpGuard{transport: transport, store: result}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		if c.Endpoint != "" {
 			o.BaseEndpoint = aws.String(c.Endpoint)
 		}
@@ -200,7 +231,8 @@ func newS3WithPrivilege(ctx context.Context, c Config, privileged bool) (Store, 
 	if prefix != "" {
 		prefix += "/"
 	}
-	return &s3Store{client: client, bucket: c.Bucket, prefix: prefix, days: c.ObjectLockDays, mode: types.ObjectLockMode(strings.ToUpper(c.ObjectLockMode))}, nil
+	result.prefix = prefix
+	return result, nil
 }
 
 // ObjectVersion describes the revision observed by one S3 response.
@@ -253,7 +285,14 @@ func (s *s3Store) PutNew(ctx context.Context, key string, value []byte) error {
 		input.ObjectLockMode = s.mode
 		input.ObjectLockRetainUntilDate = aws.Time(time.Now().UTC().Truncate(time.Second).AddDate(0, 0, s.days))
 	}
-	_, err := s.client.PutObject(ctx, input)
+	// Avoid waiting another round trip for HTTP 100 on new data packs.
+	// Set this before signing. Keep conditional creation, Object Lock,
+	// transport policy and the authenticated readback unchanged.
+	_, err := s.client.PutObject(ctx, input, func(o *s3.Options) {
+		if s.mode == "" && s.HighLatencyS3() && strings.HasPrefix(key, "packs/") {
+			o.ContinueHeaderThresholdBytes = -1
+		}
+	})
 	err = translate(err)
 	if s.mode == "" && strings.HasPrefix(key, "pages/") && (err == nil || errors.Is(err, ErrExists)) {
 		s.pageExisted.Store(err != nil)
