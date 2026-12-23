@@ -133,10 +133,24 @@ func acquireWithRecovery(ctx context.Context, s store.Store, v *vault.Vault, hos
 		}
 		return nil, fmt.Errorf("acquire repository lock: %w", err)
 	}
-	if cache != "" && prev.Token != "" {
+	if cache != "" && (prev.Token != "" || repository.LocalPath == "") {
 		_ = os.Remove(pendingReleasePath(cache, v))
 	}
 	return &repositoryLock{cas: cas, repository: repository, vault: v, busy: busy, free: free}, nil
+}
+
+// Operation workers are joined before this point. Persist evidence before
+// the network call so losing the process or its reply during release does
+// not strand the next run. Local releases need no network round trip.
+// Keep the receipt until the next successful acquisition: deleting after
+// CAS could remove a newer owner's receipt.
+func (l *repositoryLock) releaseFinished(cache string) error {
+	if cache != "" && l.repository.LocalPath == "" {
+		// A local write failure must never prevent attempting the real release.
+		// The caller retries the receipt if the remote release also fails.
+		_ = rememberRelease(cache, l.vault, l.busy)
+	}
+	return l.release()
 }
 
 func (l *repositoryLock) release() error {

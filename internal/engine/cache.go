@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/parallel"
+	"sovrel.local/sovrel/internal/space"
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
@@ -25,27 +27,36 @@ import (
 // The repository and backup writer locks span all cache transactions. Only
 // completed, authenticated packs are registered. File hints are never enough
 // to skip reading a source: all their chunks must also be present.
+// Timed only in debug mode on the ordered cache writer. Registration
+// includes any nested checkpoints, so these spans must not be summed.
+type cacheTiming struct {
+	batches, keys, packs, chunks, checkpoints int64
+	lookup, registration, checkpoint          time.Duration
+}
+
 type cache struct {
-	promotion                      pagePromotion
-	scratch                        smallScratch
-	separatePages                  bool
-	oldPages                       bool
-	recent                         recentChunks
-	filter                         chunkFilter
-	noLegacyHints                  bool
-	staged                         []stagedHint
-	stagedRows                     int
-	nextTuning                     time.Time
-	cacheBudget                    int
-	cursor                         hintCursor
-	group                          *hintPage
-	livePacks                      map[string]bool
-	prefetched                     map[string]*cachedFile
-	batchChunks                    map[string]string
-	fileWrites                     []any
-	db                             *sql.DB
-	tx                             *sql.Tx
-	known, lookup, save, add, bulk *sql.Stmt
+	timing                             *cacheTiming
+	promotion                          pagePromotion
+	scratch                            smallScratch
+	separatePages                      bool
+	oldPages                           bool
+	recent                             recentChunks
+	filter                             chunkFilter
+	noLegacyHints                      bool
+	staged                             []stagedHint
+	stagedRows, extraHintPages         int
+	nextTuning                         time.Time
+	cacheBudget                        int
+	cursor                             hintCursor
+	group                              *hintPage
+	livePacks                          map[string]bool
+	prefetched                         map[string]*cachedFile
+	batchChunks                        map[string]string
+	fileWrites                         []any
+	db                                 *sql.DB
+	tx                                 *sql.Tx
+	known, lookup, save, add, bulk     *sql.Stmt
+	legacyLookup, pageLookup, pageSave *sql.Stmt
 	// A small complete set can answer both hits and misses in memory.
 	// Never treat a partial set as authoritative.
 	small                                     map[[32]byte]struct{}
@@ -56,6 +67,7 @@ type cache struct {
 	deferredIndexes                           int
 	unsavedPacks, unsavedChunks, unsavedFiles int
 	lastCheckpoint                            time.Time
+	denseHints                                bool
 }
 
 func cacheURI(file, query string) string {
@@ -195,6 +207,9 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 	db.SetMaxOpenConns(1)
 	memory := parallel.MemoryBudget()
 	c := &cache{db: db, residentLimit: residentLimit(memory), promotion: pagePromotion{dir: dir}}
+	if opt.Debug != nil {
+		c.timing = &cacheTiming{}
+	}
 	if e = c.tuneCache(ctx, db, time.Now(), memory); e != nil {
 		db.Close()
 		return nil, e
@@ -274,11 +289,23 @@ func (c *cache) begin(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
+	if c.separatePages {
+		c.pageLookup, e = c.tx.PrepareContext(ctx, "SELECT CASE WHEN length(entry)<=? THEN entry END FROM file_pages WHERE id=?")
+		if e != nil {
+			return e
+		}
+		c.pageSave, e = c.tx.PrepareContext(ctx, "INSERT OR REPLACE INTO file_pages(id,entry,saved) VALUES(?,?,unixepoch())")
+		if e != nil {
+			return e
+		}
+	}
+	c.denseHints = false
 	c.lastCheckpoint = time.Now()
 	for _, p := range []struct {
 		ptr **sql.Stmt
 		q   string
 	}{
+		{&c.legacyLookup, "SELECT CASE WHEN length(entry)<=? THEN entry END FROM files WHERE id=?"},
 		{&c.known, "SELECT 1 FROM chunks WHERE id=? LIMIT 1"},
 		{&c.lookup, "SELECT entry FROM files WHERE id=?"},
 		{&c.save, "INSERT OR REPLACE INTO files(id,entry,saved) VALUES(?,?,unixepoch())"},
@@ -312,6 +339,11 @@ func (c *cache) checkpointDue() bool {
 func (c *cache) checkpoint(ctx context.Context) error {
 	if c.unsavedPacks == 0 && c.unsavedFiles == 0 {
 		return nil
+	}
+	if p := c.timing; p != nil {
+		p.checkpoints++
+		start := time.Now()
+		defer func() { p.checkpoint += time.Since(start) }()
 	}
 	// An interrupted backup still gets the file stamps. Keep the bounded
 	// window in memory so indexing can fill in verified pack references
@@ -427,6 +459,12 @@ func (c *cache) register(ctx context.Context, id string, index map[string]int64)
 }
 
 func (c *cache) registerIndex(ctx context.Context, id string, index map[string]int64) error {
+	if p := c.timing; p != nil {
+		p.packs++
+		p.chunks += int64(len(index))
+		start := time.Now()
+		defer func() { p.registration += time.Since(start) }()
+	}
 	if len(index) < 16 {
 		for chunk := range index {
 			if _, err := c.add.ExecContext(ctx, chunk, id); err != nil {
@@ -436,7 +474,13 @@ func (c *cache) registerIndex(ctx context.Context, id string, index map[string]i
 	} else {
 		args := make([]any, 1, chunkBatch+1)
 		args[0] = id
-		for chunk := range index {
+		// Chunk IDs are uniformly distributed. Visit adjacent B-tree leaves
+		// together even though the pack's authenticated map is unordered.
+		keys := maps.Keys(index)
+		if c.small == nil && (!c.cold || len(c.filter.words) > 0) && len(index) >= 512 {
+			keys = slices.Values(slices.Sorted(keys))
+		}
+		for chunk := range keys {
 			args = append(args, chunk)
 			if len(args) == cap(args) {
 				if err := c.addBatch(ctx, args); err != nil {
@@ -767,12 +811,35 @@ func (c *cache) saveFile(ctx context.Context, v *vault.Vault, id string, f cache
 	return c.recordHints(ctx, 1)
 }
 
+const fileHintCheckpoint = 64 << 10
+
+// A hint-only checkpoint can prematurely commit a large, randomly keyed
+// chunk transaction. Coalesce only on a fresh walk beyond the resident set.
+// A sparse pass, low free space, or a failed capacity probe stays conservative.
+// The time bound and the ordinary chunk and pack thresholds still apply.
+func (c *cache) hintCheckpointDue(now time.Time) bool {
+	if now.Sub(c.lastCheckpoint) >= checkpointInterval || c.unsavedFiles >= checkpointChunks {
+		return true
+	}
+	if c.unsavedFiles < fileHintCheckpoint || c.denseHints {
+		return false
+	}
+	if c.cold && len(c.filter.words) > 0 && c.unsavedChunks >= fileHintCheckpoint/2 && c.cacheBudget >= 32<<10 {
+		free, err := space.Available(c.promotion.dir)
+		if err == nil && free >= 4<<30 {
+			c.denseHints = true
+			return false
+		}
+	}
+	return true
+}
+
 // A resumed walk may read millions of files that deduplicate entirely.
 // Persist the validated hints even when no new pack needs uploading.
 // getFile always checks the stamp and each referenced chunk on reuse.
 func (c *cache) recordHints(ctx context.Context, n int) error {
 	c.unsavedFiles += n
-	if c.unsavedFiles >= 65536 || time.Since(c.lastCheckpoint) >= checkpointInterval {
+	if c.hintCheckpointDue(time.Now()) {
 		return c.checkpoint(ctx)
 	}
 	return nil

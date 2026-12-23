@@ -28,9 +28,10 @@ type location struct {
 }
 
 type catalog struct {
-	packs  []string
-	index  map[string]map[string]int64
-	chunks map[string]location
+	compact *compactIndex
+	packs   []string
+	index   map[string]map[string]int64
+	chunks  map[string]location
 }
 
 func objectIDs(ctx context.Context, s store.Store, prefix string) ([]string, error) {
@@ -54,6 +55,9 @@ func objectIDs(ctx context.Context, s store.Store, prefix string) ([]string, err
 }
 
 func readCatalog(ctx context.Context, s store.Store, v *vault.Vault, workers int) (*catalog, error) {
+	return loadCatalog(ctx, s, v, workers, false)
+}
+func loadCatalog(ctx context.Context, s store.Store, v *vault.Vault, workers int, compact bool) (*catalog, error) {
 	var packs, indices []string
 	prefixes := []string{"packs/", "indexes/"}
 	err := parallel.Each(ctx, workers, len(prefixes), func(ctx context.Context, i int) ([]string, error) {
@@ -69,11 +73,17 @@ func readCatalog(ctx context.Context, s store.Store, v *vault.Vault, workers int
 	if err != nil {
 		return nil, err
 	}
-	return catalogFromIDs(ctx, s, v, workers, packs, indices)
+	return loadCatalogIDs(ctx, s, v, workers, packs, indices, compact)
 }
 
 func catalogFromIDs(ctx context.Context, s store.Store, v *vault.Vault, workers int, packs, indices []string) (*catalog, error) {
+	return loadCatalogIDs(ctx, s, v, workers, packs, indices, false)
+}
+func loadCatalogIDs(ctx context.Context, s store.Store, v *vault.Vault, workers int, packs, indices []string, compact bool) (*catalog, error) {
 	c := &catalog{packs: packs, index: make(map[string]map[string]int64), chunks: make(map[string]location)}
+	if compact && len(indices) >= 32 && uint64(len(indices)) <= math.MaxUint32 {
+		c.compact = &compactIndex{slots: make(map[chunkID]packSlot), ordinals: make(map[string]uint32)}
+	}
 	err := parallel.Each(ctx, workers, len(indices), func(ctx context.Context, i int) (map[string]int64, error) {
 		id := indices[i]
 		if _, ok := slices.BinarySearch(packs, id); !ok {
@@ -86,6 +96,9 @@ func catalogFromIDs(ctx context.Context, s store.Store, v *vault.Vault, workers 
 		return m, nil
 	}, func(i int, m map[string]int64) error {
 		id := indices[i]
+		if c.compact != nil {
+			return c.compact.add(id, m)
+		}
 		c.index[id] = m
 		for chunk, size := range m {
 			if old, ok := c.chunks[chunk]; ok && old.size != size {
@@ -268,6 +281,9 @@ func (c *catalog) readPack(ctx context.Context, s store.Store, v *vault.Vault, i
 	if err != nil {
 		return nil, fmt.Errorf("read pack %s: %w", id, err)
 	}
+	if c.compact != nil {
+		return data, c.compact.check(id, data)
+	}
 	if idx, ok := c.index[id]; ok {
 		if len(data) != len(idx) {
 			return nil, fmt.Errorf("pack/index count mismatch for %s", id)
@@ -310,7 +326,7 @@ func (c *catalog) validateEntries(snapshot model.Snapshot) (map[string]*model.En
 func (c *catalog) validateSize(e *model.Entry) error {
 	var size int64
 	for _, chunk := range e.Chunks {
-		loc, ok := c.chunks[chunk]
+		loc, ok := c.find(chunk)
 		if !ok {
 			return fmt.Errorf("%s: missing chunk %s", e.Path, chunk)
 		}

@@ -98,7 +98,7 @@ func TestLeafPublication(t *testing.T) {
 				}
 				return 0, nil
 			})
-			err := r.publishLeaf(ctx, s, dir, names, entries, progress, syncer)
+			err := r.publishLeaf(ctx, s, dir, names, entries, progress, syncer, syncWindow)
 			if calls != 2 {
 				t.Fatalf("got %d syncs: %v", calls, err)
 			}
@@ -807,5 +807,18 @@ func TestLeafDoubleBoundary(t *testing.T) {
 	leafOK(t, err)
 	if len(plan) != 3 || count != 3*width || plan["tree/d203"] == nil || !plan["tree/d203"].fullCache {
 		t.Fatalf("planned %d directories with %d files", len(plan), count)
+	}
+}
+
+func TestLargeLeafRunBudget(t *testing.T) {
+	var dirs []string
+	plan := make(map[string]*restoreLeaf)
+	for i := range 128 {
+		name := fmt.Sprint(i)
+		dirs = append(dirs, name)
+		plan[name] = &restoreLeaf{names: make([]string, 512)}
+	}
+	if largeLeafRun(dirs[:64], plan) || largeLeafRun(dirs[:127], plan) || !largeLeafRun(dirs, plan) {
+		t.Fatal("unexpected sync window selection")
 	}
 }

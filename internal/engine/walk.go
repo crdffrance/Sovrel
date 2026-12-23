@@ -147,6 +147,7 @@ func (p protectedPaths) sameFile(info os.FileInfo) bool {
 }
 
 type sourceItem struct {
+	anchor   *sourceAnchor
 	cacheKey string // Derived from the logical path by the small-file batch.
 	Archive  *model.ArchiveFile
 	Entry    model.Entry
@@ -298,6 +299,11 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		if !marker.Mode().IsRegular() {
 			return fmt.Errorf("marker must be a regular file: %s", r.Marker)
 		}
+	}
+	var anchor *sourceAnchor
+	if w.batch != nil && !r.Cautious && r.CheckSource == nil {
+		anchor = pinSource(root)
+		defer anchor.close()
 	}
 	var changed changedFiles
 	w.dirs = nil
@@ -604,6 +610,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 		}
 		w.dirs = nil
 		if small {
+			item.anchor = anchor
 			if entry.Size > smallBatchBytes-batchBytes {
 				if err := dispatch(); err != nil {
 					return err

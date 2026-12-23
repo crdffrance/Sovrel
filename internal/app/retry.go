@@ -201,6 +201,32 @@ func (t *transferStore) PutNew(ctx context.Context, key string, data []byte) err
 	})
 }
 
+// Only a directly connected, healthy S3 backup can stage extra pages.
+// Never unwrap a replica or bypass the configured network window.
+func (t *transferStore) S3PageWindow() int {
+	w := t.window
+	if w == nil || !w.s3 || t.pace.rate > 0 {
+		return 1
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	backend, ok := t.current.(interface{ HighLatencyS3() bool })
+	if !ok || t.aborted != nil {
+		return 1
+	}
+	distant := backend.HighLatencyS3()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if time.Now().Before(w.holdUntil) {
+		return 1
+	}
+	// On a short link, one page of overlap is sufficient for sparse writes.
+	if !distant {
+		return min(2, w.limit)
+	}
+	return w.limit
+}
+
 // PreferPageRead is never forwarded through a mirror. Reconnection
 // validates and reinstates the original topology before resuming I/O.
 func (t *transferStore) PreferPageRead() bool {

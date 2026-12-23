@@ -90,6 +90,7 @@ type Options struct {
 	Workers                 int                   // concurrent repository operations; zero uses the default
 	CacheProgress           func(done, total int) // authenticated index count, not source bytes
 	Progress                func(Stats)
+	BatchProgress           bool // Coalesce per-file notifications for sampled CLI observers.
 	PaceSource              func(context.Context, int) error
 	BackgroundEstimate      bool        // an optional parallel count may yield to the real backup
 	SourceScanned           func(Stats) // complete file walk, before draining uploads

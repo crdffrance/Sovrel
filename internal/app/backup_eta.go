@@ -105,6 +105,11 @@ func (p *backupProgress) project(st model.Stats, now time.Time) fleet.Forecast {
 		settled += p.before
 	}
 	f.ETASeconds = p.forecast.remaining(now, settled, f.Total)
+	if p.single {
+		if seconds := p.history.estimate(now, st, p.files, p.bytes); seconds > 0 {
+			f.ETASeconds = seconds
+		}
+	}
 	return f
 }
 
@@ -130,9 +135,78 @@ func (p *backupProgress) projection(st model.Stats, now time.Time) (percent int,
 	}
 	if f.ByFiles {
 		label += " files"
+		// In very skewed trees the two counters may be hours apart. Keep
+		// actual units separate and the original console protocol intact.
+		if p.bytes > 0 && st.ProcessedBytes <= p.bytes && p.files >= 1_000_000 {
+			volume := float64(st.ProcessedBytes) * 100 / float64(p.bytes)
+			if math.Abs(volume-ratio) >= 5 {
+				prefix := ""
+				if p.approx {
+					prefix = "~"
+				}
+				label += fmt.Sprintf(" · %s%.2f%% bytes", prefix, min(99.99, volume))
+			}
+		}
 	}
 	if f.ETASeconds > 0 {
 		label += "  " + formatRemaining(f.ETASeconds)
 	}
 	return
+}
+
+// Accepted packs arrive in bursts. Keep a two-minute wall-clock window so
+// the estimate includes gaps between verified packs, including readback.
+// Never derive an ETA solely from bytes waiting in the upload queue.
+type forecastPoint struct {
+	at           time.Time
+	files, bytes int64
+}
+type forecastHistory struct {
+	points        [12]forecastPoint
+	next          int
+	last, advance time.Time
+	files, bytes  int64
+}
+
+func (h *forecastHistory) observe(now time.Time, st model.Stats) {
+	if now.Before(h.last) || st.Files < h.files || st.ProcessedBytes < h.bytes || now.Sub(h.last) > 2*time.Minute {
+		*h = forecastHistory{}
+	}
+	if st.Files > h.files || st.ProcessedBytes > h.bytes {
+		h.advance = now
+	}
+	h.last, h.files, h.bytes = now, st.Files, st.ProcessedBytes
+	prev := h.points[(h.next+len(h.points)-1)%len(h.points)]
+	if !prev.at.IsZero() && now.Sub(prev.at) < 10*time.Second {
+		return
+	}
+	h.points[h.next] = forecastPoint{now, settledWork(st, true), settledWork(st, false)}
+	h.next = (h.next + 1) % len(h.points)
+}
+func (h *forecastHistory) estimate(now time.Time, st model.Stats, files, bytes int64) int64 {
+	if now.Before(h.advance) || now.Sub(h.advance) >= transferIdleTimeout {
+		return 0
+	}
+	var first forecastPoint
+	for _, p := range h.points {
+		if elapsed := now.Sub(p.at); elapsed >= 30*time.Second && elapsed <= 2*time.Minute && (first.at.IsZero() || p.at.Before(first.at)) {
+			first = p
+		}
+	}
+	if first.at.IsZero() {
+		return 0
+	}
+	// File count and volume are concurrent costs. Use the slower projection
+	// when both totals are known, without adding the transfer time twice.
+	remaining := func(before, done, total int64) float64 {
+		if done <= before || done >= total {
+			return 0
+		}
+		return now.Sub(first.at).Seconds() * float64(total-done) / float64(done-before)
+	}
+	seconds := max(remaining(first.files, settledWork(st, true), files), remaining(first.bytes, settledWork(st, false), bytes))
+	if seconds > 365*24*3600 {
+		return 0
+	}
+	return int64(math.Ceil(seconds))
 }

@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/space"
 )
 
 // Each source file has its own existing, encrypted pack. A successful retry
@@ -279,5 +281,131 @@ func TestCacheCheckpointReusedFileHints(t *testing.T) {
 				t.Fatal(got, err)
 			}
 		})
+	}
+}
+
+func TestFirstDensePackSurvivesInterrupt(t *testing.T) {
+	f := setup(t)
+	s := &indexBenchStore{objects: map[string][]byte{}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c, err := openCache(ctx, s, f.vault, f.opt, &model.Stats{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	b := writer{ctx: ctx, s: s, v: f.vault, cache: c, opt: f.opt, pending: map[string][]byte{}}
+	b.startPacks(2)
+	defer b.stopPacks()
+	id, err := b.chunk([]byte("retained"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fileStamp{Inode: 1, Size: 8, Mtime: 3}
+	if err = b.saveFileHint("complete", st, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	c.lastCheckpoint = time.Now().Add(-2 * time.Second)
+	if err = c.recordHints(ctx, entriesPerPage); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.collectPack(); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	c.close()
+	before := s.indexGets
+	resumed, err := openCache(t.Context(), s, f.vault, f.opt, &model.Stats{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.close()
+	if s.indexGets != before {
+		t.Fatal("retrieved an already verified index")
+	}
+	if hint, e := resumed.getFile(t.Context(), f.vault, "complete", st); e != nil || hint == nil {
+		t.Fatal("missing hint", e)
+	}
+	st.Mtime++
+	if hint, e := resumed.getFile(t.Context(), f.vault, "complete", st); e != nil || hint != nil {
+		t.Fatal("reused a changed source", e)
+	}
+}
+
+func TestBusyReaderHysteresis(t *testing.T) {
+	var s resourceSample
+	if s.sustainedBusy(96) || !s.sustainedBusy(95) || s.sustainedBusy(50) || s.sustainedBusy(95) {
+		t.Fatal("disk pressure should need consecutive samples")
+	}
+}
+
+func TestDenseHintCheckpointLimits(t *testing.T) {
+	now := time.Now()
+	c := cache{lastCheckpoint: now, cold: true, cacheBudget: 64 << 10, unsavedFiles: fileHintCheckpoint, unsavedChunks: fileHintCheckpoint / 2, filter: chunkFilter{words: []uint64{1}}}
+	c.promotion.dir = filepath.Join(t.TempDir(), "missing")
+	if !c.hintCheckpointDue(now) {
+		t.Fatal("failed space probe must keep the shorter interval")
+	}
+	c.promotion.dir = t.TempDir()
+	c.cacheBudget = (32 << 10) - 1
+	if !c.hintCheckpointDue(now) {
+		t.Fatal("small caches must retain frequent checkpoints")
+	}
+	c.cacheBudget++
+	c.unsavedChunks--
+	if !c.hintCheckpointDue(now) {
+		t.Fatal("sparse transactions must retain frequent checkpoints")
+	}
+	c.unsavedChunks++
+	if free, err := space.Available(c.promotion.dir); err == nil && free >= 4<<30 {
+		if c.hintCheckpointDue(now) || !c.denseHints {
+			t.Fatal("eligible cold transaction did not coalesce hints")
+		}
+	}
+	c.denseHints = true
+	if c.hintCheckpointDue(now) || !c.hintCheckpointDue(now.Add(checkpointInterval)) {
+		t.Fatal("time bound lost")
+	}
+	c.unsavedFiles = checkpointChunks
+	if !c.hintCheckpointDue(now) {
+		t.Fatal("file bound lost")
+	}
+	c.denseHints = false
+	c.cold = false
+	c.unsavedFiles = fileHintCheckpoint
+	if !c.hintCheckpointDue(now) {
+		t.Fatal("warm passes must retain frequent checkpoints")
+	}
+}
+
+func TestBatchProgressPreservesFinalTotals(t *testing.T) {
+	f := setup(t)
+	f.opt.BatchProgress = true
+	const count = 3*smallBatchSize + 13
+	for i := range count {
+		name := fmt.Sprintf("batch-%04d", i)
+		write(t, filepath.Join(f.source, name), []byte(name))
+	}
+	for range 2 {
+		samples := 0
+		var last, scanned model.Stats
+		var timing string
+		f.opt.Progress = func(st model.Stats) { samples++; last = st }
+		f.opt.SourceScanned = func(st model.Stats) { scanned = st }
+		f.opt.Debug = func(line string) {
+			if strings.HasPrefix(line, "Backup timings:") {
+				timing = line
+			}
+		}
+		_, stats, err := Backup(t.Context(), f.store, f.vault, f.opt, f.job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.Files != count || scanned.Files != count || last.Files != count || samples == 0 || samples >= count/2 || timing == "" || strings.Contains(timing, "batch-") {
+			t.Fatalf("samples=%d files=%d last=%d scanned=%d timing=%q", samples, stats.Files, last.Files, scanned.Files, timing)
+		}
 	}
 }

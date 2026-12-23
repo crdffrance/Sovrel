@@ -1,5 +1,7 @@
 # Backing up and restoring large file trees
 
+See the [0.6.0 qualification report](benchmarks/engine-060-r2.md) for timings and limitations.
+
 Run your usual backup command. A new source starts with live counts. A later
 run uses the previous estimate. Add `--estimate` if you need a count before
 the backup starts and can afford an additional walk. File changes during a
@@ -67,7 +69,12 @@ An interrupted run does not confirm the creation of a restore point.
   can change sharply when moving from cached files to new content.
   While counting files, each queued unique chunk represents approximately
   one outstanding small file. Mixed file sizes can make this conservative.
-  The display reserves 100% for a committed restore point.
+  For a single file job with enough observations, Sovrel takes the slower
+  forecast from file count and byte volume over the most recent two minutes.
+  This includes time between confirmed packs. If the transfer stalls the ETA
+  disappears. For a tree of a million or more files, the CLI also shows
+  the byte percentage when it differs from file progress by five percentage
+  points or more. The display reserves 100% for a committed restore point.
 * **Files per second** helps compare trees with many small files.
 * **Processed** includes both new and reused file contents.
 * **Sent** tracks uploaded content. Compression and deduplication can
@@ -116,14 +123,29 @@ Sovrel commits verified batches to the local cache during both index import
 and upload. Small batches of up to 4,096 chunks commit after 32 packs.
 Denser batches commit at 262,144 chunks. A completed pack also triggers
 a commit if at least 30 seconds have passed since the transaction began.
-The last import batch commits before processing continues. A walk that
-reuses existing packs still checkpoints file hints after 65,536 new records
-or a write beyond the same time interval. After an
+The first confirmed pack also triggers an early checkpoint when at
+least 8,192 new file hints are pending and the transaction is at least
+one second old. The last import batch commits before processing continues.
+
+On warm or sparse walks, a batch of 65,536 file hints also triggers a
+checkpoint. A cold walk may group up to 262,144 hints once the exact
+resident chunk set has given way to a membership filter. This requires
+at least 32,768 pending chunks, a SQLite cache budget of at least 32 MiB
+and at least 4 GiB available on the cache volume. If the space probe
+fails, Sovrel keeps the shorter interval. Each batch still checks the
+30-second limit. After an
 interruption, a new run may revisit source files and repeat the unfinished
 batch. Only a published snapshot is a restore point. Cache checkpoints alone
 never publish a snapshot or advance the file-change baseline. File hints
 store the original high-entropy flag so a retry can still trigger the
 unusual-change safeguard without rereading unchanged files.
+
+After an operation finishes, the CLI writes a local authenticated receipt
+before releasing its remote repository lock. If the release is interrupted,
+a later run using that cache can replace the exact matching finished lock
+with a conditional write. A process killed during a backup cannot leave
+this receipt for that operation. Age alone never authorizes recovery.
+Confirm that the owner has stopped before any manual unlock.
 
 For example, a small crontab backup can finish while thousands of existing
 indexes remain outside the local cache. The backlog is shared with other
@@ -155,6 +177,14 @@ The writer preserves source order. Read concurrency adjusts to memory,
 CPU and observed latency within the worker limit. Paced reads and cautious
 roots use the ordinary path. Use `--workers 1` for serial reads and publication.
 
+On Linux, supported kernels can open eligible nested files relative to
+the saved root directory descriptor in one lookup. Symlink traversal and
+escape from the root are forbidden. The standard rooted implementation
+remains available on other kernels. Both paths check the file identity
+before and after reading. Two high disk utilization samples are required
+before reducing concurrency on that signal alone. A slow read batch,
+memory limits or system pressure can reduce concurrency sooner.
+
 ### Reusing files and chunks
 
 One writer owns the cache across transactions. Authenticated pages group
@@ -181,9 +211,36 @@ filter from an already large on-disk index. The SQLite page cache targets
 have a separate budget. They shrink at a memory check even when the
 SQLite setting stays unchanged. Total process memory can be higher.
 
-Packs and manifest pages share a bounded pool. Up to two page uploads can
-be pending. Each page waits for its referenced packs. Sovrel publishes
-the snapshot only after all pack and page checks succeed.
+Packs and manifest pages share a bounded pool. Normally one page waits for
+its packs and at most two page publications overlap. Each page waits for
+its own verified packs. Sovrel publishes the snapshot only after all pack
+and page checks succeed.
+
+### Distant S3 storage
+
+Sovrel times successful S3 GET response headers, including listings. It
+adds no probes. A counter between zero and four goes up when a response
+takes at least 120 ms and down for a faster response. At two or more,
+a direct S3 backup can stage up to four pages, subject to available memory
+(one slot per 256 MiB), the worker limit and network backoff. One worker,
+paced backups and mirrored stores keep the ordinary staging policy. The
+worker limit still applies across data, index and manifest requests.
+
+On these longer links the writer can carry the last part of a pack across
+a page boundary while another upload is in flight. It does this below
+6 MiB and 6,144 chunks, within the existing 8 MiB target and 8,192 chunk
+limit. A page that needs the data forces a flush before it can be indexed.
+This changes grouping only. Chunk boundaries, repository format, encryption
+and the checks before publishing a restore point stay the same.
+
+For high-latency S3 pack uploads without Object Lock, the client can send
+the signed request body without waiting for HTTP 100 Continue. The
+conditional create and full authenticated readback are still mandatory.
+The transfer window compares payload rates in separate size bands for
+uploads and downloads. This helps avoid mistaking small objects for a drop
+in throughput. Errors and repeated slow transfers still reduce concurrency.
+
+See the [local S3 comparison and reproduction steps](s3-throughput.md).
 
 For direct S3 backups, a previously reused manifest page can make a
 read-first check worthwhile. The full stored page must authenticate and
@@ -222,7 +279,11 @@ both keep decoded pages without assembling a second array of entries.
 The path table and decoded entries still grow with the size of the tree.
 
 With multiple workers and at least 2 GiB of estimated memory available,
-Sovrel can decode two manifest pages concurrently. It groups interleaved
+Sovrel can decode two manifest pages concurrently. On points with at
+least 32 pages and 4 GiB available, up to four workers can decode small
+authenticated pages. At most two fetches or large page expansions can
+run at a time. A selective restore still validates all names, parents
+and link targets before publishing files. It groups interleaved
 files by pack to reduce repeated downloads and verifies restored bytes
 against the repository. Independent files can finish in any order.
 
@@ -247,8 +308,12 @@ at least two selected directories with 128 to 4,096 regular files each,
 up to 16 MiB per directory, without subdirectories or hard links.
 A directory can span up to four packs, including two original packs
 and two incremental packs. A writer that needs all four cache slots
-gets exclusive access while publishing that directory. Otherwise two
-writers and read-ahead can run concurrently. Directories with more
+gets exclusive access while publishing that directory. Normally two
+writers and read-ahead can run concurrently. With at least 65,536 files
+in eligible directories, four workers, four available CPUs, a 512 MiB memory budget
+and a descriptor limit of at least 1,024, four writers can work on
+independent directories. Each stages up to 128 files, keeping at most
+512 staged files across all writers. Directories with more
 than four packs use the ordinary restore path. If the planned order
 would revisit an evicted pack, Sovrel falls back to grouping files
 by pack.
@@ -312,6 +377,46 @@ Each file is synced and closed before publication. For named staging,
 Linux uses an atomic no-replace rename where supported and can fall back
 to a hard link. Existing files are preserved. Links and final directory
 metadata wait for file workers to finish.
+
+## Verifying large histories
+
+The verifier checks committed manifests in pages. It validates file sizes,
+references, names and parent relationships, including those outside the
+daily restore sample. For a large index it processes one namespace at a
+time. It counts eligible files per page and can authenticate a page again
+to recover the daily sample. Full verification still reads every data pack.
+
+Memory use grows with unique chunk IDs and paths. These changes do not
+give a fixed memory bound for a complete repository. The opt-in test below
+constructs three committed snapshots sharing the same authenticated pages,
+verifies every pack and checks the restore sample. Keep the fixture small
+on shared machines. A run with ten million entries needs several GiB of
+free disk space and memory.
+
+```sh
+SOVREL_VERIFY_ENTRIES=33000 go test -count=1 -run '^TestVerifyVolume$' ./internal/maint
+SOVREL_HISTORY_SCALE=1 go test -count=1 -run '^TestRetentionHistoryScale$' ./internal/maint
+```
+
+## Profiling a backup
+
+Use `sovrel --debug backup --all` on a test profile. The final timing
+summary separates opening and reconciling the cache, processing sources
+and finishing outstanding work. Chunk lookup timings cover batched
+queries for small files. Registration includes any checkpoint triggered
+by that operation. These counters overlap the main phases. Adding them
+would overestimate elapsed time. The summary contains only counts and
+durations. Other debug lines may contain paths, so keep logs private.
+
+The [0.6.0 qualification report](benchmarks/engine-060-r2.md) describes
+the measurements and their limitations. On Linux, create a private empty
+scratch directory for each run of `tests/benchmark-million.py`. Choose
+`--change-percent 1`, `10` or `100` for the final pass after an unchanged
+backup. Add `--full-verify` to check the repository and `--full-restore`
+to compare every restored file. Reserve `--diagnostics` for separate
+profiling runs. The benchmark reports CPU seconds, peak RSS in KiB,
+block I/O counters, major faults and voluntary context switches per
+command. Block counters depend on the filesystem and OS cache.
 
 ## Reproducing the benchmark
 

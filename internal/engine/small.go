@@ -135,6 +135,12 @@ func (c *cache) prefetchChunks(ctx context.Context, reads []smallRead) error {
 	if len(args) == 0 {
 		return nil
 	}
+	if p := c.timing; p != nil {
+		p.batches++
+		p.keys += int64(len(args))
+		start := time.Now()
+		defer func() { p.lookup += time.Since(start) }()
+	}
 	return loadChunkPacks(ctx, c.tx, args, c.batchChunks)
 }
 
@@ -155,6 +161,17 @@ func (b *writer) readSmall(ctx context.Context, i sourceItem, r *smallRead, chun
 		return err
 	}
 	st := stamp(i.Info)
+	if data, handled, err := i.readAnchored(ctx, st); handled {
+		if err != nil {
+			return err
+		}
+		r.stamp = st
+		if len(data) > 0 {
+			r.data = data
+			r.chunk = chunkID(data)
+		}
+		return nil
+	}
 	f, err := openChecked(ctx, i, st)
 	if err != nil {
 		return err
@@ -245,11 +262,19 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 	if err := c.beginHints(b, items, reads); err != nil {
 		return err
 	}
-	var miss []int
+	var slots [smallBatchSize]int
+	miss := slots[:0]
 	for j, i := range items {
 		if !c.cold {
-			cached, ok := c.prefetched[reads[j].key]
-			// Authenticated hits must still pass getFile's stamp and chunk checks.
+			var cached *cachedFile
+			var ok bool
+			if c.group != nil && c.group.unchanged {
+				// beginHints checked every keyed path in order and all packs
+				// are live. Still use regular for stamp and chunk validation.
+				cached, ok = &c.group.rows[j].file, true
+			} else {
+				cached, ok = c.prefetched[reads[j].key]
+			}
 			st := stamp(i.Info)
 			if !ok || cached != nil && (st.Inode == 0 || cached.Stat == st) {
 				reads[j].serial = true
@@ -257,7 +282,9 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 			}
 		}
 		b.stats.CurrentPath = i.Entry.Path
-		b.report(true)
+		if !b.opt.BatchProgress || len(miss) == 0 {
+			b.report(true)
+		}
 		miss = append(miss, j)
 	}
 	if len(miss) > 0 {

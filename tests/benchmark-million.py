@@ -85,6 +85,9 @@ def main():
     parser.add_argument("--files", type=int, default=2_000_000)
     parser.add_argument("--width", type=int, default=32_768)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--change-percent", type=int, choices=(1, 10, 100), default=1)
+    parser.add_argument("--diagnostics", action="store_true", help="collect debug spans from a separate profiling run")
+    parser.add_argument("--full-verify", action="store_true")
     parser.add_argument("--mixed", action="store_true", help="use a 96 KiB file at offset 7 in every 16 entries")
     parser.add_argument("--full-restore", action="store_true")
     parser.add_argument("--interrupt-with", type=Path,
@@ -113,8 +116,11 @@ def main():
         if shutil.disk_usage(root).free < count * size or 0 < os.statvfs(root).f_favail < count + 1024:
             parser.error(f"insufficient free space or inodes on {root}")
 
+    stride = 100 // args.change_percent
+    changed_stage = f"change-{args.change_percent}pct"
+
     def body(i, modified=False):
-        seed = f"{i}/{int(modified and i % 100 == 0)}".encode()
+        seed = f"{i}/{int(modified and i % stride == 0)}".encode()
         if args.mixed and i % 16 == 7:
             return hashlib.shake_256(seed).digest(96 << 10)
         return hashlib.sha256(seed).digest()
@@ -139,6 +145,8 @@ def main():
         "backups": [{"name": "tree", "retention_days": 30, "roots": [{"name": "files", "path": str(src)}]}],
     }))
     cli = [str(args.binary.resolve(strict=True)), "--config", str(config)]
+    if args.diagnostics:
+        cli.append("--debug")
     worker_flag = ["--workers", str(args.workers)]
 
     def identify(binary):
@@ -160,15 +168,21 @@ def main():
                     raise RuntimeError(f"{stage} failed, see {err.name}")
         timing = dict(version=version, binary_sha256=digest, files=files, width=width, workers=args.workers, stage=stage,
                       seconds=round(time.monotonic()-start, 4), peak_kib=usage.ru_maxrss,
+                      input_blocks=usage.ru_inblock, output_blocks=usage.ru_oublock,
+                      major_faults=usage.ru_majflt, voluntary_switches=usage.ru_nvcsw,
                       cpu_seconds=round(usage.ru_utime+usage.ru_stime, 4))
         if args.mixed:
             timing["mixed"] = True
         if cmd[0] == "backup":
             result = next(json.loads(l) for l in Path(out.name).read_text().splitlines() if l.startswith('{"Job"'))
             stats = result["Stats"]
-            expected = {"initial": files, "change-1pct": files // 100}.get(stage, 0)
-            # The modified indices are multiples of 100, never 7 modulo 16.
-            medium = (files + 8) // 16 if args.mixed and stage == "initial" else 0
+            if args.diagnostics:
+                with Path(err.name).open() as log:
+                    timing["spans"] = [line.partition("Backup timings: ")[2].strip()
+                                       for line in log if "Backup timings: " in line]
+            expected = {"initial": files, changed_stage: files // stride}.get(stage, 0)
+            # Even strides cannot hit index 7 modulo 16. A complete rewrite does.
+            medium = (files + 8) // 16 if args.mixed and expected == files else 0
             read_bytes = expected * 32 + medium * ((96 << 10) - 32)
             if stage == "baseline-cache-warmup":
                 # Only this extra pass may rebuild local hints after a downgrade.
@@ -205,9 +219,11 @@ def main():
         # Same tree, repository and cache. Reverse the order each round.
         for i, build in enumerate((baseline, candidate, candidate, baseline, baseline, candidate), 1):
             run(f"paired-{i}", "backup", "tree", *worker_flag, build=build)
-    for i in range(0, files, 100):
+    for i in range(0, files, stride):
         (src / name(i)).write_bytes(body(i, True))
-    latest = run("change-1pct", "backup", "tree", *worker_flag)
+    latest = run(changed_stage, "backup", "tree", *worker_flag)
+    if args.full_verify:
+        run("verify-all", "verify", "--full", *worker_flag)
     for stage, snap, pattern, count in [
             ("restore-one", initial, "files/" + name(0), 1),
             ("restore-group", latest, "files/d000000", width),

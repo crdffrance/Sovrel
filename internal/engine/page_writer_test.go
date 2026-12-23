@@ -71,10 +71,10 @@ func BenchmarkSmallFilePage(b *testing.B) {
 						b.Fatal(err)
 					}
 				}
-				if err := w.indexPage(w.waitingPage, w.waitingHints); err != nil {
+				if err := w.indexPage(w.waitingPages[0].entries, w.waitingPages[0].hints); err != nil {
 					b.Fatal(err)
 				}
-				if len(w.waitingPage) != len(entries) || len(w.snap.Packs) != 1 || w.snap.Packs[0] != pack {
+				if len(w.waitingPages[0].entries) != len(entries) || len(w.snap.Packs) != 1 || w.snap.Packs[0] != pack {
 					b.Fatal("incomplete page")
 				}
 			}

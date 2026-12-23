@@ -69,3 +69,32 @@ func TestRestoreDrillPagedSelection(t *testing.T) {
 		t.Fatal(files, err)
 	}
 }
+
+func TestRestoreParentValidationAcrossPages(t *testing.T) {
+	dir := model.Entry{Kind: "dir", Path: "unselected"}
+	nested := model.Entry{Kind: "dir", Path: "unselected/child"}
+	file := model.Entry{Kind: "file", Path: "unselected"}
+	link := model.Entry{Kind: "symlink", Path: "unselected", Target: "chosen"}
+	for _, tc := range []struct {
+		name         string
+		page1, page2 []model.Entry
+		valid        bool
+	}{
+		{"parent-first", []model.Entry{dir}, []model.Entry{nested}, true},
+		{"parent-last", []model.Entry{nested}, []model.Entry{dir}, true},
+		{"missing", nil, []model.Entry{nested}, false},
+		{"regular", []model.Entry{file}, []model.Entry{nested}, false},
+		{"symlink", []model.Entry{link}, []model.Entry{nested}, false},
+		{"duplicate", []model.Entry{dir}, []model.Entry{nested, dir}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := setup(t)
+			first := append([]model.Entry{{Kind: "dir", Path: "chosen"}}, tc.page1...)
+			id := pagedRestorePoint(t, r, nil, first, tc.page2)
+			_, entries, err := readRestoreTree(t.Context(), r.s, r.v, id, 2, true, restoreMatcher([]string{"chosen"}))
+			if (err == nil) != tc.valid || tc.valid && (len(entries) != 1 || entries["chosen"] == nil) {
+				t.Fatalf("valid=%v entries=%v err=%v", tc.valid, entries, err)
+			}
+		})
+	}
+}

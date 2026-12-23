@@ -90,7 +90,7 @@ type pageResult struct {
 }
 
 func (b *writer) publishPage(ctx context.Context, entries []model.Entry) pageResult {
-	data, err := json.Marshal(entries)
+	data, err := encodePage(entries)
 	if err != nil {
 		return pageResult{err: err}
 	}
@@ -142,66 +142,119 @@ func (b *writer) collectPage() error {
 	}
 }
 
-// Keep one page waiting for its packs. Scan the next page while those
-// uploads finish. Later packs need not complete to index the earlier page.
-func (b *writer) queuePage() error {
-	entries := b.waitingPage
-	if len(entries) == 0 {
-		return nil
+type pendingPage struct {
+	entries []model.Entry
+	hints   map[string]string
+}
+
+// Bound the number of unindexed pages independently of the network pool.
+// The ordinary single-page pipeline also applies on constrained machines,
+// during backoff, and for stores which do not explicitly opt in.
+func (b *writer) pageWindow() int {
+	backend := b.s
+	if u, ok := backend.(*uploadTiming); ok {
+		backend = u.Store
 	}
-	for _, entry := range entries {
+	hint, ok := backend.(interface{ S3PageWindow() int })
+	if !ok || cap(b.packResults) < 2 || b.opt.PaceSource != nil {
+		return 1
+	}
+	n := min(hint.S3PageWindow(), cap(b.packResults), 4)
+	if n < 2 {
+		return 1
+	}
+	return max(1, min(n, int(parallel.MemoryBudget()/(256<<20))))
+}
+
+// Drain in source order. When there is room, leave a page waiting for
+// its packs and continue scanning instead of blocking on a remote GET.
+// References are assigned only after pack and index readback succeeds.
+func (b *writer) queuePage(block bool, publishers int) (bool, error) {
+	page := b.waitingPages[0]
+	for _, entry := range page.entries {
 		for _, id := range entry.Chunks {
+			if _, pending := b.pending[id]; pending {
+				if !block {
+					return false, nil
+				}
+				if err := b.flush(); err != nil {
+					return false, err
+				}
+			}
 			for {
 				if _, pending := b.queued[id]; !pending {
 					break
 				}
+				if !block {
+					return false, nil
+				}
 				if err := b.collectPack(); err != nil {
-					return err
+					return false, err
 				}
 			}
 		}
 	}
-	if err := b.indexPage(entries, b.waitingHints); err != nil {
-		return err
+	if err := b.indexPage(page.entries, page.hints); err != nil {
+		return false, err
 	}
-	b.waitingPage = nil
-	b.waitingHints = nil
+	b.waitingPages[0] = pendingPage{}
+	b.waitingPages = b.waitingPages[1:]
 	if cap(b.packResults) <= 1 {
-		return b.registerPage(b.publishPage(b.ctx, entries))
+		return true, b.registerPage(b.publishPage(b.ctx, page.entries))
 	}
-	if len(b.pageResults) >= 2 {
+	for len(b.pageResults) >= publishers {
 		if err := b.collectPage(); err != nil {
-			return err
+			return false, err
 		}
 	}
 	result := make(chan pageResult, 1)
 	select {
-	case b.packTasks <- repositoryTask{page: entries, pageDone: result}:
+	case b.packTasks <- repositoryTask{page: page.entries, pageDone: result}:
 		b.pageResults = append(b.pageResults, result)
-		return nil
+		return true, nil
 	case <-b.ctx.Done():
-		return b.ctx.Err()
+		return false, b.ctx.Err()
 	}
 }
+
+func (b *writer) drainPages(window int) error {
+	for len(b.waitingPages) > 0 {
+		sent, err := b.queuePage(len(b.waitingPages) >= window, max(2, window))
+		if err != nil || !sent {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *writer) writePage() error {
-	if err := b.queuePage(); err != nil {
+	window := b.pageWindow()
+	if b.cache != nil {
+		b.cache.extraHintPages = window - 1
+	}
+	if err := b.drainPages(window); err != nil {
 		return err
 	}
-	if err := b.flush(); err != nil {
-		return err
+	// A manifest boundary need not fragment a data pack. Carry a short
+	// tail while another pack is transferring. The normal chunk count
+	// and byte limits still flush the pack, as does a dependent page.
+	if window == 1 || b.inflight == 0 || b.pendingBytes >= targetPack*3/4 || len(b.pending) >= maxItems*3/4 {
+		if err := b.flush(); err != nil {
+			return err
+		}
 	}
 	b.snap.Version = 2
-	b.waitingPage = b.snap.Entries
-	b.waitingHints, b.pageHints = b.pageHints, nil
+	b.waitingPages = append(b.waitingPages, pendingPage{b.snap.Entries, b.pageHints})
+	b.pageHints = nil
 	b.snap.Entries = nil
 	b.pageBytes = 0
 	if cap(b.packResults) <= 1 {
-		return b.queuePage()
+		return b.drainPages(1)
 	}
 	return nil
 }
 func (b *writer) finishPages() error {
-	if err := b.queuePage(); err != nil {
+	if err := b.drainPages(1); err != nil {
 		return err
 	}
 	for len(b.pageResults) > 0 {
@@ -255,6 +308,12 @@ func visitScoped(ctx context.Context, s store.Store, v *vault.Vault, id, host, j
 // second contiguous array of all entries. No destination may be modified until
 // the entire namespace and the selected contents have been validated.
 func VisitRestoreEntries(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, visit func([]model.Entry) error) (model.Snapshot, error) {
+	return visitRestorePages(ctx, s, v, id, workers, nil, func(page []model.Entry, _ int) error { return visit(page) })
+}
+
+// VisitRestoreNamespace also supplies a bounded initial capacity for the
+// caller's name table. The estimate never controls which pages are read.
+func VisitRestoreNamespace(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, visit func([]model.Entry, int) error) (model.Snapshot, error) {
 	return visitRestorePages(ctx, s, v, id, workers, nil, visit)
 }
 
@@ -264,11 +323,11 @@ func RevisitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id 
 	if len(wanted) == 0 {
 		return errors.New("missing manifest page numbers")
 	}
-	_, err := visitRestorePages(ctx, s, v, id, workers, wanted, visit)
+	_, err := visitRestorePages(ctx, s, v, id, workers, wanted, func(page []model.Entry, _ int) error { return visit(page) })
 	return err
 }
 
-func visitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, wanted map[int]bool, visit func([]model.Entry) error) (model.Snapshot, error) {
+func visitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, wanted map[int]bool, visit func([]model.Entry, int) error) (model.Snapshot, error) {
 	snap, err := readSnapshot(ctx, s, v, id, false)
 	if err != nil {
 		return model.Snapshot{}, err
@@ -280,7 +339,7 @@ func visitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id st
 		if wanted != nil && (len(wanted) != 1 || !wanted[0]) {
 			return model.Snapshot{}, errors.New("invalid manifest page number")
 		}
-		err = visit(snap.Entries)
+		err = visit(snap.Entries, min(1<<20, len(snap.Entries)))
 		snap.Entries = nil
 	} else {
 		pages := snap.Pages
@@ -295,15 +354,32 @@ func visitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id st
 				return model.Snapshot{}, errors.New("invalid manifest page number")
 			}
 		}
-		// Limit simultaneous expansion independently of pack concurrency.
-		if workers > 1 && len(pages) > 1 && parallel.MemoryBudget() >= 2<<30 {
-			workers = 2
-		} else {
-			workers = 1
+		var memory uint64
+		if len(pages) > 1 {
+			memory = parallel.MemoryBudget()
 		}
-		err = visitPagesWithLimit(ctx, s, v, pages, workers, visit)
+		workers = restorePageWorkers(workers, len(pages), memory)
+		err = visitPagesWithLimit(ctx, s, v, pages, workers, func(page []model.Entry) error {
+			// A sparse final page or a very small memory budget may make
+			// this an underestimate. The table grows normally in that case.
+			hint := min(len(pages), 128) * len(page)
+			hint = min(hint, int(min(memory>>11, 1<<20)))
+			return visit(page, max(hint, len(page)))
+		})
 	}
 	return snap, err
+}
+
+// More decoders can overlap ordered namespace checks on large restores.
+// Keep one GiB of headroom per slot, and never raise the caller's limit.
+func restorePageWorkers(workers, pages int, budget uint64) int {
+	if workers <= 1 || pages <= 1 || budget < 2<<30 {
+		return 1
+	}
+	if pages < 32 || budget < 4<<30 {
+		return 2
+	}
+	return min(workers, 4)
 }
 
 func visitPages(ctx context.Context, s store.Store, v *vault.Vault, pages []string, visit func([]model.Entry) error) error {
@@ -318,7 +394,28 @@ func visitPagesWithLimit(ctx context.Context, s store.Store, v *vault.Vault, pag
 		}
 		seen[id] = true
 	}
+	// Only small, authenticated frames may leave the two-reader window
+	// early. In particular, oversized legacy pages still hold their slot
+	// through JSON decoding, and cancellation must unblock queued reads.
+	var slots chan struct{}
+	if workers > 2 {
+		slots = make(chan struct{}, 2)
+	}
 	return parallel.Each(ctx, workers, len(pages), func(ctx context.Context, i int) ([]model.Entry, error) {
+		held := false
+		if slots != nil {
+			select {
+			case slots <- struct{}{}:
+				held = true
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			defer func() {
+				if held {
+					<-slots
+				}
+			}()
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -333,6 +430,10 @@ func visitPagesWithLimit(ctx context.Context, s store.Store, v *vault.Vault, pag
 		}
 		if v.ID("manifest-page", raw) != id {
 			return nil, errors.New("manifest page identity mismatch")
+		}
+		if held && len(raw) <= targetPageBytes && len(data) <= targetPageBytes {
+			<-slots
+			held = false
 		}
 		return decodePage(ctx, data)
 	}, func(_ int, entries []model.Entry) error { return visit(entries) })

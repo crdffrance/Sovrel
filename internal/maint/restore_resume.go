@@ -384,7 +384,7 @@ func checkFile(ctx context.Context, f *os.File, e model.Entry, v *vault.Vault, c
 		if err := ctx.Err(); err != nil {
 			return i, err
 		}
-		size := c.chunks[id].size
+		size := c.at(id).size
 		if size <= 0 || size > 2<<20 {
 			return i, errors.New("invalid restore chunk length")
 		}
@@ -396,7 +396,7 @@ func checkFile(ctx context.Context, f *os.File, e model.Entry, v *vault.Vault, c
 		if partial != nil && err == io.ErrUnexpectedEOF {
 			// A crash can split a write. Check the surviving bytes too, then
 			// copy the whole authenticated chunk, never the incomplete tail.
-			chunks, readErr := partial.reader.readPack(ctx, c.chunks[id].pack)
+			chunks, readErr := partial.reader.readPack(ctx, c.at(id).pack)
 			if readErr != nil {
 				return i, failIntegrity(ctx, partial.reader.s, v, readErr)
 			}
@@ -535,7 +535,7 @@ func groupRestoreFiles(ctx context.Context, files []restoreFile, c *catalog) err
 		if len(f.entry.Chunks) == 0 {
 			return ""
 		}
-		return c.chunks[f.entry.Chunks[0]].pack
+		return c.at(f.entry.Chunks[0]).pack
 	}
 	// A normal first backup is already in pack order. Avoid a second
 	// file-sized array unless incremental changes interleave packs.

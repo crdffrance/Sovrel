@@ -116,7 +116,7 @@ func (r *blockReader) readPack(ctx context.Context, id string) (map[string][]byt
 		// Copy only planned bytes from a verified pack. A slice might
 		// otherwise keep the entire pack alive after eviction.
 		for key, saved := range r.collect[id] {
-			if data := chunks[key]; saved == nil && len(data) > 0 && int64(len(data)) == r.c.chunks[key].size {
+			if data := chunks[key]; saved == nil && len(data) > 0 && int64(len(data)) == r.c.at(key).size {
 				r.collect[id][key] = bytes.Clone(data)
 			}
 		}
@@ -158,7 +158,7 @@ func (r *blockReader) writeFile(ctx context.Context, out io.Writer, e model.Entr
 	}
 	if len(e.Chunks) == 1 {
 		id := e.Chunks[0]
-		loc := r.c.chunks[id]
+		loc := r.c.at(id)
 		data := r.collected[loc.pack][id]
 		if data == nil {
 			chunks, err := r.readPack(ctx, loc.pack)
@@ -187,7 +187,7 @@ func (r *blockReader) writeFile(ctx context.Context, out io.Writer, e model.Entr
 	}
 	var runs []packRun
 	for i, id := range e.Chunks {
-		pack := r.c.chunks[id].pack
+		pack := r.c.at(id).pack
 		if len(runs) == 0 || runs[len(runs)-1].pack != pack {
 			runs = append(runs, packRun{pack: pack, start: i, end: i + 1})
 		} else {
@@ -225,7 +225,7 @@ func (r *blockReader) writeFile(ctx context.Context, out io.Writer, e model.Entr
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			loc := r.c.chunks[id]
+			loc := r.c.at(id)
 			data := chunks[id]
 			if int64(len(data)) != loc.size {
 				return failIntegrity(ctx, r.s, r.v, fmt.Errorf("missing chunk %s", id))

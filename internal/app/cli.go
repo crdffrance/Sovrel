@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.5.1"
+var Version = "0.6.0"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -1032,7 +1032,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if err != nil {
 			return err
 		}
-		release = lock.release
+		release = func() error { return lock.releaseFinished(c.CacheDir) }
 	}
 	if cmd == "backup" && c.SecretMode == "phrase" && !offlineRecovery {
 		if e := vault.EnsurePhraseRecovery(ctx, s, c.LocalVault, c.SecretFile); e != nil {
@@ -1513,6 +1513,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				stop = inventory.rebuild(ctx, opt, j, progress)
 			}
 			fileOpt := opt
+			fileOpt.BatchProgress = true
 			// File progress and SourceScanned are serialized by the writer.
 			// Avoid taking the journal, relay and observer locks per tiny file.
 			// Keep the first sample, stalled pack reports and the final totals.

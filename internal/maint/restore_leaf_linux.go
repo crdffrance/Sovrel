@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 )
 
 // Only whole sibling runs are eligible. Limit each writer to one directory
@@ -130,7 +132,7 @@ func (r *blockReader) planLeaves(ctx context.Context, s *restoreState, names []s
 				continue
 			}
 			for _, id := range e.Chunks {
-				loc := r.c.chunks[id]
+				loc := r.c.at(id)
 				if !seen[loc.pack] {
 					continue
 				}
@@ -174,7 +176,7 @@ func (r *blockReader) leafFits(names []string, entries map[string]*model.Entry, 
 		// Both the original data and a later edit may cross a pack
 		// boundary inside the same directory. Allow the full cache.
 		if len(e.Chunks) != 0 {
-			pack := r.c.chunks[e.Chunks[0]].pack
+			pack := r.c.at(e.Chunks[0]).pack
 			if !slices.Contains(packs[:n], pack) {
 				if n == len(packs) {
 					return false
@@ -191,6 +193,20 @@ func (r *blockReader) leafName(s *restoreState, dir string) string {
 	return ".sovrel-part-dir-" + r.v.ID("local/leaf-v1", []byte(s.tag+"\x00"+dir))
 }
 
+// Only split the sync window on large runs. Keeping full windows on
+// shorter runs avoids doubling the number of sync groups for little overlap.
+func largeLeafRun(dirs []string, plan map[string]*restoreLeaf) bool {
+	const threshold = 1 << 16
+	total := 0
+	for _, dir := range dirs {
+		total += len(plan[dir].names)
+		if total >= threshold {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *blockReader) publishLeaves(ctx context.Context, s *restoreState, dirs []string, plan map[string]*restoreLeaf, entries map[string]*model.Entry, progress *restoreProgress) error {
 	run, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -202,10 +218,20 @@ func (r *blockReader) publishLeaves(ctx context.Context, s *restoreState, dirs [
 	var next atomic.Int64
 	warm := make(chan struct{}, 1)
 	var wg sync.WaitGroup
-	var closing [2]error
-	for k := range 2 {
+	// Use more independent sibling directories without increasing the
+	// maximum of 512 staged file descriptors. Retain the original limits
+	// on machines with less RAM, CPU or available descriptors.
+	n := 2
+	var lim unix.Rlimit
+	if r.workers >= 4 && runtime.GOMAXPROCS(0) >= 4 && largeLeafRun(dirs, plan) &&
+		unix.Getrlimit(unix.RLIMIT_NOFILE, &lim) == nil && lim.Cur >= 4*syncWindow && parallel.MemoryBudget() >= 512<<20 {
+		n = 4
+	}
+	window := 2 * syncWindow / n
+	var closing [4]error
+	for k := range n {
 		wg.Go(func() {
-			q := newFileSync(syncWindow)
+			q := newFileSync(window)
 			if q != nil {
 				defer func() { closing[k] = q.close() }()
 			}
@@ -240,7 +266,7 @@ func (r *blockReader) publishLeaves(ctx context.Context, s *restoreState, dirs [
 				gate.Lock()
 				err := run.Err()
 				if err == nil {
-					err = r.publishLeaf(run, s, dir, leaf.names, entries, progress, q)
+					err = r.publishLeaf(run, s, dir, leaf.names, entries, progress, q, window)
 				}
 				gate.Unlock()
 				if err != nil {
@@ -253,7 +279,7 @@ func (r *blockReader) publishLeaves(ctx context.Context, s *restoreState, dirs [
 	wg.Wait()
 	r.groupFailures = nil
 	r.collected, r.collect = r.collect, nil
-	return errors.Join(context.Cause(run), closing[0], closing[1])
+	return errors.Join(context.Cause(run), errors.Join(closing[:]...))
 }
 
 // Record the post-metadata change time too. An inode number alone cannot
@@ -294,7 +320,7 @@ func sameLeaf(parent *os.File, name string, base *os.File) error {
 	return nil
 }
 
-func (r *blockReader) publishLeaf(ctx context.Context, s *restoreState, dir string, names []string, entries map[string]*model.Entry, progress *restoreProgress, q fileSyncer) (result error) {
+func (r *blockReader) publishLeaf(ctx context.Context, s *restoreState, dir string, names []string, entries map[string]*model.Entry, progress *restoreProgress, q fileSyncer, window int) (result error) {
 	parent, err := anchor(s.root, path.Dir(dir), false)
 	if err != nil {
 		return err
@@ -329,8 +355,8 @@ func (r *blockReader) publishLeaf(ctx context.Context, s *restoreState, dir stri
 	// restore imports its verified files via the ordinary partial-file path.
 	original := make([]leafIdentity, len(names))
 	var bytes int64
-	for i := 0; i < len(names); i += syncWindow {
-		end := min(len(names), i+syncWindow)
+	for i := 0; i < len(names); i += window {
+		end := min(len(names), i+window)
 		var syncDir func() error
 		if end == len(names) {
 			syncDir = base.Sync
