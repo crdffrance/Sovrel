@@ -270,10 +270,7 @@ func (p *backupProgress) update(st model.Stats) {
 	} else {
 		_, _, byFiles := p.work(st)
 		now := time.Now()
-		p.forecast.sample(now, p.start, settledWork(st, byFiles), byFiles)
-		if p.single {
-			p.history.observe(now, st)
-		}
+		p.observeWork(st, now, byFiles)
 	}
 	p.feed.progress(p, st)
 	interval := 30 * time.Second

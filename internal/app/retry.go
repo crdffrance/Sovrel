@@ -119,8 +119,12 @@ func (t *transferStore) refresh(ctx context.Context, generation int) error {
 }
 
 func (t *transferStore) retry(ctx context.Context, action func(store.Store) error) error {
+	return t.retryAttempt(ctx, false, action)
+}
+
+func (t *transferStore) retryAttempt(ctx context.Context, pack bool, action func(store.Store) error) error {
 	perform := func() (int, error) {
-		if err := t.window.acquire(ctx); err != nil {
+		if err := t.window.acquireAttempt(ctx, pack); err != nil {
 			return 0, err
 		}
 		t.mu.RLock()
@@ -129,7 +133,7 @@ func (t *transferStore) retry(ctx context.Context, action func(store.Store) erro
 			err = action(t.current)
 		}
 		t.mu.RUnlock()
-		t.window.finish(err)
+		t.window.finishAttempt(err, pack)
 		return generation, err
 	}
 	generation, err := perform()
@@ -187,8 +191,38 @@ func (t *transferStore) List(ctx context.Context, prefix string) (keys []string,
 	})
 	return
 }
+
+// A high RTT alone is not evidence of a shared bandwidth bottleneck.
+// Keep the full window on distant, fast stores until a large upload
+// actually took roughly a second or longer.
+func (t *transferStore) staggerPack(key string, size int) bool {
+	w := t.window
+	if size < 4<<20 || !strings.HasPrefix(key, "packs/") || w == nil || !w.s3 || t.pace.rate > 0 {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	s, ok := t.current.(interface{ HighLatencyS3() bool })
+	if !ok || t.aborted != nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	measured := false
+	for _, sample := range w.up[4:] { // 4–8 MiB and 8 MiB or more
+		if sample.baseline > 0 {
+			measured = true
+			if sample.baseline <= 8<<20 {
+				return true
+			}
+		}
+	}
+	return !measured && !s.HighLatencyS3()
+}
+
 func (t *transferStore) PutNew(ctx context.Context, key string, data []byte) error {
-	return t.retry(ctx, func(s store.Store) error {
+	pack := t.staggerPack(key, len(data))
+	return t.retryAttempt(ctx, pack, func(s store.Store) error {
 		if err := t.pace.wait(ctx, len(data)); err != nil {
 			return err
 		}

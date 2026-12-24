@@ -100,6 +100,8 @@ type Options struct {
 	Dump                    func(context.Context, Job, func(io.Reader, time.Time) error) error
 }
 type Stats struct {
+	// Logical bounds of a large regular file being read. Live progress only.
+	FileStart, FileSize                 int64  `json:"-"`
 	CacheHitFiles                       int64  `json:"cache_hit_files,omitempty"`
 	SourceReadFiles                     int64  `json:"source_read_files,omitempty"`
 	DiskBusyPercent                     int64  `json:"disk_busy_percent,omitempty"`

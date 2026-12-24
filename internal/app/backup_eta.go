@@ -84,6 +84,36 @@ func settledWork(st model.Stats, byFiles bool) int64 {
 	return max(0, st.ProcessedBytes-st.PendingPackBytes)
 }
 
+// Do not turn changes in queue depth into files/s. While reading a large
+// file, count only settled bytes and start a fresh rate window. In particular
+// a multi-hour transfer must not inherit the speed of preceding cache hits.
+func (p *backupProgress) observeWork(st model.Stats, now time.Time, byFiles bool) {
+	if p.history.fileSize != st.FileSize || p.history.fileStart != st.FileStart {
+		p.history = forecastHistory{}
+		if byFiles {
+			p.forecast = backupForecast{at: now, done: st.Files, byFiles: true}
+		}
+	}
+	if !byFiles {
+		p.forecast.sample(now, p.start, settledWork(st, false), false)
+	} else if st.FileSize == 0 {
+		p.forecast.sample(now, p.start, st.Files, true)
+	}
+	if p.single || st.FileSize > 0 {
+		p.history.observe(now, st)
+	}
+}
+
+// A count-only inventory knows nothing about the size of the remaining
+// files. Keep this estimate local to the current file, never send it as a
+// job ETA. Report only bytes settled after entering this file.
+func (p *backupProgress) fileETA(st model.Stats, now time.Time) int64 {
+	if st.FileSize <= 0 || st.PackWait >= transferIdleTimeout || st.FileStart > math.MaxInt64-st.FileSize {
+		return 0
+	}
+	return p.history.estimate(now, st, 0, st.FileStart+st.FileSize)
+}
+
 // The CLI, local daemon and console share the same logical work and
 // smoothed rate. No file names or formatted terminal strings cross the wire.
 func (p *backupProgress) project(st model.Stats, now time.Time) fleet.Forecast {
@@ -96,6 +126,22 @@ func (p *backupProgress) project(st model.Stats, now time.Time) fleet.Forecast {
 	if f.Overall {
 		f.Done += p.before
 		f.Total += p.before + p.after
+	}
+	if st.FileSize > 0 {
+		// If even this file exceeds the inventory, an overall ETA is unsafe.
+		if st.PackWait < transferIdleTimeout && st.FileSize <= p.bytes-st.FileStart {
+			target := p.bytes
+			if f.Overall {
+				target += p.after
+			}
+			f.ETASeconds = p.history.estimate(now, st, 0, target)
+			// A series of shorter files may never fill the per-file window.
+			// Keep the continuous byte rate, never a file-count rate.
+			if f.ETASeconds == 0 && !byFiles && !p.forecast.byFiles && now.Sub(p.start) >= 2*time.Second && settledWork(st, false) >= st.PendingPackBytes/2 {
+				f.ETASeconds = p.forecast.remaining(now, settledWork(st, false), target)
+			}
+		}
+		return f
 	}
 	settled := settledWork(st, byFiles)
 	if st.PackWait >= transferIdleTimeout || now.Sub(p.start) < 2*time.Second || (byFiles && settled < st.PendingChunks/2) || (!byFiles && settled < st.PendingPackBytes/2) {
@@ -116,11 +162,22 @@ func (p *backupProgress) project(st model.Stats, now time.Time) fleet.Forecast {
 // A full bar is reserved for a committed restore point.
 func (p *backupProgress) projection(st model.Stats, now time.Time) (percent int, label string) {
 	f := p.project(st, now)
+	file := ""
+	if st.FileSize > 0 && st.ProcessedBytes >= st.FileStart {
+		pc := 100 * float64(st.ProcessedBytes-st.FileStart) / float64(st.FileSize)
+		file = fmt.Sprintf("file %.1f%%", min(99.9, pc))
+		if left := p.fileETA(st, now); left > 0 && f.ETASeconds == 0 {
+			file += " " + formatRemaining(left)
+		}
+	}
 	if f.Total <= 0 {
-		return -1, ""
+		return -1, file
+	}
+	if file != "" {
+		file = " · " + file
 	}
 	if f.Done > f.Total {
-		return -1, "estimate exceeded"
+		return -1, "estimate exceeded" + file
 	}
 	ratio := float64(f.Done) * 100 / float64(f.Total)
 	percent = min(99, int(ratio))
@@ -151,6 +208,7 @@ func (p *backupProgress) projection(st model.Stats, now time.Time) (percent int,
 	if f.ETASeconds > 0 {
 		label += "  " + formatRemaining(f.ETASeconds)
 	}
+	label += file
 	return
 }
 
@@ -162,29 +220,32 @@ type forecastPoint struct {
 	files, bytes int64
 }
 type forecastHistory struct {
-	points        [12]forecastPoint
-	next          int
-	last, advance time.Time
-	files, bytes  int64
+	fileStart, fileSize, settled int64
+	points                       [12]forecastPoint
+	next                         int
+	last, advance                time.Time
+	files, bytes                 int64
 }
 
 func (h *forecastHistory) observe(now time.Time, st model.Stats) {
 	if now.Before(h.last) || st.Files < h.files || st.ProcessedBytes < h.bytes || now.Sub(h.last) > 2*time.Minute {
 		*h = forecastHistory{}
 	}
-	if st.Files > h.files || st.ProcessedBytes > h.bytes {
+	h.fileStart, h.fileSize = st.FileStart, st.FileSize
+	if st.Files > h.files || st.ProcessedBytes > h.bytes || settledWork(st, false) > h.settled {
 		h.advance = now
 	}
+	h.settled = settledWork(st, false)
 	h.last, h.files, h.bytes = now, st.Files, st.ProcessedBytes
 	prev := h.points[(h.next+len(h.points)-1)%len(h.points)]
 	if !prev.at.IsZero() && now.Sub(prev.at) < 10*time.Second {
 		return
 	}
-	h.points[h.next] = forecastPoint{now, settledWork(st, true), settledWork(st, false)}
+	h.points[h.next] = forecastPoint{now, st.Files, max(st.FileStart, h.settled)}
 	h.next = (h.next + 1) % len(h.points)
 }
 func (h *forecastHistory) estimate(now time.Time, st model.Stats, files, bytes int64) int64 {
-	if now.Before(h.advance) || now.Sub(h.advance) >= transferIdleTimeout {
+	if h.fileSize != st.FileSize || h.fileStart != st.FileStart || now.Before(h.advance) || now.Sub(h.advance) >= transferIdleTimeout {
 		return 0
 	}
 	var first forecastPoint
@@ -204,7 +265,7 @@ func (h *forecastHistory) estimate(now time.Time, st model.Stats, files, bytes i
 		}
 		return now.Sub(first.at).Seconds() * float64(total-done) / float64(done-before)
 	}
-	seconds := max(remaining(first.files, settledWork(st, true), files), remaining(first.bytes, settledWork(st, false), bytes))
+	seconds := max(remaining(first.files, st.Files, files), remaining(first.bytes, settledWork(st, false), bytes))
 	if seconds > 365*24*3600 {
 		return 0
 	}

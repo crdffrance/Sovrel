@@ -14,6 +14,7 @@ import (
 type networkWindow struct {
 	mu                  sync.Mutex
 	limit, active, good int
+	packWrites          int
 	changed             chan struct{}
 	up, down            [6]rateSamples
 	// Separate signal for index catch-up before any payload transfers.
@@ -58,18 +59,36 @@ func newS3FixedCeiling(workers int) *networkWindow {
 }
 
 func (w *networkWindow) acquire(ctx context.Context) error {
+	return w.acquireAttempt(ctx, false)
+}
+
+// Avoid synchronized bursts in which all workers send multi-MiB packs,
+// then all workers wait for their mandatory readback. On a shared uplink
+// stagger the second half of a burst until the first uploads complete.
+// Never hold a slot while waiting. A slow individual stream must not
+// indefinitely prevent other requests from starting.
+func (w *networkWindow) acquireAttempt(ctx context.Context, pack bool) error {
 	if w == nil {
 		return ctx.Err()
 	}
+	var release <-chan time.Time
+	delayed := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		w.mu.Lock()
-		if w.active < w.limit {
+		stagger := pack && !delayed && w.limit >= 4 && w.packWrites >= (w.limit+1)/2
+		if w.active < w.limit && !stagger {
 			w.active++
+			if pack {
+				w.packWrites++
+			}
 			w.mu.Unlock()
 			return nil
+		}
+		if stagger && release == nil {
+			release = time.After(2 * time.Second)
 		}
 		if w.changed == nil {
 			w.changed = make(chan struct{})
@@ -78,6 +97,8 @@ func (w *networkWindow) acquire(ctx context.Context) error {
 		w.mu.Unlock()
 		select {
 		case <-ch:
+		case <-release:
+			delayed = true
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -94,12 +115,19 @@ func (w *networkWindow) decrease() {
 	w.indexes = [3]latencySamples{}
 }
 func (w *networkWindow) finish(err error) {
+	w.finishAttempt(err, false)
+}
+
+func (w *networkWindow) finishAttempt(err error, pack bool) {
 	if w == nil {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.active--
+	if pack {
+		w.packWrites--
+	}
 	if store.Transient(err) {
 		w.decrease()
 	} else if err == nil && (!w.s3 || (w.fixedCeiling && w.active+1 >= w.limit && w.limit < w.ceiling && time.Now().After(w.holdUntil))) {

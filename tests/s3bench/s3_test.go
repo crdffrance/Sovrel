@@ -94,6 +94,8 @@ func TestS3Bench(t *testing.T) {
 	case "small", "insert":
 	case "bulk":
 		count, size = 96, 1<<20
+	case "large":
+		count, size = 1, 96<<20
 	case "sparse":
 		count, size = 40960, 512
 	default:

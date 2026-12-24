@@ -257,3 +257,87 @@ func TestLargeTreeShowsSkewWithoutInventingProgress(t *testing.T) {
 		t.Fatal(label)
 	}
 }
+
+func TestLargeFileCountOnlyForecast(t *testing.T) {
+	// Replay a count-only inventory after millions of cache hits. Pending
+	// chunks fluctuate but not a single additional file has completed.
+	p := newBackupProgress(io.Discard, "home", 44627434, 0)
+	p.single, p.approx = true, true
+	now := p.start.Add(time.Hour)
+	st := model.Stats{Files: 44615332, ProcessedBytes: 402 << 30}
+	p.observeWork(st, now, true)
+	st.FileStart, st.FileSize = st.ProcessedBytes, 1024<<20
+	for i := int64(0); i <= 120; i++ {
+		now = now.Add(time.Second)
+		st.PendingChunks = 50 - i%19
+		st.PendingPackBytes = (i % 10) * 4 << 20
+		st.ProcessedBytes = st.FileStart + i*4<<20
+		p.observeWork(st, now, true)
+		if got := p.project(st, now); got.ETASeconds != 0 || !got.ByFiles {
+			t.Fatalf("reported file time as overall ETA at %d: %+v", i, got)
+		}
+		if i < 30 && p.fileETA(st, now) != 0 {
+			t.Fatal("predicted from an incomplete sample")
+		}
+	}
+	if _, label := p.projection(st, now); label != "Overall ~99.97% files · file 46.9% ETA ~2m16s" {
+		t.Fatal(label)
+	}
+	p.files = 0
+	if _, label := p.projection(st, now); label != "file 46.9% ETA ~2m16s" {
+		t.Fatal(label)
+	}
+	for _, d := range []time.Duration{-time.Second, transferIdleTimeout} {
+		if p.fileETA(st, now.Add(d)) != 0 {
+			t.Fatal("retained stale sample")
+		}
+	}
+	st.PackWait = transferIdleTimeout
+	if p.fileETA(st, now) != 0 {
+		t.Fatal("waiting for pack")
+	}
+	st.PackWait = 0
+	st.ProcessedBytes = st.FileStart
+	p.observeWork(st, now.Add(time.Second), true)
+	if p.fileETA(st, now.Add(time.Second)) != 0 {
+		t.Fatal("retained rate after retry")
+	}
+}
+
+func TestLargeFileForecastWithByteInventory(t *testing.T) {
+	for _, single := range []bool{true, false} {
+		p := newBackupProgress(io.Discard, "home", 44000000, 402<<30)
+		p.single, p.overall = single, !single
+		st := model.Stats{Files: 43000000, FileStart: 400 << 30, FileSize: 1 << 30}
+		if !single {
+			p.before, p.after = 1<<30, 1<<30
+		}
+		var now time.Time
+		for i := int64(0); i <= 60; i++ {
+			now = p.start.Add(time.Duration(i) * time.Second)
+			st.ProcessedBytes = st.FileStart + i*8<<20
+			st.PendingPackBytes = (i % 8) * 8 << 20
+			st.PendingChunks = 70 - i
+			_, _, byFiles := p.work(st)
+			p.observeWork(st, now, byFiles)
+		}
+		// 448 MiB accepted in 60s, 32 MiB awaiting readback.
+		want := int64(215)
+		if !single {
+			want = 352
+		}
+		if got := p.project(st, now); got.ETASeconds != want || got.ByFiles != single {
+			t.Fatalf("single=%v %+v", single, got)
+		}
+		p.bytes = st.FileStart + st.FileSize - 1
+		if got := p.project(st, now); got.ETASeconds != 0 {
+			t.Fatal("exhausted inventory", got)
+		}
+		st.FileStart += st.FileSize
+		st.ProcessedBytes = st.FileStart
+		p.observeWork(st, now.Add(time.Second), single)
+		if p.fileETA(st, now.Add(time.Second)) != 0 {
+			t.Fatal("used previous file rate")
+		}
+	}
+}
