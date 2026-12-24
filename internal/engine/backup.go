@@ -362,7 +362,7 @@ func (b *writer) acceptChunk(data []byte, owned bool, id string) (string, error)
 	}
 	if found {
 		b.stats.ReusedBytes += int64(len(data))
-		if b.opt.Dump != nil {
+		if b.opt.Dump != nil || b.stats.FileSize > 0 {
 			b.report(false)
 		}
 		return id, nil
@@ -546,6 +546,11 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 		if e := i.Archive.Validate(b.ctx, f); e != nil {
 			return entry, e
 		}
+	}
+	if entry.Size >= 4*targetPack {
+		b.stats.FileStart, b.stats.FileSize = b.stats.ProcessedBytes, entry.Size
+		defer func() { b.stats.FileStart, b.stats.FileSize = 0, 0 }()
+		b.report(false)
 	}
 	// Do not chase an actively growing file indefinitely. One extra
 	// byte suffices to detect an append, even before the final stat.

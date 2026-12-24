@@ -4,6 +4,7 @@ import (
 	"context"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"sovrel.local/sovrel/internal/parallel"
@@ -171,5 +172,98 @@ func TestS3MixedPayloadSizes(t *testing.T) {
 		if w.limit != 2 {
 			t.Fatal("missed repeated slowdown in packs")
 		}
+	}
+}
+
+func TestS3StaggerScope(t *testing.T) {
+	const size = 8 << 20
+	tr := &transferStore{window: newS3FixedCeiling(4), current: nearbyStore{}}
+	if !tr.staggerPack("packs/x", size) || tr.staggerPack("pages/x", size) || tr.staggerPack("packs/x", 1<<20) {
+		t.Fatal("pack threshold")
+	}
+	tr.pace.rate = 1
+	if tr.staggerPack("packs/x", size) {
+		t.Fatal("rate-limited")
+	}
+	tr.pace.rate = 0
+	tr.current = store.NewReplica(nil, nearbyStore{})
+	if tr.staggerPack("packs/x", size) {
+		t.Fatal("replica")
+	}
+	tr.current = distantStore{}
+	if tr.staggerPack("packs/x", size) {
+		t.Fatal("latency alone")
+	}
+	tr.window.sample(true, size, 2*time.Second)
+	if !tr.staggerPack("packs/x", size) {
+		t.Fatal("slow pack")
+	}
+	tr.window = newS3FixedCeiling(4)
+	tr.window.sample(true, size, 100*time.Millisecond)
+	tr.current = nearbyStore{}
+	if tr.staggerPack("packs/x", size) {
+		t.Fatal("fast store")
+	}
+}
+
+func TestS3StaggerBounded(t *testing.T) {
+	for _, mode := range []string{"complete", "cancel", "timeout", "backoff"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newS3FixedCeiling(4)
+				for range 2 {
+					if err := w.acquireAttempt(t.Context(), true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- w.acquireAttempt(ctx, true) }()
+				synctest.Wait()
+				if len(done) != 0 || w.active != 2 || w.packWrites != 2 {
+					t.Fatal("staggered request took a slot")
+				}
+				// Readbacks and metadata must be able to use both idle slots.
+				for range 2 {
+					if err := w.acquire(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				w.finish(nil)
+				w.finish(nil)
+				synctest.Wait()
+				if len(done) != 0 {
+					t.Fatal("premature admission")
+				}
+				switch mode {
+				case "cancel":
+					cancel()
+				case "timeout":
+					time.Sleep(2 * time.Second)
+				case "complete":
+					w.finishAttempt(nil, true)
+				case "backoff":
+					w.finishAttempt(syscall.ECONNRESET, true)
+				}
+				err := <-done
+				if mode == "cancel" {
+					if err != context.Canceled {
+						t.Fatal(err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if w.active > w.limit || w.packWrites != w.active {
+					t.Fatal("bad accounting")
+				}
+				for w.active > 0 {
+					w.finishAttempt(nil, true)
+				}
+				if w.packWrites != 0 {
+					t.Fatal("leaked upload")
+				}
+			})
+		})
 	}
 }

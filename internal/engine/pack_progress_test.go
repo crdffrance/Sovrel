@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -54,4 +57,50 @@ func TestSlowPackProgress(t *testing.T) {
 			t.Fatal(calls, b.stats)
 		}
 	})
+}
+
+type heldPackStore struct {
+	store.Store
+	ready <-chan struct{}
+}
+
+func (s heldPackStore) PutNew(ctx context.Context, key string, data []byte) error {
+	if strings.HasPrefix(key, "packs/") {
+		select {
+		case <-s.ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return errors.New("no progress before pack completion")
+		}
+	}
+	return s.Store.PutNew(ctx, key, data)
+}
+
+func TestLiveLargeFileBounds(t *testing.T) {
+	f := setup(t)
+	data := make([]byte, 4*targetPack)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(f.source, "large"), data)
+	ready := make(chan struct{})
+	f.store = heldPackStore{f.store, ready}
+	f.opt.Workers = 1
+	seen := false
+	f.opt.Progress = func(st model.Stats) {
+		if st.FileSize != 0 {
+			if st.FileSize != int64(len(data)) || st.FileStart != 0 || st.ProcessedBytes > st.FileSize {
+				t.Fatal(st)
+			}
+			if st.ProcessedBytes > 0 && !seen {
+				close(ready)
+				seen = true
+			}
+		}
+	}
+	_, st := f.backup(t)
+	if !seen || st.FileSize != 0 || st.FileStart != 0 || st.ProcessedBytes != int64(len(data)) {
+		t.Fatal("invalid live bounds", seen, st)
+	}
 }

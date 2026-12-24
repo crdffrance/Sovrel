@@ -251,6 +251,8 @@ With an inventory, the CLI estimates progress and time remaining as the backup r
 
 Other inventories use logical bytes when available. The ETA uses recent progress, including reuse, and allows for data awaiting upload and verification. It disappears when progress stalls or the source outgrows its estimate. For a batch of file jobs with known sizes, `Overall` includes the other jobs. With mixed job types or unknown sizes, the CLI reports the current job. Only a saved restore point earns a completed bar.
 
+While reading a file of at least 32 MiB, the CLI also shows the current file percentage. If only the file count is known, an ETA after the singular `file` label applies **only to that file**. For example, `Overall ~99.97% files · file 43.0% ETA ~2m26s` means about 146 seconds remain on that file. The total time for the rest of the tree is unknown. A file estimate needs at least 30 seconds of recent observations. When the inventory includes a valid byte total, the job ETA appears before the file percentage and uses byte throughput. The agent never reports the file's remaining time as the job ETA.
+
 **After an interruption**, rerun the same backup command. A completed file inventory is saved locally even if the transfer fails. If the first walk stopped before producing totals, the retry starts immediately and counts files in the background. The percentage appears once a complete estimate is available. These counts never authorize skipping files. See [how progress estimates work](backup-throughput.md#reading-progress).
 
 For file backups, `files/s` counts recently processed files. The `processed` rate includes reused data. The `sent` rate counts uploaded content, which can stay at zero for unchanged data. Neither rate measures link capacity. See [large file trees and performance tests](backup-throughput.md).
@@ -588,6 +590,8 @@ During a live SQL export, the terminal alternates the table and transfer view wi
 * **Compression saved** counts bytes saved by compressing new content in confirmed packs.
 * **Queued** counts exported bytes still awaiting processing plus unique source bytes in packs awaiting upload or confirmation. These are uncompressed sizes. An upload can finish while its verification is still pending.
 * **Staged** in the terminal shows the actual size written to the encrypted temporary file, including its record headers.
+
+For direct S3 transfers with at least four available workers and no configured bandwidth cap, Sovrel can stagger large pack uploads to overlap them with mandatory verification reads. Each additional upload can wait up to two seconds for a write slot before reverting to the normal concurrency limit. This scheduling leaves the VPN settings, encryption, retention checks and repository format unchanged. See the [link measurements](benchmarks/s3-duplex.md).
 
 S3 backups that include SQL jobs or use `adaptive_workers` start with at most two concurrent requests. Stable uploads of at least 256 KiB and sustained demand for similarly sized index downloads permit growth up to the worker limit. Fixed S3 pools start at the configured ceiling and can also slow down and recover. Index latency is compared with earlier requests in the same size range. Three consecutive slow samples in one direction or a temporary network failure halve the window. Growth pauses for 15 seconds after a reduction. The configured transfer cap still applies. Use `--workers 1` to force serial transfers.
 
