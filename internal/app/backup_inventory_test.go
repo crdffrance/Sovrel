@@ -195,3 +195,98 @@ func TestLocalStatusWithoutDestination(t *testing.T) {
 		t.Fatal("live status must fail")
 	}
 }
+
+// The same directory can shrink or grow between a cached estimate and
+// the actual walk. The last transfer sample must describe the files in
+// this run, even if it follows another sample inside the rate limit.
+func TestInventoryChangedTree(t *testing.T) {
+	config, _, _ := folderFixture(t, "default")
+	src := t.TempDir()
+	folderCommand(t, config, "init")
+	folderCommand(t, config, "source", "add", src)
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(src, name), []byte("hello"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("one")
+	write("two")
+	folderCommand(t, config, "backup", "--all")
+	check := func(want int64) {
+		t.Helper()
+		var latest OperationProgress
+		var committing bool
+		ctx := WithOperationProgress(t.Context(), func(e OperationProgress) {
+			switch e.Phase {
+			case PhaseBackup:
+				if committing {
+					t.Error("late transfer sample")
+				}
+				latest = e
+			case PhaseCommit:
+				committing = true
+			}
+		})
+		var out, log bytes.Buffer
+		if err := Run(ctx, []string{"--config", config, "backup", "--all"}, &out, &log); err != nil {
+			t.Fatal(err, log.String())
+		}
+		m := fileMetrics(latest)
+		if !committing || m == nil || m.EstimatedFiles != want || latest.Stats.Files != want ||
+			latest.Total != want*5 || latest.Done != latest.Total || latest.forecast.ETASeconds != 0 {
+			t.Fatalf("want %d: last transfer %+v, metrics %+v, log %s", want, latest, m, log.String())
+		}
+		if !strings.Contains(log.String(), "previous estimate:") || !strings.Contains(log.String(), "Snapshot saved:") {
+			t.Fatal(log.String())
+		}
+		var report struct {
+			Snapshot string
+			Stats    model.Stats
+		}
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.Snapshot == "" ||
+			report.Stats.Files != want || report.Stats.NewBytes+report.Stats.ReusedBytes != 5*want {
+			t.Fatal(err, out.String())
+		}
+	}
+	if err := os.Remove(filepath.Join(src, "two")); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	write("two")
+	write("three")
+	check(3)
+}
+
+func TestInventoryFinalProjection(t *testing.T) {
+	now := time.Now()
+	for _, st := range []model.Stats{
+		{Files: 28000000, ProcessedBytes: 240 << 30, PendingChunks: 200, PendingPackBytes: 1048576},
+		{Files: 47000000, ProcessedBytes: 590 << 30},
+		{},
+		{Files: 120, ProcessedBytes: 500, SkippedSourceEntries: 1},
+		{Files: 99, ProcessedBytes: 700, SkippedLockedFiles: 1},
+	} {
+		p := newBackupProgress(io.Discard, "test", 44000000, 512<<30)
+		p.single, p.approx = true, true
+		p.start = now.Add(-time.Hour)
+		p.forecast = backupForecast{at: now, perSecond: 1000, byFiles: true}
+		partial := st.SkippedSourceEntries+st.SkippedLockedFiles > 0
+		changed := p.finishWalk(st)
+		if changed == partial || !p.scanned {
+			t.Fatal("wrong reconciliation", st)
+		}
+		if partial && (p.files != 44000000 || p.bytes != 512<<30 || !p.approx) {
+			t.Fatal("lost complete reference", st)
+		}
+		if !partial && (p.files != st.Files || p.bytes != st.ProcessedBytes || p.approx) {
+			t.Fatal("lost actual totals", st)
+		}
+		if f := p.project(st, now); f.ETASeconds != 0 {
+			t.Fatal("stale ETA", f)
+		}
+		if pc, label := p.projection(st, now); pc >= 100 || strings.Contains(label, "100%") || strings.Contains(label, "estimate exceeded") {
+			t.Fatal(pc, label)
+		}
+	}
+}

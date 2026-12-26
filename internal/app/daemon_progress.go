@@ -48,10 +48,22 @@ func fileMetrics(p OperationProgress) *fleet.FileMetrics {
 		return nil
 	}
 	s := p.Stats
-	return &fleet.FileMetrics{
+	m := &fleet.FileMetrics{
+		EstimatedFiles: max(0, p.estimatedFiles),
+		DiscardedBytes: s.DiscardedBytes, WithheldBytes: s.WithheldBytes,
+		CheckedBytes: s.VerifiedBytes, PendingBytes: s.PendingPackBytes, WaitingSeconds: int64(s.PackWait / time.Second),
+		IOPressure: s.IOPressure, MemoryPressure: s.MemoryPressure, NetworkBackoff: p.networkBackoff,
 		CacheHitFiles: s.CacheHitFiles, SourceReadFiles: s.SourceReadFiles,
 		ReadBytes: s.ReadBytes, MetadataBytes: s.MetadataBytes, DiskBusyPercent: s.DiskBusyPercent,
 	}
+	if s.FileSize > 0 && s.FileStart >= 0 && s.ProcessedBytes >= s.FileStart {
+		m.CurrentBytes = min(s.FileSize, s.ProcessedBytes-s.FileStart)
+		m.CurrentSize = s.FileSize
+		if m.CurrentBytes < m.CurrentSize && p.fileSeconds > 0 && p.fileSeconds <= 365*86400 {
+			m.FileETA = p.fileSeconds
+		}
+	}
+	return m
 }
 
 func (p AgentBackupProgress) fileMetricsAt(now time.Time) *fleet.FileMetrics {
@@ -60,7 +72,8 @@ func (p AgentBackupProgress) fileMetricsAt(now time.Time) *fleet.FileMetrics {
 	}
 	m := *p.FileMetrics
 	if age := now.Sub(p.ForecastAt); age < 0 || age >= transferIdleTimeout {
-		m.DiskBusyPercent = 0
+		m.DiskBusyPercent, m.FileETA, m.WaitingSeconds = 0, 0, 0
+		m.MemoryPressure, m.IOPressure, m.NetworkBackoff = false, false, false
 	}
 	return &m
 }
@@ -75,6 +88,7 @@ func (p AgentBackupProgress) Operation() OperationProgress {
 		},
 	}
 	if m := p.fileMetricsAt(time.Now()); m != nil {
+		op.Stats.DiscardedBytes, op.Stats.WithheldBytes = m.DiscardedBytes, m.WithheldBytes
 		op.Stats.CacheHitFiles, op.Stats.SourceReadFiles = m.CacheHitFiles, m.SourceReadFiles
 		op.Stats.ReadBytes, op.Stats.MetadataBytes, op.Stats.DiskBusyPercent = m.ReadBytes, m.MetadataBytes, m.DiskBusyPercent
 	}

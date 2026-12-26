@@ -540,10 +540,12 @@ func (h DesktopHistory) restoreOffline(ctx context.Context, id string, paths []s
 	return h.restoreOfflineWithLog(ctx, id, paths, destination, nil)
 }
 
-func (h DesktopHistory) restoreOfflineWithLog(ctx context.Context, id string, paths []string, destination string, journal *runLog) error {
+func (h DesktopHistory) restoreOfflineWithLog(ctx context.Context, id string, paths []string, destination string, journal *runLog) (err error) {
 	if h.Recovery == nil && !h.FromReplica || !filepath.IsAbs(destination) {
 		return errors.New("choose a recovery kit and an absolute restore destination")
 	}
+	ctx, finish := maint.WithRestoreWriteback(ctx)
+	defer func() { finish(err == nil) }()
 	s, v, c, close, err := h.open(ctx)
 	if err != nil {
 		return err

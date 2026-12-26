@@ -151,6 +151,14 @@ func (s *daemonState) traceProgress(p OperationProgress, now time.Time) {
 func observation(ctx context.Context, job, code string, count int64, failed bool) {
 	reportOperation(ctx, OperationProgress{Job: job, consoleCode: code, consoleCount: count, consoleFailure: failed})
 }
+func isSQLJob(c Config, name string) bool {
+	for _, j := range c.Jobs {
+		if j.Name == name {
+			return j.Database != nil
+		}
+	}
+	return false
+}
 func checkKind(kind string) string {
 	switch kind {
 	case "Full restore":
@@ -166,7 +174,7 @@ func checkKind(kind string) string {
 }
 func operationalStatus(base string, a connection, c Config, l *fleet.LiveStatus, s daemonState) *fleet.Operations {
 	g := controls(base, a)
-	o := &fleet.Operations{Terminal: true, Discovery: g.Discovery, Protection: g.Protection, Locked: s.SkippedLockedFiles, Skipped: s.SkippedSourceEntries}
+	o := &fleet.Operations{Retry: s.retryStatus(), Terminal: true, Discovery: g.Discovery, Protection: g.Protection, Locked: s.SkippedLockedFiles, Skipped: s.SkippedSourceEntries}
 	if s.Running != "" {
 		o.Run = s.ActiveRun
 	}
@@ -183,6 +191,9 @@ func operationalStatus(base string, a connection, c Config, l *fleet.LiveStatus,
 		seen := map[string]bool{}
 		for _, d := range tests {
 			kind := checkKind(d.Kind)
+			if kind == "sql" && !isSQLJob(c, d.Job) {
+				kind = "full"
+			}
 			if kind == "" || d.At.IsZero() {
 				continue
 			}
@@ -199,7 +210,7 @@ func operationalStatus(base string, a connection, c Config, l *fleet.LiveStatus,
 				if validSnapshotID(d.Snapshot) {
 					point = d.Snapshot
 				}
-				o.Checks = append(o.Checks, fleet.Check{Point: point, Job: id, Kind: kind, At: d.At.UTC(), DurationMS: d.Duration.Milliseconds()})
+				o.Checks = append(o.Checks, fleet.Check{Point: point, Job: id, Kind: kind, At: d.At.UTC(), DurationMS: drillMillis(d.Duration)})
 			}
 		}
 	}

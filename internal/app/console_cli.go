@@ -413,10 +413,13 @@ func stripCLIExtensions(report *fleet.Report) bool {
 // upload. A leading-edge throttle alone can show zero until upload finishes.
 // stop waits for a pending emission so it can never overwrite the next phase.
 type cliSamples struct {
-	mu     sync.Mutex
-	latest model.Stats
-	emit   func(model.Stats)
-	timer  *time.Timer
+	mu      sync.Mutex
+	latest  model.Stats
+	emit    func(model.Stats)
+	timer   *time.Timer
+	writing bool
+	dirty   bool
+	pending sync.WaitGroup
 }
 
 func (s *cliSamples) update(st model.Stats) {
@@ -426,25 +429,48 @@ func (s *cliSamples) update(st model.Stats) {
 		return
 	}
 	s.latest = st
-	if s.timer == nil {
+	s.dirty = true
+	s.scheduleLocked()
+}
+
+func (s *cliSamples) scheduleLocked() {
+	if s.dirty && s.emit != nil && s.timer == nil && !s.writing {
 		s.timer = time.AfterFunc(time.Second, s.flush)
 	}
 }
+
 func (s *cliSamples) flush() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.timer = nil
-	if s.emit != nil {
-		s.emit(s.latest)
+	if s.emit == nil || !s.dirty || s.writing {
+		s.mu.Unlock()
+		return
 	}
+	emit, latest := s.emit, s.latest
+	s.writing, s.dirty = true, false
+	s.pending.Add(1)
+	s.mu.Unlock()
+
+	// A durable console write may wait for a journal commit. Let backup
+	// callbacks replace the one queued sample without waiting for disk I/O.
+	emit(latest)
+
+	s.mu.Lock()
+	s.writing = false
+	s.scheduleLocked()
+	s.mu.Unlock()
+	s.pending.Done()
 }
+
 func (s *cliSamples) stop() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.timer != nil {
 		s.timer.Stop()
 	}
 	s.emit = nil
+	s.mu.Unlock()
+	// No new writer can start after emit is cleared.
+	s.pending.Wait()
 }
 
 // Older clients did not persist pending inventories. Use the local journal
@@ -503,6 +529,22 @@ func stripForecasts(report *fleet.Report) bool {
 		if l := p.Live; l != nil && l.Ops != nil && l.Ops.Forecast != nil {
 			l.Ops.Forecast = nil
 			changed = true
+		}
+	}
+	return changed
+}
+
+// Retain the original file metrics on strict, older consoles.
+func stripDiscardedReads(report *fleet.Report) bool {
+	changed := false
+	for _, p := range report.Plans {
+		if l := p.Live; l != nil && l.Ops != nil && l.Ops.FileMetrics != nil {
+			m := *l.Ops.FileMetrics
+			if m.DiscardedBytes != 0 || m.WithheldBytes != 0 {
+				m.DiscardedBytes, m.WithheldBytes = 0, 0
+				l.Ops.FileMetrics = &m
+				changed = true
+			}
 		}
 	}
 	return changed

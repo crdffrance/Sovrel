@@ -186,6 +186,7 @@ type sourceDirectoryFS struct {
 	fs.FS
 	ctx          context.Context
 	includes     []string
+	exact        map[string]struct{}
 	parallelStat bool
 	countOnly    bool
 }
@@ -197,6 +198,34 @@ func (s sourceDirectoryFS) ReadDir(name string) ([]fs.DirEntry, error) {
 		}
 		return s.selectedFiles(name)
 	})
+}
+
+// ReadDir already handles whole subtrees when their parent matches.
+// For a long list of literal paths, test the remaining regular files by
+// their full relative name. Keep the glob matcher for ambiguous patterns.
+// The walker rechecks every retained entry, including excluded paths.
+func literalSelections(includes []string) map[string]struct{} {
+	if len(includes) < 8 {
+		return nil
+	}
+	for _, p := range includes {
+		if strings.ContainsAny(p, "*?[]{}\\") || strings.ContainsRune(p, utf8.RuneError) || !fs.ValidPath(p) || p == "." {
+			return nil
+		}
+	}
+	names := make(map[string]struct{}, len(includes))
+	for _, p := range includes {
+		names[p] = struct{}{}
+	}
+	return names
+}
+
+func (s sourceDirectoryFS) selected(rel string) bool {
+	if s.exact != nil {
+		_, ok := s.exact[rel]
+		return ok
+	}
+	return matches(s.includes, rel)
 }
 
 // A narrow include can select a few hundred files from a very large directory.
@@ -224,7 +253,7 @@ func (s sourceDirectoryFS) selectedFiles(name string) ([]fs.DirEntry, error) {
 			if name != "." {
 				rel = name + "/" + rel
 			}
-			if !d.Type().IsRegular() || (runtime.GOOS == "windows" && strings.EqualFold(d.Name(), ".sqlite-maintenance.lock")) || matches(s.includes, rel) {
+			if !d.Type().IsRegular() || (runtime.GOOS == "windows" && strings.EqualFold(d.Name(), ".sqlite-maintenance.lock")) || s.selected(rel) {
 				selected = append(selected, d)
 			}
 		}
@@ -367,6 +396,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 	if w.filterBeforeSort {
 		// Previews and estimates need a record of every exclusion.
 		directory.includes = rule.includes
+		directory.exact = literalSelections(rule.includes)
 	}
 	namePrefix := r.Name + "/"
 	absPrefix := strings.TrimSuffix(logical, string(filepath.Separator)) + string(filepath.Separator)

@@ -65,3 +65,76 @@ func TestSelectedFilesStopsOnError(t *testing.T) {
 		t.Fatalf("lost cancellation: %v", err)
 	}
 }
+
+func TestLiteralSelectionEquivalence(t *testing.T) {
+	f := setup(t)
+	root := f.job.Roots[0]
+	include := []string{"all", "a/é.json", "b/data", "private", "keep", "a/deny", "a/literal", "a/literal", "z/other"}
+	want := []string{"root/a/literal", "root/a/é.json", "root/all/nested/deeper", "root/all/other", "root/b/data", "root/keep"}
+	for _, name := range []string{"a/é.json", "a/literal", "a/deny", "a/other", "a/data", "all/nested/deeper", "all/deny", "all/other", "allish/miss", "b/data", "b/other", "private", "keep", "unselected"} {
+		write(t, filepath.Join(f.source, name), []byte(name))
+	}
+	protected, err := protect([]string{filepath.Join(f.source, "private")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.Include = include
+	root.Exclude = []string{"**/deny"}
+	if literalSelections(include) == nil {
+		t.Fatal("missing literal index")
+	}
+	for _, filter := range []bool{false, true} {
+		var got []string
+		w := walker{protected: protected, filterBeforeSort: filter, emit: func(i sourceItem) error {
+			if i.Entry.Kind == "file" {
+				got = append(got, i.Entry.Path)
+			}
+			return nil
+		}}
+		if err := w.walk(t.Context(), root); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(want, got) {
+			t.Fatalf("filter=%t: %v", filter, got)
+		}
+	}
+	for _, p := range []string{"a/*.json", "a/**", "?", "f[01]", "{a,b}", "a/../data", "a//b", "a\\b", "a/\uFFFD", "a/\xff"} {
+		if literalSelections(append(slices.Clone(include), p)) != nil {
+			t.Fatalf("unexpected literal %q", p)
+		}
+	}
+	if literalSelections(include[:7]) != nil {
+		t.Fatal("indexed a short list")
+	}
+}
+
+func BenchmarkSelectedSiblings(b *testing.B) {
+	var patterns []string
+	for i := range 128 {
+		patterns = append(patterns, fmt.Sprintf("one/directory/%08d.json", i))
+	}
+	names := make([]string, 4096)
+	for i := range names {
+		names[i] = fmt.Sprintf("one/directory/%08d.json", i)
+	}
+	for _, index := range []bool{false, true} {
+		b.Run(fmt.Sprintf("indexed=%t", index), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				s := sourceDirectoryFS{includes: patterns}
+				if index {
+					s.exact = literalSelections(patterns)
+				}
+				n := 0
+				for _, name := range names {
+					if s.selected(name) {
+						n++
+					}
+				}
+				if n != len(patterns) {
+					b.Fatal(n)
+				}
+			}
+		})
+	}
+}

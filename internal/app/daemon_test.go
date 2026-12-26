@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata" // Keep the Paris schedule fixture portable on systems without zoneinfo.
 
 	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/privatefile"
@@ -367,6 +368,14 @@ func TestInvalidBackupTime(t *testing.T) {
 }
 
 func TestDaemonRetriesFromFailureCompletion(t *testing.T) {
+	runDaemonRetryTest(t, false)
+}
+
+func TestDaemonRetriesReturnedRepository(t *testing.T) {
+	runDaemonRetryTest(t, true)
+}
+
+func runDaemonRetryTest(t *testing.T, detached bool) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "source")
 	if err := os.Mkdir(source, 0700); err != nil {
@@ -399,7 +408,15 @@ func TestDaemonRetriesFromFailureCompletion(t *testing.T) {
 	if err := run(t.Context(), "init"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(source); err != nil {
+	repo, away := filepath.Join(dir, "repo"), filepath.Join(dir, "detached")
+	if detached {
+		if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("reconnect"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(repo, away); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Remove(source); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -416,13 +433,33 @@ func TestDaemonRetriesFromFailureCompletion(t *testing.T) {
 			t.Error("daemon did not stop")
 		}
 	}()
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(30 * time.Second)
+	returned := false
 	for {
 		state, err := readDaemonState(cacheDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if state.LastError != "" && !state.Next.IsZero() {
+		if returned && !state.LastSuccess.IsZero() {
+			if state.LastError != "" || state.retryStatus() != nil || state.Retry.Attempts != 0 || state.completion().IsZero() {
+				t.Fatal("retry still visible after successful return")
+			}
+			return
+		}
+		if !returned && state.LastError != "" && !state.Next.IsZero() {
+			if detached {
+				if r := state.retryStatus(); r == nil || r.Reason != "destination" || !state.Retry.Absent {
+					t.Fatalf("missing destination not identified: %+v", r)
+				}
+				if _, err := os.Lstat(repo); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("repository recreated without its volume")
+				}
+				if err := os.Rename(away, repo); err != nil {
+					t.Fatal(err)
+				}
+				returned = true
+				continue
+			}
 			remaining := time.Until(state.Next)
 			if remaining < 14*time.Minute || remaining > daemonRetry {
 				t.Fatalf("retry should be 15 minutes after failure, got %s", remaining)

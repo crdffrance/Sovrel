@@ -133,6 +133,25 @@ func (inv fileInventory) count(ctx context.Context, opt model.Options, job model
 	return sync.OnceFunc(func() { cancel(); <-done })
 }
 
+// A background count and a backup can see different generations of a
+// live tree. After joining the counter, reconcile the display with the
+// actual walk before draining uploads. Never present an incomplete walk
+// as complete or use it to replace a previous full inventory.
+// The caller holds the journal lock.
+func (p *backupProgress) finishWalk(st model.Stats) bool {
+	p.scanned = true
+	if st.SkippedSourceEntries != 0 || st.SkippedLockedFiles != 0 {
+		return false
+	}
+	changed := (p.files > 0 && p.files != st.Files) || (p.bytes > 0 && p.bytes != st.ProcessedBytes)
+	p.files, p.bytes = st.Files, st.ProcessedBytes
+	p.approx = p.overall && p.after > 0
+	if changed {
+		p.last = time.Time{}
+	}
+	return changed
+}
+
 // Suffix sums of known, future file jobs. Never pre-scan the remaining
 // sources or combine a SQL export forecast with a file walk.
 func futureJobBytes(cache string, jobs []model.Job, opt model.Options) []int64 {

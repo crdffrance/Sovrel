@@ -267,3 +267,47 @@ func TestS3StaggerBounded(t *testing.T) {
 		})
 	}
 }
+
+func TestS3DuplexAsymmetry(t *testing.T) {
+	for _, tt := range []struct {
+		up, down time.Duration
+		slots    int
+	}{
+		{4 * time.Second, time.Second, 4}, {time.Second, time.Second, 3}, {time.Second, 4 * time.Second, 2},
+	} {
+		w := newS3FixedCeiling(6)
+		for i := 0; i < 4; i++ {
+			if w.uploadSlots() != 3 {
+				t.Fatal("adjusted before four full samples")
+			}
+			w.sample(true, 8<<20, tt.up)
+			w.sample(false, 8<<20, tt.down)
+		}
+		if w.uploadSlots() != tt.slots {
+			t.Fatal(w.uploadSlots())
+		}
+		w.decrease()
+		if w.uploadSlots() != 2 {
+			t.Fatal("stale samples after backoff")
+		}
+	}
+}
+
+func TestS3UploadStaggerBudget(t *testing.T) {
+	w := newS3Window(8)
+	if w.staggerDelay() != 2*time.Second {
+		t.Fatal("cold start")
+	}
+	w.up[5] = rateSamples{samples: 4, baseline: 8 << 20}
+	if w.staggerDelay() != 500*time.Millisecond {
+		t.Fatal("measured delay")
+	}
+	w.up[5].baseline = 1 << 30
+	if w.staggerDelay() != 200*time.Millisecond {
+		t.Fatal("minimum stagger")
+	}
+	w.holdUntil = time.Now().Add(time.Minute)
+	if w.staggerDelay() != 2*time.Second {
+		t.Fatal("backoff ignored")
+	}
+}

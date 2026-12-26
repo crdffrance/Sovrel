@@ -239,3 +239,69 @@ func BenchmarkRestoreMetadata(b *testing.B) {
 		}
 	})
 }
+
+// Guard both the fast path and fallback with the original JSON semantics.
+// In particular, a valid prefix must never survive a failed decode.
+func compareRestoreIndex(t *testing.T, data []byte) {
+	t.Helper()
+	var want map[string]int64
+	valid := json.Unmarshal(data, &want) == nil && len(want) > 0 && len(want) <= maxItems
+	var total int64
+	for id, n := range want {
+		if !validID(id) || n <= 0 || n > maxChunk {
+			valid = false
+			break
+		}
+		total += n
+	}
+	valid = valid && total <= maxPackRaw
+	got, err := decodeIndex(data)
+	if (err == nil) != valid || valid && !reflect.DeepEqual(got, want) || err != nil && got != nil {
+		t.Fatalf("index mismatch on %.180q, original valid=%v, got %d entries, %v", data, valid, len(got), err)
+	}
+}
+
+func TestCanonicalIndex(t *testing.T) {
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	encoded := fmt.Appendf(nil, "{\"%s\":1,\"%s\":%d}", a, b, maxChunk)
+	if !decodeCanonicalIndex(encoded, make(map[string]int64)) {
+		t.Fatal("writer format missed")
+	}
+	compareRestoreIndex(t, encoded)
+	for n := 0; n < len(encoded); n++ {
+		compareRestoreIndex(t, encoded[:n])
+	}
+	for _, raw := range []string{
+		"{\"" + a + "\":1,\"" + a + "\":2}",
+		"{\"" + b + "\":3,\"" + a + "\":2}",
+		"{\"" + a + "\":2,\"" + b + "\":011}",
+		"{\"" + a + "\":2,\"" + b + "\":1e2}",
+		string(encoded) + " {}", string(encoded) + "\n",
+		"{\"" + a + "\":1,\"" + b + "\":922337203685477580799}",
+		"{\"" + a + "\":1,\"" + b + "\":null}",
+	} {
+		if decodeCanonicalIndex([]byte(raw), make(map[string]int64)) {
+			t.Fatalf("unexpected fast path for %s", raw)
+		}
+		compareRestoreIndex(t, []byte(raw))
+	}
+	for _, tc := range []struct{ count, size int }{{maxItems, 1}, {maxItems + 1, 1}, {maxPackRaw / maxChunk, maxChunk}, {maxPackRaw/maxChunk + 1, maxChunk}} {
+		m := make(map[string]int, tc.count)
+		for j := range tc.count {
+			m[fmt.Sprintf("%064x", j)] = tc.size
+		}
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compareRestoreIndex(t, raw)
+	}
+}
+
+func FuzzRestoreIndexDecoding(f *testing.F) {
+	a, b := strings.Repeat("1", 64), strings.Repeat("f", 64)
+	for _, s := range []string{"{}", "null", fmt.Sprintf("{\"%s\":1,\"%s\":101}", a, b), fmt.Sprintf("{\"%s\":7}", a), fmt.Sprintf("{\"%s\":3,\"%s\":4}", a, a)} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(compareRestoreIndex)
+}

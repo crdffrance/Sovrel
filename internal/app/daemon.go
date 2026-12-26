@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -39,7 +40,8 @@ func agentIdentity() string {
 }
 
 type daemonState struct {
-	ActiveRun       *fleet.Run `json:"active_run,omitempty"`
+	Retry           retrySeries `json:"retry,omitzero"`
+	ActiveRun       *fleet.Run  `json:"active_run,omitempty"`
 	traceJobs       map[string]string
 	terminal        cliTarget
 	Live            liveState `json:"console_live,omitzero"`
@@ -77,11 +79,12 @@ type daemonState struct {
 }
 
 type taskState struct {
-	Next        time.Time `json:"next,omitempty"`
-	LastAttempt time.Time `json:"last_attempt,omitempty"`
-	LastSuccess time.Time `json:"last_success,omitempty"`
-	LastError   string    `json:"last_error,omitempty"`
-	Period      string    `json:"period,omitempty"`
+	Retry       retrySeries `json:"retry,omitzero"`
+	Next        time.Time   `json:"next,omitempty"`
+	LastAttempt time.Time   `json:"last_attempt,omitempty"`
+	LastSuccess time.Time   `json:"last_success,omitempty"`
+	LastError   string      `json:"last_error,omitempty"`
+	Period      string      `json:"period,omitempty"`
 }
 
 func daemonStatePath(cacheDir string) string { return filepath.Join(cacheDir, "daemon-state.json") }
@@ -129,6 +132,35 @@ func saveDaemonState(cacheDir string, state daemonState) error {
 		return err
 	}
 	return saveAgentRecord(cacheDir, daemonStatePath(cacheDir), data)
+}
+
+// Enrolled agents poll every two seconds. Avoid a durable replacement
+// of the same idle record on each poll. Transitions and active progress
+// still use the ordinary synchronous writer. Refresh at least every 30s.
+func savePolledState(cacheDir string, state daemonState, now time.Time) error {
+	if state.Running != "" || runtime.GOOS == "windows" {
+		return saveDaemonState(cacheDir, state)
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	path := daemonStatePath(cacheDir)
+	if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() == int64(len(data)) {
+		age := now.Sub(st.ModTime())
+		if age >= 0 && age < 30*time.Second {
+			mode, err := daemonStatusMode(cacheDir)
+			if err != nil {
+				return err
+			}
+			if st.Mode().Perm() == mode {
+				if old, err := readDaemonStateFile(path); err == nil && bytes.Equal(data, old) {
+					return nil
+				}
+			}
+		}
+	}
+	return saveAgentRecord(cacheDir, path, data)
 }
 
 func saveAgentRecord(cacheDir, path string, data []byte) error {
@@ -332,7 +364,7 @@ func (s daemonState) lastHandledBackup() time.Time {
 func nextDaemonBackup(now time.Time, state daemonState, backupTime string) time.Time {
 	last := state.lastHandledBackup()
 	if state.LastAttempt.After(last) {
-		retry := state.LastAttempt.Add(daemonRetry)
+		retry := state.LastAttempt.Add(state.Retry.delay())
 		if now.Before(retry) {
 			return retry
 		}
@@ -366,7 +398,7 @@ func plannedBackup(now time.Time, state daemonState, c Config) time.Time {
 	interval, _ := parseScheduleInterval(c.BackupInterval) // validated by readConfig
 	last := state.lastHandledBackup()
 	if state.LastAttempt.After(last) {
-		return state.LastAttempt.Add(daemonRetry)
+		return state.LastAttempt.Add(state.Retry.delay())
 	}
 	if last.IsZero() {
 		return now
@@ -409,7 +441,7 @@ func plannedMaintenance(now time.Time, state taskState, period string) taskState
 		return state
 	}
 	if state.LastAttempt.After(state.LastSuccess) {
-		state.Next = state.LastAttempt.Add(daemonRetry)
+		state.Next = state.LastAttempt.Add(state.Retry.delay())
 	} else if !state.LastSuccess.IsZero() {
 		state.Next = state.LastSuccess.Add(interval)
 	} else if state.Next.IsZero() || state.Period != period {
@@ -613,14 +645,20 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			} else if state.ProtectionSince.IsZero() {
 				state.ProtectionSince = now
 			}
-			state.Next = plannedBackup(now, state.withManualBackup(c.CacheDir), c)
+			visible := state.withManualBackup(c.CacheDir)
+			if visible.lastHandledBackup().After(state.LastAttempt) {
+				state.Retry = retrySeries{}
+			}
+			state.wakeDestination(c, now)
+			visible.Retry = state.Retry
+			state.Next = plannedBackup(now, visible, c)
 			state.Verify = plannedMaintenance(now, state.Verify, c.VerifyInterval)
 			state.Prune = plannedMaintenance(now, state.Prune, c.PruneInterval)
 			if c.CleanupPaused {
 				state.Prune.Next = time.Time{}
 			}
 		}
-		if err := saveDaemonState(c.CacheDir, state); err != nil {
+		if err := savePolledState(c.CacheDir, state, time.Now()); err != nil {
 			return err
 		}
 		if configUnavailable {
@@ -652,6 +690,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			}
 		}
 		task, next := nextDaemonTask(state)
+		forced = forced && (state.Retry.Attempts == 0 || !state.Next.After(now) || state.Retry.Returned)
 		if forced {
 			task, next = "backup", now
 		}
@@ -761,6 +800,13 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 			}
 			finished := time.Now()
 			finishScheduledCycle(&state, task, now, finished, runErr)
+			series := state.series(task)
+			var omission PartialBackupError
+			if runErr == nil || cancelled || errors.Is(runErr, ErrRepositoryBusy) || errors.As(runErr, &omission) {
+				*series = retrySeries{}
+			} else {
+				series.record(scheduledCause(c, runErr), finished)
+			}
 			if len(picked) > 0 {
 				state.Live.Started, state.Live.Origin, state.Live.Source = time.Time{}, "", ""
 				triggers.lastExtra = finished
@@ -830,7 +876,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 				case "prune":
 					state.Prune.LastAttempt, state.Prune.LastError = finished, journal.redact(runErr.Error())
 				}
-				journal.warn("Scheduled %s failed; retrying in %s.", task, daemonRetry)
+				journal.warn("Scheduled %s failed (%s, attempt %d). Retrying in %s.", task, series.Reason, series.Attempts, series.delay())
 			}
 			continue
 		}
@@ -842,7 +888,7 @@ func runDaemonUntilRestart(ctx context.Context, drain <-chan struct{}, slots cha
 		if !next.IsZero() {
 			wait = min(time.Until(next), time.Minute)
 		}
-		if c.OnReconnect || c.WatchChanges {
+		if c.OnReconnect || c.WatchChanges || state.Retry.Absent || state.Verify.Retry.Absent || state.Prune.Retry.Absent {
 			wait = min(wait, 10*time.Second)
 		}
 		if live.revision > 0 {

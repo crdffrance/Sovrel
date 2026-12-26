@@ -2,20 +2,28 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"sovrel.local/sovrel/internal/model"
 )
 
 func createTestJunction(t *testing.T, name, target string) {
 	t.Helper()
-	command := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-		`$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:SOVREL_TEST_JUNCTION -Target $env:SOVREL_TEST_JUNCTION_TARGET | Out-Null`)
+	// mklink creates a real junction without waiting for a PowerShell
+	// profile or first launch. Expand the two test paths after cmd parses
+	// the fixed command, including when TEMP contains spaces or '&'.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, "cmd.exe")
+	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /v:on /c mklink /J "!SOVREL_TEST_JUNCTION!" "!SOVREL_TEST_JUNCTION_TARGET!"`}
 	command.Env = append(os.Environ(), "SOVREL_TEST_JUNCTION="+name, "SOVREL_TEST_JUNCTION_TARGET="+target)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("create junction: %v\n%s", err, output)

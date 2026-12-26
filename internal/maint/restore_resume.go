@@ -28,6 +28,7 @@ type restoreFile struct {
 
 type restoreState struct {
 	root        *os.Root
+	dense       *denseTree
 	marker      *os.File
 	tag         string
 	existing    map[string]bool
@@ -166,6 +167,10 @@ func PendingRestore(dest string, v *vault.Vault, selection string) (string, erro
 }
 
 func prepareRestore(ctx context.Context, root *os.Root, destination string, v *vault.Vault, snap model.Snapshot, selection string, names []string, outputs map[string]string, entries map[string]*model.Entry, c *catalog, report func(RestoreProgress)) (*restoreState, error) {
+	return prepareRestorePlan(ctx, root, destination, v, snap, selection, names, outputs, entries, c, report, nil)
+}
+
+func prepareRestorePlan(ctx context.Context, root *os.Root, destination string, v *vault.Vault, snap model.Snapshot, selection string, names []string, outputs map[string]string, entries map[string]*model.Entry, c *catalog, report func(RestoreProgress), dense *denseTree) (*restoreState, error) {
 	tag, err := markerTag(destination, v, snap.ID, selection)
 	if err != nil {
 		return nil, err
@@ -200,6 +205,14 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 		return nil, err
 	}
 
+	// Resume needs whole entries for authenticated checks of existing files.
+	if dense != nil && (s.resuming || outputs != nil) {
+		if err := dense.expand(ctx, entries); err != nil {
+			return nil, err
+		}
+		dense = nil
+	}
+	s.dense = dense
 	parents := map[string]bool{".": true}
 	var checkDir func(string) error
 	checkDir = func(dir string) error {
@@ -226,20 +239,26 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 	var required int64
 	var needsPublication bool
 	// Only hard link targets need an identity retained across files.
-	for _, name := range names {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if e := entries[name]; e.Kind == "hardlink" {
-			if s.linkTargets == nil {
-				s.linkTargets = make(map[string]bool)
+	if dense == nil {
+		for _, name := range names {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			s.linkTargets[e.Target] = true
+			if e := entries[name]; e.Kind == "hardlink" {
+				if s.linkTargets == nil {
+					s.linkTargets = make(map[string]bool)
+				}
+				s.linkTargets[e.Target] = true
+			}
 		}
 	}
 	first := make(map[string]os.FileInfo, len(s.linkTargets))
 	var scratch []byte
 	var lastCheck time.Time
+	var folder *denseFolder
+	var offset int
+	var regular model.Entry
+	regular.Kind = "file"
 	for i, original := range names {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -267,6 +286,18 @@ func prepareRestore(ctx context.Context, root *os.Root, destination string, v *v
 			return nil, fmt.Errorf("refusing to overwrite %q", name)
 		}
 		e := entries[original]
+		if dense != nil {
+			if e != nil {
+				folder, offset = dense.folders[original], 0
+			} else {
+				if folder == nil || offset >= len(folder.files) || folder.names[offset] != original || exists {
+					return nil, errors.New("inconsistent restore group")
+				}
+				regular.Size = int64(folder.files[offset].size)
+				offset++
+				e = &regular
+			}
+		}
 		switch e.Kind {
 		case "dir":
 			if exists && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {

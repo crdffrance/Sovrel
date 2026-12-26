@@ -19,6 +19,7 @@ type RestoreTestResult struct {
 	Host, Job, Snapshot string
 	Bytes               int64
 	Partial, Skipped    bool
+	Duration            time.Duration
 }
 type sampleKey struct{ host, job string }
 type sample struct {
@@ -77,9 +78,11 @@ func testRestoreSamples(ctx context.Context, s store.Store, v *vault.Vault, cach
 			if err := space.Check(dir, uint64(pick.entry.Size)+4096); err != nil {
 				return err
 			}
+			started := time.Now()
 			if err := exerciseFile(ctx, r, dir, pick.entry, &buf); err != nil {
 				return fmt.Errorf("snapshot %s: %w", pick.result.Snapshot, err)
 			}
+			pick.result.Duration = time.Since(started)
 		}
 		report(pick.result)
 	}

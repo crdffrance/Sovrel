@@ -42,5 +42,7 @@ func (r *resourceSample) sample(now time.Time, dir string) (bool, int64) {
 	io, _ := os.ReadFile("/proc/pressure/io")
 	cpu, _ := os.ReadFile("/proc/pressure/cpu")
 	mem, _ := os.ReadFile("/proc/pressure/memory")
-	return pressureOver(io, "full", 15) || pressureOver(cpu, "some", 60) || pressureOver(mem, "full", 3), busy
+	r.ioPressure = pressureOver(io, "full", 15)
+	r.memoryPressure = pressureOver(mem, "full", 3)
+	return r.ioPressure || pressureOver(cpu, "some", 60) || r.memoryPressure, busy
 }

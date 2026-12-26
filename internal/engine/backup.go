@@ -32,7 +32,9 @@ const minChunk = 256 << 10
 const splitPolynomial chunker.Pol = 0x3DA3358B4DC173
 
 type writer struct {
+	live         *liveRead
 	activity     resourceSample
+	packBudget   int64
 	layout       *pagePlacement
 	slowRead     bool
 	readers      int
@@ -210,6 +212,18 @@ func (b *writer) collectReady() error {
 	}
 	return nil
 }
+
+// A very slow large file may take minutes per pack. Bound the
+// uncommitted tail without forcing extra transactions on fast trees.
+func (b *writer) shouldCheckpointPack(age time.Duration) bool {
+	if b.cache.unsavedPacks == 0 {
+		return false
+	}
+	large := b.stats.FileSize >= 4*targetPack
+	return b.packs == 1 && age >= time.Second && (large || b.cache.unsavedFiles >= entriesPerPage) ||
+		large && age >= 10*time.Second && b.cache.unsavedChunks <= 4096
+}
+
 func (b *writer) registerPack(result packResult) error {
 	b.inflight--
 	// A conditional create can find an identical pack outside the local
@@ -238,7 +252,7 @@ func (b *writer) registerPack(result packResult) error {
 	// Give an interrupted first upload a usable checkpoint as soon as
 	// there is a substantial verified group. Subsequent commits retain
 	// the normal time and size budget. Never commit a change baseline here.
-	if b.packs == 1 && b.cache.unsavedFiles >= entriesPerPage && b.cache.unsavedPacks > 0 && time.Since(b.cache.lastCheckpoint) >= time.Second {
+	if b.shouldCheckpointPack(time.Since(b.cache.lastCheckpoint)) {
 		if err := b.cache.checkpoint(b.ctx); err != nil {
 			return err
 		}
@@ -306,10 +320,13 @@ func (b *writer) flush() error {
 	if err := b.collectReady(); err != nil {
 		return err
 	}
-	if b.inflight >= cap(b.packResults) {
+	for b.inflight > 0 && (b.inflight >= cap(b.packResults) || b.packBudget > 0 && b.stats.PendingPackBytes > b.packBudget) {
 		if err := b.collectPack(); err != nil {
 			return err
 		}
+	}
+	if err := b.checkLiveRead(true); err != nil {
+		return err
 	}
 	for key := range b.pending {
 		b.queued[key] = struct{}{}
@@ -319,6 +336,9 @@ func (b *writer) flush() error {
 		b.inflight++
 	case <-b.ctx.Done():
 		return b.ctx.Err()
+	}
+	if b.live != nil {
+		b.live.staged = b.live.staged[:0]
 	}
 	b.pending = map[string][]byte{}
 	b.pendingBytes = 0
@@ -340,6 +360,9 @@ func (b *writer) acceptChunk(data []byte, owned bool, id string) (string, error)
 	}
 	if e := b.collectReady(); e != nil {
 		return "", e
+	}
+	if err := b.checkLiveRead(false); err != nil {
+		return "", err
 	}
 	if b.changes != nil {
 		b.changes.sample(data)
@@ -369,6 +392,9 @@ func (b *writer) acceptChunk(data []byte, owned bool, id string) (string, error)
 	}
 	if !owned {
 		data = append([]byte(nil), data...)
+	}
+	if b.live != nil {
+		b.live.staged = append(b.live.staged, id)
 	}
 	b.pending[id] = data
 	b.pendingBytes += len(data)
@@ -414,6 +440,11 @@ func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err e
 		}
 		return b.readStagedSQL(r)
 	}
+	// Only ordinary, unpaced large files can read ahead. The outer caller
+	// retains its bounded reader, end-of-file check and final identity check.
+	if size >= 4*targetPack && b.opt.PaceSource == nil && b.cache != nil && b.cache.batchChunks == nil && b.readConcurrency() > 1 {
+		return b.readLarge(r)
+	}
 	splitter := newSplitter(r)
 	var scratch []byte
 	for {
@@ -458,6 +489,12 @@ func openChecked(ctx context.Context, i sourceItem, stat fileStamp) (*os.File, e
 	return f, nil
 }
 func checkRead(i sourceItem, f *os.File, stat fileStamp, n int64) error {
+	if n != i.Entry.Size {
+		return errSourceChanged
+	}
+	return checkIdentity(i, f, stat)
+}
+func checkIdentity(i sourceItem, f *os.File, stat fileStamp) error {
 	end, e := f.Stat()
 	if e != nil {
 		return sourceFilesystemError(e)
@@ -467,7 +504,7 @@ func checkRead(i sourceItem, f *os.File, stat fileStamp, n int64) error {
 		return sourceFilesystemError(e)
 	}
 	mode := atPath.Mode()
-	if n != i.Entry.Size || (!mode.IsRegular() && !(i.Cloud && mode.Type() == os.ModeIrregular)) || !os.SameFile(i.Info, end) || !os.SameFile(i.Info, atPath) || stamp(end) != stat || stamp(atPath) != stat {
+	if (!mode.IsRegular() && !(i.Cloud && mode.Type() == os.ModeIrregular)) || !os.SameFile(i.Info, end) || !os.SameFile(i.Info, atPath) || stamp(end) != stat || stamp(atPath) != stat {
 		return errSourceChanged
 	}
 	return nil
@@ -554,6 +591,10 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	}
 	// Do not chase an actively growing file indefinitely. One extra
 	// byte suffices to detect an append, even before the final stat.
+	if entry.Size >= targetPack && !i.Frozen && !i.Cloud && i.Archive == nil {
+		b.live = &liveRead{item: i, file: f, original: stat, next: b.stats.ReadBytes + targetPack/2, until: time.Now().Add(time.Second)}
+		defer func() { b.live = nil }()
+	}
 	reader := io.LimitReader(sourceReader{ctx: b.ctx, file: f}, entry.Size+1)
 	var chunks []string
 	var n int64
@@ -562,10 +603,13 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 	} else {
 		chunks, n, e = b.read(reader, entry.Size)
 	}
-	if e != nil {
-		return entry, e
+	if e == nil {
+		e = checkRead(i, f, stat, n)
 	}
-	if e := checkRead(i, f, stat, n); e != nil {
+	if e != nil {
+		if b.live != nil {
+			b.rejectLiveRead()
+		}
 		return entry, e
 	}
 	entry.Chunks = chunks
@@ -649,12 +693,13 @@ func (b *writer) entry(i sourceItem) error {
 			b.changes.random = false
 			b.changes.sampled = false
 		}
-		processed := b.stats.ProcessedBytes
+		processed, read := b.stats.ProcessedBytes, b.stats.ReadBytes
 		entry, e = b.regular(i)
 		if e != nil {
 			// The logical total counts only accepted entries. Keep the actual
 			// I/O and transfer counters, including any discarded read attempts.
 			b.stats.ProcessedBytes = processed
+			b.stats.DiscardedBytes += b.stats.ReadBytes - read
 			return fmt.Errorf("%s: %w", i.Entry.Path, e)
 		}
 		if entry.Kind == "file" && hardlinkCount(i.Info) > 1 {

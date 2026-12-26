@@ -94,7 +94,7 @@ Turn off **Back up this plan automatically** to pause future backups for that pl
 | What the plan shows | What it means |
 | --- | --- |
 | A date and time | The next scheduled backup in the computer's local time zone. The date refreshes as soon as the schedule is saved. An idle agent picks up changes in about a second. |
-| **Retry at …** or **Retry due now** | The agent is retrying a failed backup. It waits 15 minutes after the failure. Open **Activity** for the reason. |
+| **Retry at …** or **Retry due now** | The agent is retrying a failed backup. The first retry normally waits 15 minutes. Repeated network or missing-destination failures can extend that delay to two hours. Reconnecting a missing local destination can bring the retry forward. Open **Activity** for the reason. |
 | **Repository in use** | A backup, restore or maintenance operation on this or another computer holds the repository lock. The agent waits 15 minutes before trying again. |
 | **Due now** or **Due after the current agent task** | A backup is due. It can start once the agent is free. |
 | **Automatic backups are paused for this plan** | The backup schedule for this plan is off. |

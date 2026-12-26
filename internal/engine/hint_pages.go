@@ -49,8 +49,12 @@ func (p *hintPage) maxSize() int64 {
 }
 
 type hintDirectory struct {
-	path string
-	slot int
+	// A run of removals can shift many thousands of surviving names.
+	// Probe the last matching offset before searching a fresh window.
+	shift, probe int
+	family       string
+	path         string
+	slot         int
 }
 
 // Inserts and deletions near the start of a sorted directory displace
@@ -301,6 +305,18 @@ func (c *cache) beginHints(b *writer, items []sourceItem, reads []smallRead) err
 	if len(missing) >= len(reads)/2 {
 		limit = displacementPages
 	}
+	match := func(next *hintPage) {
+		stillMissing := missing[:0]
+		for _, arg := range missing {
+			id := arg.(string)
+			if r := next.lookup(len(next.rows), id); r != nil {
+				use(id, r)
+			} else {
+				stillMissing = append(stillMissing, arg)
+			}
+		}
+		missing = stillMissing
+	}
 	for i := 0; len(page.rows) > 0 && len(missing) > 0 && i < limit; i++ {
 		next := c.cursor.next[i]
 		if next == nil {
@@ -314,19 +330,45 @@ func (c *cache) beginHints(b *writer, items []sourceItem, reads []smallRead) err
 		if len(next.rows) == 0 {
 			break
 		}
-		stillMissing := missing[:0]
-		for _, arg := range missing {
-			id := arg.(string)
-			if r := next.lookup(len(next.rows), id); r != nil {
-				use(id, r)
-			} else {
-				stillMissing = append(stillMissing, arg)
-			}
-		}
-		missing = stillMissing
+		match(next)
 	}
 	if len(missing) == 0 {
 		return nil
+	}
+	// When an entire window moved, search a bounded number of later
+	// pages per batch. Only a keyed path match can recover a hint.
+	// Remember the shift for this family and directory, not the contents.
+	if len(missing) >= len(reads)/2 && len(page.rows) > 0 && c.cursor.next[displacementPages-1] != nil && len(c.cursor.next[displacementPages-1].rows) > 0 {
+		d := &c.cursor.stack[len(c.cursor.stack)-1]
+		if d.family != family {
+			d.family, d.shift, d.probe = family, 0, 0
+		}
+		start := max(displacementPages+1, d.shift-1, d.probe-slot)
+		d.shift = 0
+		for offset := start; offset < start+displacementPages && len(missing) > 0; offset++ {
+			next, err := c.loadHints(b.ctx, b.v, key(slot+offset))
+			if err != nil {
+				return err
+			}
+			if len(next.rows) == 0 {
+				d.shift, d.probe = 0, 0
+				break
+			}
+			before := len(missing)
+			match(next)
+			if len(missing) < before {
+				if d.shift == 0 {
+					d.shift, d.probe = offset, 0
+				}
+				if len(missing) == 0 {
+					return nil
+				}
+			} else if d.shift == 0 {
+				d.probe = slot + offset + 1
+			} else if offset > d.shift+1 {
+				break
+			}
+		}
 	}
 	return c.prefetchFiles(b.ctx, b.v, missing)
 }
@@ -418,16 +460,32 @@ type stagedHint struct {
 	key, missing string
 	raw          []byte
 	v            *vault.Vault
+	persisted    bool // these exact rows have already reached a checkpoint
 }
 
 func (c *cache) writeHint(ctx context.Context, page stagedHint) error {
-	if d := hintDelta(page.base, page.raw); len(d) != 0 {
-		return c.persistDelta(ctx, page, d)
+	return c.persistHint(ctx, &page, false)
+}
+
+// A slow pack may span multiple checkpoints. Only changed rows need a
+// new authenticated cache record. A failed checkpoint aborts this cache
+// session, so a retry always starts from the committed SQLite contents.
+func (c *cache) persistHint(ctx context.Context, page *stagedHint, checkpoint bool) error {
+	if page.persisted {
+		return nil
 	}
-	if c.hasDeltas {
+	if d := hintDelta(page.base, page.raw); len(d) != 0 {
+		if err := c.persistDelta(ctx, *page, d); err != nil {
+			return err
+		}
+		page.persisted = true
+		return nil
+	}
+	if c.mayHaveDelta(page.key) {
 		if _, err := c.tx.ExecContext(ctx, "DELETE FROM hint_deltas WHERE id=?", page.key); err != nil {
 			return err
 		}
+		delete(c.deltaKeys, page.key)
 	}
 	cipher, err := page.v.Seal("cache-hints-v1/"+page.key, page.raw)
 	if err != nil {
@@ -438,9 +496,15 @@ func (c *cache) writeHint(ctx context.Context, page stagedHint) error {
 	}
 	if c.separatePages {
 		_, err = c.pageSave.ExecContext(ctx, page.key, cipher)
-		return err
+	} else {
+		_, err = c.save.ExecContext(ctx, page.key, cipher)
 	}
-	_, err = c.save.ExecContext(ctx, page.key, cipher)
+	if err == nil && checkpoint {
+		// Future deltas must bind to the new base. The in-flight raw
+		// rows will be updated in place as verified pack IDs arrive.
+		page.base = bytes.Clone(page.raw)
+		page.persisted = true
+	}
 	return err
 }
 
@@ -474,6 +538,7 @@ func (c *cache) flushHints(ctx context.Context, packs map[string]string) error {
 				return err
 			}
 			row[80] |= 4
+			page.persisted = false
 		}
 		if packs != nil && page.missing != "" {
 			keep = append(keep, page)

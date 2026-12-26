@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.7.1"
+var Version = "0.8.0"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -872,6 +872,11 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			return errors.New("--resume-sql requires a locked or best-effort SQL backup")
 		}
 	}
+	if cmd == "restore" {
+		var finish func(bool)
+		ctx, finish = maint.WithRestoreWriteback(ctx)
+		defer func() { finish(err == nil) }()
+	}
 	var manual *cliObserver
 	if !offlineRecovery && !*readOnly {
 		task := cmd
@@ -960,7 +965,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	s, err := openStore(ctx, c.Repository)
 	if err != nil {
-		return err
+		return identifyMissing(err, "destination")
 	}
 	closeRepository := func() {}
 	if closer, ok := s.(io.Closer); ok {
@@ -1007,6 +1012,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		v, err = vault.RecoverWithPhraseFile(ctx, s, *phraseFile)
 	} else {
 		v, err = vault.Load(c.LocalVault, c.SecretFile)
+		err = identifyMissing(err, "vault")
 	}
 	if err != nil {
 		return err
@@ -1018,7 +1024,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return fmt.Errorf("configuration encryption=%s differs from initialized repository encryption=%s; use a new empty repository prefix to choose another mode", c.Encryption, v.Encryption())
 	}
 	if err = vault.Validate(ctx, s, v); err != nil {
-		return err
+		return identifyMissing(err, "header")
 	}
 	if replica != nil {
 		if err = replica.Ready(ctx); err != nil {
@@ -1136,7 +1142,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				kind = "sampled chunk"
 			}
 			if !offlineRecovery {
-				recordDrill(c, result.Snapshot, result.Job, kind, 0)
+				recordDrill(c, result.Snapshot, result.Job, kind, result.Duration)
 				observation(ctx, result.Job, checkKind(kind), result.Bytes, false)
 			}
 			journal.success("Restore test passed for %q (%s, %d bytes, snapshot %s).", result.Job, kind, result.Bytes, result.Snapshot)
@@ -1189,7 +1195,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		return maint.RestoreDrill(ctx, s, v, cache, c.Host, c.Jobs, workers, importer, func(job, id string, elapsed time.Duration) {
 			if !offlineRecovery {
 				kind := "Full restore"
-				if sqlDrill {
+				if sqlDrill && isSQLJob(c, job) {
 					kind = "Full restore + SQL drill"
 				}
 				recordDrill(c, id, job, kind, elapsed)
@@ -1424,14 +1430,23 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		journal.progress = progress
 		emitBackup := func(stats model.Stats) {
 			journal.mu.Lock()
-			size := progress.bytes
+			size, files := progress.bytes, progress.files
 			var forecast *fleet.Forecast
+			var fileSeconds int64
 			if j.Database == nil && j.Capture == nil {
-				projection := progress.project(stats, time.Now())
+				now := time.Now()
+				projection := progress.project(stats, now)
+				fileSeconds = progress.fileETA(stats, now)
 				forecast = &projection
 			}
 			journal.mu.Unlock()
-			observer(OperationProgress{forecast: forecast, Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: size, Estimated: size > 0})
+			backoff := false
+			if tr, ok := s.(*transferStore); ok && tr.window != nil {
+				tr.window.mu.Lock()
+				backoff = time.Now().Before(tr.window.holdUntil)
+				tr.window.mu.Unlock()
+			}
+			observer(OperationProgress{forecast: forecast, estimatedFiles: files, fileSeconds: fileSeconds, networkBackoff: backoff, Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: size, Estimated: size > 0})
 		}
 		lastSample := time.Now()
 		// During a cold rebuild the agent may spend minutes loading indexes.
@@ -1540,6 +1555,18 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			fileOpt.SourceScanned = func(st model.Stats) {
 				counted = true
 				stop()
+				journal.mu.Lock()
+				previous := progress.files
+				changed := progress.finishWalk(st)
+				journal.mu.Unlock()
+				if changed {
+					if previous > 0 && previous != st.Files {
+						journal.info("Source scan complete for %s: %d files processed (previous estimate: %d).", j.Name, st.Files, previous)
+					}
+					// File progress is serialized. Give observers the corrected
+					// total even when the last sample was less than 500 ms ago.
+					lastSample = time.Time{}
+				}
 				opt.Progress(st)
 				if st.SkippedSourceEntries == 0 && st.SkippedLockedFiles == 0 {
 					inventory.save(progressEstimate{Files: st.Files, Bytes: st.ProcessedBytes})

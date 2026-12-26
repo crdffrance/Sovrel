@@ -26,7 +26,10 @@ func verifyCommitted(ctx context.Context, s store.Store, v *vault.Vault, c *cata
 		id := ids[i]
 		var picker pageSamples
 		want := drill && (targets == nil || targets[id])
-		inspect := func(page []model.Entry, _ int) error {
+		// The catalog is immutable throughout this pass. Validate sizes in
+		// the existing page readers, leaving only order-dependent checks
+		// and sampling to the serial manifest visitor.
+		check := func(page []model.Entry) error {
 			for i := range page {
 				if page[i].Kind == "file" {
 					if err := c.validateSize(&page[i]); err != nil {
@@ -34,12 +37,15 @@ func verifyCommitted(ctx context.Context, s store.Store, v *vault.Vault, c *cata
 					}
 				}
 			}
+			return ctx.Err()
+		}
+		inspect := func(page []model.Entry, _ int) error {
 			if want {
-				picker.count(page)
+				picker.count(page, day)
 			}
 			return ctx.Err()
 		}
-		snap, _, err := walkCheckedTree(ctx, s, v, id, inner, true, func(string) bool { return false }, inspect)
+		snap, _, err := walkRestoreTree(ctx, s, v, id, inner, true, func(string) bool { return false }, inspect, nil, check)
 		if err == nil && want {
 			snap.Entries, err = picker.selectEntry(ctx, s, v, id, day)
 		}
@@ -54,9 +60,12 @@ func verifyCommitted(ctx context.Context, s store.Store, v *vault.Vault, c *cata
 }
 
 // Preserve day modulo file count across page boundaries. Prefer a complete
-// small file, falling back to one chunk from a large file. Only the last page
-// and two counts per page are retained. Earlier pages are reauthenticated.
+// small file, falling back to one chunk from a large file. Retain the last page, two counts per page
+// and bounded samples. Reauthenticate earlier pages when the selection wraps.
 type pageSamples struct {
+	// Once the count exceeds the rotation day, day % count is final.
+	// Keep only the selected chunks so earlier decoded pages can be freed.
+	chosen [2]*model.Entry
 	counts [][2]int64
 	total  [2]int64
 	last   []model.Entry
@@ -71,10 +80,21 @@ func sampleClass(e *model.Entry) int {
 	}
 	return 1
 }
-func (p *pageSamples) count(page []model.Entry) {
+func (p *pageSamples) count(page []model.Entry, day int64) {
 	var n [2]int64
 	for i := range page {
 		if k := sampleClass(&page[i]); k >= 0 {
+			if p.total[k]+n[k] == day && len(page[i].Chunks) > 0 && (k == 0 || page[i].Size > 16<<20) {
+				e := page[i]
+				// chooseSample only needs kind, size and chunk IDs. For large
+				// streams it will select a single chunk on the same rotation day.
+				if k == 1 {
+					e.Chunks = []string{e.Chunks[day%int64(len(e.Chunks))]}
+				} else {
+					e.Chunks = append([]string(nil), e.Chunks...)
+				}
+				p.chosen[k] = &model.Entry{Kind: e.Kind, Size: e.Size, Chunks: e.Chunks}
+			}
 			n[k]++
 		}
 	}
@@ -90,6 +110,9 @@ func (p *pageSamples) selectEntry(ctx context.Context, s store.Store, v *vault.V
 	}
 	if p.total[k] == 0 {
 		return nil, nil
+	}
+	if e := p.chosen[k]; e != nil && day >= 0 && day < p.total[k] {
+		return []model.Entry{*e}, nil
 	}
 	offset := day % p.total[k]
 	for page, n := range p.counts {

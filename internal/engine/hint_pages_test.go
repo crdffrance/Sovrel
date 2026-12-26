@@ -434,3 +434,71 @@ func TestHintAcrossManifestAndCheckpoint(t *testing.T) {
 		t.Fatal("retained resolved group")
 	}
 }
+
+// A large, slow upload may span several cache commits. Each commit should
+// retain the last durable hints without rewriting the same encrypted rows.
+func TestHintRepeatedCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t)
+	c, err := openCache(ctx, f.store, f.vault, f.opt, &model.Stats{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	c.cold = false
+	c.timing = &cacheTiming{}
+	c.group = &hintPage{key: "g1:repeat"}
+	c.prefetched = make(map[string]*cachedFile)
+	reads := make([]smallRead, smallBatchSize)
+	const pending = 2
+	for i := range reads {
+		key := fmt.Sprintf("%064x", i+1)
+		reads[i].key = key
+		f := &cachedFile{Stat: fileStamp{Inode: uint64(i + 1)}}
+		if i < pending {
+			f.Stat.Size = 1
+			f.Chunks = []string{key}
+		}
+		c.prefetched[key] = f
+	}
+	if err = c.saveHints(ctx, f.vault, reads); err != nil {
+		t.Fatal(err)
+	}
+	commit := func() {
+		t.Helper()
+		c.unsavedPacks++
+		if err := c.checkpoint(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit()
+	written := c.timing.hintBytes
+	if written == 0 {
+		t.Fatal("missing initial checkpoint")
+	}
+	commit()
+	pack := fmt.Sprintf("%064x", 256)
+	c.livePacks = map[string]bool{pack: true}
+	for i := range pending {
+		if err := c.flushHints(ctx, map[string]string{reads[i].key: pack}); err != nil {
+			t.Fatal(err)
+		}
+		commit()
+		commit()
+		page, err := c.loadHints(ctx, f.vault, c.group.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := range pending {
+			if (page.rows[j].pack == pack) != (j <= i) {
+				t.Fatalf("step %d row %d has incorrect pack", i, j)
+			}
+		}
+		if c.timing.hintBytes != written || c.timing.deltas != int64(i+1) {
+			t.Fatalf("unexpected cache rewrites: base %d, deltas %d", c.timing.hintBytes, c.timing.deltas)
+		}
+	}
+	if len(c.staged) != 0 || c.stagedRows != 0 {
+		t.Fatal("resolved page retained")
+	}
+}

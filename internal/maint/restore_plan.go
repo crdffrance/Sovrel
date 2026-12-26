@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -89,6 +90,20 @@ func restore(ctx context.Context, s store.Store, v *vault.Vault, id, selection, 
 	return restorePaths(ctx, s, v, id, []string{selection}, dest, cacheDir, report, nil, workerLimit...)
 }
 
+// Reuse the authenticated page order for both recovery drills and
+// ordinary restores. restoreEntries still sorts legacy unordered trees.
+func collectOrder(ordered *[]string, ctx context.Context) func([]model.Entry, int) error {
+	return func(page []model.Entry, capacity int) error {
+		if *ordered == nil {
+			*ordered = make([]string, 0, capacity)
+		}
+		for i := range page {
+			*ordered = append(*ordered, page[i].Path)
+		}
+		return ctx.Err()
+	}
+}
+
 func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string, selections []string, dest, cacheDir string, report func(RestoreProgress), file *singleFileTarget, workerLimit ...int) error {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 && workerLimit[0] > 0 {
@@ -110,18 +125,25 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	// sorting millions of names. Legacy and multi-root trees still sort.
 	var ordered []string
 	var collect func([]model.Entry, int) error
+	selectEntry := chosen
 	if len(selections) == 0 {
-		collect = func(page []model.Entry, capacity int) error {
-			if len(ordered) == 0 {
-				ordered = make([]string, 0, capacity)
+		collect = collectOrder(&ordered, ctx)
+	} else if file == nil {
+		// Record exactly what the user selected in authenticated page order.
+		// Additional hard-link targets are needed for reads, never publication.
+		selectEntry = func(name string) bool {
+			match := chosen(name)
+			if match {
+				ordered = append(ordered, name)
 			}
-			for i := range page {
-				ordered = append(ordered, page[i].Path)
-			}
-			return ctx.Err()
+			return match
 		}
 	}
-	snap, entries, err := walkCheckedTree(ctx, s, v, id, workers, len(selections) > 0, chosen, collect)
+	var dense *denseTree
+	if len(selections) == 0 && workers >= 2 && runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") {
+		dense = &denseTree{}
+	}
+	snap, entries, err := walkRestoreTree(ctx, s, v, id, workers, len(selections) > 0, selectEntry, collect, dense, nil)
 	if err != nil {
 		return err
 	}
@@ -131,7 +153,22 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	if notify, _ := ctx.Value(restoreSourceKey{}).(func(string, string)); notify != nil {
 		notify(snap.Host, snap.Job)
 	}
-	c, err := restoreCatalog(ctx, s, v, snap, entries, cacheDir, workers, len(selections) > 0)
+	var c *catalog
+	if dense != nil && dense.count > 0 {
+		ids := slices.Clone(snap.Packs)
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		c, err = loadCatalogIDs(ctx, s, v, workers, ids, ids, len(ids) >= 8)
+		if err != nil || !dense.matches(ctx, c) {
+			if err = dense.expand(ctx, entries); err != nil {
+				return err
+			}
+		}
+	}
+	if dense == nil || dense.count == 0 {
+		dense = nil
+		c, err = restoreCatalog(ctx, s, v, snap, entries, cacheDir, workers, len(selections) > 0)
+	}
 	if err != nil {
 		return err
 	}
@@ -150,7 +187,7 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 		}
 		return file.publish(ctx, newBlockReader(s, v, c, workers), *entry, report)
 	}
-	return restoreEntries(ctx, s, v, snap, selectionKey, dest, chosen, ordered, entries, c, report, workers, nil)
+	return restoreEntriesPlan(ctx, s, v, snap, selectionKey, dest, chosen, ordered, entries, c, report, workers, nil, dense)
 }
 
 type metadataKey struct{}
@@ -192,6 +229,10 @@ func applyAttributes(root *os.Root, name string, e *model.Entry) error {
 type restoredCheck func(*os.Root, map[string]string) error
 
 func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap model.Snapshot, selectionKey, dest string, chosen func(string) bool, names []string, entries map[string]*model.Entry, c *catalog, report func(RestoreProgress), workers int, check restoredCheck) error {
+	return restoreEntriesPlan(ctx, s, v, snap, selectionKey, dest, chosen, names, entries, c, report, workers, check, nil)
+}
+
+func restoreEntriesPlan(ctx context.Context, s store.Store, v *vault.Vault, snap model.Snapshot, selectionKey, dest string, chosen func(string) bool, names []string, entries map[string]*model.Entry, c *catalog, report func(RestoreProgress), workers int, check restoredCheck, dense *denseTree) error {
 	if err := space.Check(dest, 1); err != nil {
 		return err
 	}
@@ -215,7 +256,7 @@ func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 	if err != nil {
 		return err
 	}
-	state, err := prepareRestore(ctx, root, dest, v, snap, selectionKey, names, outputNames, entries, c, report)
+	state, err := prepareRestorePlan(ctx, root, dest, v, snap, selectionKey, names, outputNames, entries, c, report, dense)
 	if err != nil {
 		return err
 	}
@@ -228,7 +269,7 @@ func restoreEntries(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 			return err
 		}
 	}
-	if ctx.Value(metadataKey{}) == true {
+	if (dense == nil || dense.count == 0) && ctx.Value(metadataKey{}) == true {
 		var missed int
 		seen := map[string]bool{}
 		for i := len(names) - 1; i >= 0; i-- {

@@ -1,6 +1,7 @@
 package maint
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -58,5 +59,36 @@ func TestDecodeChunkCanonicalBytes(t *testing.T) {
 			}
 		}
 		id[i] = '0'
+	}
+}
+
+func TestCatalogThresholds(t *testing.T) {
+	repo := setup(t)
+	for i := 1; i <= 32; i++ {
+		repo.chunks(t, fmt.Sprintf("payload-%d", i))
+		if i != 8 && i != 31 && i != 32 {
+			continue
+		}
+		c, err := loadCatalog(t.Context(), repo.s, repo.v, 2, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (c.compact != nil) != (i >= 32) {
+			t.Fatalf("unexpected verification layout with %d packs", i)
+		}
+		dense, err := loadCatalogIDs(t.Context(), repo.s, repo.v, 2, c.packs, c.packs, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dense.compact == nil {
+			t.Fatal("expected compact index for dense restore")
+		}
+		for j := 1; j <= i; j++ {
+			id := repo.v.ID("chunk", []byte(fmt.Sprintf("payload-%d", j)))
+			loc, ok := c.find(id)
+			if actual, present := dense.find(id); !present || !ok || actual != loc {
+				t.Fatalf("incorrect location %d at %d", j, i)
+			}
+		}
 	}
 }

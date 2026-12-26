@@ -1,6 +1,9 @@
 package maint
 
-import "fmt"
+import (
+	"encoding/hex"
+	"fmt"
+)
 
 // Compact the authenticated index once. Keep the entire binary chunk ID,
 // its size and its pack ordinal. A pack may contain a second copy after
@@ -19,13 +22,15 @@ type compactIndex struct {
 	packs    []string
 }
 
-// Decode the full ID in one pass. Only canonical lowercase hex is valid.
-var chunkDigits = func() (digits [256]byte) {
-	for i := range digits {
-		digits[i] = 0xff
+// A nonzero high byte denotes an invalid pair. Index with both original
+// bytes so malformed bytes can never alias a lowercase hex pair.
+var chunkPairs = func() (pairs [1 << 16]uint16) {
+	for i := range pairs {
+		pairs[i] = 1 << 8
 	}
-	for i, b := range []byte("0123456789abcdef") {
-		digits[b] = byte(i)
+	const alphabet = "0123456789abcdef"
+	for i := range 256 {
+		pairs[uint16(alphabet[i>>4])<<8|uint16(alphabet[i&15])] = uint16(i)
 	}
 	return
 }()
@@ -34,13 +39,13 @@ func decodeChunk(id string) (key chunkID, ok bool) {
 	if len(id) != 2*len(key) {
 		return key, false
 	}
-	var invalid byte
+	var digits uint16
 	for i := range key {
-		hi, lo := chunkDigits[id[i*2]], chunkDigits[id[i*2+1]]
-		invalid |= hi | lo
-		key[i] = hi<<4 | lo
+		pair := chunkPairs[uint16(id[i*2])<<8|uint16(id[i*2+1])]
+		digits |= pair
+		key[i] = byte(pair)
 	}
-	return key, invalid < 16
+	return key, digits < 256
 }
 
 func (x *compactIndex) add(id string, m map[string]int64) error {
@@ -86,6 +91,18 @@ func (x *compactIndex) check(id string, data map[string][]byte) error {
 	}
 	return nil
 }
+func (c *catalog) findKey(key chunkID) (location, bool) {
+	if c.compact == nil {
+		loc, ok := c.chunks[hex.EncodeToString(key[:])]
+		return loc, ok
+	}
+	slot, ok := c.compact.slots[key]
+	if !ok {
+		return location{}, false
+	}
+	return location{c.compact.packs[slot.ordinal], int64(slot.size)}, true
+}
+
 func (c *catalog) find(id string) (location, bool) {
 	if c.compact == nil {
 		loc, ok := c.chunks[id]

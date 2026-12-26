@@ -2,6 +2,7 @@ package maint
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,6 +13,35 @@ import (
 	"sovrel.local/sovrel/internal/store"
 	"sovrel.local/sovrel/internal/vault"
 )
+
+// Only used for a sorted prefix of unselected regular files. Retaining
+// their strings would pin millions of paths just in case a later hard link
+// or an out-of-order page requires replay. Prefix lengths count bytes (not
+// runes), so unusual Unicode names are preserved exactly. This encoding
+// never crosses a page boundary and is not part of the repository format.
+type skippedNames []byte
+
+func (b skippedNames) add(previous, name string) skippedNames {
+	n := 0
+	for n < min(len(previous), len(name), 255) && previous[n] == name[n] {
+		n++
+	}
+	b = append(b, byte(n))
+	b = binary.AppendUvarint(b, uint64(len(name)-n))
+	return append(b, name[n:]...)
+}
+
+func (b skippedNames) restore(namespace map[string]*model.Entry, file *model.Entry) {
+	var name string
+	for len(b) > 0 {
+		prefix := int(b[0])
+		size, n := binary.Uvarint(b[1:])
+		b = b[1+n:]
+		name = name[:prefix] + string(b[:size])
+		namespace[name] = file
+		b = b[size:]
+	}
+}
 
 // Validate the entire namespace, even on a single-file restore. Keep page
 // slices in place for a full restore. A selective restore keeps only the
@@ -24,13 +54,17 @@ func readRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 // are reduced to their namespace placeholders. No result can be used until
 // the full walk (including cross-page link and parent checks) succeeds.
 func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, selective bool, chosen func(string) bool, inspect func([]model.Entry, int) error) (model.Snapshot, map[string]*model.Entry, error) {
+	return walkRestoreTree(ctx, s, v, id, workers, selective, chosen, inspect, nil, nil)
+}
+
+func walkRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, selective bool, chosen func(string) bool, inspect func([]model.Entry, int) error, dense *denseTree, check func([]model.Entry) error) (model.Snapshot, map[string]*model.Entry, error) {
 	var namespace map[string]*model.Entry
 	// A strictly increasing prefix proves uniqueness without inserting every
 	// unselected file in the namespace. Keep its exact names by page in case
 	// an older or mixed-order tree, or a hard link, needs the full map.
 	type skippedPage struct {
 		file  *model.Entry
-		names []string
+		names skippedNames
 	}
 	var skipped []skippedPage
 	ordered := selective
@@ -39,15 +73,14 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			for _, name := range batch.names {
-				namespace[name] = batch.file
-			}
+			batch.names.restore(namespace, batch.file)
 		}
 		skipped = nil
 		ordered = false
 		return nil
 	}
 	var previous string
+	var pageSelection []int
 	// A validated archive path can never be empty. Only unselected
 	// placeholders have an empty Path, even for the legacy inline format.
 	selected := 0
@@ -65,9 +98,15 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 	// extra cost per unselected file.
 	pageOf := make(map[*model.Entry]int)
 	var dir, link = model.Entry{Kind: "dir"}, model.Entry{Kind: "symlink"}
-	snap, err := engine.VisitRestoreNamespace(ctx, s, v, id, workers, func(page []model.Entry, capacity int) error {
+	snap, err := engine.VisitRestoreNamespace(ctx, s, v, id, workers, check, func(page []model.Entry, capacity int) error {
 		hint := capacity
 		if namespace == nil {
+			if dense != nil && !selective && capacity >= 65536 {
+				dense.folders = make(map[string]*denseFolder)
+				capacity = min(capacity, 4096)
+			} else {
+				dense = nil
+			}
 			if selective {
 				capacity = min(capacity, 4096)
 			}
@@ -79,23 +118,40 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 			}
 		}
 		before := selected
+		pageSelection = pageSelection[:0]
 		var file *model.Entry
+		var lastSkipped string
 		if selective {
 			file = &model.Entry{Kind: "file"}
 			pageOf[file] = len(pageOf)
 			if ordered {
-				skipped = append(skipped, skippedPage{file, make([]string, 0, len(page))})
+				skipped = append(skipped, skippedPage{file, make(skippedNames, 0, len(page)*6)})
 			}
 		}
 		for i := range page {
 			e := &page[i]
+			if dense != nil {
+				if dense.add(e, namespace) {
+					continue
+				}
+				if err := dense.expand(ctx, namespace); err != nil {
+					return err
+				}
+				dense = nil
+			}
 			if ordered && (e.Path <= previous || e.Kind == "hardlink") {
 				if err := expand(); err != nil {
 					return err
 				}
 			}
 			previous = e.Path
-			if err := validateEntryName(namespace, e); err != nil {
+			names := namespace
+			// Only the strictly increasing, link-free selective prefix
+			// has a uniqueness proof. expand restores the full map.
+			if ordered {
+				names = nil
+			}
+			if err := validateEntryName(names, e); err != nil {
 				return failIntegrity(ctx, s, v, err)
 			}
 			if !deferredValidation {
@@ -117,6 +173,7 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 				continue
 			}
 			if chosen(e.Path) {
+				pageSelection = append(pageSelection, i)
 				selected++
 				if selected <= sparseLimit {
 					sparse = append(sparse, e.Path)
@@ -131,7 +188,8 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 			case "file":
 				if ordered {
 					batch := &skipped[len(skipped)-1]
-					batch.names = append(batch.names, e.Path)
+					batch.names = batch.names.add(lastSkipped, e.Path)
+					lastSkipped = e.Path
 				} else {
 					namespace[e.Path] = file
 				}
@@ -147,17 +205,29 @@ func walkCheckedTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 		// Whole selected pages need no per-entry copies. For a mixed
 		// page, detach the selection so unrelated chunks can be freed.
 		if n := selected - before; n > 0 && n < len(page) {
-			for i := range page {
-				if namespace[page[i].Path] == &page[i] {
-					entry := page[i]
-					namespace[entry.Path] = &entry
-				}
+			for _, i := range pageSelection {
+				entry := page[i]
+				namespace[entry.Path] = &entry
 			}
 		}
 		return ctx.Err()
 	})
 	if err != nil {
 		return model.Snapshot{}, nil, err
+	}
+	if dense != nil {
+		eligible := dense.count >= 65536 && len(dense.order) >= 2 && len(snap.Packs) >= 8 && len(snap.Packs) <= dense.count
+		for _, group := range dense.folders {
+			if len(group.files) < minDenseFiles {
+				eligible = false
+				break
+			}
+		}
+		if !eligible {
+			if err := dense.expand(ctx, namespace); err != nil {
+				return model.Snapshot{}, nil, err
+			}
+		}
 	}
 	if deferredValidation {
 		err = validateParents(namespace)
@@ -259,7 +329,7 @@ func restoreCatalog(ctx context.Context, s store.Store, v *vault.Vault, snap mod
 		ids := slices.Clone(snap.Packs)
 		slices.Sort(ids)
 		ids = slices.Compact(ids)
-		if c, err := loadCatalogIDs(ctx, s, v, workers, ids, ids, true); err == nil && c.checkRestoreSizes(ctx, entries) == nil {
+		if c, err := loadCatalogIDs(ctx, s, v, workers, ids, ids, len(ids) >= 32); err == nil && c.checkRestoreSizes(ctx, entries) == nil {
 			return c, nil
 		}
 	}

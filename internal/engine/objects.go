@@ -421,10 +421,58 @@ func ReadIndex(ctx context.Context, s store.Store, v *vault.Vault, id string) (m
 	return decodeIndex(b)
 }
 
+// decodeCanonicalIndex recognizes exactly the sorted, unescaped records
+// written by json.Marshal. Anything else (including duplicate keys, legacy
+// whitespace and unusual number encodings) must take the original decoder.
+// The caller supplies an empty map. A partial result is never usable.
+func decodeCanonicalIndex(b []byte, out map[string]int64) bool {
+	if len(b) < 70 || b[0] != '{' {
+		return false
+	}
+	b = b[1:]
+	var previous string
+	var total int64
+	for len(b) >= 69 && len(out) < maxItems {
+		if b[0] != '"' || b[65] != '"' || b[66] != ':' || b[67] < '1' || b[67] > '9' {
+			return false
+		}
+		key := string(b[1:65])
+		if !validID(key) || key <= previous {
+			return false
+		}
+		b = b[67:]
+		var size int64
+		for len(b) > 0 && b[0] >= '0' && b[0] <= '9' {
+			size = size*10 + int64(b[0]-'0')
+			if size > maxChunk {
+				return false
+			}
+			b = b[1:]
+		}
+		total += size
+		if total > maxPackRaw || len(b) == 0 {
+			return false
+		}
+		out[key], previous = size, key
+		if b[0] == '}' {
+			return len(b) == 1
+		}
+		if b[0] != ',' {
+			return false
+		}
+		b = b[1:]
+	}
+	return false
+}
+
 func decodeIndex(b []byte) (map[string]int64, error) {
 	// A compact record uses at least 69 bytes (a quoted 64-character ID,
 	// colon, size and comma). Bound the estimate even for malformed input.
 	out := make(map[string]int64, min(len(b)/69, maxItems))
+	if decodeCanonicalIndex(b, out) {
+		return out, nil
+	}
+	clear(out)
 	if err := json.Unmarshal(b, &out); err != nil {
 		return nil, err
 	}

@@ -65,3 +65,37 @@ func TestDirectoryCountDoesNotAuthorizeContent(t *testing.T) {
 		t.Fatal(st)
 	}
 }
+
+// Compare the inexpensive progress estimate with the independent stat-based
+// walk on an unchanged tree. Put directories and files in the same listing,
+// span the 512-entry read boundary and leave a partial final directory.
+func TestDirectoryCountStableTree(t *testing.T) {
+	n := 3073
+	if os.Getenv("SOVREL_MILLION") == "1" {
+		n = 1000000
+	}
+	src := t.TempDir()
+	opt := model.Options{CacheDir: t.TempDir(), Workers: 1}
+	const width = 1025
+	var dir string
+	for i := 0; i < n; i++ {
+		if i%width == 0 {
+			dir = filepath.Join(src, fmt.Sprintf("d-%04d", i/width))
+			write(t, filepath.Join(dir, "skip", "excluded"), nil)
+			write(t, filepath.Join(dir, "temporary.tmp"), nil)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("item-%07d", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := model.Job{Name: "tree", Roots: []model.Root{{Path: src, Name: "root", Exclude: []string{"**/skip", "**/*.tmp"}}}}
+	quick, ok, err := EstimateFileCount(t.Context(), opt, job)
+	if err != nil || !ok || quick != int64(n) {
+		t.Fatalf("quick inventory got %d files, supported=%t, want %d: %v", quick, ok, n, err)
+	}
+	full, size, omitted, err := EstimateSelection(t.Context(), opt, job)
+	if err != nil || full != quick || size != 0 || omitted != 0 {
+		t.Fatalf("full inventory got %d files, %d bytes, %d omissions, want %d files: %v", full, size, omitted, quick, err)
+	}
+	t.Logf("matching inventory counts for %d files", full)
+}
