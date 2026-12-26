@@ -15,15 +15,30 @@ type Forecast struct {
 // FileMetrics contains only counters for the current file job. A zero
 // disk sample means the cache device was idle or could not be measured.
 type FileMetrics struct {
+	DiscardedBytes                                                            int64 `json:",omitempty"`
+	WithheldBytes                                                             int64 `json:",omitempty"`
+	EstimatedFiles                                                            int64 `json:",omitempty"`
+	CurrentBytes                                                              int64 `json:",omitempty"`
+	CurrentSize                                                               int64 `json:",omitempty"`
+	FileETA                                                                   int64 `json:",omitempty"`
+	PendingBytes                                                              int64 `json:",omitempty"`
+	CheckedBytes                                                              int64 `json:",omitempty"`
+	WaitingSeconds                                                            int64 `json:",omitempty"`
+	MemoryPressure                                                            bool  `json:",omitempty"`
+	IOPressure                                                                bool  `json:",omitempty"`
+	NetworkBackoff                                                            bool  `json:",omitempty"`
 	CacheHitFiles, SourceReadFiles, ReadBytes, MetadataBytes, DiskBusyPercent int64
 }
 
 func (m *FileMetrics) Valid() bool {
-	return m == nil || min(m.CacheHitFiles, m.SourceReadFiles, m.ReadBytes, m.MetadataBytes, m.DiskBusyPercent) >= 0 && m.DiskBusyPercent <= 100
+	return m == nil || m.WithheldBytes >= 0 && m.DiscardedBytes >= m.WithheldBytes && m.DiscardedBytes <= m.ReadBytes && min(m.CacheHitFiles, m.SourceReadFiles, m.ReadBytes, m.MetadataBytes, m.DiskBusyPercent) >= 0 && m.DiskBusyPercent <= 100 &&
+		min(m.EstimatedFiles, m.CurrentBytes, m.CurrentSize, m.FileETA, m.PendingBytes, m.CheckedBytes, m.WaitingSeconds) >= 0 &&
+		m.CurrentBytes <= m.CurrentSize && m.FileETA <= 365*86400 && (m.FileETA == 0 || m.CurrentBytes < m.CurrentSize)
 }
 
 // Agent telemetry is a closed set of codes and counters. No unrestricted log text.
 type Operations struct {
+	Retry                      *RetryStatus      `json:",omitempty"`
 	MySQLProcesses             int               `json:",omitempty"`
 	Forecast                   *Forecast         `json:",omitempty"`
 	FileMetrics                *FileMetrics      `json:",omitempty"`

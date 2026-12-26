@@ -100,7 +100,11 @@ type Options struct {
 	Dump                    func(context.Context, Job, func(io.Reader, time.Time) error) error
 }
 type Stats struct {
+	DiscardedBytes int64 `json:"discarded_source_bytes,omitempty"` // Classified source bytes from rejected reads, including retries.
+	WithheldBytes  int64 `json:"withheld_source_bytes,omitempty"`  // Unique raw bytes removed before pack submission.
+
 	// Logical bounds of a large regular file being read. Live progress only.
+	MemoryPressure, IOPressure          bool   `json:"-"`
 	FileStart, FileSize                 int64  `json:"-"`
 	CacheHitFiles                       int64  `json:"cache_hit_files,omitempty"`
 	SourceReadFiles                     int64  `json:"source_read_files,omitempty"`

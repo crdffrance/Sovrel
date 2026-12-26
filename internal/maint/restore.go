@@ -160,9 +160,23 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		return err
 	}
 	var leafOrder []string
+	var denseBytes int64
+	if state.dense != nil {
+		if grouped != state.dense.count {
+			// Unsupported destination or a fragmented sequence. Publish
+			// with exactly the same authenticated metadata, in ordinary order.
+			if err := state.dense.expand(ctx, entries); err != nil {
+				return err
+			}
+			state.dense = nil
+			leaves, grouped = nil, 0
+		} else {
+			denseBytes = state.dense.bytes
+		}
+	}
 	type linkTask struct{ name, source string }
 	files := make([]restoreFile, 0, len(names)-len(state.existing)-grouped)
-	var totalBytes int64
+	totalBytes := denseBytes
 	var links []linkTask
 	var symlinks []linkTask
 	materialized := make(map[string]string)
@@ -174,6 +188,10 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		}
 		name := restoreName(outputNames, original)
 		e := entries[original]
+		if e == nil && state.dense != nil {
+			// Every compact file belongs to a complete, validated leaf.
+			continue
+		}
 		if leaves != nil {
 			if e.Kind == "dir" && leaves[name] != nil {
 				leafOrder = append(leafOrder, name)

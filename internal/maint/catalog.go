@@ -73,7 +73,9 @@ func loadCatalog(ctx context.Context, s store.Store, v *vault.Vault, workers int
 	if err != nil {
 		return nil, err
 	}
-	return loadCatalogIDs(ctx, s, v, workers, packs, indices, compact)
+	// Full verification and ordinary discovery retain the existing threshold.
+	// Only dense restores need the smaller layout below 32 indexes.
+	return loadCatalogIDs(ctx, s, v, workers, packs, indices, compact && len(indices) >= 32)
 }
 
 func catalogFromIDs(ctx context.Context, s store.Store, v *vault.Vault, workers int, packs, indices []string) (*catalog, error) {
@@ -81,7 +83,7 @@ func catalogFromIDs(ctx context.Context, s store.Store, v *vault.Vault, workers 
 }
 func loadCatalogIDs(ctx context.Context, s store.Store, v *vault.Vault, workers int, packs, indices []string, compact bool) (*catalog, error) {
 	c := &catalog{packs: packs, index: make(map[string]map[string]int64), chunks: make(map[string]location)}
-	if compact && len(indices) >= 32 && uint64(len(indices)) <= math.MaxUint32 {
+	if compact && len(indices) > 0 && uint64(len(indices)) <= math.MaxUint32 {
 		c.compact = &compactIndex{ordinals: make(map[string]uint32, len(indices))}
 	}
 	err := parallel.Each(ctx, workers, len(indices), func(ctx context.Context, i int) (map[string]int64, error) {

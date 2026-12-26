@@ -92,3 +92,10 @@ func TestBackupProgressBeforeSuccessfulCommit(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscardedReadCountersInSummary(t *testing.T) {
+	s := sourceReadSummary(model.Stats{SourceReadFiles: 1, ReadBytes: 12 << 20, DiscardedBytes: 4 << 20, WithheldBytes: 2 << 20})
+	if !strings.Contains(s, "discarded 4.0 MiB") || !strings.Contains(s, "read 1 file (12.0 MiB)") {
+		t.Fatal(s)
+	}
+}

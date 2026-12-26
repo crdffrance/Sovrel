@@ -27,6 +27,31 @@ $env:SOVREL_TEST_MATRIX_CLI = (Resolve-Path .\stage\sovrel.exe).Path
 go test -count=1 -timeout=5m -v -run '^TestPackagedRecovery$' ./internal/app
 ```
 
+## Backup and recovery performance
+
+The [beta 11 measurements](benchmarks/engine-080-r11.md) compare v0.7.1, the candidate and Snaper. Use two absolute paths to local CLI builds to repeat the offline upgrade and downgrade checks on Windows, Linux or macOS.
+
+```sh
+go test -count=1 -v ./tests/interop -args -previous="$PREVIOUS" -candidate="$CANDIDATE"
+SOVREL_VOLATILE_TEST=1 go test -count=1 -run '^TestVolatileReplacementCost$' -v ./internal/engine
+```
+
+The cross-version test uses three isolated local repositories. Each version writes one generation, the other verifies the repository, tests a restore, and restores every file for an independent SHA-256 comparison. The replacement-cost fixture requires Unix rename semantics. It replaces a 64 MiB input during the first read and checks the final bytes against the replacement.
+
+The [Beta 10 Btrfs report](benchmarks/engine-080-r10.md) includes the observed kernel waits, controlled restore comparisons and checks after publication. Run `go test -count=1 -run '^TestBtrfs' ./internal/maint` on Linux x64 or ARM64. Set `TMPDIR` to a private, disposable directory on the target filesystem to test its real filesystem gate.
+
+The [Beta 9 verification and Btrfs report](benchmarks/engine-080-r9.md) compares full verification and repeated restores with v0.7.1. Use `--verify-compare PATH` in `tests/benchmark-million.py` to repeat the verification control on the same repository without interleaving restores.
+
+The [Beta 8 restore and inventory report](benchmarks/engine-080-r8.md) covers the revised Linux Btrfs batches and progress estimates when source trees change. It includes the full timings, slowest runs and limits of the comparison.
+
+The [Beta 7 restore report](benchmarks/engine-080-r7.md) compares full and selective recovery, file selection and verification with v0.7.1. It includes both the retained and single-copy workloads and links to the raw data.
+
+See the [Beta 4 resource and recovery tests](benchmarks/engine-080-r4.md) for memory, disk writes, compatibility and paired restore timings against v0.7.1. The [Beta 3 full restore measurements](benchmarks/engine-080-r3.md) give the earlier results. Use `--temporary-restores` to release each synthetic restore after comparing its contents and metadata. The default retains every copy. Add `--mixed-permissions` to include owner-only, group-readable, world-readable and read-only files in the private test tree.
+
+See the [0.8.0 beta acceptance notes](benchmarks/engine-080.md) for reproduction commands, individual timings and remaining validation. For comparisons of interrupted restores, see the [second beta measurements](benchmarks/engine-080-r2.md). Combine `--interrupt-restore` with `--interrupt-with` to start both copies with the same executable and `--resume-compare` to measure the reference reader before the candidate. Each reader resumes into its own disposable directory using the same restore point. Compare the published and staged counts before interpreting the timings.
+
+The balanced reader mode alternates the same two binaries on a shared test repository. It checks every restored byte outside the timing window.
+
 ## Console acceptance check
 
 Public CI tests the client and protocol without console credentials. Test a separately deployed console in an isolated environment before rollout. Use synthetic files, disposable invitations and a dedicated account.

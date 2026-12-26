@@ -20,6 +20,7 @@ type watchedRoot struct{ dir, job string }
 type changeScope struct {
 	mu        sync.Mutex
 	roots     []watchedRoot
+	covered   string // Last fully resolved event directory, valid for one batch.
 	jobs      map[string]bool
 	full      bool
 	wholePlan bool
@@ -61,8 +62,17 @@ func (s *changeScope) note(path string) {
 		s.full = true
 		return
 	}
-	found := false
+	// Coalesce siblings only if no additional root starts at or below
+	// their parent. A new batch or an ambiguous path must resolve again.
+	dir := filepath.Dir(path)
+	if dir == s.covered && watchContains(dir, path) {
+		return
+	}
+	found, nested := false, false
 	for _, r := range s.roots {
+		if !nested && r.dir != dir && watchContains(dir, r.dir) {
+			nested = true
+		}
 		if watchContains(r.dir, path) || watchContains(path, r.dir) {
 			if s.jobs == nil {
 				s.jobs = make(map[string]bool)
@@ -73,6 +83,8 @@ func (s *changeScope) note(path string) {
 	}
 	if !found {
 		s.full = true
+	} else if !nested && watchContains(dir, path) {
+		s.covered = dir
 	}
 }
 
@@ -86,7 +98,7 @@ func (s *changeScope) take() map[string]bool {
 	if s.full || s.wholePlan {
 		jobs = nil
 	}
-	s.jobs, s.full = nil, false
+	s.jobs, s.full, s.covered = nil, false, ""
 	return jobs
 }
 

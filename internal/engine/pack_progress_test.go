@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -102,5 +103,35 @@ func TestLiveLargeFileBounds(t *testing.T) {
 	_, st := f.backup(t)
 	if !seen || st.FileSize != 0 || st.FileStart != 0 || st.ProcessedBytes != int64(len(data)) {
 		t.Fatal("invalid live bounds", seen, st)
+	}
+}
+
+func TestPayloadPressureRecovery(t *testing.T) {
+	const unit = targetPack + maxChunk
+	limit := payloadBudget(0, 4, 1<<30, false)
+	if limit != 4*unit || payloadBudget(limit, 4, 1<<30, true) != unit || payloadBudget(limit, 4, 96<<20, false) != unit || payloadBudget(unit, 4, 1<<30, false) != 2*unit || payloadBudget(unit, 1, 1<<30, false) != unit {
+		t.Fatal("incorrect pressure response")
+	}
+}
+
+func TestLargePipelineBoundaries(t *testing.T) {
+	f := setup(t)
+	data := make([]byte, 4*targetPack+1234)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise repeated blocks and lookups across authenticated pack boundaries.
+	copy(data[2*targetPack:], data[:2*targetPack])
+	write(t, filepath.Join(f.source, "big"), data)
+	f.opt.Workers = 4
+	first, stats := f.backup(t)
+	if stats.ReusedBytes == 0 || stats.ReadBytes != int64(len(data)) {
+		t.Fatal(stats)
+	}
+	f.opt.Workers = 1
+	write(t, filepath.Join(f.source, "copy"), data)
+	second, stats := f.backup(t)
+	if stats.UploadedBytes != 0 || !slices.Equal(first.Entries[1].Chunks, second.Entries[2].Chunks) {
+		t.Fatal("chunk boundaries or dedup changed", stats)
 	}
 }

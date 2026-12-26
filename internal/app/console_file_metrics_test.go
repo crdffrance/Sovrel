@@ -23,7 +23,7 @@ func TestFileMetricsLive(t *testing.T) {
 	}
 	progress := OperationProgress{Job: "confidential", Phase: PhaseBackup, Done: 800, forecast: &fleet.Forecast{Done: 800, NewBytes: 30},
 		Stats: model.Stats{CurrentPath: "private-path", Files: 12, CacheHitFiles: 8, SourceReadFiles: 3, DiskBusyPercent: 68,
-			ReusedBytes: 770, ReadBytes: 120, UploadedBytes: 10, MetadataBytes: 23}}
+			ReusedBytes: 770, ReadBytes: 120, DiscardedBytes: 16, WithheldBytes: 10, UploadedBytes: 10, MetadataBytes: 23}}
 	check := func(p fleet.Status) {
 		t.Helper()
 		data, err := json.Marshal(p)
@@ -35,7 +35,7 @@ func TestFileMetricsLive(t *testing.T) {
 		}
 		ops := p.Live.Ops
 		if ops.Reused != 770 || ops.Forecast == nil || ops.Forecast.NewBytes != 30 || *ops.FileMetrics != (fleet.FileMetrics{
-			CacheHitFiles: 8, SourceReadFiles: 3, DiskBusyPercent: 68, ReadBytes: 120, MetadataBytes: 23}) {
+			CacheHitFiles: 8, SourceReadFiles: 3, DiskBusyPercent: 68, ReadBytes: 120, DiscardedBytes: 16, WithheldBytes: 10, MetadataBytes: 23}) {
 			t.Fatalf("wrong counters: %s", data)
 		}
 	}
@@ -48,7 +48,7 @@ func TestFileMetricsLive(t *testing.T) {
 		t.Fatal("missing scheduled progress", err)
 	}
 	op := saved.BackupProgress.Operation()
-	if op.Stats.SourceReadFiles != 3 || op.Stats.CacheHitFiles != 8 || op.Stats.ReadBytes != 120 || op.Stats.MetadataBytes != 23 {
+	if op.Stats.SourceReadFiles != 3 || op.Stats.CacheHitFiles != 8 || op.Stats.ReadBytes != 120 || op.Stats.DiscardedBytes != 16 || op.Stats.WithheldBytes != 10 || op.Stats.MetadataBytes != 23 {
 		t.Fatalf("incomplete sample: %+v", op)
 	}
 	scheduled := fleet.Status{Name: "default", Task: "backup"}
@@ -85,5 +85,24 @@ func TestFileMetricsFreshness(t *testing.T) {
 	}
 	if fileMetrics(OperationProgress{Phase: PhaseBackup}) != nil || fileMetrics(OperationProgress{Phase: PhaseRestore, forecast: &fleet.Forecast{}}) != nil {
 		t.Fatal("unexpected file metrics outside file backup")
+	}
+}
+
+func TestDiscardedReadCompatibility(t *testing.T) {
+	original := &fleet.FileMetrics{ReadBytes: 100, DiscardedBytes: 95, WithheldBytes: 60}
+	var live fleet.Status
+	live.Live = &fleet.LiveStatus{}
+	live.Live.Ops = &fleet.Operations{FileMetrics: original}
+	r := fleet.Report{Plans: []fleet.Status{live}}
+	if !original.Valid() || !stripDiscardedReads(&r) || stripDiscardedReads(&r) {
+		t.Fatal("fallback must be idempotent")
+	}
+	if got := r.Plans[0].Live.Ops.FileMetrics; got.ReadBytes != 100 || got.WithheldBytes != 0 || got.DiscardedBytes != 0 || original.DiscardedBytes != 95 {
+		t.Fatal("old console lost counters or modified the source sample")
+	}
+	for _, m := range []fleet.FileMetrics{{WithheldBytes: -1}, {DiscardedBytes: 1}, {ReadBytes: 9, DiscardedBytes: 3, WithheldBytes: 4}} {
+		if m.Valid() {
+			t.Fatal(m)
+		}
 	}
 }

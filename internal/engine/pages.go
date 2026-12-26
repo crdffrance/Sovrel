@@ -314,13 +314,16 @@ func visitScoped(ctx context.Context, s store.Store, v *vault.Vault, id, host, j
 // second contiguous array of all entries. No destination may be modified until
 // the entire namespace and the selected contents have been validated.
 func VisitRestoreEntries(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, visit func([]model.Entry) error) (model.Snapshot, error) {
-	return visitRestorePages(ctx, s, v, id, workers, nil, func(page []model.Entry, _ int) error { return visit(page) })
+	return visitRestorePages(ctx, s, v, id, workers, nil, nil, func(page []model.Entry, _ int) error { return visit(page) })
 }
 
 // VisitRestoreNamespace also supplies a bounded initial capacity for the
 // caller's name table. The estimate never controls which pages are read.
-func VisitRestoreNamespace(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, visit func([]model.Entry, int) error) (model.Snapshot, error) {
-	return visitRestorePages(ctx, s, v, id, workers, nil, visit)
+// The optional check runs in the bounded reader pool after authentication
+// and decoding. It must be read-only and safe for concurrent calls.
+// Visits still run serially in manifest order, only on checked pages.
+func VisitRestoreNamespace(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, check func([]model.Entry) error, visit func([]model.Entry, int) error) (model.Snapshot, error) {
+	return visitRestorePages(ctx, s, v, id, workers, nil, check, visit)
 }
 
 // RevisitRestorePages looks up hard-link targets after the full namespace has
@@ -329,11 +332,11 @@ func RevisitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id 
 	if len(wanted) == 0 {
 		return errors.New("missing manifest page numbers")
 	}
-	_, err := visitRestorePages(ctx, s, v, id, workers, wanted, func(page []model.Entry, _ int) error { return visit(page) })
+	_, err := visitRestorePages(ctx, s, v, id, workers, wanted, nil, func(page []model.Entry, _ int) error { return visit(page) })
 	return err
 }
 
-func visitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, wanted map[int]bool, visit func([]model.Entry, int) error) (model.Snapshot, error) {
+func visitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, wanted map[int]bool, check func([]model.Entry) error, visit func([]model.Entry, int) error) (model.Snapshot, error) {
 	snap, err := readSnapshot(ctx, s, v, id, false)
 	if err != nil {
 		return model.Snapshot{}, err
@@ -344,6 +347,11 @@ func visitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id st
 	if snap.Version == 1 {
 		if wanted != nil && (len(wanted) != 1 || !wanted[0]) {
 			return model.Snapshot{}, errors.New("invalid manifest page number")
+		}
+		if check != nil {
+			if err = check(snap.Entries); err != nil {
+				return model.Snapshot{}, err
+			}
 		}
 		err = visit(snap.Entries, min(1<<20, len(snap.Entries)))
 		snap.Entries = nil
@@ -365,7 +373,7 @@ func visitRestorePages(ctx context.Context, s store.Store, v *vault.Vault, id st
 			memory = parallel.MemoryBudget()
 		}
 		workers = restorePageWorkers(workers, len(pages), memory)
-		err = visitPagesWithLimit(ctx, s, v, pages, workers, func(page []model.Entry) error {
+		err = visitPagesWithLimit(ctx, s, v, pages, workers, check, func(page []model.Entry) error {
 			// A sparse final page or a very small memory budget may make
 			// this an underestimate. The table grows normally in that case.
 			hint := min(len(pages), 128) * len(page)
@@ -389,10 +397,10 @@ func restorePageWorkers(workers, pages int, budget uint64) int {
 }
 
 func visitPages(ctx context.Context, s store.Store, v *vault.Vault, pages []string, visit func([]model.Entry) error) error {
-	return visitPagesWithLimit(ctx, s, v, pages, 1, visit)
+	return visitPagesWithLimit(ctx, s, v, pages, 1, nil, visit)
 }
 
-func visitPagesWithLimit(ctx context.Context, s store.Store, v *vault.Vault, pages []string, workers int, visit func([]model.Entry) error) error {
+func visitPagesWithLimit(ctx context.Context, s store.Store, v *vault.Vault, pages []string, workers int, check, visit func([]model.Entry) error) error {
 	seen := make(map[string]bool)
 	for _, id := range pages {
 		if !validID(id) || seen[id] {
@@ -441,7 +449,11 @@ func visitPagesWithLimit(ctx context.Context, s store.Store, v *vault.Vault, pag
 			<-slots
 			held = false
 		}
-		return decodePage(ctx, data)
+		page, err := decodePage(ctx, data)
+		if err == nil && check != nil {
+			err = check(page)
+		}
+		return page, err
 	}, func(_ int, entries []model.Entry) error { return visit(entries) })
 }
 

@@ -285,6 +285,14 @@ func TestCacheCheckpointReusedFileHints(t *testing.T) {
 }
 
 func TestFirstDensePackSurvivesInterrupt(t *testing.T) {
+	checkFirstPack(t, false)
+}
+
+func TestFirstLargeFilePackSurvivesInterrupt(t *testing.T) {
+	checkFirstPack(t, true)
+}
+
+func checkFirstPack(t *testing.T, large bool) {
 	f := setup(t)
 	s := &indexBenchStore{objects: map[string][]byte{}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -306,7 +314,9 @@ func TestFirstDensePackSurvivesInterrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.lastCheckpoint = time.Now().Add(-2 * time.Second)
-	if err = c.recordHints(ctx, entriesPerPage); err != nil {
+	if large {
+		b.stats.FileSize = 4 * targetPack
+	} else if err = c.recordHints(ctx, entriesPerPage); err != nil {
 		t.Fatal(err)
 	}
 	if err = b.flush(); err != nil {

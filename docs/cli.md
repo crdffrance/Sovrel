@@ -212,7 +212,7 @@ sudo journalctl -u sovrel-daemon.service -n 50
 
 Each schedule command updates only the options supplied. Intervals range from one minute to 365 days. In YAML, the equivalent keys are `backup_interval`, `backup_time`, `verify_interval` and `prune_interval`. Use `agent schedule --protection-max-age 7d` to warn when no complete restore point has been made for seven days; `auto` uses twice the backup interval and `off` disables this warning. An idle agent picks up changes to an existing plan in about a second. A running operation completes before the agent schedules its next task. The installed agent discovers new plans within a minute.
 
-The agent runs a plan's first backup when it starts with backups enabled and catches up on missed runs. It retries failed backups after 15 minutes. If another operation holds the repository lock, the agent defers the scheduled task for 15 minutes. A deferral leaves any earlier failure visible until a successful run. Manual commands still report that the repository is busy. `agent status` shows the next run as `next_backup` and marks a retry with `next_backup_is_retry=true`. Verification and cleanup start after their first interval. A plan with all three tasks off idles until its schedule changes. Run `sudo sovrel agent disable` to stop the service for all plans. `daemon` is an alias for `agent`.
+The agent runs a plan's first backup when it starts with backups enabled and catches up on missed runs. The first scheduled retry normally follows 15 minutes after failure. [Repeated connection failures](#interrupted-transfers-and-restore-tests) have longer delays. If another operation holds the repository lock, the agent defers the scheduled task for 15 minutes. A deferral leaves any earlier failure visible until a successful run. Manual commands still report that the repository is busy. `agent status` shows the next run as `next_backup` and marks a retry with `next_backup_is_retry=true`. Verification and cleanup start after their first interval. A plan with all three tasks off idles until its schedule changes. Run `sudo sovrel agent disable` to stop the service for all plans. `daemon` is an alias for `agent`.
 
 To enable scheduled cleanup, review `sovrel prune --dry-run`, give the repository identity deletion rights, and set an interval such as `--prune 7d`. The agent serializes backup, verification and retention. Scheduled pruning verifies the repository before deleting.
 
@@ -257,6 +257,12 @@ While reading a file of at least 32 MiB, the CLI also shows the current file per
 
 For file backups, `files/s` counts recently processed files. The `processed` rate includes reused data. The `sent` rate counts uploaded content, which can stay at zero for unchanged data. Neither rate measures link capacity. See [large file trees and performance tests](backup-throughput.md).
 
+On a changing source, `discarded` counts bytes processed during rejected
+reads. A successful retry can still produce a complete restore point.
+`held back before upload` counts raw bytes dropped from the pending pack,
+before compression and encryption. Check the final result for omissions.
+The rate per active write second excludes time outside content uploads.
+
 If a lock remains after an abrupt stop, confirm the operation named by the lock is no longer running, then use `sovrel unlock --token TOKEN`. `sovrel status` reports verification state and the latest snapshot per source. After an integrity failure, correct the underlying problem and run a full verification before resuming pruning.
 
 ## Interrupted transfers and restore tests
@@ -265,11 +271,19 @@ Once connected, backup and restore retry transient S3 and SMB transfers up to si
 
 On a direct S3 connection, some interrupted reads can continue at the first missing byte. The process retains a prefix in memory only for immutable packs, indexes, pages and snapshots between 64 KiB and 16 MiB with a strong ETag. Each retry first checks the repository and held lock. Sovrel checks the byte range, size, ETag, version and modification time, then authenticates the assembled object. Up to two suffix requests fit inside the normal retry budget. Servers without range support fall back to complete reads. Mirrors keep their existing repair policy.
 
-After a longer outage, the agent retries a failed backup after 15 minutes. Rerun a manual file backup to rescan current sources and reuse uploaded packs. An unfinished run has no guaranteed restore point. Keep the same cache and configuration for staged SQL exports.
+The scheduler keeps separate failure histories for backup, verification and cleanup. After a network, DNS or timeout failure, or a missing destination or repository header, the same scheduled task waits 15, 30, 60 and then 120 minutes between failed runs. Restarting the agent preserves the delay. A changed reason starts a new series. Other failures and busy repositories keep their 15-minute interval. A partial backup stays visible in the history. It does not enter the network retry loop.
+
+If a failed local destination or its header disappears and then returns, the agent can retry sooner. It looks for the existing header within the configured directory and prefix. Seeing a marker only wakes the scheduler. The usual identity, repository lock, pause, maintenance and retention policies still apply. The agent never initializes a missing repository during a retry. The optional reconnect trigger can independently request an extra backup even without an earlier failure.
+
+For an unpaced ordinary file of at least 32 MiB, eligible multi-worker jobs can read and identify up to eight chunks ahead while the writer checks the previous group against the cache. Memory or I/O pressure limits read-ahead. For a slow first pack of a large file the agent saves the verified index early. This can save a repeat download. A checkpoint does not commit the file or a restore point.
+
+Rerun a manual file backup to rescan current sources and reuse uploaded packs. An unfinished run has no guaranteed restore point. Keep the same cache and configuration for staged SQL exports.
 
 To resume a restore, repeat the same command or choose the same snapshot, selection and destination in the desktop app. The `latest` selector stays pinned to the original snapshot when a matching restore is pending. Keep the destination private. It contains restored data, an authenticated `.sovrel-restore-v1` marker and potentially hidden partial plaintext files. A folder restore can also resume after an abrupt process exit. The original snapshot must still exist.
 
 **Checking restore destination** reports how many entries have been inspected. Sovrel authenticates previous files and copies verified chunks into fresh private output. A write interrupted inside a chunk requires fetching that chunk again and checking its surviving bytes. Changed contents stop the restore. Choose another empty folder if you edited a file. Leave enough free space for a second copy of the largest partial file.
+
+On Linux, resuming a large restore can still use grouped writes for folders that have no published or staged files. Sovrel checks previously started folders individually. It never replaces an existing destination to use this optimization. No new option is needed.
 
 Sovrel removes its own temporary names after successful recovery. Files left by an older build with random temporary names are not automatically deleted. Keep those directories private. Single-file `--save-as` operations do not support resume. If an interrupted operation held a repository lock, confirm that its owner has stopped before releasing that specific lock.
 

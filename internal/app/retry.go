@@ -222,13 +222,16 @@ func (t *transferStore) staggerPack(key string, size int) bool {
 
 func (t *transferStore) PutNew(ctx context.Context, key string, data []byte) error {
 	pack := t.staggerPack(key, len(data))
+	retried := false
 	return t.retryAttempt(ctx, pack, func(s store.Store) error {
 		if err := t.pace.wait(ctx, len(data)); err != nil {
 			return err
 		}
 		started := time.Now()
 		err := s.PutNew(ctx, key, data)
-		if err == nil {
+		if err != nil {
+			retried = true
+		} else if !retried {
 			t.window.sample(true, len(data), time.Since(started))
 		}
 		return err

@@ -136,3 +136,20 @@ separately. The total also counts other requests such as DELETE.
 Verification and restore are timed on the
 reader selected by `SOVREL_BENCH_READER` when set. Historical runs before
 this change only imposed the link profile during backup.
+
+### Compare readers on the same restore point
+
+For a paired comparison, set `SOVREL_BENCH_COMPARE_READER` to the absolute
+path of a second trusted CLI. The same fixture runs eight verify and restore
+pairs in ABBA BAAB order. Reader A defaults to the writer unless
+`SOVREL_BENCH_READER` is set. Reader B is the comparison binary. Provide
+space for eight restored copies and keep the endpoint disposable. Each
+restore uses a new directory and an independent content check. The client
+cache and local object store stay warm between trials.
+
+With a download limit, the Downlink log records the payload bytes, number
+of paced reads and the sum of wake-up delays after their target times.
+These delays include host scheduling effects and may overlap across
+requests. Do not subtract them from elapsed time. Compare readers within
+a single series and keep both the original and the paired results.
+See [beta 11 measurements](benchmarks/engine-080-r11.md).

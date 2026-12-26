@@ -40,6 +40,9 @@ const (
 // Restore additionally reports bytes to track progress within each file.
 type OperationProgress struct {
 	forecast              *fleet.Forecast
+	fileSeconds           int64
+	estimatedFiles        int64
+	networkBackoff        bool
 	consoleCode           string
 	consoleCount          int64
 	consoleFailure        bool
@@ -87,7 +90,7 @@ type backupProgress struct {
 	overall              bool
 	single, announcedETA bool
 	before, after        int64
-	approx               bool
+	approx, scanned      bool
 	lineActive           bool
 	redact               func(string) string
 	logLine              func(string, ...any)
@@ -250,6 +253,9 @@ func sourceReadSummary(st model.Stats) string {
 		ratio = ">99.9%"
 	}
 	details := fmt.Sprintf("cache %d/%d (%s)  read %d file%s (%s)  metadata sent %s", st.CacheHitFiles, total, ratio, st.SourceReadFiles, pluralSuffix(st.SourceReadFiles), readableBytes(st.ReadBytes), readableBytes(st.MetadataBytes))
+	if st.DiscardedBytes > 0 {
+		details += fmt.Sprintf("  discarded %s", readableBytes(st.DiscardedBytes))
+	}
 	if st.DiskBusyPercent > 0 {
 		details += fmt.Sprintf("  cache disk %d%% busy", st.DiskBusyPercent)
 	}
@@ -309,6 +315,9 @@ func (p *backupProgress) update(st model.Stats) {
 	}
 	rate := p.rates(p.last, st)
 	phase := "Backing up"
+	if p.scanned {
+		phase = "Finalizing backup"
+	}
 	if st.PackWait > 0 {
 		phase = "processing pack " + st.PackWait.Truncate(time.Second).String()
 	}
@@ -404,6 +413,12 @@ func (p *backupProgress) finish(success bool, st model.Stats) {
 		fmt.Fprint(p.out, "\r\033[2K")
 	}
 	p.lineActive = false
+	if st.UploadTime >= time.Second && st.UploadedBytes > 0 {
+		p.log("Transfers · %s content per active write second · %s verified", readableBytes(int64(float64(st.UploadedBytes)/st.UploadTime.Seconds())), readableBytes(st.VerifiedBytes))
+	}
+	if st.DiscardedBytes > 0 {
+		p.log("Discarded reads · %s processed on rejected attempts · %s held back before upload (uncompressed)", readableBytes(st.DiscardedBytes), readableBytes(st.WithheldBytes))
+	}
 	if detail := sourceReadSummary(st); success && detail != "" {
 		p.log("Source files · %s", detail)
 	}

@@ -29,6 +29,7 @@ type networkWindow struct {
 type rateSamples struct {
 	baseline float64
 	slow     int
+	samples  uint32
 }
 
 type latencySamples struct {
@@ -62,6 +63,44 @@ func (w *networkWindow) acquire(ctx context.Context) error {
 	return w.acquireAttempt(ctx, false)
 }
 
+// Reserve capacity for authenticated readback on asymmetric links.
+// Wait for multiple comparable payload samples in each direction and
+// leave a dead band around the default even split. The timeout below
+// keeps capacity available when the next GET is delayed.
+func (w *networkWindow) uploadSlots() int {
+	half := (w.limit + 1) / 2
+	for i := len(w.up) - 1; i >= 4; i-- {
+		up, down := w.up[i], w.down[i]
+		if up.samples < 4 || down.samples < 4 {
+			continue
+		}
+		if down.baseline > 2*up.baseline {
+			return min(w.limit-1, half+1)
+		}
+		if up.baseline > 2*down.baseline && half > 2 {
+			return half - 1
+		}
+		break
+	}
+	return half
+}
+
+// Keep a readback slot for at most half a typical large upload.
+// Cold and recovering connections retain the conservative two seconds.
+// The caller holds w.mu. This never changes the configured worker limit.
+func (w *networkWindow) staggerDelay() time.Duration {
+	if time.Now().Before(w.holdUntil) {
+		return 2 * time.Second
+	}
+	for i := len(w.up) - 1; i >= 4; i-- {
+		sample := w.up[i]
+		if sample.samples >= 4 && sample.slow == 0 && sample.baseline > 2<<20 {
+			return max(200*time.Millisecond, min(2*time.Second, time.Duration(float64(time.Second)*(4<<20)/sample.baseline)))
+		}
+	}
+	return 2 * time.Second
+}
+
 // Avoid synchronized bursts in which all workers send multi-MiB packs,
 // then all workers wait for their mandatory readback. On a shared uplink
 // stagger the second half of a burst until the first uploads complete.
@@ -78,7 +117,7 @@ func (w *networkWindow) acquireAttempt(ctx context.Context, pack bool) error {
 			return err
 		}
 		w.mu.Lock()
-		stagger := pack && !delayed && w.limit >= 4 && w.packWrites >= (w.limit+1)/2
+		stagger := pack && !delayed && w.limit >= 4 && w.packWrites >= w.uploadSlots()
 		if w.active < w.limit && !stagger {
 			w.active++
 			if pack {
@@ -88,7 +127,7 @@ func (w *networkWindow) acquireAttempt(ctx context.Context, pack bool) error {
 			return nil
 		}
 		if stagger && release == nil {
-			release = time.After(2 * time.Second)
+			release = time.After(w.staggerDelay())
 		}
 		if w.changed == nil {
 			w.changed = make(chan struct{})
@@ -166,6 +205,9 @@ func (w *networkWindow) sample(upload bool, size int, elapsed time.Duration) {
 	samples := &w.down[bucket]
 	if upload {
 		samples = &w.up[bucket]
+	}
+	if samples.samples < 4 {
+		samples.samples++
 	}
 	if samples.baseline == 0 {
 		samples.baseline = speed

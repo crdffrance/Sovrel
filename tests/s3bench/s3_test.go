@@ -39,6 +39,8 @@ type linkBudget struct {
 	mu             sync.Mutex
 	next           time.Time
 	bytesPerSecond int64
+	// Diagnostic counters only. Concurrent waits can overlap in wall time.
+	payload, calls, late atomic.Int64
 }
 
 type limitedBody struct {
@@ -65,6 +67,9 @@ func (b limitedBody) Read(buf []byte) (int, error) {
 	case <-b.ctx.Done():
 		return 0, b.ctx.Err()
 	case <-time.After(time.Until(end)):
+		l.late.Add(int64(max(time.Since(end), 0)))
+		l.payload.Add(int64(n))
+		l.calls.Add(1)
 		return n, err
 	}
 }
@@ -285,6 +290,9 @@ func TestS3Bench(t *testing.T) {
 	}
 	// Keep the same link for both readers, including verification and restore.
 	measureRead := func(stage string, args ...string) {
+		down.payload.Store(0)
+		down.calls.Store(0)
+		down.late.Store(0)
 		requests.Store(0)
 		latency.Store(int64(delay))
 		measuring.Store(true)
@@ -294,16 +302,11 @@ func TestS3Bench(t *testing.T) {
 		measuring.Store(false)
 		latency.Store(0)
 		reportCalls(stage)
+		if down.bytesPerSecond > 0 {
+			t.Logf("Downlink %s bytes=%d waits=%d sum_late_ms=%.3f", stage, down.payload.Load(), down.calls.Load(), float64(down.late.Load())/1e6)
+		}
 		t.Logf("S3 %s %s %s %s %.3fs requests=%d", filepath.Base(cli), kind, delay, stage, elapsed.Seconds(), requests.Load())
 	}
-	measureRead("verify", "--config", file, "verify", "--full")
-	dest := filepath.Join(root, "restore")
-	args := []string{"--config", file, "restore", first, "--to", dest}
-	if os.Getenv("SOVREL_BENCH_SELECTIVE") == "1" {
-		args = append(args, "--path", "tree/00000")
-		count = 1
-	}
-	measureRead("restore", args...)
 	digest := func(path string) string {
 		f, e := os.Open(path)
 		check(t, e)
@@ -313,15 +316,33 @@ func TestS3Bench(t *testing.T) {
 		check(t, e)
 		return string(h.Sum(nil))
 	}
-	if kind == "insert" && os.Getenv("SOVREL_BENCH_SELECTIVE") != "1" {
-		if digest(filepath.Join(src, "-inserted")) != digest(filepath.Join(dest, "tree", "-inserted")) {
-			t.Fatal("missing insertion")
-		}
+	// Run both readers on this exact point, with fresh destinations and the
+	// same body ceilings. Reverse the starting reader in the second block.
+	readers := []string{cli}
+	if other := os.Getenv("SOVREL_BENCH_COMPARE_READER"); other != "" {
+		readers = []string{cli, other, other, cli, other, cli, cli, other}
 	}
-	for i := range count {
-		name := fmt.Sprintf("%05d", i)
-		if digest(filepath.Join(src, name)) != digest(filepath.Join(dest, "tree", name)) {
-			t.Fatal("restored file differs", name)
+	for trial, reader := range readers {
+		cli = reader
+		measureRead("verify", "--config", file, "verify", "--full")
+		dest := filepath.Join(root, fmt.Sprintf("restore-%d", trial))
+		restored := count
+		args := []string{"--config", file, "restore", first, "--to", dest}
+		if os.Getenv("SOVREL_BENCH_SELECTIVE") == "1" {
+			args = append(args, "--path", "tree/00000")
+			restored = 1
+		}
+		measureRead("restore", args...)
+		if kind == "insert" && os.Getenv("SOVREL_BENCH_SELECTIVE") != "1" {
+			if digest(filepath.Join(src, "-inserted")) != digest(filepath.Join(dest, "tree", "-inserted")) {
+				t.Fatal("missing insertion")
+			}
+		}
+		for i := range restored {
+			name := fmt.Sprintf("%05d", i)
+			if digest(filepath.Join(src, name)) != digest(filepath.Join(dest, "tree", name)) {
+				t.Fatal("restored file differs", name)
+			}
 		}
 	}
 }

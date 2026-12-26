@@ -127,6 +127,11 @@ func (p *backupProgress) project(st model.Stats, now time.Time) fleet.Forecast {
 		f.Done += p.before
 		f.Total += p.before + p.after
 	}
+	// All source work has finished. The last uploads and the commit may
+	// still be outstanding. A scan rate cannot predict their completion.
+	if p.scanned {
+		return f
+	}
 	if st.FileSize > 0 {
 		// If even this file exceeds the inventory, an overall ETA is unsafe.
 		if st.PackWait < transferIdleTimeout && st.FileSize <= p.bytes-st.FileStart {

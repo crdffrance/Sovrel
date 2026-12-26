@@ -36,6 +36,8 @@ type cacheTiming struct {
 }
 
 type cache struct {
+	deltaKeys                          map[string]bool
+	deltaProbes                        int
 	member                             membership
 	packed, textIndex                  bool
 	denseInsert, denseHas              *sql.Stmt
@@ -359,8 +361,8 @@ func (c *cache) checkpoint(ctx context.Context) error {
 	// An interrupted backup still gets the file stamps. Keep the bounded
 	// window in memory so indexing can fill in verified pack references
 	// after this transaction commits, even across a checkpoint.
-	for _, page := range c.staged {
-		if err := c.writeHint(ctx, page); err != nil {
+	for i := range c.staged {
+		if err := c.persistHint(ctx, &c.staged[i], true); err != nil {
 			return err
 		}
 	}

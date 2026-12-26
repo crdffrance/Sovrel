@@ -111,3 +111,26 @@ func TestChangeReportRetainsFullSchedule(t *testing.T) {
 		t.Fatal("watch was treated as a full run", ev)
 	}
 }
+
+func TestEventCoalescingValidOnlyWithinBatch(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "child")
+	s := changeScope{roots: []watchedRoot{{dir, "parent"}, {sub, "nested"}}}
+	s.note(filepath.Join(dir, "a"))
+	s.note(sub)
+	if len(s.take()) != 2 {
+		t.Fatal("missed nested boundary")
+	}
+	for range 2 {
+		s.note(filepath.Join(sub, "a"))
+		s.note(filepath.Join(sub, "b"))
+		if s.covered != sub || len(s.take()) != 2 || s.covered != "" {
+			t.Fatal("lost event or carried over old batch")
+		}
+	}
+	s.note(filepath.Join(sub, "known"))
+	s.note(filepath.Join(filepath.Dir(dir), "unrelated", "outside"))
+	if s.take() != nil {
+		t.Fatal("unknown event must select whole plan")
+	}
+}

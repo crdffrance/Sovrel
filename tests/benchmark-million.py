@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import shutil
 import subprocess
 import sys
@@ -49,11 +50,11 @@ def output_counts(dest, stop_early=False):
     return published, pending
 
 
-def interrupt_restore(command, work, dest, snapshot):
+def interrupt_restore(command, work, dest, snapshot, suffix=""):
     """Interrupt only our isolated child once both final and staged files exist."""
     deadline = time.monotonic() + 120
     anonymous = 0
-    with (work / "interruption.log").open("wb") as log, subprocess.Popen(
+    with (work / f"interruption{suffix}.log").open("wb") as log, subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=log, stderr=log) as child:
         try:
             while child.poll() is None and time.monotonic() < deadline:
@@ -69,14 +70,14 @@ def interrupt_restore(command, work, dest, snapshot):
                 child.kill()
             status = child.wait()
     if status != -signal.SIGKILL or time.monotonic() >= deadline:
-        raise RuntimeError("missed the grouped restore window, see interruption.log")
+        raise RuntimeError(f"missed the grouped restore window, see interruption{suffix}.log")
     marker = (dest / ".sovrel-restore-v1").read_bytes()
     if len(marker) != 128 or marker[:64] != snapshot.encode():
         raise RuntimeError("incorrect restore marker after interruption")
     published, pending = output_counts(dest)
     if (pending < 2 and anonymous < 16) or not published:
         raise RuntimeError("no mixed group left to resume")
-    print(json.dumps(dict(stage="restore-interrupted", staged=pending, anonymous_before_stop=anonymous, published=published)), flush=True)
+    print(json.dumps(dict(stage="restore-interrupted"+suffix, staged=pending, anonymous_before_stop=anonymous, published=published)), flush=True)
 
 
 def main():
@@ -90,26 +91,46 @@ def main():
     parser.add_argument("--change-percent", type=int, choices=(1, 10, 100), default=1)
     parser.add_argument("--diagnostics", action="store_true", help="collect debug spans from a separate profiling run")
     parser.add_argument("--full-verify", action="store_true")
+    parser.add_argument("--mixed-permissions", action="store_true",
+                        help="include owner-readable, group-readable and read-only files in the private tree")
     parser.add_argument("--mixed", action="store_true", help="use a 96 KiB file at offset 7 in every 16 entries")
     parser.add_argument("--full-restore", action="store_true")
     parser.add_argument("--interrupt-with", type=Path,
                         help="start the interrupted restore with a previous compatible executable")
+    parser.add_argument("--resume-compare", type=Path,
+                        help="also interrupt and resume with this reference reader on the same point, before the candidate")
     parser.add_argument("--interrupt-restore", action="store_true",
                         help="kill the disposable full restore during a group of syncs, then resume it")
     parser.add_argument("--compare", type=Path, help="also alternate unchanged passes with this compatible CLI")
     parser.add_argument("--restore-compare", type=Path, help="restore the changed point in ABBA order with a compatible second binary")
+    parser.add_argument("--verify-compare", type=Path,
+                        help="run only full checks after backup, with both readers in ABBA BAAB order twice")
+    parser.add_argument("--balanced-readers", action="store_true",
+                        help="also alternate selective restores, reversing ABBA to BAAB on the same repository")
     parser.add_argument("--reader-matrix", type=Path, nargs=2, metavar=("BASE", "PREVIOUS"),
                         help="compare two references and the candidate on the same point in ABCCBA order")
+    parser.add_argument("--temporary-restores", action="store_true",
+                        help="use a new temporary directory for each restore and release it after comparison")
     parser.add_argument("--restore-parent", type=Path, help="empty private directory on a separate filesystem")
     args = parser.parse_args()
     base = args.scratch
     if base.is_symlink() or not base.is_dir() or any(base.iterdir()) or base.stat().st_mode & 0o077:
         parser.error("use an empty private scratch directory")
     files, width = args.files, args.width
+    if args.verify_compare and (args.full_restore or args.restore_compare or args.restore_parent
+                                or args.temporary_restores or args.balanced_readers or args.reader_matrix
+                                or args.interrupt_restore):
+        parser.error("--verify-compare cannot be combined with restore options")
     if args.reader_matrix and (not args.full_restore or not args.full_verify or args.restore_compare or args.interrupt_restore):
         parser.error("--reader-matrix requires --full-verify and --full-restore without --restore-compare or interruption")
+    if args.balanced_readers and (not args.restore_compare or not args.full_verify):
+        parser.error("--balanced-readers needs --restore-compare, --full-verify and --full-restore")
     if args.restore_compare and (not args.full_restore or args.interrupt_restore):
         parser.error("--restore-compare needs --full-restore without interruption")
+    if args.temporary_restores and args.interrupt_restore:
+        parser.error("--temporary-restores cannot be combined with interruption")
+    if args.resume_compare and not args.interrupt_restore:
+        parser.error("--resume-compare requires --interrupt-restore")
     if args.interrupt_with and not args.interrupt_restore:
         parser.error("--interrupt-with requires --interrupt-restore")
     if args.interrupt_restore and (not args.full_restore or files < 4096 or width < 256 or args.workers < 2):
@@ -135,8 +156,16 @@ def main():
         return hashlib.sha256(seed).digest() if args.size == 32 else hashlib.shake_256(seed).digest(args.size)
 
     copies = (files if args.full_restore else 0) * (4 if args.restore_compare else 1) + width + 1
+    if args.resume_compare:
+        copies += files
     if args.reader_matrix:
         copies *= 6
+    if args.balanced_readers:
+        copies = 8 * (files + width + 1)
+    if args.temporary_restores:
+        copies = files if args.full_restore else width
+    if args.verify_compare:
+        copies = 0
     # Include the repository, sources and restored copies in the budget.
     overhead = ((16 << 10) if args.mixed else 0) + 2 * args.size
     check(base, files if output else files + copies, 5500 + overhead)
@@ -182,8 +211,12 @@ def main():
                       input_blocks=usage.ru_inblock, output_blocks=usage.ru_oublock,
                       major_faults=usage.ru_majflt, voluntary_switches=usage.ru_nvcsw,
                       cpu_seconds=round(usage.ru_utime+usage.ru_stime, 4))
+        if args.temporary_restores:
+            timing["temporary_restores"] = True
         if args.mixed:
             timing["mixed"] = True
+        if args.mixed_permissions:
+            timing["mixed_permissions"] = True
         if cmd[0] == "backup":
             result = next(json.loads(l) for l in Path(out.name).read_text().splitlines() if l.startswith('{"Job"'))
             stats = result["Stats"]
@@ -222,6 +255,9 @@ def main():
         if i % width == 0:
             target.parent.mkdir()
         target.write_bytes(body(i))
+        if args.mixed_permissions:
+            target.chmod((0o600, 0o640, 0o644, 0o400)[i % 4])
+    initial_file = (src / name(0)).lstat()
     initial = run("initial", "backup", "tree", *worker_flag)
     run("unchanged", "backup", "tree", *worker_flag)
     if baseline:
@@ -231,29 +267,46 @@ def main():
         for i, build in enumerate((baseline, candidate, candidate, baseline, baseline, candidate), 1):
             run(f"paired-{i}", "backup", "tree", *worker_flag, build=build)
     for i in range(0, files, stride):
-        (src / name(i)).write_bytes(body(i, True))
+        target = src / name(i)
+        if args.mixed_permissions and i % 4 == 3:
+            target.chmod(0o600)
+        target.write_bytes(body(i, True))
+        if args.mixed_permissions and i % 4 == 3:
+            target.chmod(0o400)
     latest = run(changed_stage, "backup", "tree", *worker_flag)
-    if args.full_verify and not args.reader_matrix:
+    if args.verify_compare:
+        other = identify(args.verify_compare)
+        readers = (candidate, other, other, candidate, other, candidate, candidate, other)
+        for i, reader in enumerate(readers * 2, 1):
+            run(f"verify-all-{i}", "verify", "--full", *worker_flag, build=reader)
+        return
+    if args.full_verify and not args.reader_matrix and not args.restore_compare:
         run("verify-all", "verify", "--full", *worker_flag)
     other = identify(args.restore_compare) if args.restore_compare else None
-    readers = (candidate, other, other, candidate) if other else (candidate,)
-    actions = [
-            ("restore-one", initial, "files/" + name(0), 1, candidate),
-            ("restore-group", latest, "files/d000000", width, candidate),
-            *((f"restore-all-{i}" if other else "restore-all", latest, "", files, build)
-              for i, build in enumerate(readers, 1) if args.full_restore)]
-    if args.reader_matrix:
-        a, b = map(identify, args.reader_matrix)
+    actions = [("restore-one", initial, "files/" + name(0), 1, candidate),
+               ("restore-group", latest, "files/d000000", width, candidate)]
+    if args.resume_compare:
+        actions.append(("restore-all-reference", latest, "", files, identify(args.resume_compare)))
+    if args.full_restore:
+        actions.append(("restore-all", latest, "", files, candidate))
+    if args.reader_matrix or args.balanced_readers:
+        if args.reader_matrix:
+            a, b = map(identify, args.reader_matrix)
+            readers = (a, b, candidate, candidate, b, a)
+        else:
+            readers = (candidate, other, other, candidate, other, candidate, candidate, other)
         actions = [(f"{label}-{i}", snap, pattern, count, reader)
-                   for i, reader in enumerate((a, b, candidate, candidate, b, a), 1)
+                   for i, reader in enumerate(readers, 1)
                    for label, snap, pattern, count, _ in actions]
-    for stage, snap, pattern, count, reader in actions:
-        if args.reader_matrix and stage.startswith("restore-one-"):
-            run("verify-all-" + stage.split("-")[-1], "verify", "--full", *worker_flag, build=reader)
-        dest = (output or work) / stage
+    elif other:
+        actions.pop()
+        actions.extend((f"restore-all-{i}", latest, "", files, build)
+                       for i, build in enumerate((candidate, other, other, candidate), 1))
+    def restore_and_check(dest, stage, snap, pattern, count, reader):
         selection = ["--path", pattern] if pattern else []
         action = ["restore", snap, "--to", str(dest), *selection, *worker_flag]
-        if stage == "restore-all" and args.interrupt_restore:
+        if args.interrupt_restore and stage.startswith("restore-all"):
+            suffix = stage.removeprefix("restore-all")
             # The generated repository has no other writer. Offline mode avoids
             # leaving a stale remote lock when the test child is killed.
             fp = re.search(r"^repository fingerprint: ([0-9a-f]{64})$", (work / "init.out").read_text(), re.M)
@@ -261,22 +314,44 @@ def main():
                 raise RuntimeError("expected a disposable repository fingerprint")
             action = ["--read-only", "--identity", str(work / "private"), "--fingerprint", fp[1], *action]
             child, version, digest = identify(args.interrupt_with) if args.interrupt_with else candidate
-            print(json.dumps(dict(stage="restore-start", version=version, binary_sha256=digest)), flush=True)
-            interrupt_restore([child, *cli[1:], *action], work, dest, snap)
-            stage = "restore-resumed"
+            print(json.dumps(dict(stage="restore-start"+suffix, version=version, binary_sha256=digest)), flush=True)
+            interrupt_restore([child, *cli[1:], *action], work, dest, snap, suffix)
+            stage = "restore-resumed" + suffix
         run(stage, *action, build=reader)
-        seen = 0
+        check_started = time.monotonic()
+        seen = folders = 0
         for parent, directories, children in os.walk(dest):
             if any((Path(parent) / d).is_symlink() for d in directories):
                 raise RuntimeError("unexpected directory symlink")
             seen += len(children)
-        if seen != count:
-            raise RuntimeError("unexpected file count")
+            folders += len(directories)
+        if seen != count or folders != 1 + (count + width - 1) // width:
+            raise RuntimeError("unexpected file or directory count after restore")
         for i in range(count):
             target = dest / "files" / name(i)
-            if target.is_symlink() or target.read_bytes() != body(i, snap == latest):
+            actual = target.lstat()
+            if not stat.S_ISREG(actual.st_mode) or target.read_bytes() != body(i, snap == latest):
                 raise RuntimeError(f"content mismatch for {i}")
-        print(json.dumps(dict(stage=stage+"-checked", identical=count)), flush=True)
+            # Only the single-file selection uses the point before the edits.
+            expected = initial_file if pattern == "files/" + name(0) else (src / name(i)).lstat()
+            if (stat.S_IMODE(actual.st_mode) != stat.S_IMODE(expected.st_mode)
+                    or actual.st_mtime_ns != expected.st_mtime_ns
+                    or actual.st_uid != expected.st_uid or actual.st_gid != expected.st_gid
+                    or actual.st_nlink != 1):
+                raise RuntimeError(f"metadata mismatch for {i}")
+        print(json.dumps(dict(stage=stage+"-checked", identical=count,
+                              check_seconds=round(time.monotonic()-check_started, 4))), flush=True)
+
+    for stage, snap, pattern, count, reader in actions:
+        if args.full_verify and (args.reader_matrix or other):
+            first = "restore-one-" if args.reader_matrix or args.balanced_readers else "restore-all-"
+            if stage.startswith(first):
+                run("verify-all-" + stage.split("-")[-1], "verify", "--full", *worker_flag, build=reader)
+        if args.temporary_restores:
+            with tempfile.TemporaryDirectory(dir=output or work, prefix="trial-") as trial:
+                restore_and_check(Path(trial) / stage, stage, snap, pattern, count, reader)
+        else:
+            restore_and_check((output or work) / stage, stage, snap, pattern, count, reader)
 
 
 if __name__ == "__main__":

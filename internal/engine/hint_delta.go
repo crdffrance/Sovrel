@@ -36,7 +36,15 @@ func hintDelta(base, raw []byte) []byte {
 }
 
 func (c *cache) overlay(ctx context.Context, v *vault.Vault, key string, base []byte) ([]byte, error) {
-	if !c.hasDeltas {
+	if c.hasDeltas && c.deltaProbes < 128 {
+		c.deltaProbes++
+		if c.deltaProbes == 128 {
+			if err := c.indexSparseDeltas(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if !c.mayHaveDelta(key) {
 		return base, nil
 	}
 	var cipher []byte
@@ -83,9 +91,48 @@ func (c *cache) persistDelta(ctx context.Context, page stagedHint, d []byte) err
 		return err
 	}
 	c.hasDeltas = true
+	if c.deltaKeys != nil {
+		if len(c.deltaKeys) >= maxDeltaKeys {
+			c.deltaKeys = nil
+		} else {
+			c.deltaKeys[page.key] = true
+		}
+	}
 	if p := c.timing; p != nil {
 		p.deltaBytes += int64(len(cipher))
 		p.deltas++
 	}
+	return nil
+}
+
+// Only cache negative lookups after a *complete* bounded index scan.
+// The writer owns SQLite across checkpoints. A positive lookup always
+// authenticates the overlay and verifies the digest of its base as before.
+const maxDeltaKeys = 4096
+
+func (c *cache) mayHaveDelta(key string) bool {
+	return c.hasDeltas && (c.deltaKeys == nil || c.deltaKeys[key])
+}
+func (c *cache) indexSparseDeltas(ctx context.Context) error {
+	rows, err := c.tx.QueryContext(ctx, "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 80 THEN id END FROM hint_deltas LIMIT ?", maxDeltaKeys+1)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	keys := make(map[string]bool)
+	for rows.Next() {
+		var key sql.NullString
+		if err := rows.Scan(&key); err != nil {
+			return err
+		}
+		if !key.Valid || len(keys) >= maxDeltaKeys {
+			return nil
+		}
+		keys[key.String] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	c.deltaKeys = keys
 	return nil
 }

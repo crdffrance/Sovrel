@@ -48,9 +48,21 @@ func leafFixture(t *testing.T, n int) (*blockReader, *restoreState, []string, ma
 }
 
 func TestLeafPublication(t *testing.T) {
+	for _, dense := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dense=%t", dense), func(t *testing.T) { checkLeafPublication(t, dense) })
+	}
+}
+
+func checkLeafPublication(t *testing.T, dense bool) {
 	for _, test := range []string{"success", "cancel", "sync", "space", "close", "collision", "extra", "swap", "rewrite", "parent", "staging"} {
 		t.Run(test, func(t *testing.T) {
 			r, s, names, entries := leafFixture(t, syncWindow+2)
+			// Exercise both private and non-default permissions in each window.
+			for i, name := range names {
+				if i%2 == 0 {
+					entries[name].Mode = 0600
+				}
+			}
 			root := s.root
 			dir := "tree/bucket"
 			tmp := path.Join("tree", r.leafName(s, dir))
@@ -98,7 +110,25 @@ func TestLeafPublication(t *testing.T) {
 				}
 				return 0, nil
 			})
-			err := r.publishLeaf(ctx, s, dir, names, entries, progress, syncer, syncWindow)
+			publishEntries := entries
+			if dense {
+				d := &denseTree{folders: map[string]*denseFolder{}}
+				publishEntries = map[string]*model.Entry{}
+				for _, parent := range []string{"tree", dir} {
+					if !d.add(&model.Entry{Kind: "dir", Path: parent}, publishEntries) {
+						t.Fatal(parent)
+					}
+				}
+				for _, name := range names {
+					e := entries[name]
+					e.PackRefs = []uint32{0}
+					if !d.add(e, publishEntries) {
+						t.Fatal(name)
+					}
+				}
+				s.dense = d
+			}
+			err := r.publishLeaf(ctx, s, dir, names, publishEntries, progress, leafWriter{queue: syncer, window: syncWindow, split: dense})
 			if calls != 2 {
 				t.Fatalf("got %d syncs: %v", calls, err)
 			}
@@ -115,7 +145,7 @@ func TestLeafPublication(t *testing.T) {
 					leafOK(t, err)
 					info, err := root.Stat(name)
 					leafOK(t, err)
-					if string(b) != "content" || !info.ModTime().Equal(entries[name].Mtime) || info.Mode().Perm() != 0640 {
+					if string(b) != "content" || !info.ModTime().Equal(entries[name].Mtime) || info.Mode().Perm() != os.FileMode(entries[name].Mode) {
 						t.Fatal(name)
 					}
 				}
@@ -131,6 +161,203 @@ func TestLeafPublication(t *testing.T) {
 				b, err := root.ReadFile(dir + "/other")
 				if err != nil || string(b) != "keep" {
 					t.Fatal("collision overwrote a file")
+				}
+			}
+		})
+	}
+}
+
+func TestLeafMetadataOnOpenedInode(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		created, wanted os.FileMode
+		otherGroup      bool
+	}{
+		{"private", 0600, 0600, false},
+		{"restrictive-mask", 0400, 0600, false},
+		{"inherited-group", 0600, 0600, true},
+		{"read-only", 0600, 0400, false},
+		{"shared", 0600, 0644, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, err := os.Open(t.TempDir())
+			leafOK(t, err)
+			defer parent.Close()
+			f, err := os.CreateTemp(parent.Name(), "item")
+			leafOK(t, err)
+			defer f.Close()
+			leafOK(t, f.Chmod(tc.created))
+			if tc.otherGroup {
+				if os.Geteuid() != 0 {
+					t.Skip("requires root to simulate a different inherited group")
+				}
+				leafOK(t, f.Chown(-1, os.Getegid()+1))
+			}
+			want := model.Entry{Mode: uint32(tc.wanted), UID: os.Geteuid(), GID: os.Getegid(), Mtime: time.Unix(1600000000, 123456000)}
+			var recorded, actual unix.Stat_t
+			leafOK(t, stageLeafMetadata(t.Context(), parent, path.Base(f.Name()), f, &want, &recorded))
+			leafOK(t, unix.Fstat(int(f.Fd()), &actual))
+			if leafID(&actual) != leafID(&recorded) || actual.Mode&07777 != want.Mode ||
+				int(actual.Uid) != want.UID || int(actual.Gid) != want.GID ||
+				actual.Mtim.Nano() != want.Mtime.UnixNano() {
+				t.Fatalf("wrong staged metadata or stale file identity: %+v", recorded)
+			}
+		})
+	}
+}
+
+// Isolate metadata syscalls from the variability of file creation and
+// fsync. Both paths use the same open inode, final identity check and mode.
+func BenchmarkLeafMetadata(b *testing.B) {
+	parent, err := os.Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer parent.Close()
+	f, err := os.CreateTemp(parent.Name(), "metadata")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer f.Close()
+	name := path.Base(f.Name())
+	entry := model.Entry{Mode: 0600, UID: os.Geteuid(), GID: os.Getegid(), Mtime: time.Unix(1600000000, 123456000)}
+	for _, variant := range []string{"original", "checked"} {
+		b.Run(variant, func(b *testing.B) {
+			ctx := b.Context()
+			var st unix.Stat_t
+			b.ReportAllocs()
+			for b.Loop() {
+				if variant == "original" {
+					err = fileMetadata(ctx, parent, name, f, entry)
+					if err == nil {
+						err = unix.Fstat(int(f.Fd()), &st)
+					}
+				} else {
+					err = stageLeafMetadata(ctx, parent, name, f, &entry, &st)
+				}
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			if st.Mode&07777 != entry.Mode || st.Mtim.Nano() != entry.Mtime.UnixNano() {
+				b.Fatal("metadata mismatch")
+			}
+		})
+	}
+}
+
+func TestLeafReuseAfterPartialWindow(t *testing.T) {
+	r, s, names, entries := leafFixture(t, minSyncGroup+2)
+	dir := "tree/bucket"
+	tmp := path.Join("tree", r.leafName(s, dir))
+	conflict := path.Join(tmp, path.Base(names[len(names)-1]))
+	var window []pendingFile
+	q := testFileSync(func(batch []pendingFile) (int, error) {
+		window = batch
+		leafOK(t, s.root.WriteFile(conflict, []byte("keep"), 0600))
+		return 0, nil
+	})
+	err := r.publishLeaf(t.Context(), s, dir, names, entries, &restoreProgress{}, leafWriter{queue: q, window: minSyncGroup})
+	if !errors.Is(err, os.ErrExist) || errors.Is(err, os.ErrClosed) || len(window) != minSyncGroup {
+		t.Fatalf("unexpected second-window failure: %v", err)
+	}
+	for _, slot := range window {
+		if slot.out != nil {
+			t.Fatal("retained a file in the descriptor window")
+		}
+	}
+	got, err := s.root.ReadFile(conflict)
+	if err != nil || string(got) != "keep" {
+		t.Fatalf("overwrote a collision: %v", err)
+	}
+	if _, err := s.root.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("published an incomplete directory: %v", err)
+	}
+}
+
+func TestLeafWorkerLayout(t *testing.T) {
+	for _, tt := range []struct {
+		tree   *denseTree
+		btrfs  bool
+		dirs   int
+		paired bool
+	}{
+		{nil, true, 4, false},
+		{&denseTree{}, true, 4, false},
+		{&denseTree{count: 65536, bytes: 65536 * 512}, true, 2, true},
+		{&denseTree{count: 65536, bytes: 65536*512 + 1}, true, 4, false},
+		{&denseTree{count: 65536, bytes: 65536 * 2048}, true, 4, false},
+		{&denseTree{count: 65536, bytes: 65536 * 32}, false, 4, false},
+		{&denseTree{count: 65536, bytes: 65536 * 2048}, false, 4, false},
+	} {
+		n, paired := largeLeafWriters(tt.tree, tt.btrfs)
+		if n != tt.dirs || paired != tt.paired {
+			t.Errorf("layout for %+v, btrfs=%t: got (%d,%t), want (%d,%t)", tt.tree, tt.btrfs, n, paired, tt.dirs, tt.paired)
+		}
+	}
+}
+
+// A collision in either half must stop publication before the first sync.
+// The other half can already own descriptors past the failed position.
+func TestLeafSplitWindows(t *testing.T) {
+	const count = syncWindow - 1 // uneven halves
+	for _, clash := range []int{0, count/2 - 1, count / 2, count - 1, -1} {
+		t.Run(fmt.Sprintf("collision=%d", clash), func(t *testing.T) {
+			r, s, names, entries := leafFixture(t, count)
+			r.workers = 4
+			base, err := s.root.Open("tree")
+			leafOK(t, err)
+			defer base.Close()
+			if clash >= 0 {
+				leafOK(t, s.root.WriteFile("tree/"+path.Base(names[clash]), []byte("existing"), 0600))
+			}
+			var records []denseFile
+			for i, name := range names {
+				e := entries[name]
+				id, ok := decodeChunk(e.Chunks[0])
+				if !ok {
+					t.Fatal(name)
+				}
+				records = append(records, denseFile{id: id, mode: uint32(0600 | i%2*040), uid: uint32(e.UID), gid: uint32(e.GID), sec: e.Mtime.Unix() + int64(i), size: uint32(e.Size)})
+			}
+			syncs := 0
+			q := testFileSync(func(batch []pendingFile) (int, error) {
+				syncs++
+				for i, p := range batch {
+					if p.out == nil || p.name != path.Base(names[i]) {
+						t.Fatalf("missing or misplaced descriptor at %d", i)
+					}
+				}
+				return 0, nil // require an individual sync on every descriptor
+			})
+			group := make([]pendingFile, count)
+			ids := make([]leafIdentity, count)
+			err = r.writeLeafBatch(t.Context(), base, names, nil, leafWriter{queue: q, window: syncWindow, split: true}, ids, group, base.Sync, records)
+			for i, p := range group {
+				if p.out != nil || p.name != "" {
+					t.Fatalf("retained slot %d", i)
+				}
+			}
+			if clash >= 0 {
+				if !errors.Is(err, os.ErrExist) || syncs != 0 {
+					t.Fatalf("error %v, syncs %d", err, syncs)
+				}
+				data, err := s.root.ReadFile("tree/" + path.Base(names[clash]))
+				leafOK(t, err)
+				if string(data) != "existing" {
+					t.Fatal("overwrote the existing file")
+				}
+				return
+			}
+			leafOK(t, err)
+			if syncs != 1 {
+				t.Fatalf("want one sync submission, got %d", syncs)
+			}
+			for i, name := range names {
+				var st unix.Stat_t
+				leafOK(t, unix.Fstatat(int(base.Fd()), path.Base(name), &st, unix.AT_SYMLINK_NOFOLLOW))
+				if leafID(&st) != ids[i] || st.Mtim.Sec != records[i].sec || st.Mode&0777 != records[i].mode {
+					t.Fatalf("incorrect file metadata at %d", i)
 				}
 			}
 		})
@@ -258,7 +485,23 @@ func checkLeafPlanning(t *testing.T, width int) {
 	check(2, nil)
 	check(0, map[string]string{})
 	s.resuming = true
+	check(0, nil) // No authenticated preflight state.
+	s.existing = map[string]bool{"tree": true}
+	check(2, nil)
+	s.existing["tree/bucket"] = true
 	check(0, nil)
+	delete(s.existing, "tree/bucket")
+	s.existing["tree/extra/f00000"] = true
+	check(0, nil)
+	delete(s.existing, "tree/extra/f00000")
+	tmp := path.Join("tree", r.leafName(s, "tree/bucket"))
+	leafOK(t, s.root.Mkdir(tmp, 0700))
+	check(0, nil)
+	leafOK(t, s.root.Remove(tmp))
+	leafOK(t, s.root.Symlink("missing", tmp))
+	check(0, nil)
+	leafOK(t, s.root.Remove(tmp))
+	check(2, nil)
 	s.resuming = false
 	r.workers = 1
 	check(0, nil)
@@ -307,6 +550,107 @@ func checkLeafPlanning(t *testing.T, width int) {
 	r.c.chunks["other"] = location{pack: "other", size: 7}
 	entries["tree/z"].Chunks = []string{"other"}
 	check(2, nil)
+}
+
+// Mix a verified file, an interrupted directory, and two untouched
+// directories in a single selection. A corrupt stage must stop the restore
+// before publication of either new directory.
+func TestLeafMixedResume(t *testing.T) {
+	repo := setup(t)
+	repo.chunks(t, "content")
+	entries := []model.Entry{{Kind: "dir", Path: "tree", Mode: 0700}}
+	for _, dir := range []string{"tree/a", "tree/b", "tree/c", "tree/d"} {
+		entries = append(entries, model.Entry{Kind: "dir", Path: dir, Mode: 0700})
+		for i := range syncWindow {
+			entries = append(entries, repo.file(fmt.Sprintf("%s/%04d", dir, i), "content"))
+		}
+	}
+	id := repo.snapshot(t, "pc", "docs", 0, entries)
+	for _, test := range []string{"valid", "interrupted-again", "changed-stage", "changed-published", "changed-slot"} {
+		t.Run(test, func(t *testing.T) {
+			dest := t.TempDir()
+			root, err := os.OpenRoot(dest)
+			leafOK(t, err)
+			defer root.Close()
+			tag, err := markerTag(dest, repo.v, id, "")
+			leafOK(t, err)
+			s := &restoreState{tag: tag}
+			stage := path.Join("tree", (&blockReader{v: repo.v}).leafName(s, "tree/b"))
+			leafOK(t, root.WriteFile(restoreMarker, []byte(tag), 0600))
+			for _, name := range []string{"tree", "tree/a", stage} {
+				leafOK(t, root.Mkdir(name, 0700))
+			}
+			write := func(name, content, bad string) {
+				if test == bad {
+					content = "changed"
+				}
+				leafOK(t, root.WriteFile(name, []byte(content), 0600))
+			}
+			write("tree/a/0000", "content", "changed-published")
+			existing, err := root.Stat("tree/a/0000")
+			leafOK(t, err)
+			write(s.partialNames(repo.v, "tree/a/0001")[1], "con", "changed-slot")
+			write(stage+"/0000", "con", "changed-stage")
+			remaining := 4*syncWindow - 1
+			if test == "interrupted-again" {
+				run, stop := context.WithCancel(t.Context())
+				defer stop()
+				err = RestoreWithProgress(run, repo.s, repo.v, id, "", dest, "", func(p RestoreProgress) {
+					if p.BytesDone > 0 {
+						stop()
+					}
+				}, 2)
+				if !errors.Is(err, context.Canceled) || !HasRestoreMarker(dest) {
+					t.Fatalf("lost resumability on a second stop: %v", err)
+				}
+				// Sibling writers may have published another complete group.
+				remaining = 0
+				for _, e := range entries {
+					if e.Kind == "file" {
+						if _, err := root.Lstat(e.Path); errors.Is(err, os.ErrNotExist) {
+							remaining++
+						} else {
+							leafOK(t, err)
+						}
+					}
+				}
+			}
+			var last RestoreProgress
+			err = RestoreWithProgress(t.Context(), repo.s, repo.v, id, "", dest, "", func(p RestoreProgress) { last = p }, 4)
+			if strings.HasPrefix(test, "changed-") {
+				if err == nil || !HasRestoreMarker(dest) {
+					t.Fatalf("changed data was accepted: %v", err)
+				}
+				if test != "changed-slot" {
+					if _, err := root.Lstat("tree/c/0000"); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("published before checking prior data: %v", err)
+					}
+				}
+				return
+			}
+			leafOK(t, err)
+			if HasRestoreMarker(dest) || last.FilesDone != remaining || last.FilesTotal != last.FilesDone ||
+				last.BytesTotal != int64(last.FilesTotal*7) || last.BytesDone != last.BytesTotal {
+				t.Fatalf("resume progress: %+v", last)
+			}
+			now, err := root.Stat("tree/a/0000")
+			leafOK(t, err)
+			if !os.SameFile(existing, now) {
+				t.Fatal("a completed file was replaced")
+			}
+			if _, err := root.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("staging directory retained: %v", err)
+			}
+			for _, e := range entries {
+				if e.Kind == "file" {
+					got, err := root.ReadFile(e.Path)
+					if err != nil || string(got) != "content" {
+						t.Fatalf("invalid restored content at %s: %v", e.Path, err)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestLeafRestoreAndResume(t *testing.T) {
@@ -370,8 +714,7 @@ func TestLeafRestoreAndResume(t *testing.T) {
 	}
 }
 
-// An interrupted selection still uses the per-file resume path. A fresh
-// selection spanning many unrelated increments should use pack ordering
+// A selection spanning many unrelated increments should use pack ordering
 // when a directory-based traversal would evict and revisit the first pack.
 func TestLeafFragmentedPacks(t *testing.T) {
 	r, s, _, _ := leafFixture(t, 0)
@@ -689,6 +1032,17 @@ func TestLeafLooseFileBudget(t *testing.T) {
 	check(true)
 	add("extra", 1)
 	check(false)
+	s.resuming = true
+	s.existing = map[string]bool{"tree": true}
+	check(true)
+	if len(r.collect[pack]) != sharedChunkLimit {
+		t.Fatal("resumed reader exceeded the shared chunk limit")
+	}
+	s.existing[names[len(names)-2]] = true
+	check(true)
+	if _, ok := r.collect[pack]["extra"]; !ok {
+		t.Fatal("published files took space in the resume cache")
+	}
 }
 
 func TestLeafLooseFilesAfterEviction(t *testing.T) {
@@ -825,5 +1179,88 @@ func TestLargeLeafRunBudget(t *testing.T) {
 	}
 	if largeLeafRun(dirs[:64], plan) || largeLeafRun(dirs[:127], plan) || !largeLeafRun(dirs, plan) {
 		t.Fatal("unexpected sync window selection")
+	}
+}
+
+func TestDenseLeafRestoreAndResume(t *testing.T) {
+	if maxDenseBytes != syncBytes || maxDenseFile != maxSyncFile {
+		t.Fatal("compact path must respect the same per-writer limits")
+	}
+	if os.Getenv("SOVREL_LARGE_TEST") != "1" {
+		t.Skip("opt in with SOVREL_LARGE_TEST=1")
+	}
+	for _, size := range []int{8, 2048} {
+		t.Run(fmt.Sprintf("%d-bytes", size), func(t *testing.T) { checkDenseLeafResume(t, size) })
+	}
+}
+
+func checkDenseLeafResume(t *testing.T, size int) {
+	const groups = 64
+	const width = 1024
+	repo := setup(t)
+	packs := make([]string, 8)
+	payload := make([]string, len(packs))
+	for i := range packs {
+		payload[i] = strings.Repeat(fmt.Sprintf("payload%d", i), size/8)
+		packs[i] = repo.chunks(t, payload[i])
+	}
+	dir := func(name string) model.Entry {
+		return model.Entry{Path: name, Kind: "dir", UID: os.Getuid(), GID: os.Getgid(), Mode: 0700}
+	}
+	pages := make([][]model.Entry, groups)
+	for i := range groups {
+		page := make([]model.Entry, 0, width+2)
+		if i == 0 {
+			page = append(page, dir("root"))
+		}
+		parent := fmt.Sprintf("root/d%02d", i)
+		page = append(page, dir(parent))
+		j := i * len(packs) / groups
+		sample := repo.file("", payload[j])
+		sample.PackRefs = []uint32{uint32(j)}
+		for n := range width {
+			sample.Path = fmt.Sprintf("%s/f%04d", parent, n)
+			sample.Mode = []uint32{0400, 0600, 0640, 0644}[n%4]
+			page = append(page, sample)
+		}
+		pages[i] = page
+	}
+	id := pagedRestorePoint(t, repo, packs, pages...)
+	var compact denseTree
+	_, byName, err := walkRestoreTree(t.Context(), repo.s, repo.v, id, 2, false, nil, nil, &compact, nil)
+	leafOK(t, err)
+	if compact.count != groups*width || len(byName) != groups+1 || len(compact.order) != groups {
+		t.Fatalf("unexpected layout: %d files, %d entries, %d groups", compact.count, len(byName), len(compact.order))
+	}
+	dest := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err = RestoreWithProgress(ctx, repo.s, repo.v, id, "", dest, "", func(p RestoreProgress) {
+		if p.FilesDone > 0 {
+			cancel()
+		}
+	}, 4)
+	if !errors.Is(err, context.Canceled) || !HasRestoreMarker(dest) {
+		t.Fatalf("expected resumable cancellation: %v", err)
+	}
+	var final RestoreProgress
+	leafOK(t, RestoreWithProgress(t.Context(), repo.s, repo.v, id, "", dest, "", func(p RestoreProgress) { final = p }, 2))
+	if HasRestoreMarker(dest) || final.FilesDone != final.FilesTotal || final.BytesDone != final.BytesTotal {
+		t.Fatal(final)
+	}
+	for i, page := range pages {
+		for _, e := range page {
+			if e.Kind != "file" {
+				continue
+			}
+			filename := path.Join(dest, e.Path)
+			b, err := os.ReadFile(filename)
+			leafOK(t, err)
+			st, err := os.Lstat(filename)
+			leafOK(t, err)
+			if string(b) != payload[i*len(packs)/groups] || uint32(st.Mode().Perm()) != e.Mode || !e.Mtime.Equal(st.ModTime()) {
+				t.Fatalf("lost contents or metadata for %s", e.Path)
+			}
+		}
 	}
 }

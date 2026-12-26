@@ -126,6 +126,12 @@ func (a connection) exchange(ctx context.Context, enroll bool, in, out any) (boo
 	// An older console strictly rejects unknown fields. Retry the original
 	// reporting protocol in stages without optional metadata and grants.
 	if r.StatusCode == http.StatusBadRequest && !enroll {
+		if report, ok := in.(fleet.Report); ok && stripDiscardedReads(&report) {
+			return a.exchange(ctx, false, report, out)
+		}
+		if report, ok := in.(fleet.Report); ok && stripRetries(&report) {
+			return a.exchange(ctx, false, report, out)
+		}
 		if report, ok := in.(fleet.Report); ok && stripFileMetrics(&report) {
 			return a.exchange(ctx, false, report, out)
 		}

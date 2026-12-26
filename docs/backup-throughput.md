@@ -1,5 +1,6 @@
 # Backing up and restoring large file trees
 
+The [0.8.0 beta comparison](benchmarks/engine-080-r11.md) covers large trees, changing files and S3.
 See the [0.7.0 backup measurements](benchmarks/engine-070.md) and
 [restore and verification results](benchmarks/engine-070-r2.md) for timings,
 workload sizes and limitations. The [0.6.0 report](benchmarks/engine-060-r2.md)
@@ -31,6 +32,22 @@ on a discarded attempt. Metadata uploads are separate from content uploads.
 On Linux, cache disk activity measures the whole cache device where available.
 Older consoles can still receive progress without these extra counters.
 
+For a live regular file of at least 8 MiB, the writer rechecks the open file
+and the rooted path after the first 4 MiB of classified data, then every
+8 MiB or one second at chunk boundaries. It checks again before submitting
+a pack after a wait. These are check intervals, so a blocking read can take
+longer. The final length and identity checks remain mandatory. Frozen sources,
+cloud placeholders and archive streams retain their own read policies.
+
+On rejection, the writer drops only new chunks of this attempt that have
+not yet been submitted. Chunks borrowed from another file remain available.
+Submitted packs finish the usual readback. A changed file can be retried
+once after the walk of its root, with one shared 200 ms settling interval
+and an 8 MiB queue for relative names. A persistent change remains visible
+as an omission or fails the operation under the configured strict policy.
+The counters describe classified source bytes and uncompressed bytes held
+back. They exclude unconsumed read-ahead and do not estimate network savings.
+
 The first run begins copying immediately. On Linux and macOS, a large new
 directory tree gets a background count after 4,096 files. If the first run
 stopped without a total, the retry starts counting right away. This extra
@@ -46,7 +63,10 @@ platforms without the fast count. Use `--estimate` for a detailed pre-scan.
 
 The local repository cache retains completed counts across interruptions.
 A completed source walk without omissions records actual totals before
-the final uploads finish. Partial counts never replace a good inventory.
+the final uploads finish. On a live tree the count may differ from the
+earlier estimate. Once the source walk finishes, Sovrel stops projecting
+a scan ETA during the remaining uploads. A complete walk also updates
+the displayed totals. Partial counts never replace a good inventory.
 Changing sources or filters invalidates scoped estimates. A dry run leaves
 the inventory alone.
 
@@ -196,12 +216,24 @@ have a separate local key prefix. Older versions ignore these pages
 and can reread source files during the first scan after a downgrade.
 Original pages keep their 64 KiB validation limit. Snapshot formats
 and chunk boundaries are unchanged. When an insertion or deletion shifts later
-files, Sovrel can look up to eight pages in either direction. Each hit
+files, Sovrel retains eight pages in either direction. If at least half the
+batch is still missing after a full forward window, it probes up to eight
+more pages per batch, remembering the displacement within this directory.
+A probe never grants a cache hit on its own. Each hit
 must match the keyed absolute path and file stamp. Reuse requires a
 registered pack with its index present. Misses can fall back to older
 individual hints or a fresh read. Unchanged pages avoid re-encoding and
 SQLite writes. An empty file cache skips lookups for older records and
 still writes hints for the next run.
+
+After 128 overlay probes, the writer can index the keys of up to 4,096
+sparse changes in memory to avoid querying absent records. Larger or
+incomplete sets use the ordinary lookup. Matching overlays still require
+authentication and a match with the digest of the original page.
+During a slow transfer of a file of at least 32 MiB, a completed pack can
+also trigger a checkpoint after ten seconds when the transaction holds at
+most 4,096 new chunks. This saves verified work locally. Only a committed
+snapshot is a restore point.
 
 The writer keeps up to 16,384 recently verified chunk locations for
 manifest assembly and batched duplicate lookup. A location can be reused
@@ -242,6 +274,10 @@ conditional create and full authenticated readback are still mandatory.
 The transfer window compares payload rates in separate size bands for
 uploads and downloads. This helps avoid mistaking small objects for a drop
 in throughput. Errors and repeated slow transfers still reduce concurrency.
+After at least four healthy large-upload observations, the wait for a
+readback slot can shrink from two seconds to the measured transfer time
+for 4 MiB, with a 200 ms floor. After backoff, the conservative delay applies.
+The configured concurrency limit never increases.
 
 See the [local S3 comparison and reproduction steps](s3-throughput.md).
 
@@ -304,10 +340,10 @@ the remaining files. A failed sync stops the restore and leaves the
 restore marker in place. The next pack can be fetched while the current
 group is written. This shares the download limit and the verified cache.
 
-On Linux x64 and ARM64, a fresh restore can also publish whole
+On Linux x64 and ARM64, a restore can also publish whole
 directories on Btrfs, ext4, XFS and OverlayFS. This requires support for
 no-replace renames and private parent directories. The planner looks for
-at least two selected directories with 128 to 4,096 regular files each,
+at least two selected directories with 128 to 16,384 regular files each,
 up to 16 MiB per directory, without subdirectories or hard links.
 A directory can span up to four packs, including two original packs
 and two incremental packs. A writer that needs all four cache slots
@@ -315,11 +351,41 @@ gets exclusive access while publishing that directory. Normally two
 writers and read-ahead can run concurrently. With at least 65,536 files
 in eligible directories, four workers, four available CPUs, a 512 MiB memory budget
 and a descriptor limit of at least 1,024, four writers can work on
-independent directories. Each stages up to 128 files, keeping at most
-512 staged files across all writers. Directories with more
+independent directories. Each stages up to 128 files. On Btrfs this
+limits the number of files waiting on each sync batch. The exception
+is an ordered tree of single-chunk files averaging 512 bytes or less.
+On Btrfs these tiny files use two writers per directory, two directories
+at a time and up to 256 files per sync submission. Each file still
+requires its own successful sync. The directory is published only after all writers finish. At most
+512 staged file descriptors are open across all writers. During resume,
+only untouched directories qualify for grouping. Directories with more
 than four packs use the ordinary restore path. If the planned order
 would revisit an evicted pack, Sovrel falls back to grouping files
 by pack.
+
+When many small files are restored to Btrfs, per-transaction metadata
+reservations can accumulate across commands. On Linux x64 and ARM64
+Sovrel checks for this on ordered single-chunk trees of at least 65,536
+files averaging more than 512 bytes. It reads only the destination
+subvolume's `rsv_meta_pertrans` counter in sysfs. The counter describes
+quota reservations, so it can exceed the size of the restored data.
+
+On this path, if two batches take at least 100 ms each within one second,
+the four-writer path limits batches to 64 files and the last two writers
+share a lane for 500 ms. This state belongs to one restore. Normal capacity
+returns when the pressure clears.
+
+Sovrel can request an asynchronous Btrfs transaction commit when this
+counter reaches 16 GiB and a fraction of filesystem capacity. During a
+restore the threshold is one third of capacity. Sovrel checks at most
+once per 131,072 published files with at least 65,536 left. The CLI
+and desktop check again after a successful restore closes the repository
+and local records. This last check uses one quarter of capacity to leave
+room for subsequent writes. The request affects the whole Btrfs
+filesystem. It changes no settings and other writers can still wait for
+a transaction. Missing kernel support, inaccessible counters and denied
+requests leave scheduling to the kernel. Every mandatory sync and
+publication check still runs and failures still stop the restore.
 
 A file outside these directories can share a pack with the directory
 writers. For a single-chunk file, the writers retain a copy of just
@@ -387,7 +453,16 @@ The verifier checks committed manifests in pages. It validates file sizes,
 references, names and parent relationships, including those outside the
 daily restore sample. For a large index it processes one namespace at a
 time. It counts eligible files per page and can authenticate a page again
-to recover the daily sample. Full verification still reads every data pack.
+to recover the daily sample. The existing page readers check chunk
+sizes against the immutable catalog after authenticating and decoding
+each page. Name and parent checks run in manifest order. Full verification
+still reads every data pack.
+
+The reader recognizes sorted compact indexes with lowercase hexadecimal
+chunk IDs and positive decimal sizes. It checks each size, the entry count
+and the combined size. Other encodings use the existing JSON decoder
+and validation from the beginning of the index. The repository format
+is unchanged.
 
 Memory use grows with unique chunk IDs and paths. These changes do not
 give a fixed memory bound for a complete repository. The opt-in test below

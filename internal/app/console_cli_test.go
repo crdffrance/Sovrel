@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"sovrel.local/sovrel/internal/fleet"
@@ -135,6 +136,48 @@ func TestCLIReportRestoreAndInterruption(t *testing.T) {
 	if len(manualProjection(c, "test").Events) != 3 {
 		t.Fatal("modified original history")
 	}
+}
+
+func TestCLIProgressDuringBlockedWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		unblock := make(chan struct{})
+		got := make(chan int64, 4)
+		samples := &cliSamples{emit: func(st model.Stats) {
+			got <- st.ProcessedBytes
+			<-unblock
+		}}
+		samples.update(model.Stats{ProcessedBytes: 1})
+		if n := <-got; n != 1 {
+			t.Fatal(n)
+		}
+		for i := int64(2); i <= 128; i++ {
+			samples.update(model.Stats{ProcessedBytes: i})
+		}
+		time.Sleep(3 * time.Second)
+		if len(got) != 0 {
+			t.Fatal("concurrent writers")
+		}
+		unblock <- struct{}{}
+		if n := <-got; n != 128 {
+			t.Fatal(n)
+		}
+		samples.update(model.Stats{ProcessedBytes: 129})
+		done := make(chan struct{})
+		go func() { samples.stop(); close(done) }()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("stop returned during write")
+		default:
+		}
+		close(unblock)
+		<-done
+		samples.update(model.Stats{ProcessedBytes: 130})
+		time.Sleep(2 * time.Second)
+		if len(got) != 0 {
+			t.Fatal("late transfer replaced commit")
+		}
+	})
 }
 
 func TestCLIReportsLatestSampleBeforeIdle(t *testing.T) {

@@ -57,9 +57,13 @@ func TestHintDeltaSparseAndCompaction(t *testing.T) {
 	if e = c.tx.QueryRow("SELECT id FROM hint_deltas").Scan(&key); e != nil {
 		t.Fatal(e)
 	}
+	c.deltaProbes = 127
 	page, e := c.loadHints(t.Context(), f.vault, key)
 	if e != nil || bytes.Equal(page.raw, page.base) {
 		t.Fatal("missing overlay", e)
+	}
+	if c.deltaKeys == nil || !c.mayHaveDelta(key) || c.mayHaveDelta("missing") {
+		t.Fatal("incomplete sparse index")
 	}
 	replaced := bytes.Clone(page.base)
 	replaced[0] ^= 1
@@ -83,5 +87,24 @@ func TestHintDeltaSparseAndCompaction(t *testing.T) {
 	_, st := f.backup(t)
 	if st.SourceReadFiles != 0 {
 		t.Fatal(st)
+	}
+}
+
+func TestSparseDeltaIndexOverflowFallsBack(t *testing.T) {
+	f := setup(t)
+	c, err := openCache(t.Context(), f.store, f.vault, f.opt, &model.Stats{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	// This table contains intentionally invalid ciphertext. An incomplete
+	// negative lookup must never suppress the authentication error.
+	if _, err = c.tx.Exec("WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO hint_deltas SELECT printf('k%d', i),zeroblob(90),0 FROM n", maxDeltaKeys); err != nil {
+		t.Fatal(err)
+	}
+	c.hasDeltas = true
+	c.deltaProbes = 127
+	if _, err = c.overlay(t.Context(), f.vault, fmt.Sprintf("k%d", maxDeltaKeys), nil); err == nil || c.deltaKeys != nil {
+		t.Fatal("overflow did not fall back to authenticated lookup", err)
 	}
 }

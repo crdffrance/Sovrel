@@ -73,7 +73,8 @@ func RestoreDrill(ctx context.Context, s store.Store, v *vault.Vault, cache, hos
 func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id string, job model.Job, workers int, sql SQLDrill) (err error) {
 	// Exercise the same paged manifest and authenticated index lookup as
 	// a full restore. A drill must not assemble the manifest a second time.
-	snap, entries, err := readRestoreTree(ctx, s, v, id, workers, false, nil)
+	var ordered []string
+	snap, entries, err := walkCheckedTree(ctx, s, v, id, workers, false, nil, collectOrder(&ordered, ctx))
 	if err != nil {
 		return err
 	}
@@ -89,7 +90,7 @@ func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id stri
 	if err = privatefile.Restrict(dir, 0700); err != nil {
 		return err
 	}
-	return restoreEntries(ctx, s, v, snap, "", dir, func(string) bool { return true }, nil, entries, c, nil, workers, func(root *os.Root, outputs map[string]string) error {
+	return restoreEntries(ctx, s, v, snap, "", dir, func(string) bool { return true }, ordered, entries, c, nil, workers, func(root *os.Root, outputs map[string]string) error {
 		for path, e := range entries {
 			if e.Kind != "file" && e.Kind != "dir" {
 				continue

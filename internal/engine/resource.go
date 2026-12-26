@@ -48,10 +48,11 @@ func (c *cache) tuneCache(ctx context.Context, conn *sql.DB, now time.Time, memo
 }
 
 type resourceSample struct {
-	dev         string
-	at          time.Time
-	ticks       uint64
-	busySamples int
+	dev                        string
+	at                         time.Time
+	ticks                      uint64
+	busySamples                int
+	memoryPressure, ioPressure bool
 }
 
 func (r *resourceSample) activity(now time.Time, ticks uint64) int64 {
@@ -88,6 +89,21 @@ func (r *resourceSample) sustainedBusy(busy int64) bool {
 	return r.busySamples >= 2
 }
 
+func payloadBudget(previous int64, workers int, available uint64, pressure bool) int64 {
+	// Limit uncompressed queued content, leaving room for encryption,
+	// compression, verification, OS caches and other plans. Always allow
+	// a single pack, even if its final chunk crosses the target size.
+	const perPack = targetPack + maxChunk
+	limit := int64(max(1, min(workers, int(available/(96<<20))))) * perPack
+	if pressure {
+		return perPack
+	}
+	if previous > 0 {
+		return min(limit, previous+perPack)
+	}
+	return limit
+}
+
 // The writer owns sampling. No probing the source volume, benchmark writes
 // or timers per file. A slow read batch is a portable backpressure signal.
 func (b *writer) sampleResources() {
@@ -98,6 +114,9 @@ func (b *writer) sampleResources() {
 	budget := parallel.MemoryBudget()
 	load, busy := b.activity.sample(now, b.opt.CacheDir)
 	b.stats.DiskBusyPercent = busy
+	b.stats.MemoryPressure = b.activity.memoryPressure || budget < 128<<20
+	b.stats.IOPressure = b.activity.ioPressure
+	b.packBudget = payloadBudget(b.packBudget, cap(b.packResults), budget, b.stats.MemoryPressure)
 	limit := readerLimit(cap(b.packResults), runtime.GOMAXPROCS(0), budget)
 	saturated := b.activity.sustainedBusy(busy)
 	b.readers = adjustReaders(b.readers, limit, b.slowRead || saturated, load)
