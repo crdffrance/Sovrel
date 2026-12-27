@@ -23,6 +23,8 @@ func TestThousandsOfFilesRoundTrip(t *testing.T) {
 	// Keep the full-volume run opt-in for machines with limited disk space.
 	directories := 32
 	switch os.Getenv("SOVREL_STRESS_TEST") {
+	case "10000":
+		directories = 100
 	case "200000":
 		directories = 2000
 	case "1":
@@ -108,6 +110,48 @@ func TestThousandsOfFilesRoundTrip(t *testing.T) {
 	run("init")
 	run("backup", "files", "--path", source, "--exclude", "volatile,**/*.tmp", "--concurrent", "8")
 	firstID := latestID()
+	history := DesktopHistory{ConfigPath: configFile}.WithSearchIndex()
+	var cursor RestoreCursor
+	seen := map[string]bool{}
+	for {
+		current, e := history.BrowseWindow(t.Context(), firstID, "", cursor)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, item := range current.Entries {
+			if seen[item.Path] {
+				t.Fatalf("duplicate %q", item.Path)
+			}
+			seen[item.Path] = true
+		}
+		if !current.More {
+			break
+		}
+		if current.Next == cursor {
+			t.Fatal("cursor did not advance")
+		}
+		cursor = current.Next
+	}
+	all, e := history.Entries(t.Context(), firstID)
+	if e != nil || len(seen) != len(all) {
+		t.Fatal(e, len(seen), len(all))
+	}
+	for _, item := range all {
+		if !seen[item.Path] {
+			t.Fatal("missing", item.Path)
+		}
+	}
+	for _, search := range []string{"not-a-real-name-x", "F049.txt", "f049.TXT"} {
+		filtered, e := history.BrowseWindow(t.Context(), firstID, search, RestoreCursor{})
+		want := directories
+		if search == "not-a-real-name-x" {
+			want = 0
+		}
+		if e != nil || len(filtered.Entries) != want {
+			t.Fatal(e, search, len(filtered.Entries), want)
+		}
+	}
+
 	firstExpected := make(map[string]string, len(expected))
 	for name, value := range expected {
 		firstExpected[name] = value

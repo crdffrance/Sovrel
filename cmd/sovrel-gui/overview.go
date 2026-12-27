@@ -46,6 +46,7 @@ func rollup(days []app.DaySummary, now time.Time, n int) (app.DaySummary, []int6
 		total.Verified += d.Verified
 		total.UploadTime += d.UploadTime
 		total.Partial += d.Partial
+		total.Informational += d.Informational
 		total.Failed += d.Failed
 		total.Uploaded += d.Uploaded
 		total.Compressed += d.Compressed
@@ -144,6 +145,12 @@ func (u *desktopUI) showOverview() {
 						body.Add(accentLabel(caption(tr("Emergency hold active")), theme.ColorNameError))
 					}
 					body.Add(caption(tr("Restore points") + " · " + fmt.Sprint(total.Points) + "   /   " + tr("Partial") + " · " + fmt.Sprint(total.Partial)))
+					if total.Informational > 0 {
+						body.Add(caption(tr("Including transient omissions only") + " · " + fmt.Sprint(total.Informational)))
+					}
+					if total.Logical > 0 {
+						body.Add(caption(tr("Reused") + " · " + fmt.Sprintf("%.1f%%", 100*float64(total.Reused)/float64(total.Logical))))
+					}
 					body.Add(caption(tr("Uploaded") + " · " + displayBytes(total.Uploaded) + "    " + tr("Reused") + " · " + displayBytes(total.Reused) + "    " + tr("Compression savings") + " · " + displayBytes(total.Compressed)))
 					if len(i.Tests) > 0 {
 						test := i.Tests[0]

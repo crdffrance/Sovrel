@@ -1,8 +1,10 @@
 package maint
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
+	"hash/maphash"
 )
 
 // Compact the authenticated index once. Keep the entire binary chunk ID,
@@ -14,7 +16,21 @@ type packCopy struct {
 	key     chunkID
 	ordinal uint32
 }
+
+// Dense restores already own every complete digest and size in immutable
+// folder slices. Store integer coordinates instead of millions of GC
+// pointers. A short tag can reject a probe, never confirm one. Only authenticated indexes set ordinalPlusOne.
+// Missing hints, long probe chains and unrelated chunks use the normal map.
+type denseBucket struct {
+	directoryPlusOne uint32
+	row, tag         uint16
+	ordinalPlusOne   uint32
+}
+
 type compactIndex struct {
+	dense    []denseBucket
+	groups   [][]denseFile
+	seed     maphash.Seed
 	slots    map[chunkID]packSlot
 	copies   map[packCopy]struct{}
 	ordinals map[string]uint32
@@ -48,6 +64,68 @@ func decodeChunk(id string) (key chunkID, ok bool) {
 	return key, digits < 256
 }
 
+func (x *compactIndex) bindDense(ctx context.Context, d *denseTree) error {
+	// Limit temporary storage to the actual, decoded record count. No
+	// allocations based on a claimed count from the manifest header.
+	x.seed = maphash.MakeSeed()
+	x.dense = make([]denseBucket, d.count+d.count/2)
+	x.groups = make([][]denseFile, 0, len(d.order))
+	for _, dir := range d.order {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rows := d.folders[dir].files
+		if len(rows) > maxDenseFiles {
+			return fmt.Errorf("invalid dense directory size")
+		}
+		x.groups = append(x.groups, rows)
+		for i := range rows {
+			slot := x.bucket(rows[i].id)
+			if slot != nil && slot.directoryPlusOne == 0 {
+				slot.directoryPlusOne = uint32(len(x.groups))
+				slot.row = uint16(i)
+				slot.tag = chunkTag(rows[i].id)
+			}
+		}
+	}
+	return nil
+}
+
+func chunkTag(key chunkID) uint16 { return uint16(key[0])<<8 | uint16(key[1]) }
+
+func (x *compactIndex) fileAt(b *denseBucket) *denseFile {
+	return &x.groups[b.directoryPlusOne-1][b.row]
+}
+
+func (x *compactIndex) bucket(key chunkID) *denseBucket {
+	if len(x.dense) == 0 {
+		return nil
+	}
+	i := int(maphash.Bytes(x.seed, key[:]) % uint64(len(x.dense)))
+	for range 24 {
+		s := &x.dense[i]
+		if s.directoryPlusOne == 0 || s.tag == chunkTag(key) && x.fileAt(s).id == key {
+			return s
+		}
+		i++
+		if i == len(x.dense) {
+			i = 0
+		}
+	}
+	return nil
+}
+
+func (x *compactIndex) lookup(key chunkID) (packSlot, bool) {
+	if b := x.bucket(key); b != nil && b.directoryPlusOne != 0 {
+		if b.ordinalPlusOne == 0 {
+			return packSlot{}, false
+		}
+		return packSlot{b.ordinalPlusOne - 1, x.fileAt(b).size}, true
+	}
+	slot, ok := x.slots[key]
+	return slot, ok
+}
+
 func (x *compactIndex) add(id string, m map[string]int64) error {
 	n := uint32(len(x.packs))
 	x.packs = append(x.packs, id)
@@ -58,7 +136,22 @@ func (x *compactIndex) add(id string, m map[string]int64) error {
 		if !ok || size <= 0 || size > 1<<32-1 {
 			return fmt.Errorf("invalid index entry for pack %s", id)
 		}
-		if old, ok := x.slots[key]; ok {
+		b := x.bucket(key)
+		var old packSlot
+		if b != nil && b.directoryPlusOne != 0 {
+			if uint32(size) != x.fileAt(b).size {
+				return fmt.Errorf("conflicting sizes for chunk %s", chunk)
+			}
+			old, ok = packSlot{b.ordinalPlusOne - 1, x.fileAt(b).size}, b.ordinalPlusOne != 0
+			b.ordinalPlusOne = n + 1
+		} else {
+			old, ok = x.slots[key]
+			if x.slots == nil {
+				x.slots = make(map[chunkID]packSlot)
+			}
+			x.slots[key] = packSlot{n, uint32(size)}
+		}
+		if ok {
 			if old.size != uint32(size) {
 				return fmt.Errorf("conflicting sizes for chunk %s", chunk)
 			}
@@ -67,7 +160,6 @@ func (x *compactIndex) add(id string, m map[string]int64) error {
 			}
 			x.copies[packCopy{key, old.ordinal}] = struct{}{}
 		}
-		x.slots[key] = packSlot{n, uint32(size)}
 	}
 	return nil
 }
@@ -81,7 +173,7 @@ func (x *compactIndex) check(id string, data map[string][]byte) error {
 	}
 	for chunk, body := range data {
 		key, valid := decodeChunk(chunk)
-		slot, ok := x.slots[key]
+		slot, ok := x.lookup(key)
 		if slot.ordinal != n {
 			_, ok = x.copies[packCopy{key, n}]
 		}
@@ -96,7 +188,7 @@ func (c *catalog) findKey(key chunkID) (location, bool) {
 		loc, ok := c.chunks[hex.EncodeToString(key[:])]
 		return loc, ok
 	}
-	slot, ok := c.compact.slots[key]
+	slot, ok := c.compact.lookup(key)
 	if !ok {
 		return location{}, false
 	}
@@ -109,7 +201,7 @@ func (c *catalog) find(id string) (location, bool) {
 		return loc, ok
 	}
 	key, valid := decodeChunk(id)
-	slot, ok := c.compact.slots[key]
+	slot, ok := c.compact.lookup(key)
 	if !valid || !ok {
 		return location{}, false
 	}

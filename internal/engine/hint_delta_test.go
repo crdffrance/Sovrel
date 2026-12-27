@@ -65,6 +65,12 @@ func TestHintDeltaSparseAndCompaction(t *testing.T) {
 	if c.deltaKeys == nil || !c.mayHaveDelta(key) || c.mayHaveDelta("missing") {
 		t.Fatal("incomplete sparse index")
 	}
+	// Exercise dense lookup with and without a matching overlay.
+	c.deltaKeys = nil
+	joined, err := c.loadHints(t.Context(), f.vault, key)
+	if err != nil || !bytes.Equal(joined.raw, page.raw) {
+		t.Fatal("joined overlay", err)
+	}
 	replaced := bytes.Clone(page.base)
 	replaced[0] ^= 1
 	if raw, e := c.overlay(t.Context(), f.vault, key, replaced); e != nil || !bytes.Equal(raw, replaced) {
@@ -75,6 +81,19 @@ func TestHintDeltaSparseAndCompaction(t *testing.T) {
 	}
 	if _, e = c.loadHints(t.Context(), f.vault, key); e == nil {
 		t.Fatal("accepted corrupt delta")
+	}
+	if _, e = c.tx.Exec("UPDATE hint_deltas SET entry=zeroblob(65536)"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = c.loadHints(t.Context(), f.vault, key); e == nil {
+		t.Fatal("oversized delta silently ignored")
+	}
+	if _, e = c.tx.Exec("DELETE FROM hint_deltas"); e != nil {
+		t.Fatal(e)
+	}
+	joined, err = c.loadHints(t.Context(), f.vault, key)
+	if err != nil || !bytes.Equal(joined.raw, page.base) {
+		t.Fatal("missing overlay", err)
 	}
 	c.close() // Roll back the injected corruption.
 	for i := range 50 {

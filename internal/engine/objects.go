@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,26 @@ const (
 
 var codecs sync.Once
 var fastEncoder, balancedEncoder *zstd.Encoder
+
+// Short matches dominate repeated file records. Keep the existing zstd
+// wire codec, independent of payload compression or the user's profiles.
+const pageCompression = "manifest-auto"
+
+const widePageCompression = "manifest-auto-wide"
+const indexCompression = "index-auto"
+
+// A short history fits the highly repetitive sorted hex records. The
+// on-disk codec remains zstd, independent of the payload compression mode.
+var indexEncoder = sync.OnceValues(func() (*zstd.Encoder, error) {
+	return zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(2), zstd.WithWindowSize(8<<10))
+})
+
+var widePageEncoder = sync.OnceValues(func() (*zstd.Encoder, error) {
+	return zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(2), zstd.WithWindowSize(64<<10))
+})
+var pageEncoder = sync.OnceValues(func() (*zstd.Encoder, error) {
+	return zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(2), zstd.WithWindowSize(32<<10))
+})
 var balancedOnce sync.Once
 var balancedErr error
 var decoder *zstd.Decoder
@@ -101,6 +122,19 @@ func frameInto(dst, data []byte, profile string) ([]byte, int, error) {
 	var encoded []byte
 	if profile != "off" && len(data) > 32 && !(profile == "auto" && (compressedMedia(data) || highEntropy(data))) {
 		encoder := fastEncoder
+		if profile == pageCompression || profile == widePageCompression || profile == indexCompression {
+			var err error
+			get := pageEncoder
+			if profile == widePageCompression {
+				get = widePageEncoder
+			} else if profile == indexCompression {
+				get = indexEncoder
+			}
+			encoder, err = get()
+			if err != nil {
+				return nil, 0, err
+			}
+		}
 		if profile == "balanced" {
 			balancedOnce.Do(func() {
 				balancedEncoder, balancedErr = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderConcurrency(2))
@@ -113,6 +147,9 @@ func frameInto(dst, data []byte, profile string) ([]byte, int, error) {
 		// Reserve the framing bytes in the compressor's destination. Avoid
 		// allocating an input-sized output and copying the compressed result.
 		capacity := min(len(data)+32, min(512<<10, max(512, len(data)/4)))
+		if profile == indexCompression {
+			capacity = len(data)/2 + 1024
+		}
 		if cap(dst) < headerSize+capacity {
 			dst = make([]byte, headerSize, headerSize+capacity)
 		}
@@ -264,11 +301,18 @@ func putChecked(ctx context.Context, s store.Store, v *vault.Vault, key string, 
 	return uploaded, n, nil
 }
 
-func encodePack(v *vault.Vault, chunks map[string][]byte, profile string) (pack []byte, index map[string]int64, saved int64, err error) {
+func encodePack(v *vault.Vault, chunks map[string][]byte, profile string) ([]byte, map[string]int64, int64, error) {
+	return encodePackIndex(v, chunks, profile, nil)
+}
+
+func encodePackIndex(v *vault.Vault, chunks map[string][]byte, profile string, ordered *[]string) (pack []byte, index map[string]int64, saved int64, err error) {
 	if len(chunks) == 0 || len(chunks) > maxItems {
 		return nil, nil, 0, errors.New("invalid pack chunk count")
 	}
 	ids := slices.Sorted(maps.Keys(chunks))
+	if ordered != nil {
+		*ordered = ids
+	}
 	// Reserve bounded space for the raw payload and per-chunk headers.
 	rawSize := 4 + 41*len(ids)
 	for _, b := range chunks {
@@ -353,9 +397,28 @@ func parsePack(v *vault.Vault, data []byte, id string) (map[string][]byte, error
 	return out, nil
 }
 
+// encodePackIndex has already validated each 64-character lowercase
+// hex key and sorted the keys to construct the pack. Reuse that ordering
+// to produce exactly json.Marshal(index) without reflection or a second sort.
+func orderedIndex(ids []string, index map[string]int64) []byte {
+	buf := make([]byte, 1, 2+len(ids)*76)
+	buf[0] = '{'
+	for i, id := range ids {
+		if i != 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, '"')
+		buf = append(buf, id...)
+		buf = append(buf, '"', ':')
+		buf = strconv.AppendInt(buf, index[id], 10)
+	}
+	return append(buf, '}')
+}
+
 func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte, profile string, stats *model.Stats) (string, map[string]int64, error) {
 	stop := recordSpan(s, "pack_encode_compress")
-	pack, index, saved, e := encodePack(v, chunks, profile)
+	var ids []string
+	pack, index, saved, e := encodePackIndex(v, chunks, profile, &ids)
 	stop()
 	if e != nil {
 		return "", nil, e
@@ -372,11 +435,12 @@ func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[st
 	if _, e = parsePack(v, pack, id); e != nil {
 		return "", nil, e
 	}
-	b, e := json.Marshal(index)
-	if e != nil {
-		return "", nil, e
+	b := orderedIndex(ids, index)
+	codec := "auto"
+	if len(b) >= 128<<10 {
+		codec = indexCompression
 	}
-	enc, _, e := frame(b, "auto")
+	enc, _, e := frame(b, codec)
 	if e != nil {
 		return "", nil, e
 	}

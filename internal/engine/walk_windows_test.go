@@ -3,6 +3,8 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,5 +71,42 @@ func TestWindowsBackupDirectoryJunctions(t *testing.T) {
 	}
 	if len(warnings) != 2 || !strings.Contains(strings.Join(warnings, "\n"), windowsDirectoryJunction) {
 		t.Fatalf("expected two junction exclusion messages: %v", warnings)
+	}
+}
+
+func TestWindowsDirectoryTimestampFromHandle(t *testing.T) {
+	base := t.TempDir()
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir("child", 0700); err != nil {
+		t.Fatal(err)
+	}
+	original, err := root.Lstat("child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := sourceInfo(root, "child", fs.FileInfoToDirEntry(original))
+	want := original.ModTime().Add(-3 * time.Millisecond)
+	if err := root.Chtimes("child", want, want); err != nil {
+		t.Fatal(err)
+	}
+	info, err := lookup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(want) {
+		t.Fatalf("got %v, want %v", info.ModTime(), want)
+	}
+	if err := root.Remove("child"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("child", []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lookup(); !errors.Is(err, errSourceChanged) {
+		t.Fatalf("directory replaced by file: %v", err)
 	}
 }

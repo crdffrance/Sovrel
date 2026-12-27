@@ -93,3 +93,27 @@ func TestMembershipShrinksWithinSQLiteBudgetBand(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamedFilePageBudget(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, tc := range []struct {
+		stream bool
+		memory uint64
+		want   int
+	}{
+		{true, 0, 1024}, {true, 512 << 20, 16 << 10}, {true, 4 << 30, 32 << 10}, {true, 8 << 30, 64 << 10}, {false, 4 << 30, 128 << 10},
+	} {
+		c := cache{streamFiles: tc.stream}
+		if err := c.tuneCache(t.Context(), db, time.Now(), tc.memory); err != nil {
+			t.Fatal(err)
+		}
+		var size int
+		if err := db.QueryRow("PRAGMA cache_size").Scan(&size); err != nil || size != -tc.want || c.cacheBudget != tc.want {
+			t.Fatal(tc, size, err)
+		}
+	}
+}

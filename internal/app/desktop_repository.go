@@ -178,6 +178,7 @@ func TestDesktopDestination(ctx context.Context, request DesktopSetup) error {
 // DesktopHistory accesses either a configured plan or an offline recovery kit.
 // Open a fresh connection per request so navigating away can cancel its reads.
 type DesktopHistory struct {
+	index       *browseIndex
 	readOnly    bool
 	FromReplica bool
 	ConfigPath  string
@@ -331,7 +332,7 @@ func (h DesktopHistory) SearchRestoreFiles(ctx context.Context, query string, li
 	if query == "" {
 		return nil, errors.New("enter a file name to search")
 	}
-	return h.searchFiles(ctx, limit, nil, func(name string) bool {
+	return h.searchFiltered(ctx, limit, nil, query, func(name string) bool {
 		return strings.Contains(RestoreSearchText(name), query)
 	})
 }
@@ -348,10 +349,13 @@ func (h DesktopHistory) FileVersions(ctx context.Context, point model.Snapshot, 
 	if path == "" {
 		return nil, errors.New("enter a file name to search")
 	}
-	return h.searchFiles(ctx, 250, &point, func(name string) bool { return name == path })
+	return h.searchFiltered(ctx, 250, &point, RestoreSearchText(path), func(name string) bool { return name == path })
 }
 
 func (h DesktopHistory) searchFiles(ctx context.Context, limit int, scope *model.Snapshot, match func(string) bool) ([]RestoreSearchResult, error) {
+	return h.searchFiltered(ctx, limit, scope, "", match)
+}
+func (h DesktopHistory) searchFiltered(ctx context.Context, limit int, scope *model.Snapshot, key string, match func(string) bool) ([]RestoreSearchResult, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 250
 	}
@@ -373,7 +377,7 @@ func (h DesktopHistory) searchFiles(ctx context.Context, limit int, scope *model
 		if scope != nil && (points[i].Host != scope.Host || points[i].Job != scope.Job) {
 			continue
 		}
-		err := engine.VisitSnapshotEntries(ctx, s, v, points[i].ID, func(entries []model.Entry) error {
+		err := h.browse(ctx, s, v, points[i].ID, 0, key, func(entries []model.Entry, _ int, _ bool) error {
 			for _, entry := range entries {
 				if (entry.Kind != "file" && entry.Kind != "hardlink") || !match(entry.Path) {
 					continue
@@ -564,4 +568,62 @@ func (h DesktopHistory) restoreOfflineWithLog(ctx context.Context, id string, pa
 		s = transfers
 	}
 	return maint.RestorePathsWithProgress(ctx, s, v, id, paths, destination, "", observeRestore(ctx, journal))
+}
+
+// RestoreCursor addresses a display window in one immutable restore point.
+// A legacy single-manifest repository can also be sliced by row.
+type RestoreCursor struct{ Page, Row int }
+type RestoreWindow struct {
+	Entries []RestoreEntry
+	Next    RestoreCursor
+	More    bool
+}
+
+const restoreWindowSize = 4096
+
+var errWindowFull = errors.New("browse window full")
+
+func (w *RestoreWindow) take(ctx context.Context, page []model.Entry, index, offset int, last bool, needle string) error {
+	if offset < 0 || offset > len(page) {
+		return errors.New("invalid restore cursor")
+	}
+	for j := offset; j < len(page); j++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		e := page[j]
+		if needle != "" && !strings.Contains(RestoreSearchText(e.Path), needle) {
+			continue
+		}
+		w.Entries = append(w.Entries, RestoreEntry{Path: e.Path, Kind: e.Kind, Size: e.Size})
+		if len(w.Entries) == restoreWindowSize {
+			w.Next = RestoreCursor{index, j + 1}
+			if j+1 == len(page) {
+				w.Next = RestoreCursor{index + 1, 0}
+			}
+			w.More = !last || j+1 < len(page)
+			return errWindowFull
+		}
+	}
+	return nil
+}
+func (h DesktopHistory) BrowseWindow(ctx context.Context, id, filter string, start RestoreCursor) (RestoreWindow, error) {
+	var w RestoreWindow
+	s, v, _, close, err := h.open(ctx)
+	if err != nil {
+		return w, err
+	}
+	defer close()
+	needle := RestoreSearchText(strings.TrimSpace(filter))
+	err = h.browse(ctx, s, v, id, start.Page, needle, func(page []model.Entry, index int, last bool) error {
+		offset := 0
+		if index == start.Page {
+			offset = start.Row
+		}
+		return w.take(ctx, page, index, offset, last, needle)
+	})
+	if err != nil && !errors.Is(err, errWindowFull) {
+		return RestoreWindow{}, err
+	}
+	return w, ctx.Err()
 }

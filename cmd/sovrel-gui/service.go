@@ -189,7 +189,11 @@ func (s *Service) runAt(ctx context.Context, config string, args ...string) (str
 			switch args[0] {
 			case "backup":
 				category, title = "backup-failure", "Backup failed"
-				if _, partial := err.(app.PartialBackupError); partial {
+				if omitted, partial := err.(app.PartialBackupError); partial {
+					// The UI will issue a single success notification with the count.
+					if omitted.Informational() {
+						return result, err
+					}
 					title = "Partial backup saved"
 				}
 			case "restore":

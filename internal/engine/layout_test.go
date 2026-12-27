@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -67,5 +68,78 @@ func TestRemoteLayoutInsertion(t *testing.T) {
 		if err != nil || entries != count+i {
 			t.Fatal(err, entries)
 		}
+	}
+}
+
+func TestDirectoryPlacementAfterTailDeletion(t *testing.T) {
+	b := writer{layout: &pagePlacement{}}
+	b.snap.Entries = make([]model.Entry, entriesPerPage*7/8)
+	b.snap.Entries[len(b.snap.Entries)-1].Path = "docs/a/z"
+	if !b.beforeDirectory("docs/b") {
+		t.Fatal("no directory cut")
+	}
+	old := b.layout.next
+	b.layout = &pagePlacement{previous: map[[16]byte]bool{old.Ends[0]: true}, directories: map[[16]byte]bool{old.Directories[0]: true}}
+	b.snap.Entries = b.snap.Entries[:len(b.snap.Entries)-1]
+	if b.beforeDirectory("docs/other") || !b.beforeDirectory("docs/b") {
+		t.Fatal("lost start after deletion")
+	}
+	b.snap.Entries = nil
+	if b.beforeDirectory("docs/b") || len(b.layout.next.Directories) != 2 {
+		t.Fatal("lost adjacent boundary")
+	}
+	b.snap.Entries = make([]model.Entry, 3)
+	if b.beforeDirectory("docs/b") {
+		t.Fatal("fragmented short page")
+	}
+}
+
+func TestRemoteLayoutDeletedBoundary(t *testing.T) {
+	if testing.Short() {
+		t.Skip("multi-page tree")
+	}
+	f := setup(t)
+	f.store = &remoteLayoutStore{&pageHintStore{indexBenchStore: &indexBenchStore{objects: map[string][]byte{}}}}
+	f.opt.StreamManifest = true
+	f.opt.Workers = 4
+	for _, dir := range []string{"a", "b", "c", "d", "e"} {
+		for i := range 3650 {
+			name := fmt.Sprintf("%s/%04d", dir, i)
+			write(t, filepath.Join(f.source, name), []byte(name))
+		}
+	}
+	first, _ := f.backup(t)
+	same, _ := f.backup(t)
+	if len(first.Pages) != 3 || !slices.Equal(first.Pages, same.Pages) {
+		t.Fatal("unstable placement")
+	}
+	if err := os.Remove(filepath.Join(f.source, "b", "3649")); err != nil {
+		t.Fatal(err)
+	}
+	next, st := f.backup(t)
+	if len(next.Pages) != 3 || next.Pages[0] == first.Pages[0] || !slices.Equal(first.Pages[1:], next.Pages[1:]) {
+		t.Fatalf("unrelated directory pages rewritten %v %v", first.Pages, next.Pages)
+	}
+	t.Logf("boundary deletion uploaded %d metadata bytes", st.MetadataBytes)
+}
+
+func TestRemoteLayoutResyncAfterLargeInsertion(t *testing.T) {
+	b := writer{layout: &pagePlacement{}}
+	b.snap.Entries = make([]model.Entry, entriesPerPage)
+	if !b.beforeDirectory("b") {
+		t.Fatal("missing cold cut")
+	}
+	p := b.layout.next
+	b.layout = &pagePlacement{previous: map[[16]byte]bool{p.Ends[0]: true}, directories: map[[16]byte]bool{p.Directories[0]: true}}
+	if !b.endPage("unexpected-end") {
+		t.Fatal("page did not overflow")
+	}
+	b.snap.Entries = b.snap.Entries[:entriesPerPage/8-1]
+	if b.beforeDirectory("b") {
+		t.Fatal("tiny fragment")
+	}
+	b.snap.Entries = b.snap.Entries[:entriesPerPage/8]
+	if b.beforeDirectory("a") || !b.beforeDirectory("b") || b.beforeDirectory("b") {
+		t.Fatal("expected one recovery cut")
 	}
 }

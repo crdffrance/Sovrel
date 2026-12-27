@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,11 +24,16 @@ BUCKET = "sovrelfixture"
 CLI = "/usr/local/bin/bench-cli"
 ACCESS = "snaperfixture"
 SECRET = "disposableFixture001"
-STAGES = ("initial", "unchanged", "changed-1pct", "retouched")
+
+
+def stages(percent):
+    return ("initial", "unchanged", f"changed-{percent}pct", "retouched")
 
 
 class Tree:
-    def __init__(self, mixed, loose, tiny):
+    def __init__(self, mixed, loose, tiny, percent):
+        self.percent = percent
+        self.stride = 100 // percent
         self.mixed, self.loose, self.tiny = mixed, loose, tiny
         self.width = 4032 if tiny else 512
 
@@ -56,12 +62,14 @@ def run(argv):
         if child.returncode:
             raise RuntimeError(f"{argv[:2]} failed ({child.returncode}): {text[-1200:]}")
     return text, {"seconds": round(elapsed, 6), "cpu_seconds": round(usage.ru_utime + usage.ru_stime, 6),
-                  "peak_rss_kib": usage.ru_maxrss}
+                  "peak_rss_kib": usage.ru_maxrss, "input_blocks": usage.ru_inblock,
+                  "output_blocks": usage.ru_oublock, "major_faults": usage.ru_majflt}
 
 
-def configure(root, snaper, workers):
-    source = root / "files"
-    source.mkdir()
+def configure(root, snaper, workers, source=None):
+    if source is None:
+        source = root / "files"
+        source.mkdir()
     secret = root / "key"
     if snaper:
         secret.write_text(secrets.token_hex(16))
@@ -146,7 +154,7 @@ def verify_tree(root, count, changed, tree):
         if target.is_symlink() or not target.is_file():
             raise RuntimeError(f"Missing regular file {i}")
         data = target.read_bytes()
-        if data != tree.payload(i, changed and i % 100 == 0):
+        if data != tree.payload(i, changed and i % tree.stride == 0):
             raise RuntimeError(f"Incorrect restored bytes for file {i}")
         digest.update(data)
     return digest.hexdigest()
@@ -168,13 +176,17 @@ def fixture(product, count, workers, restore_mode, tree):
     fs = subprocess.check_output(["stat", "-f", "-c", "%T", "/tmp"], text=True).strip()
     root = Path(tempfile.mkdtemp(dir="/tmp"))
     os.environ.update(HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"))
+    stages_here = stages(tree.percent)
+    if restore_mode == "reclaim":
+        stages_here = stages_here[:3]
+    changed = stages_here[2]
     snaper = product == "snaper"
     version = run([CLI, "--version" if snaper else "version"])[0].strip()
     backup, restore = configure(root, snaper, workers)
     source = root / "files"
     if tree.tiny:
         disk = os.statvfs(root)
-        copies = 2 if restore_mode == "changed-only" else 1 + len(STAGES)
+        copies = 1 if restore_mode == "reclaim" else 2 if restore_mode == "changed-only" else 1 + len(stages_here)
         if disk.f_bavail * disk.f_frsize < count * copies * 6000:
             raise RuntimeError("Insufficient space for generated files and restores")
         print(f"{product}: generating {count} files", file=sys.stderr, flush=True)
@@ -183,12 +195,12 @@ def fixture(product, count, workers, restore_mode, tree):
         if i % tree.width == 0:
             file.parent.mkdir()
         file.write_bytes(tree.payload(i, False))
-    for stage in STAGES:
+    for stage in stages_here:
         if stage != "initial":
             # Snaper's snapshot labels have one-second resolution.
             time.sleep(1.1)
-        if stage == "changed-1pct":
-            for i in range(0, count, 100):
+        if stage == changed:
+            for i in range(0, count, tree.stride):
                 (source / tree.relative(i)).write_bytes(tree.payload(i, True))
         if stage == "retouched":
             for i in range(count):
@@ -210,21 +222,34 @@ def fixture(product, count, workers, restore_mode, tree):
             row["loose_files"] = True
         if tree.mixed:
             row["mixed"] = True
-        if restore_mode == "changed-only" and stage != "changed-1pct":
+        if restore_mode in ("changed-only", "reclaim") and stage != changed:
             print(json.dumps(row), flush=True)
             continue
+        if restore_mode == "reclaim":
+            # Only the deterministic synthetic tree in our private temporary volume.
+            # Reconstruct the expected payload from its ordinal after restoring.
+            if not tree.tiny or not shutil.rmtree.avoids_symlink_attacks or source.parent != root or source.is_symlink():
+                raise RuntimeError("Unexpected fixture")
+            print(f"{product}: releasing generated source", file=sys.stderr, flush=True)
+            shutil.rmtree(source)
+            disk = os.statvfs(root)
+            if disk.f_bavail * disk.f_frsize < count * 6000:
+                raise RuntimeError("Insufficient space for restore")
         destination = root / ("restore-" + stage)
         if tree.tiny:
             print(f"{product}: restoring {count} files", file=sys.stderr, flush=True)
-        _, restoring = run([*restore, str(destination)])
+        restore_log, restoring = run([*restore, str(destination)])
+        if os.getenv("SOVREL_DEBUG") == "1" and not snaper:
+            restoring["diagnostics"] = [line for line in restore_log.splitlines()
+                                        if "Restore timing:" in line or "Restore work (" in line]
         if tree.tiny:
             print(f"{product}: checking all restored paths and bytes", file=sys.stderr, flush=True)
         if not snaper:
             if [p.name for p in destination.iterdir()] != ["files"]:
                 raise RuntimeError("Unexpected entries outside the restored source")
             destination /= "files"
-        digest = verify_tree(destination, count, stage in ("changed-1pct", "retouched"), tree)
-        if stage == "changed-1pct":
+        digest = verify_tree(destination, count, stage in (changed, "retouched"), tree)
+        if stage == changed:
             selected = root / "selected"
             name = tree.relative(0)
             selection = ["--include", str(name)] if snaper else ["--path", "files/" + str(name)]
@@ -234,11 +259,18 @@ def fixture(product, count, workers, restore_mode, tree):
             if actual != [expected] or expected.is_symlink() or expected.read_bytes() != tree.payload(0, True):
                 raise RuntimeError(f"Invalid selective restore: expected {expected}, found {actual[:3]}")
             restoring["selective"] = selective
+            if not snaper:
+                _, restoring["full_verify"] = run([CLI, "--config", str(root / "config.yaml"),
+                                                    "verify", "--full", "--workers", str(workers)])
         row.update(restore=restoring, restored_sha256=digest)
         print(json.dumps(row), flush=True)
 
 
-def trial(product, path, count, workers, restore_mode, mixed, volume, loose, tiny):
+def trial(product, path, count, workers, restore_mode, mixed, volume, loose, tiny, percent, diagnostics):
+    stages_here = stages(percent)
+    if restore_mode == "reclaim":
+        stages_here = stages_here[:3]
+    changed = stages_here[2]
     options = ["docker", "run", "--pull=never", "--rm", "--memory=4g" if tiny else "--memory=2g", "--cpus=2",
                "--pids-limit=512", "--security-opt=no-new-privileges"]
     server = subprocess.check_output([
@@ -248,17 +280,20 @@ def trial(product, path, count, workers, restore_mode, mixed, volume, loose, tin
         # No host ports, source trees or credentials. Docker removes the
         # anonymous disk volume with the client. Never mount a named volume.
         scratch = ["--mount", "type=volume,dst=/tmp"] if volume else []
-        cmd = [*options, *scratch, "--network=container:" + server, "--user=65534:65534", "--cap-drop=ALL",
+        debug = ["-e", "SOVREL_DEBUG=1"] if diagnostics and product != "snaper" else []
+        cmd = [*options, *debug, *scratch, "--network=container:" + server, "--user=65534:65534", "--cap-drop=ALL",
                "--workdir=/tmp", "--mount", f"type=bind,src={path},dst={CLI},readonly", "-i", CLIENT,
-               "timeout", "45m", "python3", "-I", "-u", "-", "--fixture", product, str(count), str(workers),
-               restore_mode, "tiny" if tiny else "mixed" if mixed else "small", "loose" if loose else "regular"]
+               "timeout", "150m" if restore_mode == "reclaim" else "45m", "python3", "-I", "-u", "-", "--fixture", product, str(count), str(workers),
+               restore_mode, "tiny" if tiny else "mixed" if mixed else "small", "loose" if loose else "regular", str(percent)]
         with Path(__file__).open("rb") as source:
             proc = subprocess.run(cmd, stdin=source, stdout=subprocess.PIPE, text=True, check=True)
         rows = [json.loads(row) for row in proc.stdout.splitlines()]
-        if [r["stage"] for r in rows] != list(STAGES):
+        if [r["stage"] for r in rows] != list(stages_here):
             raise RuntimeError("Incomplete trial")
         restored = [r["stage"] for r in rows if r.get("restored_sha256")]
-        required = ["changed-1pct"] if restore_mode == "changed-only" else list(STAGES)
+        required = [changed] if restore_mode in ("changed-only", "reclaim") else list(stages_here)
+        if product != "snaper" and not rows[2].get("restore", {}).get("full_verify"):
+            raise RuntimeError("Missing full repository verification")
         if restored != required or not rows[2]["restore"].get("selective"):
             raise RuntimeError("Incomplete restore checks")
         return rows
@@ -268,7 +303,7 @@ def trial(product, path, count, workers, restore_mode, mixed, volume, loose, tin
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("snaper", "baseline", "candidate"):
+    for name in ("snaper", "baseline", "previous", "candidate"):
         parser.add_argument("--" + name, type=Path, help="Local Linux executable for " + name)
     parser.add_argument("--files", type=int, default=3200)
     parser.add_argument("--workers", type=int, default=2)
@@ -279,13 +314,22 @@ def main():
     parser.add_argument("--tiny-tree", action="store_true", help="32-byte payloads in groups of 4032, 4 GiB per container")
     parser.add_argument("--mixed", action="store_true", help="use a 96 KiB file at offset 7 in every 16 entries")
     parser.add_argument("--restore-changed-only", action="store_true",
-                        help="Only restore and validate after the 1%% change stage")
+                        help="Only restore and validate after the content change stage")
+    parser.add_argument("--change-percent", type=int, choices=(1, 10, 50), default=1)
+    parser.add_argument("--diagnostics", action="store_true", help="Include Sovrel debug timings in a separate diagnostic run")
+    parser.add_argument("--reclaim-fixture", action="store_true",
+                        help="Remove only the disposable source before restoring, omit timestamp-only stage")
     args = parser.parse_args()
     if args.tiny_tree and (args.mixed or args.loose_files):
         parser.error("--tiny-tree cannot be combined with --mixed or --loose-files")
     restore_mode = "changed-only" if args.restore_changed_only else "all"
+    if args.reclaim_fixture:
+        if not (args.tiny_tree and args.client_volume and args.restore_changed_only):
+            parser.error("--reclaim-fixture needs --tiny-tree --client-volume --restore-changed-only")
+        restore_mode = "reclaim"
     binaries = [(name, p.resolve(strict=True)) for name, p in
-                (("baseline", args.baseline), ("snaper", args.snaper), ("candidate", args.candidate)) if p]
+                (("baseline", args.baseline), ("previous", args.previous),
+                 ("snaper", args.snaper), ("candidate", args.candidate)) if p]
     if not binaries or args.files <= 0 or args.files % 100 or args.runs < 1 or not 1 <= args.workers <= 16:
         parser.error("Pass one or more Linux executables, a multiple of 100 files, positive runs and 1-16 workers")
     daemon = subprocess.check_output(
@@ -293,6 +337,7 @@ def main():
     if not daemon.startswith("unix:///") or not os.environ.get("DOCKER_HOST", daemon).startswith("unix:///"):
         parser.error("Use a local Docker engine with a Unix socket")
     hashes = {}
+    digests = {}
     for _, path in binaries:
         if any(c in str(path) for c in ',\n\r"') or not path.is_file() or not os.access(path, os.X_OK):
             parser.error(f"Expected an executable without commas in its path: {path}")
@@ -300,19 +345,27 @@ def main():
     for i in range(args.runs):
         for product, path in binaries[i % len(binaries):] + binaries[:i % len(binaries)]:
             print(f"Trial {i+1}: {product}", file=sys.stderr, flush=True)
-            rows = trial(product, path, args.files, args.workers, restore_mode, args.mixed, args.client_volume, args.loose_files, args.tiny_tree)
+            rows = trial(product, path, args.files, args.workers, restore_mode, args.mixed, args.client_volume, args.loose_files, args.tiny_tree,
+                         args.change_percent, args.diagnostics)
+            for row in rows:
+                if row.get("restored_sha256"):
+                    key = row["stage"]
+                    if digests.setdefault(key, row["restored_sha256"]) != row["restored_sha256"]:
+                        raise RuntimeError(f"Different restored content for {key}")
             if hashlib.sha256(path.read_bytes()).hexdigest() != hashes[path]:
                 raise RuntimeError(f"The {product} binary changed during the benchmark")
             for row in rows:
                 if args.client_volume:
                     row["client_volume"] = True
+                if args.reclaim_fixture:
+                    row["reclaimed_fixture"] = True
                 row.update(trial=i + 1, binary_sha256=hashes[path])
                 print(json.dumps(row), flush=True)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 8 and sys.argv[1] == "--fixture":
+    if len(sys.argv) == 9 and sys.argv[1] == "--fixture":
         fixture(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5],
-                Tree(sys.argv[6] == "mixed", sys.argv[7] == "loose", sys.argv[6] == "tiny"))
+                Tree(sys.argv[6] == "mixed", sys.argv[7] == "loose", sys.argv[6] == "tiny", int(sys.argv[8])))
     else:
         main()

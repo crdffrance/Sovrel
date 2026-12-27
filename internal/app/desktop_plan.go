@@ -61,6 +61,7 @@ type DesktopDatabaseSource struct {
 }
 
 type DesktopPlanState struct {
+	Omission                                   string
 	Captures                                   []DesktopCapture
 	Days                                       []DaySummary
 	HasReplica, PreferRecoveryKit              bool
@@ -169,6 +170,7 @@ func ReadDesktopPlan(config string) (DesktopPlanState, error) {
 	result.LastCompletedRun = state.completion()
 	result.LastComplete, result.LastPartial, result.ProtectionSince = state.LastComplete, state.LastPartial, state.ProtectionSince
 	result.LastSuccess, result.BackupError = state.LastSuccess, state.LastError
+	result.Omission = state.Omission
 	result.SkippedLockedFiles = state.SkippedLockedFiles
 	result.SkippedSourceEntries = state.SkippedSourceEntries
 	result.LastAttempt, result.LastVerify, result.LastPrune = state.LastAttempt, state.Verify.LastAttempt, state.Prune.LastAttempt

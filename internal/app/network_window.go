@@ -225,7 +225,11 @@ func (w *networkWindow) sample(upload bool, size int, elapsed time.Duration) {
 	}
 	samples.slow = 0
 	samples.baseline = samples.baseline*0.875 + speed*0.125
-	if w.s3 && upload && !w.fixedCeiling && w.limit < w.ceiling && time.Now().After(w.holdUntil) {
+	// A read-only recovery can run for hours without a PUT. Grow on
+	// sustained demand for large packs only; exclude isolated reads, small
+	// metadata requests and readback competing with outstanding uploads.
+	busyRead := !upload && size >= 1<<20 && w.active >= w.limit && w.packWrites == 0 && samples.samples >= 4
+	if w.s3 && (upload || busyRead) && !w.fixedCeiling && w.limit < w.ceiling && time.Now().After(w.holdUntil) {
 		w.good++
 		if w.good >= max(4, w.limit*2) {
 			w.limit++

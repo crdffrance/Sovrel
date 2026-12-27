@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"sovrel.local/sovrel/internal/model"
@@ -152,6 +153,13 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		return err
 	}
 	progress := startRestoreProgress(report, len(files), totalBytes)
+	// Windows publishes individual files, without the Unix leaf batches.
+	if m, _ := ctx.Value(activeMeasureKey{}).(*restoreMeasure); m != nil {
+		reader.measure = m
+		progress.measure = m
+		m.Preparation = time.Since(m.start) - m.Manifest - m.Catalog
+		m.Ordinary = len(files)
+	}
 	if err := reader.publishFiles(ctx, files, state.resuming, progress, func(ctx context.Context, task restoreFile) error {
 		return reader.file(ctx, root, task.name, *task.entry, progress, state, task.name)
 	}); err != nil {

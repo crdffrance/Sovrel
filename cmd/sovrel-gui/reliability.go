@@ -63,7 +63,7 @@ func protectionCounts(rows []protectionRow, now time.Time) (ok, waiting, attenti
 	for _, r := range rows {
 		s := r.state
 		switch {
-		case r.err != nil || len(r.info.Alerts) > 0 || s.ChangeAlert != "" || s.AgentError != "" || s.BackupError != "" || s.VerifyError != "" || s.PruneError != "" || s.LegacyAgent || s.LastPartial.After(s.LastComplete) && s.LastPartial.After(s.LastCompletedRun) || s.SkippedLockedFiles+s.SkippedSourceEntries > 0:
+		case r.err != nil || len(r.info.Alerts) > 0 || s.ChangeAlert != "" || s.AgentError != "" || s.BackupError != "" || s.VerifyError != "" || s.PruneError != "" || s.LegacyAgent || !informativeOmissions(s) && (s.LastPartial.After(s.LastComplete) && s.LastPartial.After(s.LastCompletedRun) || s.SkippedLockedFiles+s.SkippedSourceEntries > 0):
 			attention++
 		case s.PauseUntil.After(now) || s.BackupInterval == "off":
 			waiting++
@@ -93,7 +93,7 @@ func dayImportance(d app.DaySummary) widget.Importance {
 	switch {
 	case d.Failed > 0 || d.Alerts > 0:
 		return widget.DangerImportance
-	case d.Partial > 0:
+	case d.Partial > 0 && d.Partial != d.Informational:
 		return widget.WarningImportance
 	case d.Points > 0:
 		return widget.HighImportance

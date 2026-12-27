@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.8.0"
+var Version = "0.9.0"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -112,7 +112,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   backup [JOB | --all] [--dry-run] [--estimate] [--workers N]
   backup JOB --resume-sql               transfer a completed staged SQL export
                                           back up without repository maintenance
-  agent control [all|schedules|immediate|discovery|protection|updates|tables|explore on|off]  inspect or change local grants
+  agent control [all|schedules|immediate|discovery|protection|updates|tables|explore|omissions on|off]  inspect or change local grants
   agent control details on|off           share or revoke full paths, SQL names and read-only browsing
   agent control names off|on|full        hide sources, share names or share absolute source paths
   agent control label PLAN NUMBER LABEL|--clear  set or remove a shared display label
@@ -126,6 +126,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   mount SNAPSHOT --to DIR                browse a read-only volume under DIR
   --replica snapshots | --replica restore SNAPSHOT --to DIR  read the second copy
   restore [latest | SNAPSHOT] --to DIR [--path PATH]  restore or resume in DIR
+  restore SNAPSHOT --to DIR [--include-glob PATTERN] [--exclude-glob PATTERN] [--preview]
   restore SNAPSHOT --to DIR --paths-json '["a","b"]' restore selected paths together
   restore ID --path FILE --save-as ABSOLUTE_FILE [--keep-both]  save a single file safely
   restore list                          list available snapshots
@@ -568,7 +569,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	var all, dry, full, apply, latest, configure, estimate, localStatus bool
 	var skipLockedFiles, resumeSQL, restoreTest, binlogsOnly bool
 	var drill, sqlDrill, restoreMetadata, keepBoth bool
-	var saveAs string
+	var saveAs, includeGlob, excludeGlob string
+	var previewRestore bool
 	workers := parallel.DefaultWorkers
 	var dest, selection, pathsJSON, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
@@ -597,6 +599,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		flags.StringVar(&backupInclude, "include", "", "comma-separated paths or patterns to include")
 		flags.StringVar(&backupExclude, "exclude", "", "comma-separated paths or patterns to exclude")
 	case "restore":
+		flags.Func("include-glob", "match archive paths (use ** for nested files)", restorePattern(&includeGlob))
+		flags.Func("exclude-glob", "exclude matching archive paths and their descendants", restorePattern(&excludeGlob))
+		flags.BoolVar(&previewRestore, "preview", false, "check the selection without writing files")
 		flags.StringVar(&saveAs, "save-as", "", "restore one file to an absolute path without overwriting")
 		flags.BoolVar(&keepBoth, "keep-both", false, "use a new name on conflict with --save-as")
 		flags.StringVar(&dest, "to", "", "destination")
@@ -667,6 +672,10 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	}
 	if cmd == "backup" && filesOnly && len(backupPaths) == 0 && pos == "" && !all {
 		return errors.New("backup files needs --path DIR, --name NAME, or --all")
+	}
+	filtering := includeGlob != "" || excludeGlob != "" || previewRestore
+	if filtering && (selection != "" || pathsJSON != "" || saveAs != "") {
+		return errors.New("choose either restore patterns or literal paths")
 	}
 	if saveAs != "" {
 		if dest != "" || pathsJSON != "" || selection == "" || restoreMetadata || !filepath.IsAbs(saveAs) || !validSnapshotID(pos) || latest {
@@ -831,7 +840,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			workers = 1
 			journal.info("Quiet backup active. Using one worker and pacing source chunks at 16 MiB/s.")
 		} else if autoWorkers {
-			workers = adaptiveWorkers(ctx, c, parallel.MaxWorkers)
+			s3Read := c.Repository.Bucket != "" && c.RateMiB == 0 && !*fromReplica && (cmd == "restore" || cmd == "verify" && full && !repair && !repairPreview)
+			workers = adaptiveOperationWorkers(ctx, c, parallel.MaxWorkers, s3Read)
 		}
 		opt.Workers = workers
 		journal.debugf("Using %d repository workers", workers)
@@ -1219,8 +1229,21 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				return err
 			}
 		}
-		if latest {
-			pending, e := maint.PendingRestore(dest, v, selection)
+		markerSelection := selection
+		if filtering {
+			var preview func(int, int64)
+			if previewRestore {
+				preview = func(entries int, bytes int64) {
+					journal.info("Restore preview: %d entries, %d regular file bytes. No files written.", entries, bytes)
+				}
+			}
+			ctx, markerSelection, err = maint.WithRestorePatterns(ctx, includeGlob, excludeGlob, preview)
+			if err != nil {
+				return err
+			}
+		}
+		if latest && !previewRestore {
+			pending, e := maint.PendingRestore(dest, v, markerSelection)
 			if e != nil {
 				return e
 			}
@@ -1250,7 +1273,17 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if restoreMetadata {
 			ctx = maint.WithExtendedMetadata(ctx)
 		}
-		journal.info("Restoring into %s...", dest)
+		if journal.debug && saveAs == "" {
+			ctx = maint.WithRestoreMetrics(ctx, func(m maint.RestoreMetrics) {
+				journal.debugf("Restore timing: manifest=%s catalog=%s preparation=%s first_published=%s last_published=%s total=%s", m.Manifest, m.Catalog, m.Preparation, m.FirstPublished, m.LastPublished, m.Total)
+				journal.debugf("Restore work (overlapping): verified_reads=%s fetches=%d repeated_first_65536=%d grouped_stage=%s grouped_sync=%s batches=%d directories=%d grouped_files=%d ordinary_files=%d", m.FetchAndVerify, m.Fetches, m.Repeated, m.Stage, m.Sync, m.Batches, m.Directories, m.Grouped, m.Ordinary)
+			})
+		}
+		if previewRestore {
+			journal.info("Checking the restore selection...")
+		} else {
+			journal.info("Restoring into %s...", dest)
+		}
 		reportOperation(ctx, OperationProgress{Phase: PhaseRestore})
 		start := time.Now()
 		observe := observeRestore(ctx, journal)
@@ -1263,7 +1296,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			}
 			return e
 		}
-		if !offlineRecovery && !*fromReplica {
+		if !filtering && !offlineRecovery && !*fromReplica {
 			plan := RestoreTicket{Snapshot: pos, Destination: dest, Path: selection, Paths: selectedPaths}
 			if e := saveTicket(c, v, plan); e != nil {
 				journal.warn("Could not save restore shortcut: %v", e)

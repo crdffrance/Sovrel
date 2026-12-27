@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"sovrel.local/sovrel/internal/privatefile"
 )
@@ -78,7 +79,14 @@ func TestCrossVersion(t *testing.T) {
 				check(os.WriteFile(filepath.Join(path("source"), name), raw, 0600))
 				expected[name] = sha256.Sum256(raw)
 			}
-			for i := range 300 {
+			// Exercise large compressed manifest pages with both the old and
+			// new readers, without slowing the default compatibility matrix.
+			count := 300
+			dense := os.Getenv("SOVREL_INTEROP_PAGES") == "1" && profile == "aes-256-gcm"
+			if dense {
+				count = 8256
+			}
+			for i := range count {
 				write(fmt.Sprintf("test-%04d.txt", i), []byte(fmt.Sprint(i)))
 			}
 			const special = "données  résumé-冬.csv"
@@ -90,8 +98,15 @@ func TestCrossVersion(t *testing.T) {
 			do(*previous, "init")
 			round := func(writer, reader, stage string) {
 				t.Helper()
+				start := time.Now()
 				data := do(writer, "backup", "--all", "--workers", "4")
-				var res struct{ Snapshot string }
+				elapsed := time.Since(start)
+				var res struct {
+					Snapshot string
+					Stats    struct {
+						Metadata int64 `json:"uploaded_metadata_bytes"`
+					}
+				}
 				for _, line := range bytes.Split(data, []byte{'\n'}) {
 					if bytes.HasPrefix(line, []byte("{")) {
 						check(json.Unmarshal(line, &res))
@@ -102,7 +117,15 @@ func TestCrossVersion(t *testing.T) {
 				}
 				do(reader, "verify", "--full", "--restore-drill")
 				dest := path(stage)
+				if dense && reader == *candidate {
+					do(reader, "restore", res.Snapshot, "--to", dest, "--include-glob", "source/*.txt", "--preview")
+					if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+						t.Fatal("preview created output", err)
+					}
+				}
+				start = time.Now()
 				do(reader, "restore", res.Snapshot, "--to", dest)
+				t.Logf("%s backup=%v metadata=%d restore=%v", stage, elapsed, res.Stats.Metadata, time.Since(start))
 				dir := filepath.Join(dest, "source")
 				entries, err := os.ReadDir(dir)
 				check(err)
@@ -131,6 +154,27 @@ func TestCrossVersion(t *testing.T) {
 			large[len(large)/2] ^= 1
 			write("large", large)
 			round(*candidate, *previous, "reverse")
+			if dense {
+				do(*candidate, "prune", "--dry-run")
+				do(*candidate, "status")
+				do(*candidate, "backup", "--all", "--dry-run")
+				out := path("filter")
+				do(*candidate, "restore", "latest", "--include-glob", "source/test-000?.txt", "--exclude-glob", "source/test-0004.txt", "--to", out)
+				files, err := os.ReadDir(filepath.Join(out, "source"))
+				check(err)
+				if len(files) != 9 {
+					t.Fatalf("filtered count %d", len(files))
+				}
+				for _, file := range files {
+					name := file.Name()
+					b, err := os.ReadFile(filepath.Join(out, "source", name))
+					check(err)
+					if name == "test-0004.txt" || !strings.HasPrefix(name, "test-000") || sha256.Sum256(b) != expected[name] {
+						t.Fatal("filtered mismatch", name)
+					}
+				}
+				t.Log("verified selective restore, preview, status and dry runs")
+			}
 		})
 	}
 }

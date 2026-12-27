@@ -173,6 +173,21 @@ Use `--include` or `--exclude` with `backup files --path DIR` for comma-separate
 
 Create separate plans with `sovrel plan create photos`. Use `sovrel plan list` to see destinations and schedules. Put `--plan photos` before a command to use that plan. The default configuration continues to be the `default` plan. A named plan can be reconnected using `sovrel plan recover photos --kit DIR`. Use `--config FILE` or the `SOVREL_CONFIG` environment variable when an installation uses a custom configuration path.
 
+### Preview and restore by pattern
+
+Use the full archived name, including the root. Preview the selection first. Remove `--preview` to restore to a fresh directory.
+
+```sh
+sovrel restore FULL_ID --include-glob 'photos/**/*.jpg' --exclude-glob 'photos/private' --to /tmp/photos-recovered --preview
+sovrel restore FULL_ID --include-glob 'photos/**/*.jpg' --exclude-glob 'photos/private' --to /tmp/photos-recovered
+```
+
+Preview validates the manifest and reports selected entries and regular-file bytes. It does not check the destination, read file bodies or count additional space for link targets. A partial snapshot still produces a warning. A pattern with no matches stops the operation.
+
+Use one pattern per flag. The separator is `/` on every platform. An excluded directory excludes all descendants. To include a directory tree, use `folder/**`. Keep using `--path` or the literal `restore files --include` for names containing wildcard characters. Patterns cannot be combined with literal selections, brace expansions or `--save-as`. To resume, repeat the same snapshot, destination and patterns. A filtered restore has no desktop resume shortcut.
+
+For timing diagnostics use `sovrel --debug restore FULL_ID --to DIR`. Elapsed times begin at the manifest walk. Download and authentication times overlap worker staging. Grouped sync and staging totals may exceed wall time. The repeat counter tracks the first 65,536 distinct pack IDs. Only aggregate values appear in these two diagnostic lines.
+
 ## Measure backup and restore performance
 
 Run the development build locally with no configuration or network access required.

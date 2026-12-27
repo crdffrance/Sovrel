@@ -37,6 +37,8 @@ type hintPage struct {
 	rows      []hintRow
 	byID      map[[32]byte]*hintRow
 	unchanged bool
+	direct    bool // complete batch, no displacement or missing packs
+	aligned   bool // authenticated, live rows in current path order
 }
 
 // Separate medium-file pages so older agents cannot mistake one for
@@ -121,11 +123,16 @@ func (c *cache) loadHints(ctx context.Context, v *vault.Vault, key string) (*hin
 	var cipher []byte
 	const limit = hintRecordBytes*smallBatchSize + 256
 	var err error
-	if c.separatePages {
+	var delta []byte
+	var present bool
+	joined := c.hasDeltas && c.deltaProbes >= 128 && c.deltaKeys == nil
+	if joined {
+		err = c.joinedPage.QueryRowContext(ctx, limit, deltaMax+512, key).Scan(&cipher, &present, &delta)
+	} else if c.separatePages {
 		err = c.pageLookup.QueryRowContext(ctx, limit, key).Scan(&cipher)
 	}
 	legacy := c.separatePages && c.oldPages && errors.Is(err, sql.ErrNoRows)
-	if !c.separatePages || legacy {
+	if (!c.separatePages && !joined) || legacy {
 		err = c.legacyLookup.QueryRowContext(ctx, limit, key).Scan(&cipher)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -141,11 +148,21 @@ func (c *cache) loadHints(ctx context.Context, v *vault.Vault, key string) (*hin
 	if err != nil {
 		return nil, fmt.Errorf("unauthenticated local cache page: %w", err)
 	}
+	if strings.HasPrefix(key, "g3:") {
+		data, err = expandHints(data)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if len(data) == 0 || len(data)%hintRecordBytes != 0 || len(data) > smallBatchSize*hintRecordBytes {
 		return nil, errors.New("invalid local cache page")
 	}
 	page.base = data
-	data, err = c.overlay(ctx, v, key, data)
+	if !joined || legacy {
+		data, err = c.overlay(ctx, v, key, data)
+	} else if present {
+		data, err = applyOverlay(v, key, data, delta)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +235,46 @@ func (p *hintPage) lookup(index int, id string) *hintRow {
 	return p.byID[key]
 }
 
+// loadHints authenticated all rows before this comparison. Match the
+// complete keyed path, the entire file stamp, and a live registered pack.
+// This is the ordered equivalent of getFile for regular single-link files.
+func (p *hintPage) matchesBatch(c *cache, items []sourceItem, reads []smallRead) bool {
+	if len(reads) != len(items) || len(p.rows) != len(items) || len(p.raw) != len(items)*hintRecordBytes {
+		return false
+	}
+	for i := range items {
+		item := &items[i]
+		row := &p.rows[i]
+		if item.Info == nil || item.Archive != nil || item.Cautious || item.Cloud || item.Entry.Kind != "file" || hardlinkCount(item.Info) != 1 ||
+			row.file.Stat.Inode == 0 || row.file.Stat.Size != item.Entry.Size || row.file.Stat != stamp(item.Info) ||
+			len(row.file.Chunks) > 1 || (len(row.file.Chunks) == 0) != (item.Entry.Size == 0) ||
+			len(row.file.Chunks) == 1 && (row.pack == "" || !c.livePacks[row.pack]) {
+			return false
+		}
+		var key [32]byte
+		if len(reads[i].key) != 64 {
+			return false
+		}
+		if _, err := hex.Decode(key[:], []byte(reads[i].key)); err != nil || key != [32]byte(p.raw[i*hintRecordBytes:]) {
+			return false
+		}
+	}
+	return true
+}
+
+// A compact page and a legacy page may coexist after a downgrade.
+// Authentication errors are never a reason to try a different generation.
+func (c *cache) loadBatchHints(ctx context.Context, v *vault.Vault, key string) (*hintPage, error) {
+	page, err := c.loadHints(ctx, v, key)
+	if err == nil && strings.HasPrefix(key, "g3:") && len(page.rows) == 0 {
+		old, e := c.loadHints(ctx, v, "g1:"+key[3:])
+		if e != nil || len(old.rows) > 0 {
+			return old, e
+		}
+	}
+	return page, err
+}
+
 // A previous validated page can identify a pack only while its pack and
 // index still exist and are registered locally. After compaction, fall
 // through to the normal lookup (or read the file again).
@@ -242,6 +299,14 @@ func (c *cache) beginHints(b *writer, items []sourceItem, reads []smallRead) err
 			break
 		}
 	}
+	// Keep small and existing trees on their original keys. Older
+	// binaries ignore g3 and can reconstruct their own g1 pages.
+	if c.cold && c.streamFiles && b.stats.Files >= entriesPerPage {
+		c.compactHints = true
+	}
+	if family == "g1:" && c.compactHints {
+		family = "g3:"
+	}
 	key := func(n int) string { return family + b.v.ID("hint-group", []byte(prefix+strconv.Itoa(n))) }
 	id := key(slot)
 	if c.scratch.files == nil {
@@ -261,7 +326,7 @@ func (c *cache) beginHints(b *writer, items []sourceItem, reads []smallRead) err
 	if page == nil || page.key != id {
 		clear(c.cursor.next[:])
 		var err error
-		page, err = c.loadHints(b.ctx, b.v, id)
+		page, err = c.loadBatchHints(b.ctx, b.v, id)
 		if err != nil {
 			return err
 		}
@@ -269,6 +334,15 @@ func (c *cache) beginHints(b *writer, items []sourceItem, reads []smallRead) err
 	copy(c.cursor.next[:], c.cursor.next[1:])
 	c.cursor.next[displacementPages-1] = nil
 	c.group = page
+	// A hit on every row needs neither of the batch maps. A single
+	// discrepancy takes the regular path, including handle-based Windows
+	// checks, hard links and the search for displaced entries.
+	if page.direct = page.matchesBatch(c, items, reads); page.direct {
+		page.unchanged, page.aligned = true, true
+		copy(c.cursor.prev[1:], c.cursor.prev[:])
+		c.cursor.prev[0] = page
+		return nil
+	}
 	use := func(id string, r *hintRow) {
 		c.prefetched[id] = &r.file
 		if r.pack != "" && c.livePacks[r.pack] {
@@ -297,6 +371,7 @@ func (c *cache) beginHints(b *writer, items []sourceItem, reads []smallRead) err
 		}
 		use(id, r)
 	}
+	page.aligned = page.unchanged
 	copy(c.cursor.prev[1:], c.cursor.prev[:])
 	c.cursor.prev[0] = page
 	// A partial match is usually just one inserted name. Only a major
@@ -321,7 +396,7 @@ func (c *cache) beginHints(b *writer, items []sourceItem, reads []smallRead) err
 		next := c.cursor.next[i]
 		if next == nil {
 			var err error
-			next, err = c.loadHints(b.ctx, b.v, key(slot+1+i))
+			next, err = c.loadBatchHints(b.ctx, b.v, key(slot+1+i))
 			if err != nil {
 				return err
 			}
@@ -346,7 +421,7 @@ func (c *cache) beginHints(b *writer, items []sourceItem, reads []smallRead) err
 		start := max(displacementPages+1, d.shift-1, d.probe-slot)
 		d.shift = 0
 		for offset := start; offset < start+displacementPages && len(missing) > 0; offset++ {
-			next, err := c.loadHints(b.ctx, b.v, key(slot+offset))
+			next, err := c.loadBatchHints(b.ctx, b.v, key(slot+offset))
 			if err != nil {
 				return err
 			}
@@ -391,10 +466,29 @@ func (c *cache) saveHints(ctx context.Context, v *vault.Vault, reads []smallRead
 		if f == nil || f.Stat.Inode == 0 || len(f.Chunks) > 1 || f.Stat.Size > c.group.maxSize() || f.Stat.Size < 0 || (f.Stat.Size == 0) != (len(f.Chunks) == 0) {
 			continue
 		}
+		if c.group.aligned {
+			row := &c.group.rows[j]
+			// saveFile replaces the pointer whenever the stamp or contents
+			// are refreshed. Copy an unchanged row only at its authenticated
+			// position with the exact same live pack. A displaced or updated
+			// row still takes the full encoding path below.
+			if f == &row.file && (len(f.Chunks) == 0 || row.pack != "" && c.livePacks[row.pack] && c.batchChunks[f.Chunks[0]] == row.pack) {
+				buf = append(buf, c.group.raw[j*hintRecordBytes:(j+1)*hintRecordBytes]...)
+				continue
+			}
+		}
 		start := len(buf)
 		buf = append(buf, make([]byte, hintRecordBytes)...)
 		p := buf[start:]
-		if _, err := hex.Decode(p[:32], []byte(id)); err != nil {
+		// beginHints compared every keyed path against this authenticated
+		// page before any stamp was updated. For a retouch, content is still
+		// read and hashed. Reuse its encoded references only on an exact
+		// chunk and live pack match. Rebuild all metadata from the new stat.
+		var old []byte
+		if c.group.aligned {
+			old = c.group.raw[j*hintRecordBytes:][:hintRecordBytes]
+			copy(p[:32], old[:32])
+		} else if _, err := hex.Decode(p[:32], []byte(id)); err != nil {
 			return err
 		}
 		put := binary.LittleEndian.PutUint64
@@ -410,6 +504,14 @@ func (c *cache) saveHints(ctx context.Context, v *vault.Vault, reads []smallRead
 		}
 		if len(f.Chunks) == 1 {
 			chunk := f.Chunks[0]
+			if old != nil {
+				row := &c.group.rows[j]
+				if len(row.file.Chunks) == 1 && row.file.Chunks[0] == chunk && row.pack != "" && c.livePacks[row.pack] && c.batchChunks[chunk] == row.pack {
+					p[80] |= 5
+					copy(p[81:], old[81:])
+					continue
+				}
+			}
 			if len(chunk) != 64 {
 				return errors.New("invalid cached chunk")
 			}
@@ -487,7 +589,11 @@ func (c *cache) persistHint(ctx context.Context, page *stagedHint, checkpoint bo
 		}
 		delete(c.deltaKeys, page.key)
 	}
-	cipher, err := page.v.Seal("cache-hints-v1/"+page.key, page.raw)
+	payload := page.raw
+	if strings.HasPrefix(page.key, "g3:") {
+		payload = compressHints(payload)
+	}
+	cipher, err := page.v.Seal("cache-hints-v1/"+page.key, payload)
 	if err != nil {
 		return err
 	}

@@ -28,8 +28,9 @@ func (c *cache) tuneCache(ctx context.Context, conn *sql.DB, now time.Time, memo
 	}
 	// A read-only pass may not register another pack. Release oversized
 	// negative hints at this checkpoint, even on an unchanged tree.
-	if len(c.filter.words) > 2*c.residentLimit {
-		c.filter = chunkFilter{}
+	c.filter.shrink(2 * c.residentLimit)
+	if !c.sortedPending && c.residentLimit < 1<<19 {
+		c.denseStage = denseStage{}
 	}
 	for i := range c.member.parts {
 		if len(c.member.parts[i].words) > 2*c.residentLimit/filterShards {
@@ -37,6 +38,12 @@ func (c *cache) tuneCache(ctx context.Context, conn *sql.DB, now time.Time, memo
 		}
 	}
 	budget := cacheKiB(memory)
+	// File walks stream encrypted hint pages once. Avoid keeping a second
+	// large copy in SQLite alongside the OS cache and active manifest pages.
+	// Preserve the checkpoint threshold and the ordinary SQL/capture budget.
+	if c.streamFiles {
+		budget = min(budget, max(32<<10, int(memory/(128*1024))))
+	}
 	if c.cacheBudget != 0 && budget > c.cacheBudget*3/4 && budget < c.cacheBudget*5/4 {
 		return nil
 	}
@@ -126,7 +133,21 @@ func (b *writer) sampleResources() {
 		b.readers = max(2, b.readers)
 	}
 	b.slowRead = false
-	b.nextBudget = now.Add(5 * time.Second)
+	interval := 5 * time.Second
+	if load || saturated || b.readers < limit {
+		interval = time.Second
+	}
+	b.nextBudget = now.Add(interval)
+}
+
+// SQLCompressionLimit only adjusts the optional best-effort stage.
+// Do not delay locked exports or alter transaction semantics.
+func SQLCompressionLimit(limit int) int {
+	var sample resourceSample
+	if pressure, _ := sample.sample(time.Now(), ""); pressure {
+		return 1
+	}
+	return limit
 }
 
 // A second walk for the ETA must not compete with the backup on a saturated

@@ -332,6 +332,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 		u.quickVerifyButton.Enable()
 	}
 
+	info := informativeOmissions(data.DesktopPlanState)
 	latest := data.LastSuccess
 	skipped := data.SkippedLockedFiles + data.SkippedSourceEntries
 	complete := u.lastComplete[data.Config]
@@ -342,10 +343,13 @@ func (u *desktopUI) renderOverview(data Overview) {
 		complete = data.LastSuccess
 	}
 	if snapshot := u.latest[data.Config]; snapshot.Created.After(latest) {
+		info = false
 		latest = snapshot.Created
 		skipped = snapshot.OmittedEntries()
 	}
 	switch {
+	case !latest.IsZero() && info:
+		u.lastBackup.SetText(dateTime(latest))
 	case !latest.IsZero() && skipped > 0:
 		u.lastBackup.SetText(tr("%s · Partial", dateTime(latest)))
 	case !latest.IsZero():
@@ -426,7 +430,9 @@ func (u *desktopUI) renderOverview(data Overview) {
 		u.fixPlanButton.Show()
 	case data.VerifyError != "" || data.PruneError != "" || u.healthError != "" || data.AgentError != "" || data.BackupError != "" || u.healthKnown && (u.health.Failed || u.health.Overdue):
 		u.protectionStatus.SetText(tr("Needs attention · Open the details below"))
-	case skipped > 0:
+	case info && staleNotice == "" && (data.BackupInterval == "off" || data.AgentRunning):
+		u.protectionStatus.SetText(omissionSuccess(skipped))
+	case skipped > 0 && !info:
 		u.protectionStatus.SetText(tr("Partial restore point · Some files were omitted"))
 	case staleNotice != "":
 		u.protectionStatus.SetText(tr("Needs attention · Open the details below"))
@@ -441,7 +447,7 @@ func (u *desktopUI) renderOverview(data Overview) {
 	switch {
 	case data.ChangeAlert != "" || u.healthError != "" || data.AgentError != "" || data.BackupError != "" || data.VerifyError != "" || data.PruneError != "" || u.healthKnown && u.health.Failed:
 		badge = "error"
-	case skipped > 0 || staleNotice != "" || u.healthKnown && u.health.Overdue:
+	case skipped > 0 && !info || staleNotice != "" || u.healthKnown && u.health.Overdue:
 		badge = "partial"
 	case data.ActiveTask != "" || u.busy && u.fx.currentAction != "":
 		badge = "active"

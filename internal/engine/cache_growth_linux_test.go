@@ -122,3 +122,91 @@ func TestCacheGrowth(t *testing.T) {
 		}
 	}
 }
+
+// Compare the same cache and transaction limits with or without the
+// in-memory sort. All writes must be visible to a new SQLite connection.
+func TestDenseCacheGrowth(t *testing.T) {
+	profile := os.Getenv("SOVREL_DENSE_GROWTH")
+	if profile == "" {
+		t.Skip("opt in with SOVREL_DENSE_GROWTH=direct or sorted")
+	}
+	if profile != "direct" && profile != "sorted" {
+		t.Fatal("invalid growth profile")
+	}
+	ctx := t.Context()
+	check := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "index.db")
+	open := func() *sql.DB {
+		db, err := sql.Open("sqlite", cacheURI(path, "_txlock=immediate"))
+		check(err)
+		db.SetMaxOpenConns(1)
+		return db
+	}
+	written := func() int64 {
+		data, e := os.ReadFile("/proc/self/io")
+		check(e)
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if v, ok := strings.CutPrefix(line, "write_bytes: "); ok {
+				n, err := strconv.ParseInt(v, 10, 64)
+				check(err)
+				return n
+			}
+		}
+		t.Fatal("missing writes")
+		return 0
+	}
+	db := open()
+	defer db.Close()
+	_, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768;" + packedSchema)
+	check(err)
+	const packs = 384
+	key := func(i int) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(strconv.Itoa(i)))) }
+	c := &cache{db: db, livePacks: map[string]bool{}, streamFiles: profile == "sorted", residentLimit: 1 << 18}
+	start, prev := time.Now(), written()
+	sorted := false
+	for i := range packs {
+		if i%32 == 0 {
+			c.tx, err = db.BeginTx(ctx, nil)
+			check(err)
+			c.denseInsert, err = c.tx.PrepareContext(ctx, packedValues(chunkBatch))
+			check(err)
+			c.sortedInsert = nil
+		}
+		idx := make(map[string]int64, maxItems)
+		for j := range maxItems {
+			idx[key(i*maxItems+j)] = 32
+		}
+		id := key(-1 - i)
+		check(c.registerDense(ctx, id, idx))
+		sorted = sorted || c.sortedPending
+		c.livePacks[id] = true
+		if i%32 == 31 {
+			check(c.flushDense(ctx))
+			check(c.tx.Commit())
+		}
+	}
+	if sorted != c.streamFiles {
+		t.Fatal("incorrect path")
+	}
+	check(db.Close())
+	t.Logf("profile=%s rows=%d elapsed=%v written_bytes=%d", profile, packs*maxItems, time.Since(start), written()-prev)
+	reader := open()
+	defer reader.Close()
+	var count int
+	check(reader.QueryRow("SELECT COUNT(*) FROM packed").Scan(&count))
+	if count != packs*maxItems {
+		t.Fatal(count)
+	}
+	for i := range packs {
+		var id string
+		check(reader.QueryRow("SELECT pack FROM packed JOIN pack_keys USING(n) WHERE id=unhex(?)", key((i+1)*maxItems-1)).Scan(&id))
+		if id != key(-1-i) {
+			t.Fatal(i, id)
+		}
+	}
+}

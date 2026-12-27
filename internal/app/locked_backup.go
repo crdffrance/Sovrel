@@ -15,6 +15,10 @@ type PartialBackupError struct {
 	SkippedSourceEntries int64
 }
 
+// Informational describes only transient source omissions. The caller still
+// has a partial snapshot and must retain the skipped paths and count.
+func (e PartialBackupError) Informational() bool { return e.omission() == "info" }
+
 func (e PartialBackupError) omission() string {
 	switch {
 	case e.Denied > 0:

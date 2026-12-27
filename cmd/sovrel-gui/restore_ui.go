@@ -22,29 +22,33 @@ import (
 )
 
 type restoreViewState struct {
-	pendingHit               *app.RestoreSearchResult
-	totals                   map[string]selectionSize
-	form                     *fyne.Container
-	body, filePanel          *fyne.Container
-	ui                       *desktopUI
-	treeArrival              entrance
-	reading                  *motionBar
-	recovery                 *app.DesktopSetup
-	history                  app.DesktopHistory
-	loaded, loading          bool
-	requestID, entryID       uint64
-	stopHistory, stopEntries context.CancelFunc
-	snapshots, filtered      []model.Snapshot
-	ambiguousSnapshots       map[string]bool
-	selected                 model.Snapshot
-	entries                  []app.RestoreEntry
-	children                 map[string][]string
-	folders                  map[string]bool
-	selectedPath             string
-	selectedPaths            map[string]bool
-	pickRequired             bool
-	entriesReady             bool
-	restoreRate              int64
+	pendingHit                          *app.RestoreSearchResult
+	totals                              map[string]selectionSize
+	form                                *fyne.Container
+	body, filePanel                     *fyne.Container
+	ui                                  *desktopUI
+	treeArrival                         entrance
+	reading                             *motionBar
+	recovery                            *app.DesktopSetup
+	history                             app.DesktopHistory
+	loaded, loading                     bool
+	requestID, entryID                  uint64
+	stopHistory, stopEntries            context.CancelFunc
+	snapshots, filtered                 []model.Snapshot
+	ambiguousSnapshots                  map[string]bool
+	selected                            model.Snapshot
+	entries                             []app.RestoreEntry
+	children                            map[string][]string
+	folders                             map[string]bool
+	selectedPath                        string
+	selectedPaths                       map[string]bool
+	pickRequired                        bool
+	entriesReady                        bool
+	browsePages                         []app.RestoreCursor
+	nextPage                            app.RestoreCursor
+	previousPage, forwardPage, stopPage *widget.Button
+	limited                             bool
+	restoreRate                         int64
 
 	footer, historyIndicator                                                                                       *fyne.Container
 	historyWait                                                                                                    *motionBar
@@ -111,7 +115,28 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 		r.updateButtons()
 	}
 	r.dateFilter.OnChanged = func(string) { r.filterSnapshots() }
-	r.fileFilter.OnChanged = func(string) { r.renderTree() }
+	r.fileFilter.OnChanged = func(string) {
+		if r.selected.ID != "" && (r.limited || !r.entriesReady || r.stopEntries != nil) {
+			r.browsePages = nil
+			r.browse(true)
+		} else {
+			r.renderTree()
+		}
+	}
+	r.previousPage = widget.NewButtonWithIcon("", theme.NavigateBackIcon(), func() {
+		if len(r.browsePages) > 0 {
+			r.browsePages = r.browsePages[:len(r.browsePages)-1]
+			r.browse(false)
+		}
+	})
+	r.forwardPage = widget.NewButtonWithIcon("", theme.NavigateNextIcon(), func() {
+		r.browsePages = append(r.browsePages, r.nextPage)
+		r.browse(false)
+	})
+	r.stopPage = widget.NewButton(tr("Cancel"), func() { r.cancelReads(); r.stopPage.Hide(); r.describe(tr("Cancelled")) })
+	r.stopPage.Hide()
+	r.forwardPage.Hide()
+	r.previousPage.Hide()
 	r.destination.OnChanged = func(string) { r.updateButtons() }
 	r.restore = widget.NewButtonWithIcon(tr("Restore files"), theme.DownloadIcon(), r.confirmRestore)
 	r.restore.Importance = widget.HighImportance
@@ -167,7 +192,7 @@ func (u *desktopUI) restorePage() fyne.CanvasObject {
 	points := container.NewBorder(container.NewVBox(iconTitle(theme.HistoryIcon(), tr("Restore points")), container.NewBorder(nil, nil, nil, widget.NewButtonWithIcon("", theme.CalendarIcon(), r.calendar), r.dateFilter), r.historyIndicator), nil, nil, nil, r.timeline)
 	fileHeading := container.NewBorder(nil, nil, title(tr("Files in this backup")), r.omittedFiles)
 	r.reading = u.bar(true)
-	r.filePanel = container.NewBorder(container.NewVBox(fileHeading, r.fileFilter, r.contents, progressTrack(r.reading)),
+	r.filePanel = container.NewBorder(container.NewVBox(fileHeading, container.NewBorder(nil, nil, nil, container.NewHBox(r.stopPage, r.previousPage, r.forwardPage), r.fileFilter), r.contents, progressTrack(r.reading)),
 		actionRow(r.addSelection, r.clearSelection, widget.NewButton(tr("Explore…"), r.explore)), nil, nil, r.treeArrival.wrap(r.tree))
 	panels := container.NewHSplit(card(points), card(r.filePanel))
 	panels.SetOffset(0.36)
@@ -328,6 +353,9 @@ func (r *restoreViewState) cancelReads() {
 		r.stopEntries()
 		r.stopEntries = nil
 		r.reading.Hide()
+		if r.stopPage != nil {
+			r.stopPage.Hide()
+		}
 		r.entryID++
 	}
 }
@@ -398,6 +426,11 @@ func (r *restoreViewState) describe(text string) {
 func (r *restoreViewState) clearEntries() {
 	r.reading.Hide()
 	r.totals = nil
+	r.browsePages = nil
+	r.limited = false
+	r.previousPage.Hide()
+	r.forwardPage.Hide()
+	r.stopPage.Hide()
 	r.entries, r.children, r.folders = nil, nil, nil
 	r.entriesReady = false
 	r.selectedPath = ""
@@ -441,6 +474,19 @@ func archiveParent(name string) string {
 }
 func (r *restoreViewState) showSelection() {
 	if !r.entriesReady {
+		return
+	}
+	if r.limited {
+		switch {
+		case r.needsSelection():
+			r.selection.SetText(tr("Select a file or folder to restore."))
+		case len(r.selectedPaths) > 0:
+			r.selection.SetText(tr("Selection") + " · " + countLabel(int64(len(r.selectedPaths)), "source entry"))
+		case r.selectedPath != "":
+			r.selection.SetText(r.selectedPath)
+		default:
+			r.selection.SetText(tr("Whole restore point"))
+		}
 		return
 	}
 	if r.totals == nil {
@@ -510,6 +556,7 @@ func (r *restoreViewState) loadHistory() {
 		r.history.Recovery = &copy
 		r.history.UnlockedVault = unlocked
 	}
+	r.history = r.history.WithSearchIndex()
 	history := r.history
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	r.stopHistory = cancel
@@ -655,7 +702,8 @@ func (r *restoreViewState) selectSnapshot(point model.Snapshot) {
 	}
 }
 
-func (r *restoreViewState) loadEntries() {
+func (r *restoreViewState) loadEntries() { r.browse(false) }
+func (r *restoreViewState) browse(debounce bool) {
 	if r.stopEntries != nil {
 		r.stopEntries()
 	}
@@ -665,24 +713,51 @@ func (r *restoreViewState) loadEntries() {
 	}
 	r.entryID++
 	entryID := r.entryID
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	var start app.RestoreCursor
+	if n := len(r.browsePages); n > 0 {
+		start = r.browsePages[n-1]
+	}
+	query := strings.TrimSpace(r.fileFilter.Text)
+	r.entriesReady = false
+	r.previousPage.Hide()
+	r.forwardPage.Hide()
+	r.stopPage.Show()
+	if r.selectedPath != "" {
+		r.pickRequired = true
+		r.selectedPath = ""
+	}
+	r.tree.UnselectAll()
+	r.children, r.folders = nil, nil
+	r.tree.Refresh()
+	r.updateButtons()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	r.stopEntries = cancel
 	r.reading.Show()
 	r.describe(tr("Reading the restore point…"))
 	history := r.history
 	go func() {
 		defer cancel()
-		entries, err := history.Entries(ctx, id)
+		if debounce {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		window, err := history.BrowseWindow(ctx, id, query, start)
+		entries := window.Entries
+		limited := window.More || start != (app.RestoreCursor{}) || query != ""
 		rate := history.RestoreRate()
 		var totals map[string]selectionSize
-		if err == nil && ctx.Err() == nil {
+		if err == nil && !limited {
 			totals = indexSizes(entries)
 		}
 		r.ui.dispatch(func() {
-			if entryID != r.entryID {
+			if entryID != r.entryID || r.selected.ID != id {
 				return
 			}
 			r.stopEntries = nil
+			r.stopPage.Hide()
 			r.reading.Hide()
 			if err != nil {
 				r.ui.log(tr("Files in this backup") + " · " + r.errorText(err))
@@ -690,11 +765,22 @@ func (r *restoreViewState) loadEntries() {
 				return
 			}
 			r.restoreRate = rate
+			r.limited = limited
+			r.nextPage = window.Next
+			if window.More {
+				r.forwardPage.Show()
+			}
+			if len(r.browsePages) > 0 {
+				r.previousPage.Show()
+			}
 			r.totals = totals
 			r.entries, r.entriesReady = entries, true
 			r.showSelection()
 			r.renderTree()
 			r.selectHitPath()
+			if window.More || len(r.browsePages) > 0 {
+				r.describe(tr("Page %d · Select a folder to restore all its contents.", len(r.browsePages)+1))
+			}
 			r.treeArrival.play(r.ui)
 		})
 	}()
@@ -788,7 +874,7 @@ func (r *restoreViewState) updateButtons() {
 	if r.addSelection.Text != label {
 		r.addSelection.SetText(label)
 	}
-	if r.selectedPath == "" || r.ui.busy {
+	if r.selectedPath == "" || r.ui.busy || !r.entriesReady {
 		r.addSelection.Disable()
 	} else {
 		r.addSelection.Enable()

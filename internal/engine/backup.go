@@ -51,6 +51,7 @@ type writer struct {
 	stats        model.Stats
 	pending      map[string][]byte
 	pendingBytes int
+	packGoal     int
 	links        map[[2]uint64]linkRecord
 	lastReport   time.Time
 	packs        int64
@@ -342,6 +343,7 @@ func (b *writer) flush() error {
 	}
 	b.pending = map[string][]byte{}
 	b.pendingBytes = 0
+	b.packGoal = 0
 	b.report(false)
 	return nil
 }
@@ -405,7 +407,19 @@ func (b *writer) acceptChunk(data []byte, owned bool, id string) (string, error)
 			return "", err
 		}
 	}
-	if b.pendingBytes >= targetPack || len(b.pending) >= maxItems {
+	// Consult the transport once per substantial pack, never per file.
+	// The full-size cap applies even if the hint misbehaves.
+	if b.packGoal == 0 && b.pendingBytes >= targetPack/2 {
+		b.packGoal = targetPack
+		backend := b.s
+		if timed, ok := backend.(*uploadTiming); ok {
+			backend = timed.Store
+		}
+		if hint, ok := backend.(interface{ S3ShortPacks() bool }); ok && hint.S3ShortPacks() {
+			b.packGoal = targetPack / 2
+		}
+	}
+	if (b.packGoal > 0 && b.pendingBytes >= b.packGoal) || len(b.pending) >= maxItems {
 		if e := b.flush(); e != nil {
 			return "", e
 		}
@@ -651,6 +665,14 @@ func (b *writer) reuseCachedFile(entry *model.Entry, id string, stat fileStamp, 
 	if err != nil || hint == nil {
 		return false, err
 	}
+	b.recordReuse(entry, hint)
+	if large {
+		b.debugf("Reused unchanged large file %q from the local cache", entry.Path)
+	}
+	return true, nil
+}
+
+func (b *writer) recordReuse(entry *model.Entry, hint *cachedFile) {
 	b.stats.CacheHitFiles++
 	entry.Chunks = hint.Chunks
 	if b.changes != nil {
@@ -658,10 +680,6 @@ func (b *writer) reuseCachedFile(entry *model.Entry, id string, stat fileStamp, 
 	}
 	b.stats.ReusedBytes += entry.Size
 	b.stats.ProcessedBytes += entry.Size
-	if large {
-		b.debugf("Reused unchanged large file %q from the local cache", entry.Path)
-	}
-	return true, nil
 }
 
 func readAttributes(i sourceItem, entry *model.Entry) error {
@@ -714,10 +732,19 @@ func (b *writer) entry(i sourceItem) error {
 }
 
 func (b *writer) finishEntry(i sourceItem, entry model.Entry) error {
+	return b.finishLocatedEntry(i, entry, "")
+}
+
+func (b *writer) finishLocatedEntry(i sourceItem, entry model.Entry, pack string) error {
 	// A fully reused tree needs no unrelated indexes, even across many
 	// manifest pages. Reconcile on the first miss beyond the small-job limit.
 	if b.deferringIndexes() && b.pendingBytes > 0 && (b.snap.Version == 2 || len(b.snap.Entries) >= smallBackupEntries || b.stats.ProcessedBytes > smallBackupBytes) {
 		if err := b.syncPending(); err != nil {
+			return err
+		}
+	}
+	if b.opt.StreamManifest && entry.Kind == "dir" && b.beforeDirectory(entry.Path) {
+		if err := b.writePage(); err != nil {
 			return err
 		}
 	}
@@ -754,7 +781,10 @@ func (b *writer) finishEntry(i sourceItem, entry model.Entry) error {
 		// small files replaces batchChunks before this page is published.
 		if len(entry.Chunks) == 1 {
 			id := entry.Chunks[0]
-			if pack := b.cache.batchChunks[id]; pack != "" {
+			if pack == "" {
+				pack = b.cache.batchChunks[id]
+			}
+			if pack != "" {
 				if b.pageHints == nil {
 					b.pageHints = make(map[string]string)
 				}
@@ -1073,7 +1103,10 @@ func Backup(ctx context.Context, s store.Store, v *vault.Vault, opt model.Option
 	}
 	if e == nil {
 		b.debugf("Committing local cache index...")
-		if e = c.saveMembership(ctx); e == nil {
+		if e = c.flushDense(ctx); e == nil {
+			e = c.saveMembership(ctx)
+		}
+		if e == nil {
 			e = c.tx.Commit()
 		}
 	}

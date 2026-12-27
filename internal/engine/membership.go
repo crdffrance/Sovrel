@@ -85,7 +85,7 @@ func (c *cache) absent(ctx context.Context, id string) bool {
 	}
 	// Slowly warm large pre-upgrade caches without a full scan. Spend
 	// at most one bounded prefix read per 64K probes, and skip small jobs.
-	if len(m.parts[i].words) == 0 && m.probes%65536 == 0 && len(c.livePacks) >= 128 && c.residentLimit >= 1<<18 {
+	if !c.sortedPending && len(m.parts[i].words) == 0 && m.probes%65536 == 0 && len(c.livePacks) >= 128 && c.residentLimit >= 1<<18 {
 		c.seedPrefix(ctx, i)
 	}
 	return m.parts[i].absent(id)

@@ -166,3 +166,33 @@ func TestConsoleSQLHints(t *testing.T) {
 		t.Fatal("legacy fallback lost observations")
 	}
 }
+
+func TestOmissionsConsentAndPage(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "config")
+	a := connection{ID: "test"}
+	set := func(name, value string) error { return controlCommand(base, a, []string{name, value}, io.Discard) }
+	if set("omissions", "on") == nil {
+		t.Fatal("missing prerequisite")
+	}
+	for _, key := range []string{"details", "all"} {
+		if err := set(key, "on"); err != nil || controls(base, a).Omissions {
+			t.Fatal(key, err)
+		}
+	}
+	before := catalogGrant(base, a)
+	if err := set("omissions", "on"); err != nil || !controls(base, a).Omissions || catalogGrant(base, a) == before {
+		t.Fatal("grant not rotated", err)
+	}
+	before = catalogGrant(base, a)
+	if err := set("omissions", "off"); err != nil || controls(base, a).Omissions || catalogGrant(base, a) == before {
+		t.Fatal("revocation", err)
+	}
+	if set("omissions", "on") != nil || set("explore", "off") != nil || controls(base, a).Omissions {
+		t.Fatal("revocation incomplete")
+	}
+	snap := model.Snapshot{SkippedSourceEntries: 3, SkippedSourcePaths: []string{"docs/test.txt", "../outside", "/private/key"}}
+	var p fleet.CatalogPage
+	if err := omittedPage(snap, &p); err != nil || !p.More || len(p.Items) != 1 || p.Items[0].Name != "docs/test.txt" {
+		t.Fatal(err, p)
+	}
+}

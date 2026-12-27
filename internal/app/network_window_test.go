@@ -111,3 +111,54 @@ func TestS3PayloadWindow(t *testing.T) {
 		t.Fatal("ignored explicit worker limit")
 	}
 }
+
+func TestReadOnlyS3RecoveryWindow(t *testing.T) {
+	w := newS3Window(4)
+	sample := func() {
+		for range 40 {
+			w.sample(false, 2<<20, 300*time.Millisecond)
+		}
+	}
+	sample()
+	if w.limit != 2 {
+		t.Fatal("grew without demand")
+	}
+	w.active = 2
+	w.packWrites = 1
+	sample()
+	if w.limit != 2 {
+		t.Fatal("readback competing with upload")
+	}
+	w.packWrites = 0
+	sample()
+	if w.limit != 3 {
+		t.Fatal(w.limit)
+	}
+	w.decrease()
+	w.active = w.limit
+	sample()
+	if w.limit != 1 {
+		t.Fatal("cooldown ignored")
+	}
+}
+
+func TestAdaptiveS3ReadBudget(t *testing.T) {
+	for _, tt := range []struct {
+		n, cores, limit int
+		memory          uint64
+		s3, battery     bool
+		want            int
+	}{
+		{1, 2, 4, 512 << 20, true, false, 2},
+		{1, 4, 1, 1 << 30, true, false, 1},
+		{1, 1, 4, 1 << 30, true, false, 1},
+		{1, 2, 4, 511 << 20, true, false, 1},
+		{1, 2, 4, 1 << 30, true, true, 1},
+		{1, 2, 4, 1 << 30, false, false, 1},
+		{6, 8, 8, 2 << 30, true, false, 6},
+	} {
+		if got := readBudget(tt.n, tt.cores, tt.limit, tt.memory, tt.s3, tt.battery); got != tt.want {
+			t.Fatalf("%+v got %d", tt, got)
+		}
+	}
+}

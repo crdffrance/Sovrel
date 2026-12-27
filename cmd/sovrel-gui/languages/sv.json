@@ -736,5 +736,9 @@
   "The latest restore point is incomplete. Review the omitted files in Restore and back up again.": "Den senaste återställningspunkten är ofullständig. Granska överhoppade filer under Återställ och säkerhetskopiera igen.",
   "Some sources have no restore point or only a partial one. Check Activity and back them up again.": "För vissa källor saknas den senaste återställningspunkten eller så är den ofullständig. Kontrollera Aktivitet och säkerhetskopiera igen.",
   "Checking the backup location…": "Kontrollerar säkerhetskopians plats…",
-  "Start agent": "Starta agenten"
+  "Start agent": "Starta agenten",
+  "Backup successful · 1 file skipped": "Säkerhetskopiering klar · 1 fil hoppades över",
+  "Backup successful · %d files skipped": "Säkerhetskopiering klar · %d filer hoppades över",
+  "Page %d · Select a folder to restore all its contents.": "Sida %d · Hela mappen återställs.",
+  "Including transient omissions only": "Varav endast tillfälliga utelämnanden"
 }

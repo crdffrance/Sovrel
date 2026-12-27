@@ -736,5 +736,9 @@
   "The latest restore point is incomplete. Review the omitted files in Restore and back up again.": "Der letzte Wiederherstellungspunkt ist unvollständig. Prüfen Sie die ausgelassenen Dateien unter „Wiederherstellen“ und sichern Sie erneut.",
   "Some sources have no restore point or only a partial one. Check Activity and back them up again.": "Bei einigen Quellen fehlt der letzte Wiederherstellungspunkt oder er ist unvollständig. Prüfen Sie „Aktivität“ und sichern Sie erneut.",
   "Checking the backup location…": "Speicherort der Sicherung wird geprüft…",
-  "Start agent": "Agent starten"
+  "Start agent": "Agent starten",
+  "Backup successful · 1 file skipped": "Sicherung erfolgreich · 1 Datei übersprungen",
+  "Backup successful · %d files skipped": "Sicherung erfolgreich · %d Dateien übersprungen",
+  "Page %d · Select a folder to restore all its contents.": "Seite %d · Ordner werden vollständig wiederhergestellt.",
+  "Including transient omissions only": "Davon nur vorübergehende Auslassungen"
 }

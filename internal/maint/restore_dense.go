@@ -93,7 +93,7 @@ func (d *denseTree) add(e *model.Entry, dirs map[string]*model.Entry) bool {
 	// Grow only after the new directory has proved large enough. A run
 	// of tiny directories must not inherit a large capacity.
 	if len(group.files) == minDenseFiles && len(d.order) > 1 {
-		n := min(1024, len(d.folders[d.order[len(d.order)-2]].files))
+		n := min(4096, len(d.folders[d.order[len(d.order)-2]].files))
 		if n > cap(group.files) {
 			group.files = append(make([]denseFile, 0, n), group.files...)
 			group.names = append(make([]string, 0, n), group.names...)
@@ -110,8 +110,13 @@ func (d *denseTree) add(e *model.Entry, dirs map[string]*model.Entry) bool {
 
 func (r *denseFile) entry(name string, chunk []string) model.Entry {
 	chunk[0] = hex.EncodeToString(r.id[:])
+	e := r.metadata(name)
+	e.Chunks = chunk
+	return e
+}
+func (r *denseFile) metadata(name string) model.Entry {
 	return model.Entry{Path: name, Kind: "file", Size: int64(r.size), Mode: r.mode, UID: int(r.uid), GID: int(r.gid),
-		Mtime: time.Unix(r.sec, int64(r.nsec)).UTC(), Chunks: chunk}
+		Mtime: time.Unix(r.sec, int64(r.nsec)).UTC()}
 }
 
 func (f *denseFolder) expand(entries map[string]*model.Entry) {

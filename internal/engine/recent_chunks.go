@@ -77,17 +77,53 @@ func (f *chunkFilter) absent(id string) bool {
 	return false
 }
 
+// Only a divisor of the old shard width preserves the modulo mapping.
+// OR corresponding words before dropping the old allocation. Unknown
+// formats, high saturation or low memory keep the exact database fallback.
+func (f *chunkFilter) shrink(limit int) {
+	if len(f.words) <= limit {
+		return
+	}
+	if f.partitioned && len(f.words)%filterShards == 0 && limit >= 1<<19 {
+		old := len(f.words) / filterShards
+		width := old
+		for width*filterShards > limit && width%2 == 0 {
+			width /= 2
+		}
+		if width*filterShards <= limit && f.count <= 32*width*filterShards {
+			dst := make([]uint64, width*filterShards)
+			for i, v := range f.words {
+				dst[(i/old)*width+i%width] |= v
+			}
+			f.words = dst
+			return
+		}
+	}
+	*f = chunkFilter{}
+}
+
 func (c *cache) updateMembership(chunks map[string]int64) {
-	if c.small != nil && len(c.small)+len(chunks) > c.residentLimit {
+	// Switch early on a growing repository. Hash map growth beyond
+	// 256K entries costs more than the entire bounded negative filter.
+	// Every possible hit still goes through the exact index.
+	if c.small != nil && len(c.small)+len(chunks) > min(c.residentLimit, 1<<18) {
 		if c.residentLimit >= 4096 {
-			c.filter = chunkFilter{partitioned: true, words: make([]uint64, 2*c.residentLimit/filterShards*filterShards)}
+			// Streaming a large cold tree needs enough bits to avoid
+			// millions of unnecessary SQL probes. Respect the same memory
+			// envelope and per-shard persistence limit as a warm cache.
+			limit := 1 << 18
+			if c.streamFiles && c.cold {
+				limit = maxShardWords * filterShards / 2
+			}
+			c.filter = chunkFilter{partitioned: true, words: make([]uint64, 2*min(c.residentLimit, limit)/filterShards*filterShards)}
 			for key := range c.small {
 				c.filter.add(key)
 			}
 		}
 		c.small = nil
 	}
-	if len(c.filter.words) > 2*c.residentLimit || c.filter.count > 32*len(c.filter.words) {
+	c.filter.shrink(2 * c.residentLimit)
+	if c.filter.count > 32*len(c.filter.words) {
 		// Memory pressure or too many false positives. Forget the entire
 		// filter rather than discarding any of its contributions.
 		c.filter = chunkFilter{}

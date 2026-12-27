@@ -311,3 +311,37 @@ func (t *transferStore) StableManifestPages() bool {
 	backend, ok := t.current.(interface{ StableManifestPages() bool })
 	return ok && t.aborted == nil && backend.StableManifestPages()
 }
+
+// S3ShortPacks is a hint for the next new data pack only. A transient
+// failure on a distant link can otherwise cost a whole large retransmit.
+// Never change chunk boundaries, a user's rate limit, or mirrored stores.
+func (t *transferStore) S3ShortPacks() bool {
+	w := t.window
+	if w == nil || !w.s3 || t.pace.rate > 0 {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	s, ok := t.current.(interface{ HighLatencyS3() bool })
+	if !ok || t.aborted != nil || !s.HighLatencyS3() {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if time.Now().Before(w.holdUntil) {
+		return true
+	}
+	// Two MiB/s per request makes a full pack take at least four seconds.
+	// Include both pack sizes to let a recovered link promote itself.
+	for _, sample := range w.up[4:] {
+		if sample.samples >= 4 && sample.baseline >= 2<<20 {
+			return false
+		}
+	}
+	for _, sample := range w.up[4:] {
+		if sample.samples >= 4 && sample.baseline > 0 {
+			return true
+		}
+	}
+	return false
+}

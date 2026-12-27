@@ -90,7 +90,9 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 			stage.Stored = func(n int) { meter.staged.Add(int64(n)) }
 			// Never delay an explicitly locked export for load sampling.
 			if job.Database.Consistency == model.SQLBestEffort && opt.Workers > 1 {
-				budget, stop := compressionBudget(ctx, opt.Workers, cpuBudget)
+				budget, stop := compressionBudget(ctx, opt.Workers, func(ctx context.Context, n int) int {
+					return engine.SQLCompressionLimit(cpuBudget(ctx, n))
+				})
 				defer stop()
 				stage.CompressionWorkers = budget
 			}

@@ -57,6 +57,8 @@ func (b Browse) Valid() bool {
 	switch b.Kind {
 	case "folders":
 		return CatalogName(b.Root) && b.Engine == "" && b.Database == "" && b.Source == "" && b.Snapshot == ""
+	case "point", "omissions":
+		return b.Path == "" && b.Offset == 0 && b.Root == "" && b.Engine == "" && b.Database == "" && snapIdentifier.MatchString(b.Snapshot) && jobIdentifier.MatchString(b.Source)
 	case "entries":
 		return b.Root == "" && b.Engine == "" && b.Database == "" && snapIdentifier.MatchString(b.Snapshot) && jobIdentifier.MatchString(b.Source)
 	case "databases", "tables":
@@ -76,4 +78,18 @@ func (s Signed) Inquiry(pub []byte, id, grant string, now time.Time) (Inquiry, e
 		return Inquiry{}, invalid
 	}
 	return q, nil
+}
+
+// Only a relative, portable display path from an authenticated snapshot.
+// Never interpret this value as a local filesystem path.
+func CatalogOmission(name string) bool {
+	if len(name) > 512 || !fs.ValidPath(name) {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if !CatalogName(part) {
+			return false
+		}
+	}
+	return true
 }

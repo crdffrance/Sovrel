@@ -262,6 +262,28 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 	if err := c.beginHints(b, items, reads); err != nil {
 		return err
 	}
+	if page := c.group; page != nil && page.direct {
+		for j := range items {
+			if err := b.ctx.Err(); err != nil {
+				return err
+			}
+			i := items[j]
+			i.cacheKey = reads[j].key
+			entry := i.Entry
+			b.stats.CurrentPath = entry.Path
+			b.report(!b.opt.BatchProgress || b.stats.Files%smallBatchSize == 0)
+			if b.changes != nil {
+				b.changes.sampled = false
+			}
+			row := &page.rows[j]
+			b.recordReuse(&entry, &row.file)
+			b.stats.Files++
+			if err := handle(i, b.finishLocatedEntry(i, entry, row.pack)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	var slots [smallBatchSize]int
 	miss := slots[:0]
 	for j, i := range items {

@@ -64,6 +64,9 @@ jobs:
           flags="-X sovrel.local/sovrel/internal/app.Version=$version"
           CGO_ENABLED=0 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel
           CGO_ENABLED=1 go build -mod=readonly -ldflags "$flags" -o candidate/ ./cmd/sovrel-gui
+      - name: Validate benchmark comparison rules on synthetic records
+        if: runner.os == 'Linux'
+        run: python3 tests/test_snaper_report.py
       - name: Check signed schedules and reports against two historical codecs
         if: runner.os == 'Linux'
         run: bash tests/console-compat.sh
@@ -164,6 +167,36 @@ jobs:
           bash tests/isolated-sql.sh
           bash tests/pitr-integration.sh mariadb
 
+  paired:
+    name: Compare and restore against v0.8.0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Alternate readers on the same immutable point
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0 GOWORK=off
+          work=$(mktemp -d "$RUNNER_TEMP/paired.XXXXXXXX")
+          mkdir "$work/ref" "$work/data"
+          git archive bc784881eadf1a03d35380b23b36b951c575b5bd85353b1f501e6121038372d4 | tar -xf - -C "$work/ref"
+          (cd "$work/ref" && go build -mod=readonly -trimpath -buildvcs=false -o "$work/base" ./cmd/sovrel)
+          go build -mod=readonly -trimpath -buildvcs=false -o "$work/current" ./cmd/sovrel
+          SOVREL_INTEROP_PAGES=1 go test -mod=readonly -count=1 ./tests/interop -args -previous="$work/base" -candidate="$work/current"
+          count=32000
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then count=1000000; fi
+          python3 tests/benchmark-million.py "$work/data" "$work/current" --files "$count" --size 32 --width 4096 \
+            --workers 4 --compare "$work/base" --full-verify --full-restore --restore-compare "$work/base" \
+            --temporary-restores | tee "$work/results.jsonl"
+          python3 tests/performance-report.py "$work/results.jsonl" >> "$GITHUB_STEP_SUMMARY"
+
   volume:
     name: Verify large backups and SHA-256 after restore
     runs-on: ubuntu-24.04
@@ -182,9 +215,9 @@ jobs:
           SOVREL_LARGE_TEST: '1'
         run: |
           set -euo pipefail
-          go test -mod=readonly -count=1 -p 1 -v -timeout=35m -run '^Test(ThousandsOfFilesRoundTrip|OneGiBRecovery|LedgerBeyondLegacyLimit)$' \
+          go test -mod=readonly -count=1 -p 1 -v -timeout=35m -run '^Test(ThousandsOfFilesRoundTrip|OneGiBRecovery|LedgerBeyondLegacyLimit|DenseLeafRestoreAndResume)$' \
             ./internal/app ./internal/engine ./internal/maint | tee "$RUNNER_TEMP/volume.log"
-          for test in ThousandsOfFilesRoundTrip OneGiBRecovery LedgerBeyondLegacyLimit; do
+          for test in ThousandsOfFilesRoundTrip OneGiBRecovery LedgerBeyondLegacyLimit DenseLeafRestoreAndResume; do
             grep -q "^--- PASS: Test$test " "$RUNNER_TEMP/volume.log"
           done
       - name: Check selective recovery and unchanged-content counters
