@@ -1,6 +1,13 @@
 # Reproduce the tests
 
-[README](../README.md) · [Desktop guide](desktop.md) · [CLI operations](cli.md) · [Repositories](repositories.md)
+[Documentation](README.md) · [First backup](getting-started.md) · [Desktop](desktop.md) · [CLI operations](cli.md) · [Repositories](repositories.md)
+
+| Scope | Procedure |
+| --- | --- |
+| Code change | [Pull request checks](#what-runs-on-a-pull-request) · [Reliability](#reliability-checks) · [Performance](#backup-and-recovery-performance) |
+| Installed application | [Windows](#installed-windows-desktop) · [macOS](#native-macos-window-with-an-isolated-profile) · [Linux](#installed-linux-desktop) · [Agents](#installed-agents) |
+| Integrations | [Console](#console-acceptance-check) · [Remote storage](#remote-destinations) · [SQL](#sql-integration) |
+| Release | [Recovery checks](#recovery-release-checks) · [User interface](#installed-ui-and-screenshots) |
 
 Use the Go version in [go.mod](../go.mod). For a Linux build with UI tests, install the OpenGL, X11, Wayland and xkbcommon development libraries used by the [build workflow](../.github/workflows/build.yml). `make release` builds Linux amd64 and arm64 CLI binaries under `dist/` and writes `SHA256SUMS` for those local builds. The [desktop workflow](../.github/workflows/desktop.yml) covers Windows and macOS packaging, native startup and installers. Its Linux job covers the native desktop build.
 

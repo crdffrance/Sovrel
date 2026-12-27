@@ -1,12 +1,22 @@
 # Connect an agent to Sovrel Console
 
-[Getting started](../README.md#sovrel-console) · [Test the connection](#check-the-connection) · [Permissions](#local-controls) · [Updates](#agent-updates)
+[Documentation](README.md) · [Pair a device](#pair-an-installed-agent) · [Test the connection](#check-the-connection) · [Permissions](#local-controls) · [Updates](#agent-updates)
 
-To install the console server, see the [French installation and user guide](sovrel-console/README.md).
+[Console server installation and user guide in French](https://github.com/crdffrance/Sovrel/blob/main/docs/sovrel-console/README.md) · [Agent diagnostics](troubleshooting.md#console-and-agent)
+
+![Console overview with example devices and scheduled runs](screenshots/console.png)
 
 Use this guide if your organization already runs Sovrel Console. The desktop and CLI packages include the agent. Console pairing is optional. Local schedules and backups work without a console. An upgrade does not enroll a new device. Existing pairings keep their permissions, including individual refusals.
 
-**New standard connections from v0.4.3 onward** enable all five agent controls and allow schedule proposals for the plans you select. Use `sovrel agent pair --monitor` for a read-only connection. No new folder is delegated automatically. The agent still checks local policy before applying a request. Released versions through v0.4.2 default to monitoring.
+Choose the level of access **before** accepting an invitation. The examples below assume a new pairing on v0.4.3 or later.
+
+| Goal | Pairing command | Scope |
+| --- | --- | --- |
+| Read status and follow runs | `sovrel agent pair --monitor` | Monitoring only |
+| Request actions on existing plans | `sovrel agent pair` | Five [agent controls](#local-controls) and schedule proposals for selected plans, subject to local policy |
+| Delegate management | `sovrel agent pair --manage` | [Review the allowed folders and limits](#optional-management) on the machine first |
+
+Standard pairing delegates no new folders. On versions through v0.4.2 the default was monitoring. Check existing grants with `sovrel agent permissions`.
 
 ## Pair an installed agent
 
@@ -16,7 +26,9 @@ Use this guide if your organization already runs Sovrel Console. The desktop and
 4. Check the displayed server address and the agent CA's SHA-256 fingerprint with your administrator over an independent channel. Cancel if they do not match. Review the displayed permissions and approve only the initialized plans you want to share.
 5. Compare the 12 characters shown on the device and in the console before approving the request. The running agent detects the association automatically. Check the connection on the device.
 
-| Profile | Start pairing |
+Append `--monitor` to the command in the table for monitoring only.
+
+| Profile | Start standard pairing |
 | --- | --- |
 | Windows, elevated PowerShell | `& "$env:ProgramFiles\Sovrel\sovrel.exe" agent pair` |
 | macOS system | `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' agent pair` |
@@ -27,6 +39,8 @@ Use this guide if your organization already runs Sovrel Console. The desktop and
 For a custom profile, insert `--config /absolute/path/config.yaml` before `agent`. Use the same profile and account for all commands. Pair the agent profile once and select plans during pairing. Do not use `--plan` to pair.
 
 ## Check the connection
+
+On a default installation, use HTTPS on TCP 9443 for the browser. The agent connects outbound to TCP 9445 for pairing and TCP 9444 for synchronization. Check the addresses in your own deployment before changing network rules.
 
 | Command | Result |
 | --- | --- |
@@ -54,11 +68,15 @@ Upgrade the console first. These controls are off by default and remain off afte
 - `sovrel agent control names full` shows absolute source paths such as `/var/www` together with database names and engines. For a table-specific backup, enable `sovrel agent control tables on` too to display the table. Use `names on` to return to short names or `names off` to hide both. Existing permissions never expand on upgrade. This setting grants no additional folder access.
 - `sovrel agent control explore on` allows administrators to request listings of delegated folders, local SQL databases and tables, and file names and sizes inside reported snapshots of current jobs. A listing can reveal sensitive names. SQL discovery uses local socket clients and simple identifiers. PostgreSQL table discovery covers the public schema. No file content, query results from application tables, arbitrary shell commands or repository keys are exchanged.
 
-With Console 2.1 and agent 0.9, an administrator with a fresh session can confirm the availability of a known restore point. The agent checks the authenticated manifest header against the requested host and job. This is not a full verification or a restore test.
+Use `off` to revoke a control. Shared source details are available to administrators for up to five minutes after the last report. They can appear in terminal copies or exports. A legacy console may show only short names. The agent checks signed requests against the plan, permission and a 90-second deadline. Administrators can prepare SQL jobs or file jobs with exclusions in **Add source**. Review and run the generated commands locally. A selected table becomes its own job. Select the entire database for a single export. Delegated folder proposals can be sent directly to the agent. A proposed frequency applies to the whole plan.
+
+### Additional checks with Console 2.1
+
+These controls require Console 2.1 and agent 0.9 or later. They are unavailable in Console 2.0.10.
+
+An administrator with a fresh session can confirm the availability of a known restore point. The agent checks the authenticated manifest header against the requested host and job. Run a [restore drill](cli.md#full-restore-drills) to check the actual data.
 
 Sharing relative paths of omitted entries requires a second, explicit choice on the agent. Enable `sovrel agent control explore on` first, then `sovrel agent control omissions on`. Neither `all on` nor `details on` grants this additional permission. Run `sovrel agent control omissions off` to revoke it and invalidate outstanding catalog requests. Disabling exploration also revokes this permission. Older agents may return an unconfirmed result. An unavailable response does not imply a missing backup.
-
-Use `off` to revoke a control. Shared source details are available to administrators for up to five minutes after the last report. They can appear in terminal copies or exports. A legacy console may show only short names. The agent checks signed requests against the plan, permission and a 90-second deadline. Administrators can prepare SQL jobs or file jobs with exclusions in **Add source**. Review and run the generated commands locally. A selected table becomes its own job. Select the entire database for a single export. Delegated folder proposals can be sent directly to the agent. A proposed frequency applies to the whole plan.
 
 ## Read live activity and alerts
 
@@ -122,7 +140,9 @@ Use `sovrel agent control tables off` to stop sharing. This cannot retract previ
 
 ### Partial backup alerts
 
-Open **Servers → Open → Plan alerts** as a console administrator, or use **Plan alerts** on a partial backup alert. **Mute partial backup alerts** applies to everyone monitoring that plan. It leaves the restore point marked partial and keeps skipped item counts in history. Failed jobs, missed schedules and maximum age targets for **complete** points still apply. The plan status and the same all-jobs run no longer produce duplicate partial alerts.
+In Console 2.0.10, an administrator can open **Servers → Open → Plan alerts**, select **Mute locked file and folder alerts** and click **Save targets**. This changes notifications for everyone monitoring that plan. The point stays partial and the omission count remains in history.
+
+Agents that report omission causes keep access failures visible. Failed jobs, missed schedules and age limits for complete points still apply. **Older agents without cause details can mute all partial backup alerts with this setting.** Check [why an item was omitted](troubleshooting.md#partial-backup) before changing the preference.
 
 ## Agent updates
 
@@ -141,6 +161,8 @@ Use `agent control updates off` to revoke this permission. Local scheduled updat
 In **Servers**, open the machine and choose **Settings → Update**, or open **Servers → Updates → Update all agents** to select a project and machines. Choose the number per wave, a local start time and a window from 5 minutes to 24 hours. An administrator with a recent login confirms with a fresh authenticator code. Scheduled requests survive sign-out. Cancel pending requests in the console to stop future launches.
 
 The window limits when an idle agent can accept an update. A running installation can finish later. Each wave waits for the preceding agents to report an up-to-date installation or reconnect on the new version. Failures and missing confirmations stop later waves. Review the history and resolve the problem before scheduling a new rollout. Existing backups and restores take priority. Failed executable health checks trigger local rollback. A missing heartbeat alone does not trigger a downgrade. An open desktop app uses the installed version on its next launch.
+
+If the machine updated locally before the console sent its request, Console 2.0.10 records the version change outside the deployment. This does not confirm the requested wave. Check the running version and schedule only the remaining machines.
 
 ## Local controls
 

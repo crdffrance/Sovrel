@@ -1,10 +1,18 @@
 # Repository reference
 
-[README](../README.md) · [Desktop guide](desktop.md) · [CLI operations](cli.md) · [Tests](testing.md)
+[Documentation](README.md) · [First backup](getting-started.md) · [Troubleshooting](troubleshooting.md)
+
+[Storage](#storage-and-access) · [Format](#version-1-format-and-guarantees) · [Verification](#verification-and-retention) · [Compatibility](#backup-and-restore-compatibility) · [Second copy](#append-only-replica)
 
 ## Storage and access
 
-CRDF Sovrel supports local folders and S3-compatible buckets on Windows, macOS, Linux and Synology DSM. On Windows and macOS, the built-in SMB client also supports SMB 3.1.1 and requires message signing. Use a server account with access to the share. Sovrel accepts a UNC path, `//server/share/folder`, or `smb://server/share/folder`, and accepts `DOMAIN\username` or a separate domain. A subfolder in the address becomes part of the repository location. **Find connected shares** in the desktop setup lists the computer's existing SMB connections.
+| Destination | Platforms | Check before the first backup |
+| --- | --- | --- |
+| Local folder | Windows, macOS, Linux and DSM | Separate storage, free space and write access for the agent account |
+| S3-compatible bucket | Windows, macOS, Linux and DSM | Endpoint, region, dedicated prefix and conditional writes |
+| Direct SMB | Windows and macOS | Share, subfolder, account and server support for signing |
+
+The built-in SMB client supports SMB 3.1.1 and requires message signing. Use a server account with access to the share. Sovrel accepts a UNC path, `//server/share/folder`, or `smb://server/share/folder`, and accepts `DOMAIN\username` or a separate domain. A subfolder in the address becomes part of the repository location. **Find connected shares** in the desktop setup lists the computer's existing SMB connections.
 
 Test a destination before creating the plan. For SMB, the backup test checks write access with a temporary file set to delete on close. A desktop recovery session checks read access, and **Edit plan → Maintenance → Test destination** authenticates the saved repository identity. Dedicated backup destinations should start empty. To reconnect an existing repository, use the original location and identity, or open it in the recovery assistant.
 
@@ -40,6 +48,10 @@ Preview with `sovrel prune --dry-run` before applying retention. `sovrel prune -
 
 ## Backup and restore compatibility
 
+**Before an upgrade**, record the ID of an older complete point and recover a file from it. Update every reader, including recovery media and maintenance agents, before creating large paged snapshots. After the upgrade, repeat the restore from the old point and from a new one. Check contents and the metadata your application relies on.
+
+Large backups write authenticated version 2 manifest pages at 8,192 entries or roughly 8 MiB of estimated entry data. Snapshot listing reads the header. Version 1 backups remain readable. A rollback to a version 1 reader cannot recover version 2 snapshots.
+
 - **Source consistency.** Direct reads are the default. For local Windows drive letters, select **Source consistency** in the schedule or run `sovrel agent schedule --source-snapshots vss`. Sovrel requests one transient native Volume Shadow Copy Service set across the job's drives. It uses no PowerShell. If capture is unavailable, `vss` warns and reads live files. Choose `vss-required` to fail instead. A writer failure detected during final verification blocks publication. The agent needs VSS privileges and sufficient shadow storage. Use live reads for network sources, macOS and Linux. Legacy `auto` warns and reads live files. Legacy `required` still stops the job. Set `off` to select direct reads explicitly.
 - **Locked and unavailable sources.** Windows retries files and folders in use. By default, Sovrel saves the other entries when one stays locked. To stop on a persistent lock, turn off **Continue when a file or folder stays locked** in **Edit plan → Sources → Files in use**. The CLI equivalents are `sovrel config skip-locked-files off` for the plan and `sovrel backup --all --skip-locked-files=false` for one run. The transient Codex `.codex/.sqlite-maintenance.lock` is excluded and logged separately. A [second pass](#files-that-change-during-backup) gives changing files another chance. Files that remain unavailable or unstable are recorded as omissions. Other sources can still be saved when one folder is unavailable. The resulting point is **Partial** and the CLI returns exit code `3` for a saved partial backup. If every source is unavailable or the repository write cannot be validated, the affected backup fails.
 - **Special files and links.** Runtime sockets, named pipes, and device nodes are excluded. Sovrel logs and excludes Windows directory junctions and mounted volumes inside a source, including compatibility aliases such as `My Music`. Add the real target separately to protect its files. Cloud files managed by a Windows sync provider are backed up when their data is present on disk. Online-only entries are listed as omissions.
@@ -55,7 +67,7 @@ Backups upload and verify packs while scanning sources. Restore fetches packs ah
 
 On local NTFS volumes, Sovrel can reuse unchanged content using the file ID and change time. During a live backup it rereads files open for writing. SMB sources and sources configured with `cautious: true` reread contents and deduplicate matching chunks. An unchanged backup should report `uploaded_content_bytes` near zero. `uploaded_metadata_bytes` includes the new snapshot, `read_bytes` measures source reads, and `downloaded_verification_bytes` measures verification downloads.
 
-Large backups write authenticated version 2 manifest pages at 8,192 entries or roughly 8 MiB of estimated entry data. Snapshot listing reads the header. Restore and integrity checks still load the selected manifest into memory. Upgrade all readers and maintenance agents before writing paged snapshots. Version 1 backups remain readable. A rollback to a version 1 reader cannot recover version 2 snapshots.
+When comparing two runs, use the same job, storage destination and source contents. Separate cold and warm cache runs. A source reread can still result in full deduplication. Compare the [progress counters](cli.md#follow-a-backup) before tuning concurrency.
 
 New manifests include authenticated pack hints for recovery without the local cache. Restore checks remote indexes and content and can scan remote indexes if hints are stale after compaction. Older snapshots can still use the local cache. The four most recently verified packs can be held in memory, up to 40 MiB of decompressed version 1 payload. Indexes, manifests and read buffers use additional memory. Pruning reuses verified metadata in a bounded 64 MiB cache.
 

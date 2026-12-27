@@ -1,6 +1,10 @@
 # System backups and offline recovery
 
-This guide covers v0.2.0. Test experimental integrations in isolation before relying on them. Keep the original backup and a separate recovery method until a restore has been verified.
+[Documentation](README.md) · [First backup](getting-started.md) · [Troubleshooting](troubleshooting.md)
+
+[Inventory](#inventory) · [Disk images](#disk-images-and-guests) · [Docker](#docker) · [Proxmox](#proxmox) · [Offline recovery](#offline-rescue-media)
+
+Test experimental integrations in isolation before relying on them. Keep the original backup and a separate recovery method until a restore has been verified.
 
 ## Choose a job
 

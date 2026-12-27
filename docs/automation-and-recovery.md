@@ -1,8 +1,10 @@
 # Automation and recovery
 
-These features are available in CRDF Sovrel v0.1.59 and later. Existing repositories keep their format. Keep your original credentials and check at least one recovery on another machine.
+[Documentation](README.md) · [First backup](getting-started.md) · [Troubleshooting](troubleshooting.md)
 
-For v0.2.0 and later, see [disaster drills and conditional repair](cli.md#recovery-without-this-computer).
+[Single-file recovery](#recover-a-single-file) · [Independent copies](#add-an-independent-copy) · [Automation](#automation) · [Databases](#databases) · [Alerts](#optional-outbound-alerts)
+
+Keep your original credentials and test at least one recovery on another machine. See [disaster drills](cli.md#recovery-without-this-computer) and [conditional repair](cli.md#repair-from-a-second-copy) before relying on a second copy.
 
 ## Remember a recovery phrase on this device
 
