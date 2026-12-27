@@ -153,3 +153,46 @@ func TestS3PageWindowRespectsWorkerAndSourceLimits(t *testing.T) {
 		}
 	}
 }
+
+type shortLinkStore struct {
+	store.Store
+	calls int
+}
+
+func (s *shortLinkStore) S3ShortPacks() bool {
+	s.calls++
+	return s.calls == 1
+}
+
+func TestShortPackAndReturnToNormal(t *testing.T) {
+	f := setup(t)
+	link := &shortLinkStore{Store: f.store}
+	ctx := t.Context()
+	b := writer{ctx: ctx, s: &uploadTiming{Store: link}, v: f.vault, opt: f.opt, pending: make(map[string][]byte)}
+	var err error
+	b.cache, err = openCache(ctx, link, b.v, b.opt, &b.stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cache.close()
+	b.startPacks(2)
+	defer b.stopPacks()
+	for i := 1; i <= 12; i++ {
+		x := make([]byte, 1<<20)
+		x[0] = byte(i)
+		if _, err = b.chunk(x, true); err != nil {
+			t.Fatal(err)
+		}
+		if (b.pendingBytes == 0) != (i == 4 || i == 12) {
+			t.Fatal(i, b.pendingBytes)
+		}
+	}
+	for b.inflight > 0 {
+		if err = b.collectPack(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if link.calls != 2 || b.stats.PendingPackBytes != 0 || b.stats.VerifiedBytes == 0 {
+		t.Fatal(link.calls, b.stats)
+	}
+}

@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"sovrel.local/sovrel/internal/model"
+	"sovrel.local/sovrel/internal/parallel"
 	"sovrel.local/sovrel/internal/store"
 )
 
@@ -525,7 +526,7 @@ func checkLeafPlanning(t *testing.T, width int) {
 		key := fmt.Sprintf("pack%d", i)
 		r.c.chunks[key] = location{pack: key, size: 7}
 		entries[fmt.Sprintf("tree/bucket/f%05d", i)].Chunks = []string{key}
-		if i < restorePackSlots {
+		if i < packCapacity(parallel.MemoryBudget(), r.workers) {
 			check(2, nil)
 		} else {
 			check(0, nil)
@@ -541,9 +542,9 @@ func checkLeafPlanning(t *testing.T, width int) {
 	}
 	entries["tree/z"].Chunks = []string{"pack1", "pack2"}
 	entries["tree/z"].Size = 14
-	check(0, nil)
+	check(2, nil)
 	if r.collect != nil {
-		t.Fatal("partial plan kept after fallback")
+		t.Fatal("multi-chunk file entered the shared cache")
 	}
 	entries["tree/z"].Size = 7
 	// An unrelated large file does not require the folder packs.
@@ -724,11 +725,12 @@ func TestLeafFragmentedPacks(t *testing.T) {
 	s.marker = marker
 	entries := map[string]*model.Entry{"tree": {Kind: "dir"}}
 	names := []string{"tree"}
-	for i := range 6 {
+	const packs = 2*restorePackSlots + 1
+	for i := range packs + 1 {
 		dir := fmt.Sprintf("tree/d%d", i)
 		names = append(names, dir)
 		entries[dir] = &model.Entry{Kind: "dir", Path: dir}
-		key := fmt.Sprintf("p%d", i%5)
+		key := fmt.Sprintf("p%d", i%packs)
 		r.c.chunks[key] = location{pack: key, size: 7}
 		for j := range minLeafFiles {
 			name := fmt.Sprintf("%s/f%04d", dir, j)
@@ -736,10 +738,15 @@ func TestLeafFragmentedPacks(t *testing.T) {
 			entries[name] = &model.Entry{Kind: "file", Size: 7, Mode: 0600, Chunks: []string{key}}
 		}
 	}
+	control, _, err := r.planLeaves(t.Context(), s, names[:1+4*(minLeafFiles+1)], nil, entries)
+	leafOK(t, err)
+	if control == nil {
+		t.Skip("requires supported disk-backed destination")
+	}
 	plan, n, err := r.planLeaves(t.Context(), s, names, nil, entries)
 	leafOK(t, err)
-	if plan != nil || n != 0 {
-		t.Fatal("would reload evicted packs")
+	if len(plan) != packs || n != packs*minLeafFiles || plan["tree/d9"] != nil || len(r.collect["p0"]) != 1 {
+		t.Fatalf("expected only the fragmented directory to fall back, got %d directories, %d files", len(plan), n)
 	}
 }
 
@@ -1002,15 +1009,12 @@ func TestLeafLooseFileBudget(t *testing.T) {
 		t.Skip("requires supported disk-backed destination")
 	}
 	pack := r.c.chunks[entries["tree/bucket/f00001"].Chunks[0]].pack
-	check := func(want bool) {
+	check := func() {
 		t.Helper()
 		plan, n, err := r.planLeaves(ctx, s, names, nil, entries)
 		leafOK(t, err)
-		if want && (len(plan) != 2 || n != syncWindow*2 || r.collect == nil) {
+		if len(plan) != 2 || n != syncWindow*2 || r.collect == nil {
 			t.Fatalf("lost eligible plan: %d files", n)
-		}
-		if !want && (plan != nil || n != 0 || r.collect != nil) {
-			t.Fatal("over-budget plan retained")
 		}
 	}
 	add := func(id string, size int64) {
@@ -1022,24 +1026,30 @@ func TestLeafLooseFileBudget(t *testing.T) {
 	for range 2 {
 		add("same", sharedByteLimit)
 	}
-	check(true)
+	check()
 	add("over", 1)
-	check(false)
+	check()
+	if _, ok := r.collect[pack]["over"]; ok {
+		t.Fatal("exceeded shared byte limit")
+	}
 	names = names[:len(names)-3]
 	for i := range sharedChunkLimit {
 		add(fmt.Sprint(i), 1)
 	}
-	check(true)
+	check()
 	add("extra", 1)
-	check(false)
+	check()
+	if len(r.collect[pack]) != sharedChunkLimit {
+		t.Fatal("exceeded shared entry limit")
+	}
 	s.resuming = true
 	s.existing = map[string]bool{"tree": true}
-	check(true)
+	check()
 	if len(r.collect[pack]) != sharedChunkLimit {
 		t.Fatal("resumed reader exceeded the shared chunk limit")
 	}
 	s.existing[names[len(names)-2]] = true
-	check(true)
+	check()
 	if _, ok := r.collect[pack]["extra"]; !ok {
 		t.Fatal("published files took space in the resume cache")
 	}
@@ -1225,11 +1235,15 @@ func checkDenseLeafResume(t *testing.T, size int) {
 		}
 		pages[i] = page
 	}
+	// A final short directory used to expand every preceding file.
+	tail := repo.file("root/z/end", payload[len(payload)-1])
+	tail.PackRefs = []uint32{uint32(len(packs) - 1)}
+	pages[groups-1] = append(pages[groups-1], dir("root/z"), tail)
 	id := pagedRestorePoint(t, repo, packs, pages...)
 	var compact denseTree
 	_, byName, err := walkRestoreTree(t.Context(), repo.s, repo.v, id, 2, false, nil, nil, &compact, nil)
 	leafOK(t, err)
-	if compact.count != groups*width || len(byName) != groups+1 || len(compact.order) != groups {
+	if compact.count != groups*width+1 || len(byName) != groups+2 || len(compact.order) != groups+1 {
 		t.Fatalf("unexpected layout: %d files, %d entries, %d groups", compact.count, len(byName), len(compact.order))
 	}
 	dest := t.TempDir()
@@ -1260,6 +1274,23 @@ func checkDenseLeafResume(t *testing.T, size int) {
 			leafOK(t, err)
 			if string(b) != payload[i*len(packs)/groups] || uint32(st.Mode().Perm()) != e.Mode || !e.Mtime.Equal(st.ModTime()) {
 				t.Fatalf("lost contents or metadata for %s", e.Path)
+			}
+		}
+	}
+}
+
+func TestLeafCacheWidths(t *testing.T) {
+	r, s, names, entries := leafFixture(t, 256)
+	for _, n := range []int{3, 4, 5, 8, 9} {
+		for i, name := range names {
+			id := fmt.Sprintf("pack-%d", i%n)
+			r.c.chunks[id] = location{pack: id, size: 7}
+			entries[name].Chunks = []string{id}
+		}
+		for _, budget := range []uint64{0, 256 << 20, 1 << 30} {
+			slots := packCapacity(budget, 8)
+			if got := r.leafFits(names, entries, s, make([]string, slots)); got != (n <= slots) {
+				t.Fatalf("%d packs, %d slots, fits=%v", n, slots, got)
 			}
 		}
 	}

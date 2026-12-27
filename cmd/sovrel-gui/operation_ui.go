@@ -268,8 +268,12 @@ func (u *desktopUI) onAgentStatus(plan app.Plan, data app.DesktopPlanState) {
 			case !task.success.Before(task.attempt):
 				event.When, event.Outcome = task.success, "Completed"
 				if task.id == "backup" && data.SkippedLockedFiles+data.SkippedSourceEntries > 0 {
-					event.Outcome = "Partial"
-					event.Detail = (app.PartialBackupError{SkippedLockedFiles: data.SkippedLockedFiles, SkippedSourceEntries: data.SkippedSourceEntries}).Error()
+					if informativeOmissions(data) {
+						event.Detail = omissionSuccess(data.SkippedSourceEntries)
+					} else {
+						event.Outcome = "Partial"
+						event.Detail = (app.PartialBackupError{SkippedLockedFiles: data.SkippedLockedFiles, SkippedSourceEntries: data.SkippedSourceEntries}).Error()
+					}
 				}
 			case !data.AgentRunning && task.problem == "":
 				continue
@@ -648,6 +652,15 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	partial, partialBackup := err.(app.PartialBackupError)
 	partialFiles, partialRestore := err.(maint.PartialRestoreError)
 	switch {
+	case label == "Backup" && partialBackup && partial.Informational():
+		entry.Detail = omissionSuccess(partial.OmittedEntries()) + " · " + tr("Open Restore to see the omissions.")
+		_ = u.service.notifyFor("backup-success", "Backup completed", entry.Plan+" · "+entry.Detail)
+		u.operationPanel.Hide()
+		u.status.SetText(entry.Detail)
+		if success != nil {
+			success()
+		}
+		err = nil
 	case err == nil:
 		entry.Detail = friendlyOperationResult(result)
 		if label == "Backup" {

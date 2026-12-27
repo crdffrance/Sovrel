@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	prng "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -23,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"sovrel.local/sovrel/internal/space"
 	"sovrel.local/sovrel/internal/store"
 )
 
@@ -95,12 +97,32 @@ func TestS3Bench(t *testing.T) {
 	src := filepath.Join(root, "input")
 	check(t, os.Mkdir(src, 0700))
 	count, size := 40960, 1300
+	var stream int64
 	switch kind {
 	case "small", "insert":
 	case "bulk":
 		count, size = 96, 1<<20
 	case "large":
 		count, size = 1, 96<<20
+	case "stream":
+		// Explicit opt-in. Stream reproducible, non-repeating test data
+		// through a fixed buffer. Leave space for the source, local S3,
+		// restore and scratch. A comparison retains eight destinations.
+		gib, err := strconv.Atoi(os.Getenv("SOVREL_BENCH_GIB"))
+		if err != nil || gib < 1 || gib > 100 {
+			t.Fatal("stream requires SOVREL_BENCH_GIB=1..100")
+		}
+		copies := uint64(4)
+		if os.Getenv("SOVREL_BENCH_COMPARE_READER") != "" {
+			copies += 7
+		}
+		free, err := space.Available(root)
+		check(t, err)
+		if free < (uint64(gib)*copies+1)<<30 {
+			t.Fatal("insufficient free disk for streaming test")
+		}
+		stream = int64(gib) << 30
+		count, size = 1, 0
 	case "sparse":
 		count, size = 40960, 512
 	default:
@@ -108,6 +130,16 @@ func TestS3Bench(t *testing.T) {
 	}
 	data := make([]byte, size)
 	for i := range count {
+		if stream > 0 {
+			f, err := os.OpenFile(filepath.Join(src, "00000"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			check(t, err)
+			gen := prng.NewChaCha8([32]byte{1})
+			_, err = io.CopyN(f, gen, stream)
+			closeErr := f.Close()
+			check(t, err)
+			check(t, closeErr)
+			continue
+		}
 		if kind != "sparse" || i%3 == 0 {
 			for off := 0; off < len(data); off += 32 {
 				h := sha256.Sum256(fmt.Appendf(nil, "%d/%d", i, off))

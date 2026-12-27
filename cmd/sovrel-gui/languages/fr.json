@@ -736,5 +736,9 @@
   "The latest restore point is incomplete. Review the omitted files in Restore and back up again.": "Le dernier point de restauration est incomplet. Consultez les fichiers omis dans Restaurer et relancez la sauvegarde.",
   "Some sources have no restore point or only a partial one. Check Activity and back them up again.": "Pour certaines sources, le dernier point est absent ou incomplet. Consultez l’onglet Activité et relancez la sauvegarde.",
   "Checking the backup location…": "Vérification de l’emplacement de la sauvegarde…",
-  "Start agent": "Démarrer l’agent"
+  "Start agent": "Démarrer l’agent",
+  "Backup successful · 1 file skipped": "Sauvegarde réussie · 1 fichier ignoré",
+  "Backup successful · %d files skipped": "Sauvegarde réussie · %d fichiers ignorés",
+  "Page %d · Select a folder to restore all its contents.": "Page %d · Restaurer un dossier inclut tout son contenu.",
+  "Including transient omissions only": "Dont points avec omissions temporaires uniquement"
 }

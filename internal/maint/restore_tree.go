@@ -101,7 +101,7 @@ func walkRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 	snap, err := engine.VisitRestoreNamespace(ctx, s, v, id, workers, check, func(page []model.Entry, capacity int) error {
 		hint := capacity
 		if namespace == nil {
-			if dense != nil && !selective && capacity >= 65536 {
+			if dense != nil && !selective && capacity >= 16384 {
 				dense.folders = make(map[string]*denseFolder)
 				capacity = min(capacity, 4096)
 			} else {
@@ -216,13 +216,9 @@ func walkRestoreTree(ctx context.Context, s store.Store, v *vault.Vault, id stri
 		return model.Snapshot{}, nil, err
 	}
 	if dense != nil {
-		eligible := dense.count >= 65536 && len(dense.order) >= 2 && len(snap.Packs) >= 8 && len(snap.Packs) <= dense.count
-		for _, group := range dense.folders {
-			if len(group.files) < minDenseFiles {
-				eligible = false
-				break
-			}
-		}
+		// dense.add already enforces the minimum width of every completed
+		// directory. A short final run is safe and must not expand the entire tree.
+		eligible := dense.count >= 16384 && len(dense.order) >= 2 && len(snap.Packs) >= 4 && len(snap.Packs) <= dense.count
 		if !eligible {
 			if err := dense.expand(ctx, namespace); err != nil {
 				return model.Snapshot{}, nil, err

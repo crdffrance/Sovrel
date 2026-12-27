@@ -1,6 +1,6 @@
 # Comparing Sovrel with Snaper on disposable S3 storage
 
-Run [the isolated comparison](../tests/benchmark-snaper.py) on a local Docker engine with a Unix socket. It supports Linux ARM64 executables on a matching CPU. Only three read-only executable paths are needed. Do not copy existing configurations, keys or repositories.
+Run [the isolated comparison](../tests/benchmark-snaper.py) on a local Docker engine with a Unix socket. It supports Linux ARM64 executables on a matching CPU. The default comparison uses three read-only executables. Do not copy existing configurations, keys or repositories.
 
 ## Reproduce the test
 
@@ -44,6 +44,59 @@ Sovrel uses AES-256-GCM and automatic compression. Snaper runs with an encryptio
 The timer starts just before each CLI launch and stops after exit. CPU time and maximum resident memory come from the client process. Container setup, initialization, fixture creation, the server's own resource use, and independent post-restore checks are excluded. Report medians over whole trials. One-off timings should be labelled exploratory.
 
 These are end-to-end CLI times for each tool with its own data layout, checks and write durability behavior. The benchmark cannot establish equivalence of those guarantees. Real filesystems with other users, very large metadata indexes, different compression ratios, WAN latency and VPNs may change the result substantially.
+
+## Testing 0.9.0
+
+The default change step still rewrites one file per hundred. Use `--change-percent 10` to rewrite every tenth file, including the first one. Each run compares the SHA-256 digest of every checked tree with the same stage from the other products and trials. Use the same input parameters, worker count and filesystem across products. Keep the CPU and storage idle during timed operations.
+
+```sh
+python3 tests/benchmark-snaper.py --baseline "$base" --candidate "$candidate" --snaper "$snaper" \
+  --files 3200 --runs 3 --workers 4 --mixed --loose-files --client-volume --change-percent 10
+python3 tests/benchmark-snaper.py --candidate "$candidate" --files 32000 --workers 4 \
+  --client-volume --runs 1 --restore-changed-only --diagnostics
+```
+
+The optional diagnostic run records only aggregate Sovrel restore timing lines. Keep diagnostic timings separate from comparisons. The 0.9 reader can budget four to eight authenticated packs, depending on concurrency and available memory. See [measurements and limitations](benchmarks/engine-090.md).
+
+### Four builds and regression checks
+
+The optional `--previous` argument adds a fourth Linux executable, typically
+the previous beta. All versions see the same synthetic source bytes and
+worker limit. Use a separate, empty output file per workload. The benchmark
+checks each restore independently and records input/output blocks, major
+faults and CPU and wall time for each child. A full Sovrel repository
+verification follows the selective restore. Snaper has no equivalent
+verification step in this test.
+
+```sh
+python3 tests/benchmark-snaper.py --baseline "$base" --previous "$r5" \
+  --candidate "$candidate" --snaper "$snaper" --tiny-tree --client-volume \
+  --files 1000000 --runs 4 --workers 4 --restore-changed-only > million.jsonl
+python3 tests/snaper-report.py --max-regression-percent 10 million.jsonl > million.csv
+```
+
+The optional gate compares each candidate median to the previous beta
+(or baseline without `--previous`). It needs at least three balanced trials,
+exits unsuccessfully on a regression beyond the chosen percentage and
+rejects mixed builds, diagnostic runs, partial verification series and
+differences in restored content. Do not mix diagnostics with timed results.
+Keep the raw measurements even when a check fails.
+
+Use `--files 100000` for a shorter initial check. Reserve at least 120 GB
+for the client alone before a 10,000,000-file changed-only run, plus space
+for the repository and filesystem overhead. Use a dedicated test host.
+Repeat with `--change-percent 1`, `10` and `50`. For interruption tests use
+`tests/benchmark-million.py` with `--interrupt-restore --full-restore` in
+a private scratch directory. The interruption targets only its child.
+
+The loopback-only Go S3 benchmark accepts `SOVREL_BENCH_SHAPE=stream` and
+`SOVREL_BENCH_GIB=10` (1 through 100). It writes a reproducible file in
+bounded buffers and checks its SHA-256 after restore. Set the Go test
+timeout to cover the configured upload and download limits. Provision
+space on both client and local S3 volumes before running. The local
+space check reserves four times the payload plus 1 GiB, or eleven times
+plus 1 GiB for eight alternating restores. A separate S3 disk must be
+checked independently.
 
 ## Beta 14 results
 
@@ -1008,3 +1061,39 @@ For the [second build and the two reference CLIs](benchmarks/snaper-32000.jsonl)
 For the 1% change, the second build read 640 KiB of source contents. Median client CPU time was 0.257 s and median peak memory was 94.3 MiB. The corresponding figures were 0.420 s and 122.3 MiB for v0.4.16, and 0.213 s and 45.6 MiB for Snaper. On each unchanged run the second build read zero source bytes and uploaded 1,172 bytes of metadata.
 
 The 7 ms difference between the candidate and Snaper on the 1% change is within the observed timing variation. Full restore times ranged from 12.05 to 14.39 s on the candidate, 14.66 to 29.78 s on v0.4.16 and 0.68 to 0.74 s on Snaper. The candidate improved full restore times compared with v0.4.16 while remaining much slower than Snaper. Its median selective restore took 7 ms longer than v0.4.16. Extrapolating these timings to millions of files or remote S3 storage would be unreliable.
+
+### Comparing measurements
+
+Store each complete comparison in its own file. For a single fixture, pass either the combined log or separate logs for each product.
+
+```sh
+python3 tests/snaper-report.py comparison.jsonl > summary.csv
+```
+
+The report checks the three binary identities, input shape, trial balance, unchanged-content counters and matching restore digests. It lists the median elapsed time, median CPU time, median peak resident memory and the range of elapsed times. A single row per product gives one observation. The report cannot detect competing processes on a shared disk. Record contention and rerun affected stages in isolation.
+
+### R7 large-tree comparison
+
+Use an isolated host and monitor free space on the Docker storage device.
+When two 10-million-file trees cannot coexist, use the same
+`--reclaim-fixture` setting for every product. It requires the private
+Docker client volume and the deterministic tiny tree. It runs initial,
+unchanged and changed backups, removes just the generated source inside
+the disposable volume, checks free space again, then restores the changed
+point. This skips the timestamp-only step. Removal, generation and
+validation are outside the measured CLI durations. Allow 60 GB for one
+tree plus disk headroom for the database, S3 and filesystem overhead.
+The container timeout for this mode is 150 minutes per binary.
+
+```sh
+python3 tests/benchmark-snaper.py --previous "$r6" --candidate "$r7" --snaper "$snaper" \
+  --workers 4 --files 10000000 --runs 1 --tiny-tree --client-volume \
+  --restore-changed-only --reclaim-fixture > large.jsonl
+python3 tests/snaper-report.py large.jsonl > large.csv
+```
+
+All file names and bytes are checked against the deterministic generator.
+The report checks the ordered SHA-256 digest across products and requires
+the Sovrel full verification results. The metadata check with a live source
+is a separate test. Run the normal two-tree protocol for those comparisons.
+A single run measures a workload and cannot validate a regression threshold.

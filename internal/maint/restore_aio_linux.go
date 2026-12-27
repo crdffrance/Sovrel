@@ -88,7 +88,11 @@ func (a *aioSync) sync(files []pendingFile) (int, error) {
 		return 0, errors.New("invalid file sync batch size")
 	}
 	for i := range files {
-		a.ops[i].fd = uint32(files[i].out.Fd())
+		if files[i].rawPlusOne != 0 {
+			a.ops[i].fd = uint32(files[i].rawPlusOne - 1)
+		} else {
+			a.ops[i].fd = uint32(files[i].out.Fd())
+		}
 	}
 	defer runtime.KeepAlive(files)
 	n, _, err := unix.Syscall(unix.SYS_IO_SUBMIT, a.handle, uintptr(len(files)), uintptr(unsafe.Pointer(&a.ptrs[0])))

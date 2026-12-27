@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -430,6 +431,26 @@ func TestMultiPageHintDisplacement(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(f.source, filepath.Base(entry.Path)))
 		if err != nil || len(entry.Chunks) != 1 || entry.Chunks[0] != f.vault.ID("chunk", data) {
 			t.Fatalf("file %q: %v", entry.Path, err)
+		}
+	}
+}
+
+func TestGrowingIndexSwitchBoundedAndExact(t *testing.T) {
+	const n = 1 << 18
+	c := cache{residentLimit: 1 << 20, small: make(map[[32]byte]struct{}, n)}
+	for i := range n {
+		k := sha256.Sum256([]byte(fmt.Sprint(i)))
+		c.small[k] = struct{}{}
+	}
+	extra := strings.Repeat("a", 64)
+	c.updateMembership(map[string]int64{extra: 1})
+	if c.small != nil || len(c.filter.words) != 2*n || c.filter.absent(extra) {
+		t.Fatal("unbounded or incomplete transition")
+	}
+	for _, i := range []int{0, 255, 65536, n - 1} {
+		k := sha256.Sum256([]byte(fmt.Sprint(i)))
+		if c.filter.absent(fmt.Sprintf("%x", k)) {
+			t.Fatal("lost known key", i)
 		}
 	}
 }

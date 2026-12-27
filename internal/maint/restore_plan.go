@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"sovrel.local/sovrel/internal/filemeta"
 	"sovrel.local/sovrel/internal/model"
@@ -120,13 +122,21 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	}
 	selectionKey := RestoreSelectionKey(selections)
 	chosen := restoreMatcher(selections)
+	filter, filtering := ctx.Value(restoreFilterKey{}).(restoreFilter)
+	if filtering {
+		if file != nil || len(selections) != 0 {
+			return errors.New("restore patterns cannot be combined with a literal path")
+		}
+		selectionKey, chosen = filter.key(), filter.matches
+	}
+	selective := filtering || len(selections) > 0
 	// Current snapshots are usually already in publication order. Keep
 	// that order while decoding instead of iterating a randomized map and
 	// sorting millions of names. Legacy and multi-root trees still sort.
 	var ordered []string
 	var collect func([]model.Entry, int) error
 	selectEntry := chosen
-	if len(selections) == 0 {
+	if !selective {
 		collect = collectOrder(&ordered, ctx)
 	} else if file == nil {
 		// Record exactly what the user selected in authenticated page order.
@@ -140,12 +150,21 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 		}
 	}
 	var dense *denseTree
-	if len(selections) == 0 && workers >= 2 && runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") {
+	if !selective && workers >= 2 && runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") {
 		dense = &denseTree{}
 	}
-	snap, entries, err := walkRestoreTree(ctx, s, v, id, workers, len(selections) > 0, selectEntry, collect, dense, nil)
+	var m *restoreMeasure
+	if log, _ := ctx.Value(restoreMeasureKey{}).(func(RestoreMetrics)); log != nil {
+		m = &restoreMeasure{start: time.Now(), seen: make(map[string]bool)}
+		ctx = context.WithValue(ctx, activeMeasureKey{}, m)
+		defer func() { log(m.summary()) }()
+	}
+	snap, entries, err := walkRestoreTree(ctx, s, v, id, workers, selective, selectEntry, collect, dense, nil)
 	if err != nil {
 		return err
+	}
+	if m != nil {
+		m.Manifest = time.Since(m.start)
 	}
 	if warn, _ := ctx.Value(restoreWarningKey{}).(func(int64)); warn != nil && snap.OmittedEntries() > 0 {
 		warn(int64(snap.OmittedEntries()))
@@ -153,12 +172,50 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	if notify, _ := ctx.Value(restoreSourceKey{}).(func(string, string)); notify != nil {
 		notify(snap.Host, snap.Job)
 	}
+	if filtering {
+		if len(ordered) == 0 {
+			return errors.New("no entries match the restore patterns")
+		}
+		if filter.preview != nil {
+			var bytes int64
+			for _, name := range ordered {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if e := entries[name]; e.Kind == "file" {
+					if e.Size > math.MaxInt64-bytes {
+						return errors.New("restore size exceeds supported range")
+					}
+					bytes += e.Size
+				}
+			}
+			filter.preview(len(ordered), bytes)
+			return nil
+		}
+	}
 	var c *catalog
 	if dense != nil && dense.count > 0 {
 		ids := slices.Clone(snap.Packs)
 		slices.Sort(ids)
 		ids = slices.Compact(ids)
-		c, err = loadCatalogIDs(ctx, s, v, workers, ids, ids, len(ids) >= 8)
+		// collectOrder holds the same immutable path strings as the
+		// directory lists. Share the corresponding sub-slices after
+		// strict ordering has been established by the namespace walk.
+		pos := 0
+		for _, dir := range dense.order {
+			f := dense.folders[dir]
+			for pos < len(ordered) && ordered[pos] != dir {
+				pos++
+			}
+			pos++
+			if pos > len(ordered) || len(f.names) > len(ordered)-pos || !slices.Equal(f.names, ordered[pos:pos+len(f.names)]) {
+				return errors.New("inconsistent restore path order")
+			}
+			end := pos + len(f.names)
+			f.names = ordered[pos:end:end]
+			pos = end
+		}
+		c, err = loadBoundCatalog(ctx, s, v, workers, ids, ids, len(ids) >= 8, dense)
 		if err != nil || !dense.matches(ctx, c) {
 			if err = dense.expand(ctx, entries); err != nil {
 				return err
@@ -167,10 +224,13 @@ func restorePaths(ctx context.Context, s store.Store, v *vault.Vault, id string,
 	}
 	if dense == nil || dense.count == 0 {
 		dense = nil
-		c, err = restoreCatalog(ctx, s, v, snap, entries, cacheDir, workers, len(selections) > 0)
+		c, err = restoreCatalog(ctx, s, v, snap, entries, cacheDir, workers, selective)
 	}
 	if err != nil {
 		return err
+	}
+	if m != nil {
+		m.Catalog = time.Since(m.start) - m.Manifest
 	}
 	for _, selection := range selections {
 		if entries[selection] == nil {

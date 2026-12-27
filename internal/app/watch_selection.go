@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -18,9 +19,12 @@ type watchedRoot struct{ dir, job string }
 // to grant access to new paths, select individual files or declare a file
 // unchanged. Unknown paths and journal discontinuities always win.
 type changeScope struct {
-	mu        sync.Mutex
-	roots     []watchedRoot
-	covered   string // Last fully resolved event directory, valid for one batch.
+	mu    sync.Mutex
+	roots []watchedRoot
+	// A bounded ring for interleaved event streams. Entries only cover
+	// siblings of roots already selected within this batch.
+	covered   [32]string
+	cursor    int
 	jobs      map[string]bool
 	full      bool
 	wholePlan bool
@@ -65,7 +69,7 @@ func (s *changeScope) note(path string) {
 	// Coalesce siblings only if no additional root starts at or below
 	// their parent. A new batch or an ambiguous path must resolve again.
 	dir := filepath.Dir(path)
-	if dir == s.covered && watchContains(dir, path) {
+	if slices.Contains(s.covered[:], dir) && watchContains(dir, path) {
 		return
 	}
 	found, nested := false, false
@@ -84,7 +88,8 @@ func (s *changeScope) note(path string) {
 	if !found {
 		s.full = true
 	} else if !nested && watchContains(dir, path) {
-		s.covered = dir
+		s.covered[s.cursor] = dir
+		s.cursor = (s.cursor + 1) % len(s.covered)
 	}
 }
 
@@ -98,7 +103,8 @@ func (s *changeScope) take() map[string]bool {
 	if s.full || s.wholePlan {
 		jobs = nil
 	}
-	s.jobs, s.full, s.covered = nil, false, ""
+	s.jobs, s.full, s.cursor = nil, false, 0
+	clear(s.covered[:])
 	return jobs
 }
 

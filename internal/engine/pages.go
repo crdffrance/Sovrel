@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -87,9 +88,31 @@ type repositoryTask struct {
 	pageDone chan pageResult
 }
 type pageResult struct {
+	content  string
+	legacy   bool
 	id       string
 	up, down int
 	err      error
+}
+
+// Only compress sizable manifests more tightly in automatic mode. A known
+// legacy frame keeps its exact address and still passes the remote readback.
+func (b *writer) pageFrame(data []byte) (encoded []byte, legacy bool, err error) {
+	profile := b.opt.Compression
+	if profile == "auto" && len(data) >= 128<<10 {
+		if b.layout != nil && b.layout.tryLegacy && len(b.layout.priorIDs) != 0 {
+			old, _, err := frame(data, profile)
+			if err != nil || b.layout.priorIDs[b.v.ID("manifest-page", old)] {
+				return old, true, err
+			}
+		}
+		profile = pageCompression
+		if b.layout != nil && b.layout.wide {
+			profile = widePageCompression
+		}
+	}
+	enc, _, err := frame(data, profile)
+	return enc, false, err
 }
 
 func (b *writer) publishPage(ctx context.Context, entries []model.Entry) pageResult {
@@ -97,7 +120,29 @@ func (b *writer) publishPage(ctx context.Context, entries []model.Entry) pageRes
 	if err != nil {
 		return pageResult{err: err}
 	}
-	encoded, _, err := frame(data, b.opt.Compression)
+	// A matching fingerprint only nominates an immutable page. An actual
+	// reuse requires authenticated remote bytes, their full keyed address
+	// and an exact comparison with this run's canonical JSON. Deleting the
+	// local index merely makes the writer recompress the page.
+	content := ""
+	if b.layout != nil && b.opt.Compression == "auto" && len(data) >= 128<<10 {
+		content = b.v.ID("page-content-v1", data)
+		if known := b.layout.priorContents[content]; known != "" {
+			raw, n, e := checkedRead(ctx, b.s, b.v, "pages/"+known)
+			if e == nil {
+				if b.v.ID("manifest-page", raw) != known {
+					return pageResult{err: errors.New("manifest page identity mismatch")}
+				}
+				prior, e := unframe(raw, len(data))
+				if e == nil && bytes.Equal(data, prior) {
+					return pageResult{id: known, content: content, down: n}
+				}
+			} else if !errors.Is(e, store.ErrNotFound) {
+				return pageResult{err: e}
+			}
+		}
+	}
+	encoded, legacy, err := b.pageFrame(data)
 	if err != nil {
 		return pageResult{err: err}
 	}
@@ -119,14 +164,14 @@ func (b *writer) publishPage(ctx context.Context, entries []model.Entry) pageRes
 			if !bytes.Equal(existing, encoded) {
 				return pageResult{id: id, down: n, err: fmt.Errorf("stored contents differ for %s", key)}
 			}
-			return pageResult{id: id, down: n}
+			return pageResult{id: id, content: content, down: n, legacy: legacy}
 		}
 		if !errors.Is(e, store.ErrNotFound) {
 			return pageResult{id: id, down: n, err: e}
 		}
 	}
 	up, down, err := putChecked(ctx, b.s, b.v, key, encoded)
-	return pageResult{id, up, down, err}
+	return pageResult{id: id, content: content, up: up, down: down, err: err, legacy: legacy}
 }
 
 func (b *writer) registerPage(r pageResult) error {
@@ -134,6 +179,12 @@ func (b *writer) registerPage(r pageResult) error {
 	b.stats.VerifiedBytes += int64(r.down)
 	if r.err != nil {
 		return fmt.Errorf("publish manifest page: %w", r.err)
+	}
+	if b.layout != nil && b.opt.Compression == "auto" && len(b.snap.Pages) < contentHintLimit {
+		b.layout.next.Contents = append(b.layout.next.Contents, r.content)
+	}
+	if b.layout != nil && r.legacy {
+		b.layout.next.ShortWindow = false
 	}
 	b.snap.Pages = append(b.snap.Pages, r.id)
 	return nil
@@ -203,6 +254,13 @@ func (b *writer) queuePage(block bool, publishers int) (bool, error) {
 	if err := b.indexPage(page.entries, page.hints); err != nil {
 		return false, err
 	}
+	// Publisher owns entries and their references, never the temporary
+	// lookup table. Recycle a normal page only after every hint has been
+	// indexed. Keep unusually large multi-chunk maps out of this window.
+	if b.pageHints == nil && len(page.hints) > 0 && len(page.hints) <= entriesPerPage {
+		clear(page.hints)
+		b.pageHints = page.hints
+	}
 	b.waitingPages[0] = pendingPage{}
 	b.waitingPages = b.waitingPages[1:]
 	if cap(b.packResults) <= 1 {
@@ -256,6 +314,15 @@ func (b *writer) writePage() error {
 	b.pageBytes = 0
 	if cap(b.packResults) <= 1 {
 		return b.drainPages(1)
+	}
+	// Fully reused pages have no pending data dependencies. Start their
+	// authenticated readback while scanning the next page, instead of keeping
+	// a second page of file metadata and pack hints live on the writer.
+	if b.packTasks != nil && b.stats.ReadBytes == 0 && b.inflight == 0 &&
+		len(b.pending) == 0 && len(b.queued) == 0 && len(b.waitingPages) == 1 &&
+		len(b.waitingPages[0].hints) > 0 && len(b.pageResults) < max(2, window) {
+		_, err := b.queuePage(false, max(2, window))
+		return err
 	}
 	return nil
 }
@@ -401,6 +468,9 @@ func visitPages(ctx context.Context, s store.Store, v *vault.Vault, pages []stri
 }
 
 func visitPagesWithLimit(ctx context.Context, s store.Store, v *vault.Vault, pages []string, workers int, check, visit func([]model.Entry) error) error {
+	return visitPagesFrom(ctx, s, v, pages, 0, workers, nil, check, visit)
+}
+func visitPagesFrom(ctx context.Context, s store.Store, v *vault.Vault, pages []string, start, workers int, possible func(string) bool, check, visit func([]model.Entry) error) error {
 	seen := make(map[string]bool)
 	for _, id := range pages {
 		if !validID(id) || seen[id] {
@@ -411,6 +481,7 @@ func visitPagesWithLimit(ctx context.Context, s store.Store, v *vault.Vault, pag
 	// Only small, authenticated frames may leave the two-reader window
 	// early. In particular, oversized legacy pages still hold their slot
 	// through JSON decoding, and cancellation must unblock queued reads.
+	pages = pages[start:]
 	var slots chan struct{}
 	if workers > 2 {
 		slots = make(chan struct{}, 2)
@@ -434,6 +505,9 @@ func visitPagesWithLimit(ctx context.Context, s store.Store, v *vault.Vault, pag
 			return nil, err
 		}
 		id := pages[i]
+		if possible != nil && !possible(id) {
+			return nil, nil
+		}
 		raw, _, err := getObject(ctx, s, v, "pages/"+id)
 		if err != nil {
 			return nil, fmt.Errorf("read manifest page %s: %w", id, err)
@@ -463,6 +537,11 @@ func visitPagesWithLimit(ctx context.Context, s store.Store, v *vault.Vault, pag
 // are decoded normally, even in a page containing both kinds of records.
 func decodePage(ctx context.Context, data []byte) ([]model.Entry, error) {
 	entries := make([]model.Entry, 0, min(entriesPerPage, len(data)/160))
+	// Give each single-chunk entry a distinct one-element slice. Limit
+	// each backing array to a small group so retaining one selected file
+	// cannot keep the chunk IDs of an entire page alive.
+	var chunks []string
+	var refs []uint32
 	d := jsontext.NewDecoder(bytes.NewBuffer(data), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	start, err := d.ReadToken()
 	if err != nil || start.Kind() != '[' {
@@ -481,7 +560,14 @@ func decodePage(ctx context.Context, data []byte) ([]model.Entry, error) {
 		}
 		entries = append(entries, model.Entry{})
 		e := &entries[len(entries)-1]
-		if !decodeSingleChunk(pageFields(raw), e) {
+		if len(chunks) == 0 {
+			n := min(128, max(1, cap(entries)-len(entries)+1))
+			chunks = make([]string, n)
+			refs = make([]uint32, n)
+		}
+		if readSingleChunk(pageFields(raw), e, chunks[:1:1], refs[:1:1]) {
+			chunks, refs = chunks[1:], refs[1:]
+		} else {
 			if err = json.Unmarshal(raw, e); err != nil {
 				return nil, err
 			}
@@ -531,6 +617,10 @@ func (p *pageFields) plain(prefix string) []byte {
 }
 
 func decodeSingleChunk(p pageFields, e *model.Entry) bool {
+	return readSingleChunk(p, e, make([]string, 1), make([]uint32, 1))
+}
+
+func readSingleChunk(p pageFields, e *model.Entry, chunks []string, refs []uint32) bool {
 	ref := p.number(`{"pack_refs":[`)
 	if ref < 0 {
 		return false
@@ -550,7 +640,70 @@ func decodeSingleChunk(p pageFields, e *model.Entry) bool {
 	if err != nil {
 		return false
 	}
+	chunks[0], refs[0] = id, uint32(ref)
 	*e = model.Entry{Path: string(name), Kind: "file", Mode: uint32(mode), UID: int(uid), GID: int(gid),
-		Mtime: mtime, Size: size, Chunks: []string{id}, PackRefs: []uint32{uint32(ref)}}
+		Mtime: mtime, Size: size, Chunks: chunks, PackRefs: refs}
 	return true
+}
+
+// RecheckPageSet is only for a verification pass with an immutable catalog.
+// A prior must be a complete, validated tree from the same invocation. Both
+// the commit and manifest are read again, as is every authenticated page.
+// Only the decompression, parsing and validation of identical records can be
+// reused. No state persists across operations. -1 requests an ordinary walk.
+func RecheckPageSet(ctx context.Context, s store.Store, v *vault.Vault, id string, workers int, prior []model.Snapshot) (model.Snapshot, int, error) {
+	snap, err := readSnapshot(ctx, s, v, id, false)
+	if err != nil || snap.Version != 2 || len(snap.Pages) == 0 {
+		return model.Snapshot{}, -1, err
+	}
+	for i, prev := range prior {
+		if prev.Version != 2 || snap.Host != prev.Host || snap.Job != prev.Job || !slices.Equal(snap.Pages, prev.Pages) || !slices.Equal(snap.Packs, prev.Packs) {
+			continue
+		}
+		workers = min(2, restorePageWorkers(workers, len(snap.Pages), parallel.MemoryBudget()))
+		err = parallel.Each(ctx, workers, len(snap.Pages), func(ctx context.Context, j int) (struct{}, error) {
+			key := snap.Pages[j]
+			if !validID(key) {
+				return struct{}{}, errors.New("invalid manifest page")
+			}
+			raw, _, err := getObject(ctx, s, v, "pages/"+key)
+			if err != nil {
+				return struct{}{}, fmt.Errorf("read manifest page %s: %w", key, err)
+			}
+			if v.ID("manifest-page", raw) != key {
+				return struct{}{}, errors.New("manifest page identity mismatch")
+			}
+			return struct{}{}, ctx.Err()
+		}, func(int, struct{}) error { return nil })
+		if err != nil {
+			return model.Snapshot{}, -1, err
+		}
+		return snap, i, ctx.Err()
+	}
+	return model.Snapshot{}, -1, ctx.Err()
+}
+
+// VisitBrowsePages is a read-only view. A cursor is a page number, never
+// an object identifier. Every request reopens the authenticated commit.
+// A partial browse must never be used to publish files or mark verification.
+func VisitBrowsePages(ctx context.Context, s store.Store, v *vault.Vault, id string, start int, possible func(string) bool, visit func(string, []model.Entry, int, bool) error) error {
+	snap, err := readSnapshot(ctx, s, v, id, false)
+	if err != nil {
+		return err
+	}
+	if start < 0 || start > 0 && start >= len(snap.Pages) {
+		return errors.New("invalid browse position")
+	}
+	if snap.Version == 1 {
+		return visit("", snap.Entries, 0, true)
+	}
+	page := 0
+	// Validate the entire reference list, including skipped pages.
+	return visitPagesFrom(ctx, s, v, snap.Pages, start, 1, possible, nil, func(entries []model.Entry) error {
+		page++
+		if entries == nil {
+			return nil
+		}
+		return visit(snap.Pages[start+page-1], entries, start+page-1, start+page == len(snap.Pages))
+	})
 }

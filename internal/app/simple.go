@@ -170,10 +170,25 @@ func runDeleteFiles(configPath string, args []string, out, log io.Writer) error 
 	return removeSource(configPath, []string{source}, out, log)
 }
 
+// An empty shell expansion must never widen a selection to a full restore.
+func restorePattern(target *string) func(string) error {
+	return func(value string) error {
+		if value == "" || *target != "" {
+			return errors.New("provide a single nonempty pattern per restore flag")
+		}
+		*target = value
+		return nil
+	}
+}
+
 func rewriteRestoreFilesArgs(args []string, log io.Writer) ([]string, error) {
 	f := flag.NewFlagSet("restore files", flag.ContinueOnError)
 	f.SetOutput(log)
-	var name, destination, snapshot, include string
+	var name, destination, snapshot, include, includeGlob, excludeGlob string
+	var preview bool
+	f.Func("include-glob", "match archive paths", restorePattern(&includeGlob))
+	f.Func("exclude-glob", "exclude archive paths", restorePattern(&excludeGlob))
+	f.BoolVar(&preview, "preview", false, "check the selection without writing files")
 	var latest bool
 	workers := 0
 	f.StringVar(&name, "name", "", "backup name")
@@ -200,6 +215,15 @@ func rewriteRestoreFilesArgs(args []string, log io.Writer) ([]string, error) {
 		snapshot = "latest"
 	}
 	result := []string{snapshot, "--to", destination}
+	if includeGlob != "" {
+		result = append(result, "--include-glob", includeGlob)
+	}
+	if excludeGlob != "" {
+		result = append(result, "--exclude-glob", excludeGlob)
+	}
+	if preview {
+		result = append(result, "--preview")
+	}
 	if name != "" {
 		result = append(result, "--job", name)
 	}

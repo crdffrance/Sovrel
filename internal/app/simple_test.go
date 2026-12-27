@@ -128,7 +128,17 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 	}
 	// Match composed and decomposed accents in text searches, but a tree
 	// selection must not silently switch to a different archive path.
-	history := DesktopHistory{ConfigPath: configFile}
+	history := DesktopHistory{ConfigPath: configFile}.WithSearchIndex()
+	win, browseErr := history.BrowseWindow(t.Context(), point, "E\u0301TE\u0301", RestoreCursor{})
+	if browseErr != nil || len(win.Entries) == 0 || win.More {
+		t.Fatal("filtered window", browseErr, len(win.Entries))
+	}
+	if _, err := history.BrowseWindow(t.Context(), point, "", RestoreCursor{Page: -1}); err == nil {
+		t.Fatal("negative cursor accepted")
+	}
+	if _, err := history.BrowseWindow(t.Context(), point, "", RestoreCursor{Page: 999999}); err == nil {
+		t.Fatal("oversized cursor accepted")
+	}
 	accented, e := history.SearchRestoreFiles(t.Context(), "E\u0301TE\u0301", 2)
 	if e != nil || len(accented) != 2 || accented[0].Path != hits[0].Path {
 		t.Fatal("Unicode search lost stored spelling", accented, e)
@@ -180,6 +190,22 @@ func TestSimpleBackupAndRestorePaths(t *testing.T) {
 	restored, err := os.ReadFile(filepath.Join(to, "etc", "note.txt"))
 	if err != nil || string(restored) != first {
 		t.Fatalf("restored file: %q, %v", restored, err)
+	}
+	filtered := filepath.Join(dir, "filtered")
+	if err := run("restore", "files", "--latest", "--name", generatedBackupName(first), "--path", filtered, "--include-glob", "**/note.txt", "--preview"); err != nil || !strings.Contains(log.String(), "Restore preview: 1 entries") {
+		t.Fatalf("preview: %v %s", err, log.String())
+	}
+	if _, err := os.Stat(filtered); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("preview created output")
+	}
+	if err := run("restore", hits[0].Snapshot.ID, "--to", filtered, "--include-glob", "**/note.txt", "--debug"); err != nil || !strings.Contains(log.String(), "Restore timing:") {
+		t.Fatalf("glob: %v %s", err, log.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(filtered, "etc", "note.txt")); err != nil || string(b) != first {
+		t.Fatal(err)
+	}
+	if err := run("restore", hits[0].Snapshot.ID, "--to", filtered+"other", "--include-glob", "**/note.txt", "--path", notePath); err == nil {
+		t.Fatal("accepted conflicting selection")
 	}
 	toSnaper := filepath.Join(dir, "restore-snaper")
 	if err := run("restore", "files", "--name", generatedBackupName(first), "--path", toSnaper, "--latest"); err != nil {
@@ -566,5 +592,13 @@ func TestDelegatedRestoreCatalogAfterSourceLoss(t *testing.T) {
 	c.Host = "another"
 	if len(restoreCatalog(config, c)) != 0 {
 		t.Fatal("used unbound policy")
+	}
+}
+
+func TestRestoreFilesRejectsEmptyOrRepeatedPatterns(t *testing.T) {
+	for _, args := range [][]string{{"--include-glob", ""}, {"--exclude-glob="}, {"--include-glob", "x", "--include-glob", "y"}} {
+		if _, err := rewriteRestoreFilesArgs(append([]string{"--path", "out", "--latest"}, args...), io.Discard); err == nil {
+			t.Errorf("accepted %v", args)
+		}
 	}
 }

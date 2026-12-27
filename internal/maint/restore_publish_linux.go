@@ -24,8 +24,11 @@ func publishStaged(dirfd int, tmp, name string) (moved bool, err error) {
 // Set the time on the open inode, even if a staging name is replaced.
 // Kernels predating AT_EMPTY_PATH support use the anchored no-follow path.
 func setFileTimes(parent *os.File, name string, f *os.File, e model.Entry) error {
+	return setDescriptorTimes(parent, name, int(f.Fd()), e)
+}
+func setDescriptorTimes(parent *os.File, name string, fd int, e model.Entry) error {
 	t := unix.Timespec{Sec: e.Mtime.Unix(), Nsec: int64(e.Mtime.Nanosecond())}
-	err := unix.UtimesNanoAt(int(f.Fd()), "", []unix.Timespec{t, t}, unix.AT_EMPTY_PATH)
+	err := unix.UtimesNanoAt(fd, "", []unix.Timespec{t, t}, unix.AT_EMPTY_PATH)
 	if name == "" {
 		return err
 	}

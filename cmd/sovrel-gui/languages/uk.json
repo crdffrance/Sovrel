@@ -743,5 +743,9 @@
   "The latest restore point is incomplete. Review the omitted files in Restore and back up again.": "Остання точка відновлення неповна. Перегляньте пропущені файли на вкладці «Відновити» та повторіть резервне копіювання.",
   "Some sources have no restore point or only a partial one. Check Activity and back them up again.": "Для деяких джерел остання точка відновлення відсутня або неповна. Перевірте вкладку «Активність» і повторіть резервне копіювання.",
   "Checking the backup location…": "Перевірка розташування резервної копії…",
-  "Start agent": "Запустити агент"
+  "Start agent": "Запустити агент",
+  "Backup successful · 1 file skipped": "Резервну копію створено · пропущено 1 файл",
+  "Backup successful · %d files skipped": "Резервну копію створено · пропущено файлів: %d",
+  "Page %d · Select a folder to restore all its contents.": "Сторінка %d · Папка відновлюється повністю.",
+  "Including transient omissions only": "З них лише з тимчасовими пропусками"
 }

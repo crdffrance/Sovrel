@@ -17,6 +17,11 @@ import (
 
 const restorePackSlots = 4
 
+// Leave at least 256 MiB of measured headroom per extra decoded pack.
+func packCapacity(available uint64, workers int) int {
+	return restorePackSlots + min(restorePackSlots, max(0, workers-1), int(min(uint64(restorePackSlots), available/(256<<20))))
+}
+
 type cachedPack struct {
 	id     string
 	chunks map[string][]byte
@@ -27,15 +32,18 @@ type cachedPack struct {
 type sharedChunks map[string]map[string][]byte
 
 type blockReader struct {
+	measure   *restoreMeasure
 	namedOnly atomic.Bool
 	slowPack  atomic.Bool
 	s         store.Store
 	v         *vault.Vault
 	c         *catalog
 	// Most recently used first. Each v1 pack holds at most 10 MiB of chunk payload.
-	packs   [restorePackSlots]cachedPack
-	mu      sync.Mutex
-	loading map[string]*packCall
+	packs     [2 * restorePackSlots]cachedPack
+	cacheSize int
+	resample  time.Time
+	mu        sync.Mutex
+	loading   map[string]*packCall
 	// Only set during a fail-fast group. Share a failed fetch even while
 	// its caller is still recording the error, before cancellation reaches
 	// the other writers. Never remember failures for long-lived readers.
@@ -56,7 +64,7 @@ type packCall struct {
 
 func (r *blockReader) readPack(ctx context.Context, id string) (map[string][]byte, error) {
 	r.mu.Lock()
-	for i, pack := range r.packs {
+	for i, pack := range r.packs[:r.cacheSize] {
 		if pack.id == id {
 			copy(r.packs[1:i+1], r.packs[:i])
 			r.packs[0] = pack
@@ -80,6 +88,14 @@ func (r *blockReader) readPack(ctx context.Context, id string) (map[string][]byt
 	if r.loading == nil {
 		r.loading = make(map[string]*packCall)
 	}
+	if m := r.measure; m != nil {
+		m.Fetches++
+		if m.seen[id] {
+			m.Repeated++
+		} else if len(m.seen) < 65536 {
+			m.seen[id] = true
+		}
+	}
 	call := &packCall{done: make(chan struct{})}
 	r.loading[id] = call
 	r.mu.Unlock()
@@ -99,6 +115,9 @@ func (r *blockReader) readPack(ctx context.Context, id string) (map[string][]byt
 	// The folder writer can hide a slow fetch under the preceding writes.
 	started := time.Now()
 	chunks, err := r.c.readPack(ctx, r.s, r.v, id)
+	if r.measure != nil {
+		r.measure.fetched.Add(int64(time.Since(started)))
+	}
 	if err == nil {
 		r.slowPack.Store(time.Since(started) >= 40*time.Millisecond)
 	}
@@ -109,7 +128,21 @@ func (r *blockReader) readPack(ctx context.Context, id string) (map[string][]byt
 	delete(r.loading, id)
 	call.chunks, call.err = chunks, err
 	if err == nil {
-		last := len(r.packs) - 1
+		// Tuning is local to this reader. Grow only after slow authenticated
+		// fetches and when the host has headroom. Sample on misses, not files.
+		now := time.Now()
+		if r.cacheSize == 0 || !now.Before(r.resample) {
+			size := restorePackSlots
+			if r.slowPack.Load() || r.cacheSize > restorePackSlots {
+				size = packCapacity(parallel.MemoryBudget(), r.workers)
+			}
+			if size < r.cacheSize {
+				clear(r.packs[size:])
+			}
+			r.cacheSize = size
+			r.resample = now.Add(5 * time.Second)
+		}
+		last := r.cacheSize - 1
 		r.packs[last] = cachedPack{}
 		copy(r.packs[1:], r.packs[:last])
 		r.packs[0] = cachedPack{id, chunks}

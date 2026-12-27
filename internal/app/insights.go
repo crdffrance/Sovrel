@@ -24,6 +24,7 @@ type PlanControls struct {
 	QuietBackup                         bool
 }
 type DaySummary struct {
+	Informational                   int `json:",omitempty"`
 	Date                            string
 	Points, Partial, Alerts, Failed int
 	Logical, Files, Verified        int64
@@ -111,6 +112,10 @@ func recordBackup(c Config, s model.Snapshot, stats model.Stats) error {
 		}
 		if s.OmittedEntries() != 0 {
 			d.Partial++
+			partial := PartialBackupError{Transient: stats.TransientOmissions, Denied: stats.DeniedOmissions, SkippedSourceEntries: s.SkippedSourceEntries, SkippedLockedFiles: s.SkippedLockedFiles}
+			if partial.Informational() {
+				d.Informational++
+			}
 		}
 		d.Uploaded += stats.UploadedBytes + stats.MetadataBytes
 		d.Compressed += stats.SavedBytes

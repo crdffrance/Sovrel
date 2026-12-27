@@ -119,6 +119,14 @@ Use **Settings → Updates**, `sovrel update --check` or [console updates](docs/
 > [!WARNING]
 > Standard uninstall removes local configuration, keys and the standard local repository. Save your recovery kit and any needed local backups elsewhere first. To reinstall while retaining local state, use [uninstall with `--keep-data`](docs/cli.md#uninstall).
 
+## What’s new in 0.9.0
+
+Sovrel now uses a smaller local cache for large file trees. Browse large restore points page by page, filter files before restoring and check the selection with a dry run. Existing repositories remain readable.
+
+With Sovrel Console 2.1, an enrolled agent can check a known restore point and report whether it tested a sample or a complete restore. [Sharing skipped paths](docs/agent-console.md) requires separate local consent.
+
+See [the benchmark protocol and limits](docs/benchmarks/engine-090.md) before comparing versions.
+
 ## Further reading
 
 [Desktop guide](docs/desktop.md) · [Console guide](docs/agent-console.md) · [Automation and recovery](docs/automation-and-recovery.md) · [Repositories](docs/repositories.md) · [Reproduce the tests](docs/testing.md) · [Release history](https://github.com/crdffrance/Sovrel/releases)

@@ -348,3 +348,73 @@ func TestResumeMixedStages(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeLeafDescriptorLifetime(t *testing.T) {
+	const count = 51
+	for _, clash := range []int{-1, 23} {
+		r, s, names, entries := leafFixture(t, count)
+		dir, err := s.root.Open("tree")
+		leafOK(t, err)
+		defer dir.Close()
+		q := newFileSync(count)
+		if q == nil {
+			t.Skip("no native AIO")
+		}
+		if clash >= 0 {
+			leafOK(t, s.root.WriteFile("tree/"+filepath.Base(names[clash]), []byte("existing"), 0600))
+		}
+		records := make([]denseFile, count)
+		for i, name := range names {
+			e := entries[name]
+			id, ok := decodeChunk(e.Chunks[0])
+			if !ok {
+				t.Fatal(name)
+			}
+			records[i] = denseFile{id: id, mode: 0600, uid: uint32(os.Geteuid()), gid: uint32(os.Getegid()), size: uint32(e.Size), sec: 1670000000 + int64(i)}
+		}
+		group := make([]pendingFile, count)
+		ids := make([]leafIdentity, count)
+		err = r.writeLeafBatch(t.Context(), dir, names, nil, leafWriter{queue: q, window: count}, ids, group, dir.Sync, records)
+		leafOK(t, q.close())
+		for _, p := range group {
+			if p.rawPlusOne != 0 || p.out != nil || p.name != "" {
+				t.Fatal("descriptor retained")
+			}
+		}
+		if clash >= 0 {
+			if !errors.Is(err, os.ErrExist) {
+				t.Fatal(err)
+			}
+			b, err := s.root.ReadFile("tree/" + filepath.Base(names[clash]))
+			if err != nil || string(b) != "existing" {
+				t.Fatal("collision", err)
+			}
+			continue
+		}
+		leafOK(t, err)
+		for i, name := range names {
+			p := "tree/" + filepath.Base(name)
+			b, err := s.root.ReadFile(p)
+			leafOK(t, err)
+			st, err := s.root.Stat(p)
+			leafOK(t, err)
+			if string(b) != "content" || st.Mode().Perm() != 0600 || st.ModTime().Unix() != records[i].sec {
+				t.Fatal(name)
+			}
+		}
+	}
+}
+
+func TestRawLeafSyncFallback(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "raw-")
+	leafOK(t, err)
+	fd := int(f.Fd())
+	batch := []pendingFile{{rawPlusOne: fd + 1, name: "raw"}}
+	q := testFileSync(func([]pendingFile) (int, error) { return 0, nil })
+	leafOK(t, syncLeafBatch(t.Context(), batch, q, nil))
+	leafOK(t, f.Close())
+	batch[0].rawPlusOne = 1 << 30
+	if err := syncLeafBatch(t.Context(), batch, q, nil); !errors.Is(err, unix.EBADF) {
+		t.Fatal(err)
+	}
+}

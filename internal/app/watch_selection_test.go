@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -124,7 +125,7 @@ func TestEventCoalescingValidOnlyWithinBatch(t *testing.T) {
 	for range 2 {
 		s.note(filepath.Join(sub, "a"))
 		s.note(filepath.Join(sub, "b"))
-		if s.covered != sub || len(s.take()) != 2 || s.covered != "" {
+		if s.covered[0] != sub || len(s.take()) != 2 || s.covered != [32]string{} {
 			t.Fatal("lost event or carried over old batch")
 		}
 	}
@@ -132,5 +133,22 @@ func TestEventCoalescingValidOnlyWithinBatch(t *testing.T) {
 	s.note(filepath.Join(filepath.Dir(dir), "unrelated", "outside"))
 	if s.take() != nil {
 		t.Fatal("unknown event must select whole plan")
+	}
+}
+
+func TestWatchRingWrap(t *testing.T) {
+	root := t.TempDir()
+	s := changeScope{roots: []watchedRoot{{root, "a"}, {filepath.Join(root, "nested"), "b"}}}
+	for i := range 70 {
+		s.note(filepath.Join(root, "folder"+strconv.Itoa(i), "file"))
+	}
+	s.note(filepath.Join(root, "nested", "file"))
+	s.note(filepath.Join(root, "folder69", "again"))
+	if got := s.take(); len(got) != 2 || !got["a"] || !got["b"] {
+		t.Fatal(got)
+	}
+	s.note(filepath.Join(root, "folder69", "after"))
+	if got := s.take(); len(got) != 1 || !got["a"] {
+		t.Fatal(got)
 	}
 }

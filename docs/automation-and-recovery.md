@@ -98,7 +98,7 @@ sovrel --plan laptop template import schedule.yaml --apply
 
 An interrupted directory watcher retries with backoff. Filesystem events are hints. Ordinary scheduled backups still scan the sources. Reconnection uses the repository header, so an empty mount directory is insufficient.
 
-**Automation → Watch selected files or folders** limits which changes trigger extra scans. Enter absolute paths inside configured sources. An empty list watches all sources. Each trigger backs up the entire plan, including other jobs. Parent changes or missed events can also request a scan. Keep the normal schedule enabled. Events are grouped, so intermediate edits may be absent from the next point.
+**Automation → Watch selected files or folders** limits which changes trigger extra scans. Enter absolute paths inside configured sources. An empty list watches all sources. When coverage is recent and the event maps cleanly to a file job, Sovrel backs up that job with all its roots. Uncertain changes, missed events and overdue schedules can trigger a whole-plan scan, including database jobs. See [the watcher fallback rules](cli.md). Keep the normal schedule enabled. Events are grouped, so intermediate edits may be absent from the next point.
 
 ```sh
 sovrel agent schedule --watch-changes --watch-path /srv/docs/budget.xlsx --watch-path /srv/docs/contracts

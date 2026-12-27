@@ -311,3 +311,45 @@ func TestS3UploadStaggerBudget(t *testing.T) {
 		t.Fatal("backoff ignored")
 	}
 }
+
+func TestDistantPackRecovery(t *testing.T) {
+	w := newS3FixedCeiling(4)
+	s := &transferStore{current: distantStore{}, window: w}
+	if s.S3ShortPacks() {
+		t.Fatal("latency alone is not congestion")
+	}
+	for range 4 {
+		w.sample(true, 8<<20, 6*time.Second)
+	}
+	if !s.S3ShortPacks() {
+		t.Fatal("slow distant link")
+	}
+	for range 4 {
+		w.sample(true, 4<<20, time.Second)
+	}
+	if s.S3ShortPacks() {
+		t.Fatal("recovered uplink")
+	}
+	w.decrease()
+	if !s.S3ShortPacks() {
+		t.Fatal("retry cooldown")
+	}
+	s.pace.rate = 1
+	if s.S3ShortPacks() {
+		t.Fatal("paced")
+	}
+	s.pace.rate = 0
+	s.current = store.NewReplica(nil, distantStore{})
+	if s.S3ShortPacks() {
+		t.Fatal("replica")
+	}
+	s.current = nearbyStore{}
+	if s.S3ShortPacks() {
+		t.Fatal("nearby")
+	}
+	s.current = distantStore{}
+	s.aborted = context.Canceled
+	if s.S3ShortPacks() {
+		t.Fatal("interrupted store")
+	}
+}

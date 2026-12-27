@@ -203,7 +203,7 @@ func readCatalog(ctx context.Context, base string, a connection, q fleet.Inquiry
 			}
 		}
 		return nil
-	case "entries":
+	case "entries", "point", "omissions":
 		idx := slices.IndexFunc(live.Jobs, func(j fleet.JobInfo) bool { return j.ID == q.Source })
 		if idx < 0 {
 			return errPolicy
@@ -215,6 +215,23 @@ func readCatalog(ctx context.Context, base string, a connection, q fleet.Inquiry
 		defer close()
 		if binding(cfg) != binding(c) {
 			return errPolicy
+		}
+		if q.Kind != "entries" {
+			grant := controls(base, a)
+			if q.Kind == "omissions" && !grant.Omissions {
+				return errPolicy
+			}
+			snap, err := engine.ReadSnapshotHeader(ctx, s, v, q.Snapshot)
+			if err != nil {
+				return err
+			}
+			if snap.Host != c.Host || snap.Job != c.Jobs[idx].Name || snap.ID != q.Snapshot {
+				return errPolicy
+			}
+			if q.Kind == "point" {
+				return nil
+			}
+			return omittedPage(snap, out)
 		}
 		prefix := q.Path
 		if prefix != "" {
@@ -328,4 +345,22 @@ func limitSourceMetadata(r *fleet.Report) {
 		}
 		stripSourceMetadata(r)
 	}
+}
+
+func omittedPage(snap model.Snapshot, out *fleet.CatalogPage) error {
+	for _, group := range []struct {
+		kind  string
+		paths []string
+	}{{"locked", snap.SkippedLockedPaths}, {"omitted", snap.SkippedSourcePaths}} {
+		for _, name := range group.paths {
+			if len(out.Items) == fleet.ExplorePage {
+				break
+			}
+			if fleet.CatalogOmission(name) {
+				out.Items = append(out.Items, fleet.CatalogItem{Name: name, Kind: group.kind})
+			}
+		}
+	}
+	out.More = int64(len(out.Items)) < snap.OmittedEntries()
+	return nil
 }

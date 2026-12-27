@@ -25,6 +25,7 @@ type liveSelection struct {
 	Check, Hold  bool
 }
 type localControls struct {
+	Omissions             bool   `json:",omitempty"`
 	FullPaths             bool   `json:",omitempty"`
 	Names                 bool   `json:",omitempty"`
 	Explore               string `json:",omitempty"`
@@ -58,6 +59,7 @@ func (g localControls) describe(out io.Writer) {
 	fmt.Fprintf(out, "discovery=%t protection=%t\n", g.Discovery, g.Protection)
 	fmt.Fprintf(out, "updates=%t\n", g.Updates != "")
 	fmt.Fprintf(out, "names=%t\nfull_paths=%t\n", g.Names, g.Names && g.FullPaths)
+	fmt.Fprintf(out, "omissions=%t\n", g.Omissions && g.Explore != "")
 	fmt.Fprintf(out, "explore=%t\n", g.Explore != "")
 	fmt.Fprintf(out, "tables=%t\n", g.Tables)
 }
@@ -69,11 +71,20 @@ func controlCommand(base string, a connection, args []string, out io.Writer) err
 	}
 	if len(args) != 0 {
 		full := len(args) == 2 && args[0] == "names" && args[1] == "full"
-		if len(args) != 2 || (args[0] != "details" && args[0] != "all" && args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates" && args[0] != "names" && args[0] != "explore" && args[0] != "tables") || (args[1] != "on" && args[1] != "off" && !full) {
-			return errors.New("agent control [all|details|schedules|immediate|discovery|protection|updates|tables|names|explore on|off] or agent control names full")
+		if len(args) != 2 || (args[0] != "details" && args[0] != "all" && args[0] != "schedules" && args[0] != "immediate" && args[0] != "discovery" && args[0] != "protection" && args[0] != "updates" && args[0] != "names" && args[0] != "explore" && args[0] != "omissions" && args[0] != "tables") || (args[1] != "on" && args[1] != "off" && !full) {
+			return errors.New("agent control [all|details|schedules|immediate|discovery|protection|updates|tables|names|explore|omissions on|off] or agent control names full")
 		}
 		on := args[1] == "on"
-		if args[0] == "details" {
+		if args[0] == "omissions" {
+			if on && (a.ObserveOnly || g.Explore == "") {
+				return errors.New("enable catalog access locally before sharing omitted paths")
+			}
+			g.Omissions = on
+			// Invalidate pending pages and tickets after any change of consent.
+			if g.Explore != "" {
+				g.Explore = rand.Text()
+			}
+		} else if args[0] == "details" {
 			// Explicit local consent. Do not refresh unrelated action grants.
 			if on && a.ObserveOnly {
 				return errors.New("source details require a managed console connection")
@@ -81,10 +92,12 @@ func controlCommand(base string, a connection, args []string, out io.Writer) err
 			g.Names, g.FullPaths, g.Tables = on, on, on
 			if !on {
 				g.Explore = ""
+				g.Omissions = false
 			} else if g.Explore == "" {
 				g.Explore = rand.Text()
 			}
 		} else if args[0] == "all" {
+			omissions := g.Omissions
 			tables, explore, names, paths := g.Tables, g.Explore, g.Names, g.FullPaths
 			g = pairingControls(connection{ID: a.ID, ObserveOnly: !on})
 			g.Tables = on && tables
@@ -92,6 +105,7 @@ func controlCommand(base string, a connection, args []string, out io.Writer) err
 			g.FullPaths = g.Names && paths
 			if on {
 				g.Explore = explore
+				g.Omissions = omissions
 			}
 		} else if args[0] == "names" {
 			if (on || full) && a.ObserveOnly {
@@ -101,6 +115,7 @@ func controlCommand(base string, a connection, args []string, out io.Writer) err
 			g.FullPaths = full
 		} else if args[0] == "explore" {
 			g.Explore = ""
+			g.Omissions = false
 			if on && !a.ObserveOnly {
 				g.Explore = rand.Text()
 			}

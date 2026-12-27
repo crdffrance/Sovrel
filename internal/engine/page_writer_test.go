@@ -81,3 +81,61 @@ func BenchmarkSmallFilePage(b *testing.B) {
 		})
 	}
 }
+
+func TestReusedPageStartsBeforeNextScan(t *testing.T) {
+	f := setup(t)
+	b := writer{ctx: t.Context(), cache: &cache{}, s: f.store, v: f.vault, opt: f.opt}
+	b.startPacks(2)
+	defer b.stopPacks()
+	pack := strings.Repeat("b", 64)
+	id := strings.Repeat("a", 64)
+	for i := range 2 {
+		if i == 0 {
+			b.pageHints = map[string]string{}
+		}
+		if b.pageHints == nil || len(b.pageHints) != 0 {
+			t.Fatal("expected reusable empty hint map")
+		}
+		b.pageHints[id] = pack
+		b.snap.Entries = []model.Entry{{Kind: "file", Path: fmt.Sprintf("src/%d", i), Mode: 0600, Size: 7, Chunks: []string{id}}}
+		if err := b.writePage(); err != nil {
+			t.Fatal(err)
+		}
+		if len(b.waitingPages) != 0 || len(b.pageResults) == 0 || len(b.pageResults) > 2 {
+			t.Fatal("unbounded or delayed readback")
+		}
+	}
+	if err := b.finishPages(); err != nil || len(b.snap.Pages) != 2 || len(b.snap.Packs) != 1 || b.stats.VerifiedBytes == 0 {
+		t.Fatal(err, b.stats)
+	}
+}
+
+func TestAutomaticPageCompressionCompatibility(t *testing.T) {
+	f := setup(t)
+	b := writer{v: f.vault, opt: f.opt}
+	data := []byte(strings.Repeat("a repeated manifest record for the short window\n", 6000))
+	for _, profile := range []string{"off", "fast", "balanced", "auto"} {
+		b.opt.Compression = profile
+		standard, _, err := frame(data, profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.layout = &pagePlacement{tryLegacy: true, priorIDs: map[string]bool{b.v.ID("manifest-page", standard): true}}
+		got, legacy, err := b.pageFrame(data)
+		if err != nil || !slices.Equal(got, standard) || legacy != (profile == "auto") {
+			t.Fatal(profile, legacy, err)
+		}
+		b.layout = &pagePlacement{}
+		got, legacy, err = b.pageFrame(data)
+		if err != nil || legacy || profile != "auto" && !slices.Equal(got, standard) {
+			t.Fatal(profile, legacy, err)
+		}
+		decoded, err := unframe(got, len(data))
+		if err != nil || !slices.Equal(decoded, data) {
+			t.Fatal(profile, err)
+		}
+		if _, err := unframe(got, len(data)-1); err == nil {
+			t.Fatal("ignored size bound")
+		}
+	}
+}

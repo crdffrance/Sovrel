@@ -128,7 +128,7 @@ func agentProblemText(state app.DesktopPlanState) string {
 		missingAgent = tr("Automatic backups are enabled, but the background agent is not running.")
 	}
 	partial := ""
-	if state.SkippedLockedFiles+state.SkippedSourceEntries > 0 {
+	if state.SkippedLockedFiles+state.SkippedSourceEntries > 0 && !informativeOmissions(state) {
 		partial = "The latest backup omitted files. Review its restore point."
 	}
 	stale := ""
@@ -201,7 +201,11 @@ func (s *Service) handleAgentStatus(plan string, status app.DesktopPlanState, la
 	success := status.LastScheduledSuccess
 	if state.seen && success.After(state.lastSuccess) && opts.Enabled {
 		omitted := status.SkippedLockedFiles + status.SkippedSourceEntries
-		if omitted > 0 && opts.BackupFailures {
+		if informativeOmissions(status) {
+			if opts.BackupSuccess {
+				_ = s.notify("Backup completed", planLabel+" · "+omissionSuccess(omitted))
+			}
+		} else if omitted > 0 && opts.BackupFailures {
 			_ = s.notify("Partial backup saved", planLabel+" · "+tr("See Restore for omitted entries."))
 		} else if omitted == 0 && opts.BackupSuccess {
 			_ = s.notify("Backup completed", planLabel+" · "+tr("New restore point saved."))
@@ -287,4 +291,14 @@ func (s *Service) SetStartup(enabled bool) (string, error) {
 		return productName + " will open in the system tray when you sign in.", nil
 	}
 	return productName + " will no longer open when you sign in. The scheduled backup agent is unchanged.", nil
+}
+
+func informativeOmissions(s app.DesktopPlanState) bool {
+	return s.Omission == "info" && s.SkippedLockedFiles == 0 && s.SkippedSourceEntries > 0
+}
+func omissionSuccess(n int64) string {
+	if n == 1 {
+		return tr("Backup successful · 1 file skipped")
+	}
+	return tr("Backup successful · %d files skipped", n)
 }

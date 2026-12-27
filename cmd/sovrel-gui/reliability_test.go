@@ -96,6 +96,11 @@ func TestEveryDesktopMessage(t *testing.T) {
 }
 
 func TestOverviewCountsAndCalendar(t *testing.T) {
+	if dayImportance(app.DaySummary{Points: 3, Partial: 1, Informational: 1}) != widget.HighImportance ||
+		dayImportance(app.DaySummary{Points: 3, Partial: 2, Informational: 1}) != widget.WarningImportance ||
+		dayImportance(app.DaySummary{Points: 3, Partial: 1, Informational: 1, Failed: 1}) != widget.DangerImportance {
+		t.Fatal("wrong severity for informational or mixed days")
+	}
 	now := time.Now()
 	state := app.DesktopPlanState{LastComplete: now.Add(-time.Hour), BackupInterval: "6h", AgentRunning: true}
 	rows := []protectionRow{{state: state}, {state: state}, {state: state}, {state: state}, {err: os.ErrPermission}}

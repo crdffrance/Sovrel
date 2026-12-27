@@ -22,10 +22,27 @@ func verifyCommitted(ctx context.Context, s store.Store, v *vault.Vault, c *cata
 	if len(ids) == 1 || c.compact != nil || len(c.chunks) >= 1<<18 {
 		outer, inner = 1, workers
 	}
+	// One sequential outer visitor owns this bounded list. Never share
+	// successful checks between catalogs, verification runs or sampling modes.
+	var validated [2][]model.Snapshot
 	return parallel.Each(ctx, outer, len(ids), func(ctx context.Context, i int) (model.Snapshot, error) {
 		id := ids[i]
 		var picker pageSamples
 		want := drill && (targets == nil || targets[id])
+		group := 0
+		if want {
+			group = 1
+		}
+		if outer == 1 && len(validated[group]) != 0 {
+			snap, k, err := engine.RecheckPageSet(ctx, s, v, id, inner, validated[group])
+			if err != nil {
+				return model.Snapshot{}, err
+			}
+			if k >= 0 {
+				snap.Entries = validated[group][k].Entries
+				return snap, nil
+			}
+		}
 		// The catalog is immutable throughout this pass. Validate sizes in
 		// the existing page readers, leaving only order-dependent checks
 		// and sampling to the serial manifest visitor.
@@ -48,6 +65,22 @@ func verifyCommitted(ctx context.Context, s store.Store, v *vault.Vault, c *cata
 		snap, _, err := walkRestoreTree(ctx, s, v, id, inner, true, func(string) bool { return false }, inspect, nil, check)
 		if err == nil && want {
 			snap.Entries, err = picker.selectEntry(ctx, s, v, id, day)
+		}
+		if err == nil && outer == 1 && len(snap.Pages) >= 32 && len(snap.Pages)+len(snap.Packs) <= 16384 &&
+			len(snap.Host) <= 4096 && len(snap.Job) <= 4096 {
+			// Retain only the placement and the bounded drill sample, not
+			// skipped path lists, optional fields or large link attributes.
+			record := model.Snapshot{Host: snap.Host, Job: snap.Job, Version: snap.Version, Pages: snap.Pages, Packs: snap.Packs}
+			if len(snap.Entries) == 1 {
+				sample := snap.Entries[0]
+				record.Entries = []model.Entry{{Kind: sample.Kind, Size: sample.Size, Chunks: append([]string(nil), sample.Chunks...)}}
+			}
+			list := validated[group]
+			if len(list) == 4 {
+				copy(list, list[1:])
+				list = list[:3]
+			}
+			validated[group] = append(list, record)
 		}
 		return snap, err
 	}, func(_ int, snap model.Snapshot) error {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"sovrel.local/sovrel/internal/filemeta"
@@ -70,9 +71,10 @@ func fileMetadata(ctx context.Context, parent *os.File, name string, f *os.File,
 // A staged file stays private until its data and metadata have been
 // synced and the descriptor has been closed successfully.
 type pendingFile struct {
-	out   *os.File
-	stage *restoreStage
-	name  string
+	rawPlusOne int // Linux AIO only. Zero means no raw descriptor, including after close.
+	out        *os.File
+	stage      *restoreStage
+	name       string
 }
 
 func (r *blockReader) stageFile(ctx context.Context, parent *os.File, task restoreFile, progress *restoreProgress, state *restoreState) (pendingFile, error) {
@@ -169,7 +171,10 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 				return err
 			}
 			state.dense = nil
-			leaves, grouped = nil, 0
+			leaves, grouped, err = r.planLeaves(ctx, state, names, outputNames, entries)
+			if err != nil {
+				return err
+			}
 		} else {
 			denseBytes = state.dense.bytes
 		}
@@ -254,6 +259,12 @@ func materialize(ctx context.Context, root *os.Root, s store.Store, v *vault.Vau
 		return err
 	}
 	progress := startRestoreProgress(report, len(files)+grouped, totalBytes)
+	if m, _ := ctx.Value(activeMeasureKey{}).(*restoreMeasure); m != nil {
+		r.measure = m
+		progress.measure = m
+		m.Preparation = time.Since(m.start) - m.Manifest - m.Catalog
+		m.Directories, m.Grouped, m.Ordinary = len(leafOrder), grouped, len(files)
+	}
 	if len(leafOrder) > 0 {
 		if err := r.publishLeaves(ctx, state, leafOrder, leaves, entries, progress); err != nil {
 			return fmt.Errorf("restore folder: %w", err)

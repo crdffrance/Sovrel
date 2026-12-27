@@ -46,3 +46,29 @@ func TestCatalogInquiry(t *testing.T) {
 		}
 	}
 }
+
+func TestOmissionsScope(t *testing.T) {
+	for _, kind := range []string{"point", "omissions"} {
+		b := Browse{Kind: kind, Source: strings.Repeat("a", 32), Snapshot: strings.Repeat("b", 64)}
+		if !b.Valid() {
+			t.Fatal(kind)
+		}
+		b.Path = "other"
+		if b.Valid() {
+			t.Fatal("unexpected path")
+		}
+		b.Path = ""
+		b.Source = ""
+		if b.Valid() {
+			t.Fatal("unscoped point")
+		}
+	}
+	for _, n := range []string{"../a", "/etc", "C:/test", "a\\b", "foo/../x", "a\u202eb", "a\n", strings.Repeat("a", 513)} {
+		if CatalogOmission(n) {
+			t.Fatal(n)
+		}
+	}
+	if !CatalogOmission("Documents/été 2026.log") {
+		t.Fatal("valid name")
+	}
+}

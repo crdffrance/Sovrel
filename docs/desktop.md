@@ -113,6 +113,12 @@ The plain-text report includes the app version and platform, up to 60 recent ope
 
 ## Find and restore files
 
+Large restore points show up to 4,096 matching entries per page. Use the arrows to change pages, or search for a folder or filename. Clearing a filter restores the unfiltered view. Selecting a folder includes its entire contents, even across pages. Check the selection before confirming. Cancelling a search leaves the backup intact.
+
+The desktop keeps up to 16 MiB of page signatures in memory for repeated searches. Refreshing history resets them. Sovrel does not write a filename index to disk. A matching page still needs authentication. Restore validation is independent of browsing.
+
+If a run omitted only transient files, its completion message includes the count. The point remains partial in the recovery history. Review omitted entries before restoring. An access error, a persistent lock, or a missed complete-backup objective still requires attention.
+
 If the list fails to refresh, Sovrel clears the old selection to prevent a restore from stale results. Reconnect the original drive or share and click **Refresh**. Check **Activity → Session log** for details if the list stays empty. Choose the plan and date again before restoring.
 
 A **partial** point is different. The repository is readable, but some files were omitted. Review **Omitted files**, fix access to the affected paths and back up again. If you need a missing file now, look for it in an earlier complete point. [See both warnings](screenshots/README.md#recovery-warnings).

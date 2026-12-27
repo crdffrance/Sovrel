@@ -92,3 +92,97 @@ func TestCatalogThresholds(t *testing.T) {
 		}
 	}
 }
+
+func TestDenseMembershipRequiresAuthenticatedIndex(t *testing.T) {
+	a, b, c := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	key, _ := decodeChunk(a)
+	other, _ := decodeChunk(b)
+	rows := []denseFile{{id: key, size: 2}, {id: other, size: 3}, {id: key, size: 2}}
+	d := &denseTree{count: 3, order: []string{"d"}, folders: map[string]*denseFolder{"d": {files: rows}}}
+	x := &compactIndex{ordinals: make(map[string]uint32)}
+	if err := x.bindDense(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := x.lookup(key); ok {
+		t.Fatal("unverified hint")
+	}
+	if err := x.add("p", map[string]int64{a: 2, c: 3}); err != nil {
+		t.Fatal(err)
+	}
+	cat := &catalog{compact: x}
+	if d.matches(t.Context(), cat) {
+		t.Fatal("accepted missing index member")
+	}
+	if err := x.add("q", map[string]int64{a: 2, b: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if !d.matches(t.Context(), cat) || cat.at(c) != (location{"p", 3}) || cat.at(a) != (location{"q", 2}) {
+		t.Fatal("wrong resolved pack")
+	}
+	if err := x.check("p", map[string][]byte{a: {1, 2}, c: {1, 2, 3}}); err != nil {
+		t.Fatal(err)
+	}
+	if x.check("p", map[string][]byte{a: {1, 2}, b: {1, 2, 3}}) == nil {
+		t.Fatal("accepted substitution from another pack")
+	}
+	if x.add("r", map[string]int64{a: 3}) == nil {
+		t.Fatal("conflicting sizes")
+	}
+}
+
+func TestDenseTableSpill(t *testing.T) {
+	x := &compactIndex{ordinals: make(map[string]uint32)}
+	d := &denseTree{count: 1, order: []string{"a"}, folders: map[string]*denseFolder{"a": {files: []denseFile{{id: chunkID{}, size: 4}}}}}
+	if err := x.bindDense(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int64{strings.Repeat("0", 64): 4, strings.Repeat("1", 64): 5}
+	if err := x.add("p", ids); err != nil {
+		t.Fatal(err)
+	}
+	if len(x.slots) != 1 {
+		t.Fatal("expected collision fallback")
+	}
+	for id, size := range ids {
+		key, _ := decodeChunk(id)
+		if v, ok := x.lookup(key); !ok || v.size != uint32(size) {
+			t.Fatal(id, v, ok)
+		}
+	}
+}
+
+func TestDenseMembershipRepeatedTags(t *testing.T) {
+	tree := &denseTree{folders: map[string]*denseFolder{}}
+	x := &compactIndex{ordinals: make(map[string]uint32)}
+	m := map[string]int64{}
+	for i := range 5 {
+		name := fmt.Sprint(i)
+		dir := &denseFolder{}
+		for j := range 1000 {
+			id := fmt.Sprintf("%064x", i*1000+j)
+			key, _ := decodeChunk(id)
+			dir.files = append(dir.files, denseFile{id: key, size: uint32(j + 1)})
+			m[id] = int64(j + 1)
+			tree.count++
+		}
+		tree.order = append(tree.order, name)
+		tree.folders[name] = dir
+	}
+	if err := x.bindDense(t.Context(), tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.add("p", m); err != nil {
+		t.Fatal(err)
+	}
+	for id, n := range m {
+		key, _ := decodeChunk(id)
+		slot, ok := x.lookup(key)
+		if !ok || slot.ordinal != 0 || int64(slot.size) != n {
+			t.Fatal(id)
+		}
+	}
+	key, _ := decodeChunk(fmt.Sprintf("%064x", 6001))
+	if _, ok := x.lookup(key); ok {
+		t.Fatal("tag collision accepted")
+	}
+}

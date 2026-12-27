@@ -493,7 +493,7 @@ func (w *walker) walk(ctx context.Context, r model.Root) error {
 			}
 			return nil
 		}
-		info, e := retrySourceLock(ctx, d.Info)
+		info, e := retrySourceLock(ctx, sourceInfo(root, rel, d))
 		if e != nil {
 			reason := sourceFilesystemError(e)
 			if d.Type().IsRegular() {
@@ -816,4 +816,20 @@ func EstimateSelection(ctx context.Context, opt model.Options, job model.Job) (f
 		opt.Debug(fmt.Sprintf("Skipped %d source entries in total (first 10 shown)", skipped))
 	}
 	return files, bytes, omitted, nil
+}
+
+// Windows may enumerate a directory with a stale last-write timestamp until
+// that directory is opened. Query the directory itself before recording it,
+// without following a replacement link or changing the ordinary file path.
+func sourceInfo(root *os.Root, rel string, d fs.DirEntry) func() (fs.FileInfo, error) {
+	if runtime.GOOS != "windows" || rel == "." || !d.IsDir() {
+		return d.Info
+	}
+	return func() (fs.FileInfo, error) {
+		info, err := root.Lstat(rel)
+		if err == nil && !info.IsDir() {
+			return nil, errSourceChanged
+		}
+		return info, err
+	}
 }

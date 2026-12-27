@@ -198,3 +198,21 @@ func TestRestoreRefreshFailureClearsHistory(t *testing.T) {
 		t.Fatalf("history did not return after dismissing message: %v vs %v", top(), before)
 	}
 }
+
+func TestInformativeOmissions(t *testing.T) {
+	s := app.DesktopPlanState{Omission: "info", SkippedSourceEntries: 1}
+	if !informativeOmissions(s) {
+		t.Fatal("informational omission")
+	}
+	for _, kind := range []string{"access", "locked", ""} {
+		s.Omission = kind
+		if informativeOmissions(s) {
+			t.Fatal(kind)
+		}
+	}
+	s.Omission = "info"
+	s.SkippedLockedFiles = 1
+	if informativeOmissions(s) {
+		t.Fatal("mixed omissions")
+	}
+}

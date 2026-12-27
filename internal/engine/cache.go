@@ -36,13 +36,17 @@ type cacheTiming struct {
 }
 
 type cache struct {
+	denseStage                         denseStage
+	compactHints                       bool
 	deltaKeys                          map[string]bool
 	deltaProbes                        int
 	member                             membership
 	packed, textIndex                  bool
 	denseInsert, denseHas              *sql.Stmt
+	sortedInsert                       *sql.Stmt
+	sortedPending                      bool
 	hasDeltas                          bool
-	deltaLookup, deltaSave             *sql.Stmt
+	joinedPage, deltaLookup, deltaSave *sql.Stmt
 	timing                             *cacheTiming
 	promotion                          pagePromotion
 	scratch                            smallScratch
@@ -53,6 +57,7 @@ type cache struct {
 	noLegacyHints                      bool
 	staged                             []stagedHint
 	stagedRows, extraHintPages         int
+	streamFiles                        bool
 	nextTuning                         time.Time
 	cacheBudget                        int
 	cursor                             hintCursor
@@ -207,7 +212,7 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 	}
 	db.SetMaxOpenConns(1)
 	memory := parallel.MemoryBudget()
-	c := &cache{member: membership{vault: v}, db: db, residentLimit: residentLimit(memory), promotion: pagePromotion{dir: dir}}
+	c := &cache{streamFiles: allowDeferred && opt.StreamManifest, member: membership{vault: v}, db: db, residentLimit: residentLimit(memory), promotion: pagePromotion{dir: dir}}
 	if opt.Debug != nil || opt.Timings != nil {
 		c.timing = &cacheTiming{}
 	}
@@ -280,6 +285,17 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 			return nil, e
 		}
 	}
+	// Only probe for compact pages on caches that contain them.
+	if !c.cold {
+		query := "SELECT EXISTS(SELECT 1 FROM files WHERE id>='g3:' AND id<'g4:')"
+		if c.separatePages {
+			query += " OR EXISTS(SELECT 1 FROM file_pages WHERE id>='g3:' AND id<'g4:')"
+		}
+		if e = c.tx.QueryRowContext(ctx, query).Scan(&c.compactHints); e != nil {
+			c.close()
+			return nil, e
+		}
+	}
 	// All individual file hints are keyed by lowercase hex IDs. Find
 	// whether any exist with a bounded index seek, even on huge trees.
 	// Avoid randomly probing for legacy entries in page-only caches.
@@ -307,6 +323,19 @@ func (c *cache) begin(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
+	}
+	// Once the sparse index overflows, avoid a second query per page.
+	// Missing and malformed overlays must remain distinguishable.
+	const fields = `SELECT CASE WHEN length(p.entry)<=? THEN p.entry END,
+       d.id IS NOT NULL, CASE WHEN length(d.entry)<=? THEN d.entry END FROM `
+	const join = ` p LEFT JOIN hint_deltas d ON d.id=p.id WHERE p.id=?`
+	lookup := fields + "files" + join
+	if c.separatePages {
+		lookup = fields + "file_pages" + join
+	}
+	c.joinedPage, e = c.tx.PrepareContext(ctx, lookup)
+	if e != nil {
+		return e
 	}
 	c.denseHints = false
 	c.lastCheckpoint = time.Now()
@@ -366,9 +395,13 @@ func (c *cache) checkpoint(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := c.flushDense(ctx); err != nil {
+		return err
+	}
 	if err := c.tx.Commit(); err != nil {
 		return cacheError(ctx, err)
 	}
+	c.sortedInsert = nil
 	c.unsavedPacks, c.unsavedChunks, c.unsavedFiles = 0, 0, 0
 	if !time.Now().Before(c.nextTuning) {
 		if err := c.tuneCache(ctx, c.db, time.Now(), parallel.MemoryBudget()); err != nil {
@@ -459,6 +492,9 @@ func (c *cache) has(ctx context.Context, id string) (bool, error) {
 	}
 	var one int
 	if c.packed {
+		if c.sortedPending && c.denseStage.find(id) != "" {
+			return true, ctx.Err()
+		}
 		e := c.denseHas.QueryRowContext(ctx, id).Scan(&one)
 		if !errors.Is(e, sql.ErrNoRows) {
 			return e == nil, e

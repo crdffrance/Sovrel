@@ -26,10 +26,11 @@ func restoreNotice(report func(RestoreProgress), notice string) {
 // Restore workers can write in parallel. Serialize samples and limit their
 // frequency, including when restoring one very large file.
 type restoreProgress struct {
-	mu     sync.Mutex
-	counts RestoreProgress
-	last   time.Time
-	report func(RestoreProgress)
+	measure *restoreMeasure
+	mu      sync.Mutex
+	counts  RestoreProgress
+	last    time.Time
+	report  func(RestoreProgress)
 }
 
 func startRestoreProgress(report func(RestoreProgress), files int, bytes int64) *restoreProgress {
@@ -51,6 +52,11 @@ func (p *restoreProgress) wrote(bytes int) {
 }
 
 func (p *restoreProgress) fileDone() {
+	if p.measure != nil {
+		p.mu.Lock()
+		p.measure.published()
+		p.mu.Unlock()
+	}
 	if p.report == nil {
 		return
 	}
@@ -64,6 +70,11 @@ func (p *restoreProgress) fileDone() {
 
 // A no-replace directory rename publishes all of its children at once.
 func (p *restoreProgress) folderDone(files int, bytes int64) {
+	if p.measure != nil {
+		p.mu.Lock()
+		p.measure.published()
+		p.mu.Unlock()
+	}
 	if p.report == nil {
 		return
 	}

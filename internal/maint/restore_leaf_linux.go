@@ -3,7 +3,9 @@
 package maint
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -62,16 +64,24 @@ func (r *blockReader) planLeaves(ctx context.Context, s *restoreState, names []s
 	planned := make(map[string]*restoreLeaf)
 	// Do not cycle through more packs than the verified cache can hold.
 	seen := make(map[string]bool)
-	var recent [restorePackSlots]string
+	slots := packCapacity(parallel.MemoryBudget(), r.workers)
+	var recent [2 * restorePackSlots]string
 	var prev, before *restoreLeaf
 	count, regular := 0, 0
-	add := func(dir string, files []string, packs [restorePackSlots]string) bool {
-		leaf := &restoreLeaf{names: files, fullCache: packs[len(packs)-1] != ""}
+	add := func(dir string, files []string, packs []string) bool {
+		// Check the whole transition before committing hints or LRU state.
+		trial := recent
+		var hint string
+		need := false
+		leaf := &restoreLeaf{names: files, fullCache: packs[restorePackSlots-1] != ""}
 		for _, pack := range packs {
 			if pack == "" {
 				break
 			}
-			j := slices.Index(recent[:], pack)
+			j := slices.Index(trial[:slots], pack)
+			if j >= restorePackSlots {
+				need = true
+			}
 			if j < 0 {
 				if seen[pack] {
 					return false
@@ -79,14 +89,26 @@ func (r *blockReader) planLeaves(ctx context.Context, s *restoreState, names []s
 				// Both writers can be waiting on the same pack. Let
 				// the idle slot start one new pack up to two folders
 				// ahead. Skip hints for densely interleaved runs.
-				if before != nil && before.ahead == "" && prev.ahead == "" {
-					before.ahead = pack
+				if before != nil && before.ahead == "" && prev.ahead == "" && hint == "" {
+					hint = pack
 				}
-				seen[pack] = true
-				j = len(recent) - 1
+				j = slots - 1
 			}
-			copy(recent[1:j+1], recent[:j])
-			recent[0] = pack
+			copy(trial[1:j+1], trial[:j])
+			trial[0] = pack
+		}
+		recent = trial
+		if hint != "" {
+			before.ahead = hint
+		}
+		for i, pack := range packs {
+			if pack == "" {
+				break
+			}
+			seen[pack] = true
+			if need || i >= restorePackSlots {
+				r.cacheSize = slots
+			}
 		}
 		planned[dir] = leaf
 		before, prev = prev, leaf
@@ -99,7 +121,7 @@ func (r *blockReader) planLeaves(ctx context.Context, s *restoreState, names []s
 				return nil, 0, err
 			}
 			folder := d.folders[dir]
-			var packs [restorePackSlots]string
+			var packs [2 * restorePackSlots]string
 			n := 0
 			for _, file := range folder.files {
 				loc, ok := r.c.findKey(file.id)
@@ -107,14 +129,14 @@ func (r *blockReader) planLeaves(ctx context.Context, s *restoreState, names []s
 					return nil, 0, errors.New("changed compact catalog")
 				}
 				if !slices.Contains(packs[:n], loc.pack) {
-					if n == len(packs) {
+					if n == slots {
 						return nil, 0, nil
 					}
 					packs[n] = loc.pack
 					n++
 				}
 			}
-			if !add(dir, folder.names, packs) {
+			if !add(dir, folder.names, packs[:slots]) {
 				return nil, 0, nil
 			}
 		}
@@ -158,11 +180,10 @@ func (r *blockReader) planLeaves(ctx context.Context, s *restoreState, names []s
 				continue
 			}
 		}
-		var packs [restorePackSlots]string
-		if r.leafFits(names[start:i], entries, s, &packs) {
-			if !add(dir, names[start:i], packs) {
-				return nil, 0, nil
-			}
+		var packs [2 * restorePackSlots]string
+		if r.leafFits(names[start:i], entries, s, packs[:slots]) {
+			// A fragmented directory falls back independently of its siblings.
+			add(dir, names[start:i], packs[:slots])
 		}
 	}
 	if len(planned) < 2 {
@@ -186,19 +207,14 @@ func (r *blockReader) planLeaves(ctx context.Context, s *restoreState, names []s
 					continue
 				}
 				if len(e.Chunks) != 1 || loc.size <= 0 || loc.size != e.Size {
-					return nil, 0, nil
+					continue
 				}
 				if _, exists := shared[loc.pack][id]; exists {
 					continue
 				}
 				if keys >= sharedChunkLimit || loc.size > sharedByteLimit-bytes {
-					// A few in-flight folders can exceed the shared cache
-					// after interruption. Let their ordinary reader re-fetch
-					// and verify missing packs rather than ungroup the tree.
-					if s.resuming {
-						continue
-					}
-					return nil, 0, nil
+					// Uncollected files still use the ordinary verified reader.
+					continue
 				}
 				if shared == nil {
 					shared = make(sharedChunks)
@@ -216,7 +232,7 @@ func (r *blockReader) planLeaves(ctx context.Context, s *restoreState, names []s
 	return planned, count, nil
 }
 
-func (r *blockReader) leafFits(names []string, entries map[string]*model.Entry, s *restoreState, packs *[restorePackSlots]string) bool {
+func (r *blockReader) leafFits(names []string, entries map[string]*model.Entry, s *restoreState, packs []string) bool {
 	var bytes int64
 	n := 0
 	for _, name := range names {
@@ -287,19 +303,33 @@ func (r *blockReader) publishLeaves(ctx context.Context, s *restoreState, dirs [
 	var wg sync.WaitGroup
 	n, split := 2, false
 	var lim unix.Rlimit
-	if r.workers >= 4 && runtime.GOMAXPROCS(0) >= 4 && largeLeafRun(dirs, plan) &&
+	// Independent queues can overlap staging with another directory's
+	// mandatory sync even on two CPUs. Preserve the full window for very
+	// small payloads where extra sync submissions dominate.
+	medium := s.dense != nil && s.dense.count >= 16384 && s.dense.bytes > int64(s.dense.count)*512 && len(dirs) >= 4
+	cpus := runtime.GOMAXPROCS(0)
+	if r.workers >= 4 && (cpus >= 2 && medium || cpus >= 4 && largeLeafRun(dirs, plan)) &&
 		unix.Getrlimit(unix.RLIMIT_NOFILE, &lim) == nil && lim.Cur >= 4*syncWindow && parallel.MemoryBudget() >= 512<<20 {
 		var fs unix.Statfs_t
 		btrfs := s.marker != nil && unix.Fstatfs(int(s.marker.Fd()), &fs) == nil && fs.Type == unix.BTRFS_SUPER_MAGIC
 		n, split = largeLeafWriters(s.dense, btrfs)
 	}
 	window := 2 * syncWindow / n
+	prepare := n == 2 && s.dense != nil && r.writers == nil && s.dense.count >= 1<<16 &&
+		s.dense.bytes <= int64(s.dense.count)*512 && parallel.MemoryBudget() >= 512<<20
 	var pressure leafPressure
 	var closing [4]error
 	for k := range n {
 		wg.Go(func() {
 			q := newFileSync(window)
 			writer := leafWriter{queue: q, window: window, split: split}
+			// Scratch is exclusive to this worker until publication and all
+			// split stages return. No pack aliases survive into the next leaf.
+			var scratch leafScratch
+			writer.scratch = &scratch
+			// A transaction stall can pause every Btrfs writer together.
+			// Do not turn it into twice as many sync groups on the
+			// already bounded two-lane tiny-file path.
 			if paced && n == 4 {
 				writer.pressure = &pressure
 				writer.secondary = k >= 2
@@ -337,10 +367,22 @@ func (r *blockReader) publishLeaves(ctx context.Context, s *restoreState, dirs [
 				}
 				gate.Lock()
 				err := run.Err()
-				if err == nil {
-					err = r.publishLeaf(run, s, dir, leaf.names, entries, progress, writer)
+				current := writer
+				// Even a light leaf used to hold a shared lock through every
+				// fsync, blocking an adjacent leaf that needs the full cache.
+				if err == nil && prepare && q != nil && len(leaf.names) > window {
+					current.prepared, err = scratch.prepare(run, r, s.dense.folders[dir])
 				}
-				gate.Unlock()
+				// Only copied, authenticated data is independent of pack eviction.
+				if current.prepared != nil {
+					gate.Unlock()
+					err = r.publishLeaf(run, s, dir, leaf.names, entries, progress, current)
+				} else {
+					if err == nil {
+						err = r.publishLeaf(run, s, dir, leaf.names, entries, progress, current)
+					}
+					gate.Unlock()
+				}
 				if err != nil {
 					cancel(fmt.Errorf("%s: %w", dir, err))
 					return
@@ -407,6 +449,8 @@ func sameLeaf(parent *os.File, name string, base *os.File) error {
 
 // Each directory owns its sync queue. Staging helpers never call the queue.
 type leafWriter struct {
+	scratch   *leafScratch
+	prepared  [][]byte
 	pressure  *leafPressure
 	secondary bool
 	queue     fileSyncer
@@ -456,8 +500,15 @@ func (r *blockReader) publishLeaf(ctx context.Context, s *restoreState, dir stri
 	}
 	// A failure leaves only the keyed staging directory. A resumed
 	// restore imports its verified files via the ordinary partial-file path.
-	original := make([]leafIdentity, len(names))
-	group := make([]pendingFile, min(window, len(names)))
+	scratch := writer.scratch
+	if scratch == nil {
+		scratch = new(leafScratch)
+	}
+	scratch.identities = slices.Grow(scratch.identities[:0], len(names))[:len(names)]
+	size := min(window, len(names))
+	scratch.pending = slices.Grow(scratch.pending[:0], size)[:size]
+	original, group := scratch.identities, scratch.pending
+	defer clear(group)
 	var bytes int64
 	for i := 0; i < len(names); {
 		size := window
@@ -478,11 +529,16 @@ func (r *blockReader) publishLeaf(ctx context.Context, s *restoreState, dir stri
 			writer.pressure.lane.Lock()
 		}
 		start := time.Now()
-		err := r.writeLeafBatch(ctx, base, names[i:end], entries, writer, original[i:end], group[:end-i], syncDir, batch)
+		batchWriter := writer
+		batchWriter.split = writer.split && !limited
+		if writer.prepared != nil {
+			batchWriter.prepared = writer.prepared[i:end]
+		}
+		err := r.writeLeafBatch(ctx, base, names[i:end], entries, batchWriter, original[i:end], group[:end-i], syncDir, batch)
 		if limited && writer.secondary {
 			writer.pressure.lane.Unlock()
 		}
-		if writer.pressure != nil {
+		if writer.pressure != nil && err == nil {
 			now := time.Now()
 			writer.pressure.observe(now, now.Sub(start))
 		}
@@ -580,7 +636,12 @@ func (r *blockReader) writeLeafBatch(ctx context.Context, base *os.File, names [
 	// in either half can leave a hole followed by another open file.
 	defer func() {
 		for i := range group {
-			if f := group[i].out; f != nil {
+			if group[i].rawPlusOne != 0 {
+				if err := unix.Close(group[i].rawPlusOne - 1); err != nil {
+					result = errors.Join(result, err)
+				}
+				group[i] = pendingFile{}
+			} else if f := group[i].out; f != nil {
 				if err := f.Close(); err != nil {
 					result = errors.Join(result, err)
 				}
@@ -588,6 +649,7 @@ func (r *blockReader) writeLeafBatch(ctx context.Context, base *os.File, names [
 			}
 		}
 	}()
+	_, native := writer.queue.(*aioSync)
 	fd := int(base.Fd())
 	// Each writer owns disjoint slots. Its scratch entry and chunk buffer
 	// are local to the call, including on partial or failed writes.
@@ -595,6 +657,7 @@ func (r *blockReader) writeLeafBatch(ctx context.Context, base *os.File, names [
 		var silent restoreProgress
 		var entry model.Entry
 		var chunk [1]string
+		var one denseCursor
 		var st unix.Stat_t
 		for i := lo; i < hi; i++ {
 			name := names[i]
@@ -602,7 +665,10 @@ func (r *blockReader) writeLeafBatch(ctx context.Context, base *os.File, names [
 				return err
 			}
 			var e *model.Entry
-			if records != nil {
+			if records != nil && r.writers == nil {
+				entry = records[i].metadata(name)
+				e = &entry
+			} else if records != nil {
 				entry = records[i].entry(name, chunk[:])
 				e = &entry
 			} else {
@@ -613,13 +679,45 @@ func (r *blockReader) writeLeafBatch(ctx context.Context, base *os.File, names [
 			if err != nil {
 				return err
 			}
-			f := os.NewFile(uintptr(x), local)
-			group[i] = pendingFile{out: f, name: local}
-			if err := r.writeFile(ctx, f, *e, &silent); err != nil {
-				return err
-			}
-			if err := stageLeafMetadata(ctx, base, local, f, e, &st); err != nil {
-				return err
+			// Only the native queue accepts raw descriptors. Remember ownership
+			// before writing and retain the descriptor until all syncs complete.
+			if native && records != nil && r.writers == nil && e.Mode == 0600 {
+				group[i] = pendingFile{rawPlusOne: x + 1, name: local}
+				if err := one.output(ctx, r, leafFD(x), records, i, writer.prepared); err != nil {
+					return err
+				}
+				if err := setDescriptorTimes(base, local, x, *e); err != nil {
+					return err
+				}
+				if err := unix.Fstat(x, &st); err != nil {
+					return err
+				}
+				if st.Mode&07777 != 0600 || int(st.Uid) != e.UID || int(st.Gid) != e.GID {
+					// Transfer ownership when a restrictive umask or inherited group
+					// requires the full metadata path.
+					f := os.NewFile(uintptr(x), local)
+					group[i] = pendingFile{out: f, name: local}
+					if err := fileMetadata(ctx, base, local, f, *e); err != nil {
+						return err
+					}
+					if err := unix.Fstat(x, &st); err != nil {
+						return err
+					}
+				}
+			} else {
+				f := os.NewFile(uintptr(x), local)
+				group[i] = pendingFile{out: f, name: local}
+				if records != nil && r.writers == nil {
+					err = one.output(ctx, r, f, records, i, writer.prepared)
+				} else {
+					err = r.writeFile(ctx, f, *e, &silent)
+				}
+				if err != nil {
+					return err
+				}
+				if err := stageLeafMetadata(ctx, base, local, f, e, &st); err != nil {
+					return err
+				}
 			}
 			if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size != e.Size {
 				return fmt.Errorf("invalid staged file: %s", name)
@@ -629,6 +727,10 @@ func (r *blockReader) writeLeafBatch(ctx context.Context, base *os.File, names [
 		return nil
 	}
 
+	var t time.Time
+	if r.measure != nil {
+		t = time.Now()
+	}
 	if writer.split && len(group) >= minLeafFiles {
 		mid := len(group) / 2
 		run, cancel := context.WithCancelCause(ctx)
@@ -647,6 +749,12 @@ func (r *blockReader) writeLeafBatch(ctx context.Context, base *os.File, names [
 		}
 	} else if err := stageRange(ctx, 0, len(group)); err != nil {
 		return err
+	}
+	if m := r.measure; m != nil {
+		m.staged.Add(int64(time.Since(t)))
+		m.batches.Add(1)
+		syncStart := time.Now()
+		defer func() { m.synced.Add(int64(time.Since(syncStart))) }()
 	}
 	return syncLeafBatch(ctx, group, writer.queue, syncDir)
 }
@@ -703,7 +811,18 @@ func syncLeafBatch(ctx context.Context, group []pendingFile, q fileSyncer, syncD
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := p.out.Sync(); err != nil {
+		var err error
+		if p.rawPlusOne != 0 {
+			for {
+				err = unix.Fsync(p.rawPlusOne - 1)
+				if err != unix.EINTR {
+					break
+				}
+			}
+		} else {
+			err = p.out.Sync()
+		}
+		if err != nil {
 			return fmt.Errorf("sync %s: %w", p.name, err)
 		}
 	}
@@ -804,4 +923,104 @@ func (r *blockReader) recoverLeaf(ctx context.Context, parent *os.File, s *resto
 		return err
 	}
 	return unix.Unlinkat(int(parent.Fd()), tmp, unix.AT_REMOVEDIR)
+}
+
+// A batch lane may reuse its last authenticated pack without a global LRU
+// lookup per file. Never retain a pack across batches or accept a partial pack.
+type denseCursor struct {
+	pack   string
+	chunks map[string][]byte
+}
+
+func (c *denseCursor) write(ctx context.Context, r *blockReader, out io.Writer, file *denseFile) error {
+	loc, ok := r.c.findKey(file.id)
+	if !ok || loc.size != int64(file.size) || loc.size == 0 {
+		return failIntegrity(ctx, r.s, r.v, errors.New("changed compact catalog"))
+	}
+	if c.chunks == nil || c.pack != loc.pack {
+		chunks, err := r.readPack(ctx, loc.pack)
+		if err != nil {
+			return failIntegrity(ctx, r.s, r.v, err)
+		}
+		c.chunks, c.pack = chunks, loc.pack
+	}
+	var key [64]byte
+	hex.Encode(key[:], file.id[:])
+	data := c.chunks[string(key[:])]
+	if int64(len(data)) != loc.size {
+		return failIntegrity(ctx, r.s, r.v, fmt.Errorf("missing chunk %s", key[:]))
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	n, err := out.Write(data)
+	if err == nil && n != len(data) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
+type leafFD int
+
+func (d leafFD) Write(p []byte) (int, error) {
+	for {
+		n, err := unix.Write(int(d), p)
+		if err != unix.EINTR {
+			return max(n, 0), err
+		}
+	}
+}
+
+type leafScratch struct {
+	buf        bytes.Buffer
+	views      [][]byte
+	identities []leafIdentity
+	pending    []pendingFile
+}
+
+// A wide leaf can monopolize all pack slots. For tiny leaves, copy the
+// verified bytes under the exclusive lock, then let the next reader fetch
+// its packs while this worker writes and syncs. Never retain pack slices.
+func (s *leafScratch) prepare(ctx context.Context, r *blockReader, folder *denseFolder) ([][]byte, error) {
+	if folder.bytes > 2<<20 || folder.bytes <= 0 {
+		return nil, nil
+	}
+	var c denseCursor
+	buf := &s.buf
+	buf.Reset()
+	buf.Grow(int(folder.bytes))
+	clear(s.views)
+	s.views = slices.Grow(s.views[:0], len(folder.files))[:len(folder.files)]
+	result := s.views
+	for i := range folder.files {
+		off := buf.Len()
+		if int64(off)+int64(folder.files[i].size) > folder.bytes {
+			return nil, errors.New("invalid dense directory size")
+		}
+		if err := c.write(ctx, r, buf, &folder.files[i]); err != nil {
+			return nil, err
+		}
+		result[i] = buf.Bytes()[off:buf.Len():buf.Len()]
+	}
+	if int64(buf.Len()) != folder.bytes {
+		return nil, errors.New("invalid dense directory size")
+	}
+	return result, nil
+}
+
+func (c *denseCursor) output(ctx context.Context, r *blockReader, w io.Writer, records []denseFile, i int, prepared [][]byte) error {
+	if prepared == nil {
+		return c.write(ctx, r, w, &records[i])
+	}
+	if len(prepared) != len(records) || len(prepared[i]) != int(records[i].size) {
+		return errors.New("invalid prepared file size")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	n, err := w.Write(prepared[i])
+	if err == nil && n != len(prepared[i]) {
+		return io.ErrShortWrite
+	}
+	return err
 }

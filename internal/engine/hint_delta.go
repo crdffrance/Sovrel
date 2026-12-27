@@ -55,6 +55,13 @@ func (c *cache) overlay(ctx context.Context, v *vault.Vault, key string, base []
 	if err != nil {
 		return nil, err
 	}
+	return applyOverlay(v, key, base, cipher)
+}
+
+func applyOverlay(v *vault.Vault, key string, base, cipher []byte) ([]byte, error) {
+	if len(cipher) == 0 {
+		return nil, errors.New("invalid hint delta size")
+	}
 	data, err := v.Open("cache-hint-delta-v1/"+key, cipher)
 	if err != nil {
 		return nil, fmt.Errorf("unauthenticated hint delta: %w", err)

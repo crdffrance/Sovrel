@@ -70,8 +70,23 @@ func quietBackup(ctx context.Context, c Config, cmd string, now time.Time, opt *
 }
 
 func cpuBudget(ctx context.Context, limit int) int {
+	return operationBudget(ctx, limit, false)
+}
+
+// A Linux load average includes blocked storage tasks, including unrelated
+// work on the host of a CPU-limited container. For adaptive S3 reads only,
+// keep a second request available while the first is waiting for its body.
+func readBudget(n, cores, limit int, memory uint64, s3Read, battery bool) int {
+	if !s3Read || battery || cores < 2 || limit < 2 || memory < 512<<20 {
+		return n
+	}
+	return max(n, 2)
+}
+
+func operationBudget(ctx context.Context, limit int, s3Read bool) int {
 	cores := runtime.GOMAXPROCS(0)
-	n := min(limit, max(1, cores-1), max(1, int(parallel.MemoryBudget()/(128<<20))))
+	memory := parallel.MemoryBudget()
+	n := min(limit, max(1, cores-1), max(1, int(memory/(128<<20))))
 	var load string
 	battery := false
 	switch runtime.GOOS {
@@ -99,14 +114,18 @@ func cpuBudget(ctx context.Context, limit int) int {
 	}
 	if v := strings.Fields(load); len(v) > 0 {
 		if x, e := strconv.ParseFloat(v[0], 64); e == nil && x >= float64(cores)*.8 {
-			return 1
+			n = 1
 		}
 	}
-	return n
+	return readBudget(n, cores, limit, memory, s3Read && runtime.GOOS == "linux", battery)
 }
 
 func adaptiveWorkers(ctx context.Context, c Config, limit int) int {
-	n := cpuBudget(ctx, limit)
+	return adaptiveOperationWorkers(ctx, c, limit, false)
+}
+
+func adaptiveOperationWorkers(ctx context.Context, c Config, limit int, s3Read bool) int {
+	n := operationBudget(ctx, limit, s3Read)
 	if state, e := readDaemonState(c.CacheDir); e == nil && state.LastError != "" {
 		n = min(n, 2)
 	}
