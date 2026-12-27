@@ -2,6 +2,8 @@
 
 [Getting started](../README.md#sovrel-console) · [Test the connection](#check-the-connection) · [Permissions](#local-controls) · [Updates](#agent-updates)
 
+To install the console server, see the [French installation and user guide](sovrel-console/README.md).
+
 Use this guide if your organization already runs Sovrel Console. The desktop and CLI packages include the agent. Console pairing is optional. Local schedules and backups work without a console. An upgrade does not enroll a new device. Existing pairings keep their permissions, including individual refusals.
 
 **New standard connections from v0.4.3 onward** enable all five agent controls and allow schedule proposals for the plans you select. Use `sovrel agent pair --monitor` for a read-only connection. No new folder is delegated automatically. The agent still checks local policy before applying a request. Released versions through v0.4.2 default to monitoring.
