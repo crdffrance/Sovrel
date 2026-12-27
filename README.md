@@ -21,6 +21,8 @@
 
 ## Sovrel Console
 
+[Console installation and user guide (French)](docs/sovrel-console/README.md) · [PDF](docs/sovrel-console/Sovrel-Console.pdf) · [Download the offline HTML guide](https://raw.githubusercontent.com/crdffrance/Sovrel/main/docs/sovrel-console/Sovrel-Console.html)
+
 See which devices are online, when each last completed a backup and what runs next. Open a server to review 30 days of activity by source, run selected jobs or prepare a local restore. [Optional catalog access](docs/agent-console.md#optional-private-metadata) lets administrators browse permitted folders, SQL names and archived paths. **Alerts** helps you find incomplete and overdue backups. **Servers → Updates** lets administrators roll out signed updates in waves. An active backup or restore takes priority.
 
 ![Sovrel Console showing the last complete point and next backup for three example Linux, macOS and Windows devices](docs/screenshots/console.png)
