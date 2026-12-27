@@ -1,136 +1,116 @@
-<p align="center"><img src="packaging/assets/Sovrel.png" width="88" alt="CRDF Sovrel"></p>
+<p align="center"><img src="packaging/assets/Sovrel.png" width="84" alt=""></p>
 <h1 align="center">CRDF Sovrel</h1>
-<p align="center">Back up folders and databases. Restore a file from any saved version.<br>Manage one computer locally or connect your team’s devices to Sovrel Console.</p>
+<p align="center"><strong>Versioned backups for Windows, macOS and Linux</strong><br>
+Back up folders and databases to disk, S3 or SMB. Recover a single file or a whole directory by date.</p>
 
 <p align="center">
-<a href="https://github.com/crdffrance/Sovrel/releases/latest"><img alt="Latest stable release" src="https://img.shields.io/github/v/release/crdffrance/Sovrel?label=stable"></a>
-<a href="https://github.com/crdffrance/Sovrel/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/crdffrance/Sovrel/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-<a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="https://github.com/crdffrance/Sovrel/releases/latest"><img alt="Latest stable version" src="https://img.shields.io/github/v/release/crdffrance/Sovrel?label=stable"></a>
+  <a href="https://github.com/crdffrance/Sovrel/actions/workflows/ci.yml"><img alt="Build and test status" src="https://github.com/crdffrance/Sovrel/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
-<p align="center"><a href="#download">Download</a> · <a href="#first-backup-and-restore">First backup</a> · <a href="#sovrel-console">Console</a> · <a href="#command-line">CLI</a> · <a href="#recovery-and-integrity">Recovery</a> · <a href="docs/screenshots/README.md">Screenshots</a></p>
+<p align="center"><a href="#download"><b>Download</b></a> · <a href="#first-backup-and-restore">First backup</a> · <a href="#command-line">CLI</a> · <a href="#sovrel-console">Console</a> · <a href="docs/screenshots/README.md">Screenshots</a> · <a href="docs/README.md"><b>Documentation</b></a></p>
 
-**CRDF Sovrel** runs on Windows, macOS and Linux. Each plan has its own folders, destination, schedule and recovery method. The agent reuses unchanged data, compresses new content and verifies uploads before publishing a restore point.
+![CRDF Sovrel desktop showing backup plans, the last complete point, the next run and integrity checks](docs/screenshots/overview.png)
 
-| I want to… | Start here |
-| --- | --- |
-| Protect my computer | [Install the desktop app](#download) and [restore a first file](#first-backup-and-restore). |
-| Monitor several computers | [Connect an agent to Sovrel Console](#sovrel-console) and check the last complete backup on each device. |
-| Back up a server without a desktop | [Install on Debian](#quick-start-on-debian) and use the [CLI](#command-line). |
-| Recover after losing a machine | [Open an existing backup](#recovery-and-integrity) with your recovery phrase or kit. |
+**Sovrel runs on the computer you protect.** Set up a plan in the desktop app or CLI. The background agent runs the schedule, reuses unchanged data and verifies uploads before saving each restore point. Connect the optional [Sovrel Console](#sovrel-console) to follow several computers from one place.
 
-## Sovrel Console
-
-[Console installation and user guide (French)](docs/sovrel-console/README.md) · [PDF](docs/sovrel-console/Sovrel-Console.pdf) · [Download the offline HTML guide](https://raw.githubusercontent.com/crdffrance/Sovrel/main/docs/sovrel-console/Sovrel-Console.html)
-
-See which devices are online, when each last completed a backup and what runs next. Open a server to review 30 days of activity by source, run selected jobs or prepare a local restore. [Optional catalog access](docs/agent-console.md#optional-private-metadata) lets administrators browse permitted folders, SQL names and archived paths. **Alerts** helps you find incomplete and overdue backups. **Servers → Updates** lets administrators roll out signed updates in waves. An active backup or restore takes priority.
-
-![Sovrel Console showing the last complete point and next backup for three example Linux, macOS and Windows devices](docs/screenshots/console.png)
-
-*Example devices shown. The console is an optional, separately deployed service. The downloads below include the agent. Local backups, schedules and restores work independently of the console.*
-
-### Connect your first device
-
-1. Create a local plan and [test a restore](#first-backup-and-restore). In your organization’s console, go to **Servers → Pair an agent** and copy the single-use invitation.
-2. On that device, run **`sovrel agent pair`** as the plan owner. Paste the invitation at the hidden prompt to keep it out of shell history. Check the server and fingerprint with your administrator, select plans and compare the 12-character code before approval. [Commands for Windows, macOS and Linux](docs/agent-console.md#pair-an-installed-agent)
-3. Run `sovrel agent connection --test` and `sovrel agent permissions`. Confirm the device appears online and check the plans it reports.
-
-**Choose the access level before pairing.** For monitoring only, start with `sovrel agent pair --monitor`. Since v0.4.3, a new standard pairing permits schedule proposals, immediate backups, service discovery, temporary protection of new points and signed update requests. Upgrading preserves existing permissions. Adding new folders remotely requires explicit local delegation.
-
-The agent sends status and selected metadata over an outbound authenticated connection. Files, repository credentials and recovery keys stay out of the console. [Review shared data, local controls and revocation](docs/agent-console.md)
+> [!IMPORTANT]
+> **Recovering an existing backup?** Go straight to **Restore → Open backup…** or [recover from another machine](docs/cli.md#recover-from-another-machine). Keep the original repository intact and restore into a separate folder.
 
 ## Download
 
-Open the **[latest stable release](https://github.com/crdffrance/Sovrel/releases/latest)** and choose the matching asset.
+Open the [latest stable release](https://github.com/crdffrance/Sovrel/releases/latest) for all builds and checksums. These direct downloads are for **v0.9.0**.
 
-| Platform | Download | What you get |
+| Platform | Package | Start here |
 | --- | --- | --- |
-| Windows 11 | `sovrel-v*-setup-windows-amd64.exe` | One installer for the desktop app and CLI. Open CRDF Sovrel from the Start menu. Windows ARM64 runs this x64 installer through emulation. |
-| macOS 13+ | `sovrel-v*-setup-macos-universal.pkg` | One installer for Intel and Apple silicon. Open CRDF Sovrel from Applications. |
-| Debian / Linux | `sovrel-v*-linux-amd64.tar.gz` or `sovrel-v*-linux-arm64.tar.gz` | CLI, native desktop app and systemd service. Use the [Debian installer](#quick-start-on-debian) for guided setup. |
-| Synology DSM | `sovrel-v*-dsm-amd64.tar.gz` or `sovrel-v*-dsm-arm64.tar.gz` | CLI archive and task scripts. Follow the [DSM setup guide](docs/cli.md#install-on-synology-dsm). |
+| Windows 11 | [Windows x64 installer](https://github.com/crdffrance/Sovrel/releases/download/v0.9.0/sovrel-v0.9.0-setup-windows-amd64.exe) | Open CRDF Sovrel from Start. Windows on ARM uses x64 emulation. |
+| macOS 13+ | [Universal installer](https://github.com/crdffrance/Sovrel/releases/download/v0.9.0/sovrel-v0.9.0-setup-macos-universal.pkg) | Open Applications on Intel or Apple silicon. |
+| Linux | [x64](https://github.com/crdffrance/Sovrel/releases/download/v0.9.0/sovrel-v0.9.0-linux-amd64.tar.gz) · [ARM64](https://github.com/crdffrance/Sovrel/releases/download/v0.9.0/sovrel-v0.9.0-linux-arm64.tar.gz) | [Debian CLI](#quick-start-on-debian) or [Linux desktop](docs/desktop.md#linux-desktop-agent) |
+| Synology DSM | [x64](https://github.com/crdffrance/Sovrel/releases/download/v0.9.0/sovrel-v0.9.0-dsm-amd64.tar.gz) · [ARM64](https://github.com/crdffrance/Sovrel/releases/download/v0.9.0/sovrel-v0.9.0-dsm-arm64.tar.gz) | [Install the CLI and configure scheduling](docs/cli.md#install-on-synology-dsm) |
 
-**Local folders and S3-compatible buckets** are supported on all four platforms. **Direct SMB** is available on Windows and macOS.
+All platforms support local folders and S3-compatible storage. Windows and macOS also connect directly to SMB shares. [Destination requirements](docs/repositories.md#storage-and-access)
 
-The release includes signed SHA-256 checksums and GitHub artifact attestations. The updater verifies the release signature and the downloaded archive. The Windows and macOS installers lack native OS code signatures, so installation can require explicit approval. See [manual download verification](docs/cli.md#verify-a-download).
+[Verify your download](docs/cli.md#verify-a-download) with the signed checksums or GitHub artifact attestations. The Windows and macOS installers lack native code signatures, so the OS may request approval.
 
 ### Quick start on Debian
 
-Run this in an interactive terminal to download the latest stable version and open first-time setup. The script verifies the downloaded installer, which in turn checks the signed archive digest.
+Run the following in an interactive terminal. The bootstrap script verifies the installer, which checks the release archive and opens the setup assistant.
 
 ```sh
-curl -fsSLo install-sovrel.sh https://raw.githubusercontent.com/crdffrance/Sovrel/main/install-sovrel.sh && sudo bash install-sovrel.sh
+curl -fsSLo install-sovrel.sh https://raw.githubusercontent.com/crdffrance/Sovrel/main/install-sovrel.sh &&
+  sudo bash install-sovrel.sh
 ```
 
-Resume setup with `sudo sovrel setup`. For a Linux desktop, use `sudo ./install.sh --desktop` from the extracted archive and follow the [desktop setup guide](docs/desktop.md#linux-desktop-agent). For [WSL](docs/testing.md#windows-subsystem-for-linux), use the matching Linux CLI inside your distribution.
+Resume setup with `sudo sovrel setup`. For a graphical installation, run `sudo ./install.sh --desktop` from the extracted Linux archive. [System and personal profiles](docs/cli.md#system-and-personal-plans) · [WSL](docs/testing.md#windows-subsystem-for-linux)
 
 ## First backup and restore
 
-![CRDF Sovrel showing backup plans, the next run and integrity controls](docs/screenshots/overview.png)
+1. **Create a plan.** In **Plans → New plan**, add a small folder. Choose a separate disk, an S3 bucket or a supported share and click **Test destination**.
+2. **Choose protection.** Save your [recovery details](#recovery-and-integrity) away from the computer. Choose a schedule and create the plan.
+3. **Run it.** Click **Back up now**. Check **Last complete point** and **Next backup**. A partial result means some items were skipped.
+4. **Recover one file.** In **Restore**, select the point by date. Choose **Explore… → Save a copy…** for a file and compare the copy with the original.
 
-1. **Pick a folder.** Open **Plans → New plan**, give it a recognizable name and add a small folder with a file you can open.
-2. **Choose where to store it.** Use a separate disk, an existing S3 bucket or a supported SMB share. Click **Test destination** before continuing. [Connection examples](docs/repositories.md)
-3. **Choose protection.** For AES-256-GCM or XChaCha20-Poly1305, save a unique phrase of at least 24 characters somewhere safe. Keep a separate offline recovery kit as a second way in. With **Off**, files have no confidentiality protection. The app generates a key for integrity checks, so save the kit for recovery on another machine.
-4. **Schedule and run.** Choose a frequency, create the plan and click **Back up now**. Wait for **Last complete point** and check **Next backup**. If the point is partial, review **Activity** for skipped items.
-5. **Prove you can restore.** Open **Restore**, select the point by date, choose **Explore…**, select your file and click **Save a copy…**. Choose a separate folder and compare the restored file with the original.
-
-### Desktop controls
-
-| Where | What to check |
+| Follow an active backup | Browse a saved version |
 | --- | --- |
-| **Edit plan → Schedule** | Backup, verification and cleanup intervals. Valid changes save automatically. |
-| **Edit plan → Maintenance** | Destination access, compression and retention. Preview cleanup before changing what you keep. |
-| **Plans → Integrity** | Run a quick or full check. Use [Test my restore](docs/desktop.md#test-a-restore) to exercise your recovery method. |
-| **Restore** | Search across dates, inspect omissions or recover a whole point into a fresh folder. |
-| **Activity** | Follow progress, transfer rate and estimated time. Review warnings before sharing exported logs. |
+| [![Transfer progress and estimated time](docs/screenshots/backup-progress.png)](docs/desktop.md#plan-status-and-recovery) | [![Restore points and the archived file tree](docs/screenshots/restore.png)](docs/desktop.md#find-and-restore-files) |
 
-The background agent runs scheduled work when the app is closed. **On macOS, desktop plans belong to the signed-in user.** A separate system plan uses the protected CLI and its own recovery kit. Check [which account runs your plans](docs/cli.md#system-and-personal-plans) before pairing or granting folder access.
+[Guided walkthrough](docs/getting-started.md) · [Schedule a plan](docs/desktop.md#schedule-a-plan) · [Diagnose a partial backup](docs/troubleshooting.md#partial-backup)
 
 ## Command line
 
-After setup, run these as the backup account. Replace the source and restore paths with your own. The first command saves the folder and backs it up immediately.
+After setup, run the commands as the plan owner. This example saves `/srv/photos` as a source, backs it up and restores the latest version to a fresh directory. Replace the paths with your own.
 
 ```sh
 sovrel backup files --path /srv/photos --name photos
-sovrel agent status
 sovrel restore list
-sovrel restore browse latest --job photos
+sovrel restore browse latest --job photos --recursive
 sovrel restore files --name photos --path /tmp/sovrel-restore --latest
 ```
 
-[Browse and restore a specific folder on the server](docs/cli.md#browse-and-restore-a-folder) or [manage alerts and live SQL details](docs/agent-console.md#live-sql-table-names).
+| Task | Command |
+| --- | --- |
+| Check the background agent | `sovrel agent status` |
+| Preview all configured jobs | `sovrel backup --all --dry-run` |
+| Run all jobs, including SQL | `sovrel backup --all` |
+| Test a sample restore | `sovrel verify --restore-test` |
+| Preview retention cleanup | `sovrel prune --dry-run` |
 
-Use `sovrel backup --all --dry-run` to preview all jobs, `sovrel backup --all` to run them and `sovrel prune --dry-run` to preview retention. [CLI reference](docs/cli.md) · [Scheduling and agent status](docs/cli.md#schedule-and-monitor)
+For [MariaDB and MySQL](docs/cli.md#back-up-a-local-database), new local socket jobs default to `best-effort`. Concurrent changes to MyISAM or MEMORY tables can produce a mixed-time export. [Choose a consistency mode](docs/cli.md#choose-a-consistency-mode) and [test a SQL restore](docs/cli.md#test-a-sql-restore). [PostgreSQL and table selection](docs/cli.md#postgresql-and-table-selection) · [CLI reference](docs/cli.md)
 
-**Databases.** [Set up a database job](docs/cli.md#back-up-a-local-database) for MariaDB, MySQL or PostgreSQL and [test an import](docs/cli.md#test-a-sql-restore). For MySQL and MariaDB, new local socket jobs default to `best-effort`. Concurrent writes to MyISAM or MEMORY tables can produce a mixed-time export. Review [consistency settings](docs/cli.md#existing-jobs-and-upgrades) before relying on it.
+## Sovrel Console
 
-To [measure performance locally](docs/cli.md#measure-backup-and-restore-performance), run `sovrel benchmark`. It creates a temporary repository, backs up generated data, verifies it and compares every restored file.
+Monitor the last complete backup on each device, inspect a missed run, follow live CLI progress or roll out signed updates in waves. The console runs separately. The agent sends backups directly to your storage and keeps its local schedule even when the console is offline.
+
+![Sovrel Console showing the last complete point and next run for three example devices](docs/screenshots/console.png)
+
+**Connect a device.** In **Servers → Pair an agent**, copy the single-use invitation. On the device, run `sovrel agent pair --monitor` for monitoring only. Paste the invitation at the hidden prompt. Verify the server fingerprint independently and compare the 12-character code before approval. Check `sovrel agent connection --test`.
+
+Standard pairing with `sovrel agent pair` also allows actions such as immediate backups and update requests. Review [profile-specific commands and permissions](docs/agent-console.md) first. Folder delegation and [private metadata](docs/agent-console.md#optional-private-metadata) require separate choices.
+
+**Console server guide in French** · [Installation et utilisation](https://github.com/crdffrance/Sovrel/blob/main/docs/sovrel-console/README.md) · [PDF](https://github.com/crdffrance/Sovrel/blob/main/docs/sovrel-console/Sovrel-Console.pdf) · [HTML hors ligne](https://raw.githubusercontent.com/crdffrance/Sovrel/main/docs/sovrel-console/Sovrel-Console.html)
 
 ## Recovery and integrity
 
-- **Lost computer.** Select **Restore → Open backup…**, test the original destination and use the phrase or kit. Older repositories need the kit until phrase recovery has been enabled on the original machine. [Headless recovery](docs/cli.md#recover-from-another-machine) · [Disconnected local copy](docs/cli.md#guided-local-recovery)
-- **Partial point.** Check **Omitted files…** and look in an earlier complete point for missing data. Correct access problems and run a new backup.
-- **Interrupted restore.** Select the same point, paths and destination to [resume verified work](docs/cli.md#interrupted-transfers-and-restore-tests).
-- **Routine checks.** Run `sovrel verify --full --restore-drill` with enough temporary space. Schedule [restore drills](docs/cli.md#full-restore-drills) and keep an [independent copy](docs/repositories.md#append-only-replica).
-- **Compatibility.** Choose the cipher when creating the repository. Use a new destination or prefix to change it. Upgrade every reader before writing large backups with paged manifests. [Format and platform limits](docs/repositories.md)
+| Your situation | What to keep or do |
+| --- | --- |
+| New encrypted plan | Choose AES-256-GCM or XChaCha20-Poly1305. Store a unique phrase of at least 24 characters offline. A separate recovery kit gives you a second way in. |
+| File encryption is off | Content is readable at the destination. Keep the recovery kit for the integrity keys needed on another machine. |
+| Older repository | Keep the kit until you enable and test phrase recovery. [Recovery without this computer](docs/cli.md#recovery-without-this-computer) |
+| Restore was interrupted | Repeat the same point, selection and destination to [resume verified work](docs/cli.md#interrupted-transfers-and-restore-tests). |
+| Preparing for machine loss | Test a [full restore drill](docs/cli.md#full-restore-drills) with enough temporary space and keep an [independent copy](docs/repositories.md#append-only-replica). |
 
 ## Update or uninstall
 
-Use **Settings → Updates**, `sovrel update --check` or [console updates](docs/agent-console.md#agent-updates). Let active work finish. Older Windows installations may need a [profile migration](docs/cli.md#system-and-personal-plans). After updating, restore a file from before the update and another from the next scheduled run.
+Check **Settings → Updates** or run `sovrel update --check`. Let active jobs finish. Before writing large backups with paged manifests, [check reader compatibility](docs/repositories.md#backup-and-restore-compatibility). After updating, restore one file from an older point and one from a new point.
 
 > [!WARNING]
-> Standard uninstall removes local configuration, keys and the standard local repository. Save your recovery kit and any needed local backups elsewhere first. To reinstall while retaining local state, use [uninstall with `--keep-data`](docs/cli.md#uninstall).
+> Standard uninstall removes local configuration, keys and the standard local repository. Save your recovery material and local backups elsewhere first. For a reinstall, see [how to keep local data with `--keep-data`](docs/cli.md#uninstall).
 
-## What’s new in 0.9.0
+## What changed in v0.9.0
 
-Sovrel now uses a smaller local cache for large file trees. Browse large restore points page by page, filter files before restoring and check the selection with a dry run. Existing repositories remain readable.
+Browse large restore points page by page and [preview a filtered restore](docs/cli.md#preview-and-restore-by-pattern). The engine also uses a more compact cache for large file trees. The [ten-million-file benchmark](https://github.com/crdffrance/Sovrel/blob/main/docs/benchmarks/engine-090.md) includes the test setup, timings and limits of the comparison.
 
-With Sovrel Console 2.1, an enrolled agent can check a known restore point and report whether it tested a sample or a complete restore. [Sharing skipped paths](docs/agent-console.md) requires separate local consent.
+[Documentation index](docs/README.md) · [Troubleshooting](docs/troubleshooting.md) · [Test procedures](docs/testing.md) · [Release history](https://github.com/crdffrance/Sovrel/releases)
 
-See [the benchmark protocol and limits](docs/benchmarks/engine-090.md) before comparing versions.
-
-## Further reading
-
-[Desktop guide](docs/desktop.md) · [Console guide](docs/agent-console.md) · [Automation and recovery](docs/automation-and-recovery.md) · [Repositories](docs/repositories.md) · [Reproduce the tests](docs/testing.md) · [Release history](https://github.com/crdffrance/Sovrel/releases)
-
-CRDF Sovrel is licensed under [Apache-2.0](LICENSE). [CRDF](https://www.crdf.fr/)
+[CRDF](https://www.crdf.fr/) · [Apache License 2.0](LICENSE)

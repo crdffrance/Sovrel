@@ -1,8 +1,16 @@
-# CRDF Sovrel desktop gallery
+# CRDF Sovrel gallery
 
 [README](../../README.md) · [Desktop guide](../desktop.md) · [CLI operations](../cli.md) · [Tests](../testing.md)
 
-These images show the CRDF Sovrel desktop interface rendered with sample hosts, paths and restore points.
+## Sovrel Console
+
+![Sovrel Console overview of sample devices and recent backups](console.png)
+
+[Connect an agent](../agent-console.md) · [Guide de la console en français](https://github.com/crdffrance/Sovrel/blob/main/docs/sovrel-console/README.md)
+
+## Desktop
+
+These desktop views use sample hosts, paths and restore points.
 
 | Plans | Restore |
 | --- | --- |

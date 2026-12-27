@@ -2,7 +2,16 @@
 
 Use `sovrel help` for the installed version's options. The CLI is available on Windows, macOS, Linux and Synology DSM. Replace the examples' paths, plan names and snapshot IDs with your own values.
 
-[README](../README.md) · [Desktop guide](desktop.md) · [Repositories](repositories.md) · [Tests](testing.md)
+[Documentation](README.md) · [First backup](getting-started.md) · [Troubleshooting](troubleshooting.md)
+
+| Task | Jump to |
+| --- | --- |
+| Install | [Debian](#install-on-debian) · [System and personal profiles](#system-and-personal-plans) · [DSM](#install-on-synology-dsm) · [Verify downloads](#verify-a-download) |
+| Run a backup | [Daily commands](#day-to-day-commands) · [S3](#configure-s3-and-sources) · [Live progress](#follow-a-backup) · [Performance](#measure-backup-and-restore-performance) |
+| Schedule | [Agent](#schedule-and-monitor) · [Status](#check-a-running-agent) · [Console](agent-console.md) · [Retention](#retention-and-compression) |
+| Protect SQL | [PostgreSQL](#postgresql-and-table-selection) · [MariaDB and MySQL](#back-up-a-local-database) · [Export queue](#monitor-and-coordinate-sql-exports) · [Import test](#test-a-sql-restore) |
+| Recover | [Browse](#browse-and-restore-a-folder) · [Filters](#preview-and-restore-by-pattern) · [Resume](#interrupted-transfers-and-restore-tests) · [Full drill](#full-restore-drills) · [New machine](#recover-from-another-machine) |
+| Maintain | [Update](#automatic-updates) · [Uninstall](#uninstall) · [Repository reference](repositories.md) · [Tests](testing.md) |
 
 For a dedicated MySQL or MariaDB server, see [binary log archiving and offline recovery](automation-and-recovery.md#recover-mysql-or-mariadb-to-an-event-cutoff) for `database add --pitr-base` and `database replay`.
 
@@ -118,7 +127,7 @@ Release assets include `SHA256SUMS` and `install-debian.sh`, each with a detache
 From the directory containing the public key, manifest, signature and chosen archive, the following verifies the manifest and a single Linux archive. Set `archive` to its exact filename.
 
 ```sh
-archive=sovrel-v0.1.43-linux-amd64.tar.gz
+archive=sovrel-v0.9.0-linux-amd64.tar.gz
 sed 's/^/sovrel-release /' release-signing.pub > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I sovrel-release -n file \
   -s SHA256SUMS.sig < SHA256SUMS &&
@@ -204,7 +213,7 @@ The optional `--repository` flag adds three read-only fetches of the configured 
 
 Elapsed time is wall time. CPU time can exceed elapsed time across workers. Heap usage is a sample at the end of each phase. Disk samples include a 4 KiB write and file sync. The JSON report includes cache setup, scan pipeline, reads, index registration, checkpoints, pack encoding with compression, object sealing and opening, repository writes, readback and finalization. Timings overlap and some aggregate concurrent operations. The largest timed component is a starting point for investigation. Compare multiple runs on the same machine and volume with the same flags.
 
-[Engine experiments, compatibility and limitations](benchmarks/engine-070.md)
+[Engine experiments, compatibility and limitations](https://github.com/crdffrance/Sovrel/blob/main/docs/benchmarks/engine-070.md)
 
 ## Schedule and monitor
 
@@ -234,6 +243,8 @@ To enable scheduled cleanup, review `sovrel prune --dry-run`, give the repositor
 In a compatible terminal, Sovrel highlights progress and information in cyan, successful operations in green, warnings and partial backups in yellow, errors in red and debug messages in magenta. To disable colors for one command, run `NO_COLOR=1 sovrel backup --all`. Set `TERM=dumb` to disable the live display as well. Redirected streams, JSON reports and `sovrel version` stay plain. For example, `sovrel backup --all > snapshots.jsonl` keeps progress visible on the terminal.
 
 ## Check a running agent
+
+[Interpret a partial run, a long wait or an offline agent](troubleshooting.md#start-with-the-affected-job)
 
 Use `sovrel status --local` for the agent state and schedule without opening
 the repository. The output starts with `scope=local repository_checked=false`.
@@ -414,7 +425,7 @@ Change notifications are best effort and may require folder permissions. They ne
 
 For jobs above 262,144 files Sovrel stores the local change baseline in authenticated pages. With v0.5.0 a sparse edit can update one page with a bounded set of replacement rows. Each page has at most one patch. Dense changes and page resizes replace the affected pages. Sovrel authenticates every page and patch, then commits the baseline and its authenticated header in one local transaction after the restore point is published. Older single-record and paged baselines remain readable.
 
-**Downgrades.** The repository format is unchanged. Earlier agents can restore backups created by v0.5.0. When a downgraded agent such as v0.4.16 backs up a job using the same updated local cache, it can report an unavailable change baseline and pause cleanup. A complete backup rebuilds the baseline in the older format. Check the warning and review the changes before resuming cleanup.
+**Local baseline compatibility.** The v0.5.0 baseline change affects the local cache. Before downgrading, [check which manifest versions the reader supports](repositories.md#backup-and-restore-compatibility). When a downgraded agent such as v0.4.16 backs up a job using the same updated local cache, it can report an unavailable change baseline and pause cleanup. A complete backup rebuilds the baseline in the older format. Check the warning and review the changes before resuming cleanup.
 
 A complete file backup establishes a local baseline per host and job. With at least 100 files in the baseline, cleanup pauses if 30% disappear, 60% change content, or at least 10% disappear while a single extension grows by at least 10% of the previous count. The backup continues. The authenticated snapshot records the warning. A partial backup never replaces the complete baseline. Loss of the cache removes the comparison baseline. The next complete backup builds a new one.
 
@@ -560,7 +571,7 @@ The scheduler runs the installed CLI and verifies the signed release. A desktop 
 
 ## Uninstall
 
-With the v0.2.0 uninstaller, `--keep-data` retains the automatic update policy beside the protected system binaries. On Windows the uninstaller temporarily names the preference `sovrel.saved-update-policy`. Reinstalling restores the policy, including an explicit opt-out. A full uninstall removes that preference. Older uninstallers can lose it, so check the setting after upgrading.
+Since v0.2.0, `--keep-data` retains the automatic update policy beside the protected system binaries. On Windows the uninstaller temporarily names the preference `sovrel.saved-update-policy`. Reinstalling restores the policy, including an explicit opt-out. A full uninstall removes that preference. Older uninstallers can lose it, so check the setting after upgrading.
 
 - **Windows.** Uninstall from Settings or run `sovrel uninstall` in an elevated PowerShell terminal. Use `--keep-data` to preserve local state. Purging an older desktop-writable profile requires `agent secure` and a Windows restart first; the uninstaller refuses linked directories and unsafe permissions rather than deleting outside Sovrel's folders.
 - **macOS.** From the desktop account that owns CRDF Sovrel's files, run `sudo '/Library/Application Support/Sovrel-System/bin/sovrel' uninstall`. The optional `--keep-data` flag preserves local state.
@@ -620,7 +631,7 @@ During a live SQL export, the terminal alternates the table and transfer view wi
 * **Queued** counts exported bytes still awaiting processing plus unique source bytes in packs awaiting upload or confirmation. These are uncompressed sizes. An upload can finish while its verification is still pending.
 * **Staged** in the terminal shows the actual size written to the encrypted temporary file, including its record headers.
 
-For direct S3 transfers with at least four available workers and no configured bandwidth cap, Sovrel can stagger large pack uploads to overlap them with mandatory verification reads. Each additional upload can wait up to two seconds for a write slot before reverting to the normal concurrency limit. This scheduling leaves the VPN settings, encryption, retention checks and repository format unchanged. See the [link measurements](benchmarks/s3-duplex.md).
+For direct S3 transfers with at least four available workers and no configured bandwidth cap, Sovrel can stagger large pack uploads to overlap them with mandatory verification reads. Each additional upload can wait up to two seconds for a write slot before reverting to the normal concurrency limit. This scheduling leaves the VPN settings, encryption, retention checks and repository format unchanged. See the [link measurements](https://github.com/crdffrance/Sovrel/blob/main/docs/benchmarks/s3-duplex.md).
 
 S3 backups that include SQL jobs or use `adaptive_workers` start with at most two concurrent requests. Stable uploads of at least 256 KiB and sustained demand for similarly sized index downloads permit growth up to the worker limit. Fixed S3 pools start at the configured ceiling and can also slow down and recover. Index latency is compared with earlier requests in the same size range. Three consecutive slow samples in one direction or a temporary network failure halve the window. Growth pauses for 15 seconds after a reduction. The configured transfer cap still applies. Use `--workers 1` to force serial transfers.
 
@@ -631,6 +642,8 @@ sql_export_lock: /run/backup-queue/dump.lock
 ```
 
 Provision this regular file before starting jobs, including at boot for volatile storage. Use a protected directory and a file readable by each exporter, for example root-owned mode 0640 with an appropriate group. Never replace the file while in use. Remove any wrapper that would acquire the same lock again inside the client. A missing or unsafe configured file stops the export. Install the new version on every reader of the config before adding this option.
+
+If the terminal says `Waiting for another SQL export to finish`, [check the export queue](troubleshooting.md#waiting-for-another-sql-export) before starting a second job.
 
 Sovrel waits before the SQL engine check and reports the wait every minute. Ctrl+C cancels the wait. The queue is a local file lock. It does not change SQL consistency or issue SQL lock statements. Completed staged exports can resume without taking the queue again. A slow upload does not hold the queue after the encrypted capture is complete.
 

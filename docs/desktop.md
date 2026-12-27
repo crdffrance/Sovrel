@@ -1,10 +1,18 @@
 # CRDF Sovrel desktop guide
 
-[README](../README.md) · [CLI operations](cli.md) · [Screenshots](screenshots/README.md)
+[Documentation](README.md) · [First backup](getting-started.md) · [Troubleshooting](troubleshooting.md) · [Screenshots](screenshots/README.md)
 
-Install the package for your operating system and open **CRDF Sovrel** from the Windows Start menu, macOS Applications, or the Linux application menu. Follow the [first backup and restore](../README.md#first-backup-and-restore) walkthrough to create a plan and test a restore. **About**, beside **Settings**, shows the installed version and links to the CRDF website.
+Install the package for your operating system and open **CRDF Sovrel** from the Windows Start menu, macOS Applications, or the Linux application menu. Follow the [first backup and restore](getting-started.md#using-the-desktop-app) walkthrough to create a plan and test a restore. **About**, beside **Settings**, shows the installed version and links to the CRDF website.
 
-### Plan status and recovery
+| I need to… | Open |
+| --- | --- |
+| Change sources or add a database | **Edit plan → Sources** · [SQL jobs](#back-up-a-database) |
+| Change the next backup | **Edit plan → Schedule** · [Timing and intervals](#schedule-a-plan) |
+| Check whether a file can be recovered | **Restore** · [Find and restore files](#find-and-restore-files) |
+| Check recovery after losing the device | **Plans → Integrity → Test my restore** · [Recovery methods](#test-a-restore) |
+| Explain a warning | **Activity** · [Review logs](#copy-logs-for-troubleshooting) |
+
+## Plan status and recovery
 
 In **Edit plan → Sources → System backups**, name the job and select a capture type. The available choices depend on the operating system. Read the [prerequisites and recovery steps](system-recovery.md) before adding an image, volume or virtual machine. Adding a job includes it in future plan runs.
 
