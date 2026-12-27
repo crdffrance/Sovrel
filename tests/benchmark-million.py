@@ -232,7 +232,8 @@ def main():
                 # Only this extra pass may rebuild local hints after a downgrade.
                 # It must still deduplicate all content. Every paired run below
                 # must have zero source reads and zero content uploads.
-                maximum = files * args.size + ((files + 8) // 16) * ((96 << 10) - args.size)
+                medium_files = (files + 8) // 16 if args.mixed else 0
+                maximum = files * args.size + medium_files * ((96 << 10) - args.size)
                 if not 0 <= stats["read_bytes"] <= maximum or stats["reused_bytes"] != maximum:
                     raise RuntimeError(f"unexpected downgrade counters {stats}")
             elif stats["read_bytes"] != read_bytes:
@@ -261,8 +262,9 @@ def main():
     initial = run("initial", "backup", "tree", *worker_flag)
     run("unchanged", "backup", "tree", *worker_flag)
     if baseline:
-        if args.mixed:
-            run("baseline-cache-warmup", "backup", "tree", *worker_flag, build=baseline)
+        # The older client may rebuild compact local pages even for tiny files.
+        # Record this cold downgrade separately from the six warm passes.
+        run("baseline-cache-warmup", "backup", "tree", *worker_flag, build=baseline)
         # Same tree, repository and cache. Reverse the order each round.
         for i, build in enumerate((baseline, candidate, candidate, baseline, baseline, candidate), 1):
             run(f"paired-{i}", "backup", "tree", *worker_flag, build=build)
