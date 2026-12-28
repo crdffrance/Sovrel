@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -139,5 +140,38 @@ func TestDebugLogClearsProgressLine(t *testing.T) {
 	got := output.String()
 	if !strings.Contains(got, "\r\033[2KDEBU[") || !strings.Contains(got, "100%") {
 		t.Fatalf("log and progress collided: %q", got)
+	}
+}
+
+func TestBackupCacheCleanupLog(t *testing.T) {
+	path, _, _ := folderFixture(t, "default")
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "note"), []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	folderCommand(t, path, "init")
+	folderCommand(t, path, "source", "add", src)
+	folderCommand(t, path, "backup", "--all")
+	cfg, err := readConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbs, err := filepath.Glob(filepath.Join(cfg.CacheDir, "*", "repo-*", "index.db"))
+	if err != nil || len(dbs) != 1 {
+		t.Fatal(err, dbs)
+	}
+	db, err := sql.Open("sqlite", dbs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("INSERT INTO packs(id) VALUES(?)", strings.Repeat("a", 64))
+	if e := db.Close(); e != nil || err != nil {
+		t.Fatal(e, err)
+	}
+	out := folderCommand(t, path, "backup", "--all")
+	for _, line := range []string{"0/1 obsolete pack references removed (0.0%)", "1/1 obsolete pack references removed (100.0%)", "Scanning files and backing up", "Snapshot saved:"} {
+		if !strings.Contains(out, line) {
+			t.Fatalf("missing %q in %s", line, out)
+		}
 	}
 }

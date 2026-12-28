@@ -95,22 +95,20 @@ func (c *Client) download(ctx context.Context, candidate *Candidate, dir string)
 	if digest, err := checksumFor(candidate.checksums, candidate.Archive); err != nil || digest != candidate.SHA256 {
 		return "", errors.New("update candidate checksum changed")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate.assetURL(candidate.Archive), nil)
+	path := filepath.Join(dir, candidate.Archive)
+	err := c.get(ctx, candidate.assetURL(candidate.Archive), "", maxArchive, func(response *http.Response) error {
+		return storeArchive(response, path, candidate.SHA256)
+	})
 	if err != nil {
 		return "", err
 	}
-	response, err := c.HTTP.Do(request)
-	if err != nil {
-		return "", networkError(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.ContentLength > maxArchive {
-		return "", fmt.Errorf("update archive returned HTTP %d or oversized content", response.StatusCode)
-	}
-	path := filepath.Join(dir, candidate.Archive)
+	return path, nil
+}
+
+func storeArchive(response *http.Response, path, digest string) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return "", err
+		return err
 	}
 	removeOnFailure := true
 	defer func() {
@@ -123,19 +121,26 @@ func (c *Client) download(ctx context.Context, candidate *Candidate, dir string)
 	syncErr := file.Sync()
 	closeErr := file.Close()
 	if copyErr != nil {
-		return "", copyErr
+		var writeErr *os.PathError
+		if errors.As(copyErr, &writeErr) {
+			return copyErr
+		}
+		return &readFailure{copyErr}
 	}
 	if syncErr != nil {
-		return "", syncErr
+		return syncErr
 	}
 	if closeErr != nil {
-		return "", closeErr
+		return closeErr
 	}
-	if count > maxArchive || hex.EncodeToString(hash.Sum(nil)) != candidate.SHA256 {
-		return "", errors.New("downloaded archive failed its signed SHA-256 checksum")
+	if response.ContentLength > 0 && count < response.ContentLength {
+		return &readFailure{io.ErrUnexpectedEOF}
+	}
+	if count > maxArchive || hex.EncodeToString(hash.Sum(nil)) != digest {
+		return fmt.Errorf("%w: downloaded archive failed its signed SHA-256 checksum", ErrVerification)
 	}
 	removeOnFailure = false
-	return path, nil
+	return nil
 }
 
 // DownloadVerified saves a release archive only after checking its pinned

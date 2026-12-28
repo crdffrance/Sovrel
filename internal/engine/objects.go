@@ -270,17 +270,31 @@ func checkedRead(ctx context.Context, s store.Store, v *vault.Vault, key string)
 // Round-trip every new object. An immutable object left by an interrupted
 // attempt is reusable only after authenticating its actual stored contents.
 func putChecked(ctx context.Context, s store.Store, v *vault.Vault, key string, plain []byte) (uploaded, checked int, err error) {
+	uploaded, err = createObject(ctx, s, v, key, plain)
+	if err != nil {
+		return 0, 0, err
+	}
+	return verifyCreated(ctx, s, v, key, plain, uploaded)
+}
+
+func createObject(ctx context.Context, s store.Store, v *vault.Vault, key string, plain []byte) (int, error) {
 	stop := recordSpan(s, "seal")
 	b, e := v.Seal(key, plain)
 	stop()
 	if e != nil {
-		return 0, 0, e
+		return 0, e
 	}
 	if e = s.PutNew(ctx, key, b); e == nil {
-		uploaded = len(b)
-	} else if !errors.Is(e, store.ErrExists) {
-		return 0, 0, e
+		return len(b), nil
 	}
+	if errors.Is(e, store.ErrExists) {
+		return 0, nil
+	}
+	return 0, e
+}
+
+// The same authenticated readback applies to new and pre-existing objects.
+func verifyCreated(ctx context.Context, s store.Store, v *vault.Vault, key string, plain []byte, uploaded int) (int, int, error) {
 	got, n, e := checkedRead(ctx, s, v, key)
 	if e != nil {
 		return uploaded, n, e
@@ -416,15 +430,41 @@ func orderedIndex(ids []string, index map[string]int64) []byte {
 }
 
 func writePack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte, profile string, stats *model.Stats) (string, map[string]int64, error) {
-	stop := recordSpan(s, "pack_encode_compress")
-	var ids []string
-	pack, index, saved, e := encodePackIndex(v, chunks, profile, &ids)
-	stop()
-	if e != nil {
-		return "", nil, e
+	p, err := uploadPack(ctx, s, v, chunks, profile)
+	if err != nil {
+		return "", nil, err
 	}
-	id := v.ID("pack", pack)
-	up, down, e := putChecked(ctx, s, v, "packs/"+id, pack)
+	return p.verify(ctx, s, v, stats)
+}
+
+// A staged upload owns its encoded data until the mandatory readback.
+// Never expose its index to the cache or a manifest before both checks.
+type stagedUpload struct {
+	id       string
+	pack     []byte
+	ids      []string
+	index    map[string]int64
+	saved    int64
+	uploaded int
+}
+
+func uploadPack(ctx context.Context, s store.Store, v *vault.Vault, chunks map[string][]byte, profile string) (stagedUpload, error) {
+	var p stagedUpload
+	var err error
+	stop := recordSpan(s, "pack_encode_compress")
+	p.pack, p.index, p.saved, err = encodePackIndex(v, chunks, profile, &p.ids)
+	stop()
+	if err != nil {
+		return stagedUpload{}, err
+	}
+	p.id = v.ID("pack", p.pack)
+	p.uploaded, err = createObject(ctx, s, v, "packs/"+p.id, p.pack)
+	return p, err
+}
+
+func (p stagedUpload) verify(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats) (string, map[string]int64, error) {
+	id, pack, index, ids, saved := p.id, p.pack, p.index, p.ids, p.saved
+	up, down, e := verifyCreated(ctx, s, v, "packs/"+id, pack, p.uploaded)
 	stats.UploadedBytes += int64(up)
 	stats.VerifiedBytes += int64(down)
 	if e != nil {

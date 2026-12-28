@@ -88,6 +88,7 @@ type Options struct {
 	Info                    func(string)
 	Warning                 func(string)
 	Workers                 int                   // concurrent repository operations; zero uses the default
+	CacheCleanupProgress    func(done, total int) // committed local pack removals, separate from downloads
 	CacheProgress           func(done, total int) // authenticated index count, not source bytes
 	Progress                func(Stats)
 	BatchProgress           bool // Coalesce per-file notifications for sampled CLI observers.

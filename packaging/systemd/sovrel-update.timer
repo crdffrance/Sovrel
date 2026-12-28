@@ -1,10 +1,10 @@
 # Managed by Sovrel.
 [Unit]
-Description=Check for CRDF Sovrel updates at boot and daily
+Description=Check for CRDF Sovrel updates at boot and every four hours
 
 [Timer]
 OnBootSec=5min
-OnCalendar=daily
+OnCalendar=*-*-* 03,07,11,15,19,23:00:00
 RandomizedDelaySec=2min
 Persistent=true
 

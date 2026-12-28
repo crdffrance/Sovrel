@@ -172,7 +172,7 @@ func (p *backupProgress) projection(st model.Stats, now time.Time) (percent int,
 		pc := 100 * float64(st.ProcessedBytes-st.FileStart) / float64(st.FileSize)
 		file = fmt.Sprintf("file %.1f%%", min(99.9, pc))
 		if left := p.fileETA(st, now); left > 0 && f.ETASeconds == 0 {
-			file += " " + formatRemaining(left)
+			file += " · file " + formatRemaining(left)
 		}
 	}
 	if f.Total <= 0 {
@@ -214,6 +214,13 @@ func (p *backupProgress) projection(st model.Stats, now time.Time) (percent int,
 		label += "  " + formatRemaining(f.ETASeconds)
 	}
 	label += file
+	if file != "" && f.ETASeconds == 0 && !p.scanned {
+		if p.single || f.Overall {
+			label += " · overall ETA pending"
+		} else {
+			label += " · job ETA pending"
+		}
+	}
 	return
 }
 

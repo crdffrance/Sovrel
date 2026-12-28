@@ -112,6 +112,19 @@ func (b *writer) pageFrame(data []byte) (encoded []byte, legacy bool, err error)
 		}
 	}
 	enc, _, err := frame(data, profile)
+	if err == nil && b.readbacks != nil && b.opt.Compression == "auto" && len(data) >= 128<<10 && len(enc) > 64<<10 {
+		// Retain the old address wherever it can be reused. For a new page
+		// select the shorter of two existing, backwards-compatible zstd frames.
+		if b.layout == nil || !b.layout.priorIDs[b.v.ID("manifest-page", enc)] {
+			tighter, _, e := frame(data, "balanced")
+			if e != nil {
+				return nil, false, e
+			}
+			if len(tighter) < len(enc) {
+				enc = tighter
+			}
+		}
+	}
 	return enc, false, err
 }
 

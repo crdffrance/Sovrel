@@ -121,7 +121,15 @@ Use **Settings → Updates**, `sovrel update --check` or [console updates](docs/
 > [!WARNING]
 > Standard uninstall removes local configuration, keys and the standard local repository. Save your recovery kit and any needed local backups elsewhere first. To reinstall while retaining local state, use [uninstall with `--keep-data`](docs/cli.md#uninstall).
 
-## What’s new in 0.9.0
+## What’s new in 1.0.1
+
+Agents retry transient download failures and verify each update before installation. Active backups take priority. New full installations check for updates at startup and roughly every four hours when automatic updates are enabled. Updating the binaries alone preserves existing system schedules.
+
+[Console 2.2.1](docs/agent-console.md#removed-plans) can now distinguish a removed plan from an unreadable configuration. Agents also report more detail about ongoing transfers and update failures. Existing repositories remain readable.
+
+See the [performance measurements](docs/benchmarks/performance-100.md) and [cache reconciliation tests](docs/benchmarks/cache-reconciliation.md) for the engine changes included since 0.9.0.
+
+## Changes in 0.9.0
 
 Sovrel now uses a smaller local cache for large file trees. Browse large restore points page by page, filter files before restoring and check the selection with a dry run. Existing repositories remain readable.
 

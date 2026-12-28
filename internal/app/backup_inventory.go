@@ -98,7 +98,7 @@ func (inv fileInventory) count(ctx context.Context, opt model.Options, job model
 	opt.Workers = 1
 	opt.BackgroundEstimate = true
 	if retry {
-		inv.log.info("Previous inventory interrupted. Counting files in the background while backing up %s...", job.Name)
+		inv.log.info("Previous inventory interrupted. Counting files in the background for %s while preparing the cache...", job.Name)
 	}
 	go func() {
 		defer close(done)

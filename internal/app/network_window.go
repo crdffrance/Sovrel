@@ -20,6 +20,7 @@ type networkWindow struct {
 	// Separate signal for index catch-up before any payload transfers.
 	// Tiny foreground metadata calls must not count as evidence for growth.
 	indexes      [3]latencySamples
+	compressed   latencySamples
 	s3           bool
 	fixedCeiling bool
 	ceiling      int
@@ -152,6 +153,7 @@ func (w *networkWindow) decrease() {
 	clear(w.up[:])
 	clear(w.down[:])
 	w.indexes = [3]latencySamples{}
+	w.compressed = latencySamples{}
 }
 func (w *networkWindow) finish(err error) {
 	w.finishAttempt(err, false)
@@ -283,5 +285,43 @@ func (w *networkWindow) sampleIndex(size int, elapsed time.Duration) {
 		w.limit++
 		w.good = 0
 		w.indexes = [3]latencySamples{}
+	}
+}
+
+// Compressed data packs can fall below the normal throughput sampler.
+// Require sustained demand and comparable latencies. Never count metadata.
+func (w *networkWindow) smallPayload(size int, elapsed time.Duration) {
+	if w == nil || !w.s3 || w.fixedCeiling || size < 32<<10 || size >= 256<<10 || elapsed <= 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if time.Now().Before(w.holdUntil) {
+		return
+	}
+	x := &w.compressed
+	if x.baseline == 0 {
+		x.baseline = elapsed
+		return
+	}
+	if elapsed > 2*x.baseline && elapsed > 250*time.Millisecond {
+		x.good = 0
+		x.slow++
+		if x.slow >= 3 {
+			w.decrease()
+		}
+		return
+	}
+	x.slow = 0
+	x.baseline += (elapsed - x.baseline) / 8
+	if w.active >= w.limit && w.limit < w.ceiling {
+		x.good++
+		if x.good >= max(6, w.limit*2) {
+			w.limit++
+			w.good = 0
+			x.good = 0
+		}
+	} else {
+		x.good = 0
 	}
 }

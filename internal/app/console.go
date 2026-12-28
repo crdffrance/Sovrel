@@ -115,31 +115,35 @@ func (a connection) exchange(ctx context.Context, enroll bool, in, out any) (boo
 		return false, e
 	}
 	req.Header.Set("Content-Type", "application/json")
+	budget, _ := ctx.Value(heartbeatKey{}).(*heartbeatBudget)
+	if !enroll && budget != nil {
+		if err := budget.reserve(time.Now()); err != nil {
+			return false, err
+		}
+	}
 	r, e := client.Do(req)
 	if e != nil {
 		return false, e
 	}
 	defer r.Body.Close()
+	if !enroll && r.StatusCode == http.StatusTooManyRequests {
+		return false, heartbeatDelay{rateDelay(r.Header.Get("Retry-After"), time.Now()), true}
+	}
 	if enroll && r.StatusCode == 202 {
 		return false, nil
 	}
 	// An older console strictly rejects unknown fields. Retry the original
 	// reporting protocol in stages without optional metadata and grants.
 	if r.StatusCode == http.StatusBadRequest && !enroll {
-		if report, ok := in.(fleet.Report); ok && stripDiscardedReads(&report) {
-			return a.exchange(ctx, false, report, out)
-		}
-		if report, ok := in.(fleet.Report); ok && stripRetries(&report) {
-			return a.exchange(ctx, false, report, out)
-		}
-		if report, ok := in.(fleet.Report); ok && stripFileMetrics(&report) {
-			return a.exchange(ctx, false, report, out)
-		}
-		if report, ok := in.(fleet.Report); ok && stripSQLCount(&report) {
-			return a.exchange(ctx, false, report, out)
-		}
-		if report, ok := in.(fleet.Report); ok && stripForecasts(&report) {
-			return a.exchange(ctx, false, report, out)
+		if report, ok := in.(fleet.Report); ok {
+			for i, strip := range optionalCounters {
+				if strip(&report) {
+					if budget != nil {
+						budget.trial |= 1 << i
+					}
+					return a.exchange(ctx, false, report, out)
+				}
+			}
 		}
 		if report, ok := in.(fleet.Report); ok && report.Update != nil && report.Update.Pending {
 			u := *report.Update
@@ -220,11 +224,18 @@ func consoleCommand(ctx context.Context, base string, args []string, in io.Reade
 		if args[0] == "control" {
 			return controlCommand(base, a, args[1:], out)
 		}
-		if args[0] == "connection" && len(args) == 2 && args[1] == "--test" {
+		if args[0] == "connection" && len(args) == 2 && (args[1] == "--test" || args[1] == "--reconcile") {
+			if args[1] == "--reconcile" {
+				ctx = context.WithValue(ctx, reconcileRemoved{}, true)
+			}
 			if _, err = syncReport(ctx, base, a, false); err != nil {
 				return fmt.Errorf("console connection test: %w", err)
 			}
-			fmt.Fprintln(out, "Authenticated. Status delivered. No changes applied.")
+			if args[1] == "--reconcile" {
+				fmt.Fprintln(out, "Confirmed retired plans reconciled. Active plans unchanged.")
+			} else {
+				fmt.Fprintln(out, "Authenticated. Status delivered. No changes applied.")
+			}
 			a, err = readConnection(base)
 			if err != nil {
 				return err
@@ -427,6 +438,7 @@ func collectStatus(base, path string, c Config, m managedPlan, a connection) (fl
 	zone, _ := time.Now().Zone()
 	p := fleet.Status{Name: m.Plan, Zone: zone, Settings: m.Active, LocalSources: len(c.Jobs), LastComplete: s.LastComplete, LastPartial: s.LastPartial, Next: s.Next, LastVerify: s.Verify.LastSuccess, Revision: m.Revision, State: m.Status, Task: s.Running, Events: s.ConsoleEvents}
 	p.Inventory = consoleInventory(c)
+	p.Inventory.Deferred = s.BackupDeferred != "" && m.Active.Backup != "off"
 	for alias := range m.Roots {
 		p.Roots = append(p.Roots, alias)
 	}
@@ -488,7 +500,13 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 	host, _ := os.Hostname()
 	report := fleet.Report{Host: host, Platform: runtime.GOOS, Version: Version}
 	running := false
+	var removed []string
 	for _, name := range a.Plans {
+		if removedConsolePlan(base, name) {
+			report.Plans = append(report.Plans, fleet.Status{Name: name, Issue: "plan-removed"})
+			removed = append(removed, name)
+			continue
+		}
 		path, e := PlanConfigPath(base, name)
 		if e != nil {
 			return false, e
@@ -531,8 +549,15 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 		advertiseCatalog(base, a, &report)
 	}
 	var reply fleet.Answer
+	budget, _ := ctx.Value(heartbeatKey{}).(*heartbeatBudget)
+	if budget != nil {
+		budget.prepare(&report, time.Now())
+	}
 	if _, e := a.exchange(ctx, false, report, &reply); e != nil {
 		return false, e
+	}
+	if budget != nil {
+		budget.accept(time.Now())
 	}
 	if len(reply.Certificate) > 0 {
 		a.Certificate = reply.Certificate
@@ -548,6 +573,11 @@ func syncReport(ctx context.Context, base string, a connection, apply bool) (boo
 	}
 	now := time.Now()
 	// Heartbeats and certificate renewal continue, but accept no new work.
+	if ctx.Value(reconcileRemoved{}) == true {
+		if err := reconcileRemovedPlans(base, current, removed, reply.Retired); err != nil {
+			return false, err
+		}
+	}
 	apply = apply && !drainingUpdate(ctx)
 	if apply {
 		if reply.Inquiry != nil && !current.ObserveOnly && report.Explore != "" {
@@ -618,6 +648,8 @@ func monitorConsole(ctx context.Context, base string, log io.Writer) {
 	var next time.Time
 	var identity string
 	var retry time.Duration
+	var budget heartbeatBudget
+	throttled := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -634,22 +666,34 @@ func monitorConsole(ctx context.Context, base string, log io.Writer) {
 		}
 		if identity != a.ID {
 			identity = a.ID
+			budget = heartbeatBudget{}
+			throttled = false
 			next = time.Time{}
 			retry = 0
 		}
 		if time.Now().Before(next) {
 			continue
 		}
-		_, e = syncConsole(ctx, base, a)
+		_, e = syncConsole(context.WithValue(ctx, heartbeatKey{}, &budget), base, a)
+		var delay heartbeatDelay
+		if errors.As(e, &delay) {
+			if !throttled {
+				fmt.Fprintf(log, "Sovrel Console: %s. Retrying in %s. Local scheduling continues.\n", delay.Error(), delay.wait)
+			}
+			throttled = true
+			next = time.Now().Add(delay.wait)
+			continue
+		}
 		if e != nil && ctx.Err() == nil {
 			if retry == 0 {
-				fmt.Fprintln(log, "Sovrel Console unavailable. Local scheduling continues.")
+				fmt.Fprintf(log, "Sovrel Console unavailable (%s). Local scheduling continues.\n", heartbeatReason(e))
 			}
 			retry = min(5*time.Minute, max(10*time.Second, 2*retry))
 			next = time.Now().Add(retry)
 			continue
 		}
-		if retry > 0 && e == nil {
+		if (retry > 0 || throttled) && e == nil {
+			throttled = false
 			fmt.Fprintln(log, "Sovrel Console reconnected.")
 		}
 		retry = 0

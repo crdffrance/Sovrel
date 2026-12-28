@@ -1,0 +1,10 @@
+# Managed by Sovrel.
+[Unit]
+Description=Watch for a signed Sovrel agent update request
+
+[Path]
+PathChanged=/var/lib/sovrel/console/default.last-update
+Unit=sovrel-update-request.service
+
+[Install]
+WantedBy=multi-user.target

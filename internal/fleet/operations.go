@@ -15,6 +15,7 @@ type Forecast struct {
 // FileMetrics contains only counters for the current file job. A zero
 // disk sample means the cache device was idle or could not be measured.
 type FileMetrics struct {
+	S3IndexMS                                                                 int64 `json:",omitempty"`
 	DiscardedBytes                                                            int64 `json:",omitempty"`
 	WithheldBytes                                                             int64 `json:",omitempty"`
 	EstimatedFiles                                                            int64 `json:",omitempty"`
@@ -31,7 +32,7 @@ type FileMetrics struct {
 }
 
 func (m *FileMetrics) Valid() bool {
-	return m == nil || m.WithheldBytes >= 0 && m.DiscardedBytes >= m.WithheldBytes && m.DiscardedBytes <= m.ReadBytes && min(m.CacheHitFiles, m.SourceReadFiles, m.ReadBytes, m.MetadataBytes, m.DiskBusyPercent) >= 0 && m.DiskBusyPercent <= 100 &&
+	return m == nil || m.WithheldBytes >= 0 && m.S3IndexMS >= 0 && m.S3IndexMS <= 3600000 && m.DiscardedBytes >= m.WithheldBytes && m.DiscardedBytes <= m.ReadBytes && min(m.CacheHitFiles, m.SourceReadFiles, m.ReadBytes, m.MetadataBytes, m.DiskBusyPercent) >= 0 && m.DiskBusyPercent <= 100 &&
 		min(m.EstimatedFiles, m.CurrentBytes, m.CurrentSize, m.FileETA, m.PendingBytes, m.CheckedBytes, m.WaitingSeconds) >= 0 &&
 		m.CurrentBytes <= m.CurrentSize && m.FileETA <= 365*86400 && (m.FileETA == 0 || m.CurrentBytes < m.CurrentSize)
 }
@@ -62,8 +63,32 @@ type Check struct {
 	At         time.Time
 	DurationMS int64
 }
+
+// RunMetrics is a summary of committed jobs, never a current heartbeat
+// projected backwards onto older backups.
+type RunMetrics struct {
+	Version               string
+	Storage               string
+	Hits, Reads, Metadata int64
+}
+
+func (s *RunMetrics) Valid() bool {
+	if s == nil {
+		return true
+	}
+	switch s.Storage {
+	case "local", "S3", "SMB", "remote", "":
+	default:
+		return false
+	}
+	return min(s.Hits, s.Reads, s.Metadata) >= 0 && len(s.Version) <= 80 && versionLabel.MatchString(s.Version)
+}
+
+var versionLabel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,79}$`)
+
 type Run struct {
-	Selected        []string `json:",omitempty"`
+	Metrics         *RunMetrics `json:",omitempty"`
+	Selected        []string    `json:",omitempty"`
 	Reused, Saved   int64
 	At              time.Time
 	Task            string
@@ -109,7 +134,7 @@ func (r *Run) Valid() bool {
 	if r == nil {
 		return true
 	}
-	if r.At.IsZero() || len(r.Lines) > MaxLines || r.Total < 0 || r.Finished < 0 || r.Bytes < 0 || r.Uploaded < 0 {
+	if !r.Metrics.Valid() || r.At.IsZero() || len(r.Lines) > MaxLines || r.Total < 0 || r.Finished < 0 || r.Bytes < 0 || r.Uploaded < 0 {
 		return false
 	}
 	if len(r.Selected) > MaxJobs || r.Reused < 0 || r.Saved < 0 {

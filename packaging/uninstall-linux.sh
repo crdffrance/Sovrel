@@ -64,10 +64,12 @@ fi
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl disable --now sovrel-daemon.service >/dev/null 2>&1 || true
   systemctl disable --now sovrel-update.timer >/dev/null 2>&1 || true
+  systemctl disable --now sovrel-update-request.path >/dev/null 2>&1 || true
+  systemctl stop sovrel-update-request.service >/dev/null 2>&1 || true
   systemctl stop sovrel-update.service >/dev/null 2>&1 || true
   systemctl disable --now sovrel-backup.timer >/dev/null 2>&1 || true
   systemctl stop sovrel-backup.service >/dev/null 2>&1 || true
-  for unit in sovrel-daemon.service sovrel-backup.service sovrel-update.service; do
+  for unit in sovrel-daemon.service sovrel-backup.service sovrel-update.service sovrel-update-request.service; do
     if systemctl is-active --quiet "$unit"; then
       fail "$unit is still running; stop it before uninstalling."
     fi
@@ -75,7 +77,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
 fi
 rm -f /etc/systemd/system/sovrel-daemon.service \
   /etc/systemd/system/sovrel-backup.service /etc/systemd/system/sovrel-backup.timer \
-  /etc/systemd/system/sovrel-update.service /etc/systemd/system/sovrel-update.timer
+  /etc/systemd/system/sovrel-update.service /etc/systemd/system/sovrel-update.timer /etc/systemd/system/sovrel-update-request.service /etc/systemd/system/sovrel-update-request.path
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
 fi

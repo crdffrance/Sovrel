@@ -66,6 +66,7 @@ func (v version) newerThan(other version) bool {
 
 type Client struct {
 	paired        bool
+	wait          func(context.Context, time.Duration) error
 	beforeInstall func() error
 	HTTP          *http.Client
 	LatestURL     string
@@ -86,25 +87,23 @@ func NewClient() *Client {
 }
 
 func (c *Client) fetch(ctx context.Context, address string, limit int64) ([]byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	var data []byte
+	err := c.get(ctx, address, "application/vnd.github+json", limit, func(r *http.Response) error {
+		var err error
+		data, err = io.ReadAll(io.LimitReader(r.Body, limit+1))
+		if int64(len(data)) > limit {
+			return errors.New("update metadata exceeds its size limit")
+		}
+		if err != nil {
+			return &readFailure{err}
+		}
+		if r.ContentLength > 0 && int64(len(data)) != r.ContentLength {
+			return &readFailure{io.ErrUnexpectedEOF}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	request.Header.Set("Accept", "application/vnd.github+json")
-	response, err := c.HTTP.Do(request)
-	if err != nil {
-		return nil, networkError(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.ContentLength > limit {
-		return nil, fmt.Errorf("update server returned HTTP %d or oversized content", response.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, errors.New("update metadata exceeds its size limit")
 	}
 	return data, nil
 }
@@ -318,7 +317,7 @@ func (c *Client) CheckForPlatformChannel(ctx context.Context, current, platform,
 		return nil, err
 	}
 	if err := VerifySignature(checksums, signature); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrVerification, err)
 	}
 	candidate.checksums = checksums
 	candidate.signature = signature

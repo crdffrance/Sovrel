@@ -232,7 +232,11 @@ func (t *transferStore) PutNew(ctx context.Context, key string, data []byte) err
 		if err != nil {
 			retried = true
 		} else if !retried {
-			t.window.sample(true, len(data), time.Since(started))
+			elapsed := time.Since(started)
+			t.window.sample(true, len(data), elapsed)
+			if len(data) < 256<<10 && strings.HasPrefix(key, "packs/") && t.pace.rate == 0 && isDistantS3(s) {
+				t.window.smallPayload(len(data), elapsed)
+			}
 		}
 		return err
 	})
@@ -344,4 +348,27 @@ func (t *transferStore) S3ShortPacks() bool {
 		}
 	}
 	return false
+}
+
+// S3Pipeline is restricted to direct, windowed stores. Each network request
+// from either stage still has to take a slot and honor reconnect backoff.
+func (t *transferStore) S3Pipeline() bool {
+	w := t.window
+	if w == nil || !w.s3 || t.pace.rate > 0 {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	s, ok := t.current.(interface{ HighLatencyS3() bool })
+	if !ok || t.aborted != nil || !s.HighLatencyS3() {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.limit >= 2 && !time.Now().Before(w.holdUntil)
+}
+
+func isDistantS3(s store.Store) bool {
+	hint, ok := s.(interface{ HighLatencyS3() bool })
+	return ok && hint.HighLatencyS3()
 }

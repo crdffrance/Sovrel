@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "0.9.0"
+var Version = "1.0.0"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -117,7 +117,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   agent control names off|on|full        hide sources, share names or share absolute source paths
   agent control label PLAN NUMBER LABEL|--clear  set or remove a shared display label
   agent pair [--monitor | --manage]     enable controls by default, monitor only or add folder aliases
-  agent connection [--test] | permissions | unpair
+  agent connection [--test | --reconcile] | permissions | unpair
   agent run [--all] | status | schedule | enable [--user sovrel|root] | disable | secure
                                           schedule backup, verification and retention
   agent migrate [--dry-run | --apply]     preview or migrate a stopped Linux system agent to root
@@ -1473,18 +1473,34 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 				forecast = &projection
 			}
 			journal.mu.Unlock()
+			var indexMS int64
 			backoff := false
 			if tr, ok := s.(*transferStore); ok && tr.window != nil {
 				tr.window.mu.Lock()
 				backoff = time.Now().Before(tr.window.holdUntil)
+				// Reuse the existing small index GET baseline. It includes remote
+				// processing and is not a network ping. No extra storage requests.
+				if tr.window.s3 {
+					indexMS = min(int64(3600000), tr.window.indexes[0].baseline.Milliseconds())
+				}
 				tr.window.mu.Unlock()
 			}
-			observer(OperationProgress{forecast: forecast, estimatedFiles: files, fileSeconds: fileSeconds, networkBackoff: backoff, Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: size, Estimated: size > 0})
+			observer(OperationProgress{forecast: forecast, estimatedFiles: files, fileSeconds: fileSeconds, networkBackoff: backoff, s3IndexMS: indexMS, Phase: PhaseBackup, Job: j.Name, Stats: stats, Done: stats.ProcessedBytes, Total: size, Estimated: size > 0})
 		}
 		lastSample := time.Now()
 		// During a cold rebuild the agent may spend minutes loading indexes.
 		// Use a separate unit and reset the rate clock before transferring.
 		var lastCacheSample, lastCacheLog time.Time
+		var lastCleanupLog time.Time
+		opt.CacheCleanupProgress = func(done, total int) {
+			if observer != nil {
+				observer(OperationProgress{Phase: PhaseCache, Job: j.Name, Done: int64(done), Total: int64(total)})
+			}
+			if done == 0 || done == total || time.Since(lastCleanupLog) >= 10*time.Second {
+				journal.info("Updating local deduplication cache for %s: %d/%d obsolete pack references removed (%.1f%%).", j.Name, done, total, 100*float64(done)/float64(total))
+				lastCleanupLog = time.Now()
+			}
+		}
 		opt.CacheProgress = func(done, indexes int) {
 			now := time.Now()
 			if done == indexes {
