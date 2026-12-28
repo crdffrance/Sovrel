@@ -307,7 +307,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   if [ ! -e "$binary_dest.update-policy" ]; then
     "$binary_dest" update --automatic-policy=stable
   fi
-  for unit in sovrel-update.service sovrel-update.timer; do
+  for unit in sovrel-update.service sovrel-update.timer sovrel-update-request.service sovrel-update-request.path; do
     target="/etc/systemd/system/$unit"
     no_link "$target"
     if [ -e "$target" ]; then
@@ -317,8 +317,10 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   done
   install -m 0644 "$package_dir/systemd/sovrel-update.service" /etc/systemd/system/sovrel-update.service
   install -m 0644 "$package_dir/systemd/sovrel-update.timer" /etc/systemd/system/sovrel-update.timer
+  install -m 0644 "$package_dir/systemd/sovrel-update-request.path" /etc/systemd/system/sovrel-update-request.path
+  install -m 0644 "$package_dir/systemd/sovrel-update-request.service" /etc/systemd/system/sovrel-update-request.service
   systemctl daemon-reload
-  systemctl enable --now sovrel-update.timer
+  systemctl enable --now sovrel-update.timer sovrel-update-request.path
 fi
 
 if [ "$do_init" -eq 1 ]; then

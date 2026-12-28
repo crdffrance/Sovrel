@@ -210,6 +210,11 @@ jobs:
           trap 'sudo /usr/local/bin/sovrel uninstall' EXIT
           test "$(cat /usr/local/bin/sovrel.update-policy)" = stable
           systemctl is-enabled --quiet sovrel-update.timer
+          systemctl is-enabled --quiet sovrel-update-request.path
+          systemctl is-active --quiet sovrel-update-request.path
+          sudo systemd-analyze verify /etc/systemd/system/sovrel-update{.timer,.service,-request.path,-request.service}
+          sudo /usr/local/bin/sovrel update --requested
+          test ! -e /usr/local/bin/sovrel.previous
           sudo /usr/local/bin/sovrel update --automatic-policy=off
           systemctl is-enabled --quiet sovrel-daemon.service
           systemctl is-active --quiet sovrel-daemon.service

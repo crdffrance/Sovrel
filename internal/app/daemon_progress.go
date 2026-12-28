@@ -52,7 +52,7 @@ func fileMetrics(p OperationProgress) *fleet.FileMetrics {
 		EstimatedFiles: max(0, p.estimatedFiles),
 		DiscardedBytes: s.DiscardedBytes, WithheldBytes: s.WithheldBytes,
 		CheckedBytes: s.VerifiedBytes, PendingBytes: s.PendingPackBytes, WaitingSeconds: int64(s.PackWait / time.Second),
-		IOPressure: s.IOPressure, MemoryPressure: s.MemoryPressure, NetworkBackoff: p.networkBackoff,
+		IOPressure: s.IOPressure, MemoryPressure: s.MemoryPressure, NetworkBackoff: p.networkBackoff, S3IndexMS: p.s3IndexMS,
 		CacheHitFiles: s.CacheHitFiles, SourceReadFiles: s.SourceReadFiles,
 		ReadBytes: s.ReadBytes, MetadataBytes: s.MetadataBytes, DiskBusyPercent: s.DiskBusyPercent,
 	}
@@ -72,6 +72,7 @@ func (p AgentBackupProgress) fileMetricsAt(now time.Time) *fleet.FileMetrics {
 	}
 	m := *p.FileMetrics
 	if age := now.Sub(p.ForecastAt); age < 0 || age >= transferIdleTimeout {
+		m.S3IndexMS = 0
 		m.DiskBusyPercent, m.FileETA, m.WaitingSeconds = 0, 0, 0
 		m.MemoryPressure, m.IOPressure, m.NetworkBackoff = false, false, false
 	}

@@ -32,6 +32,7 @@ For a custom profile, insert `--config /absolute/path/config.yaml` before `agent
 | --- | --- |
 | `sovrel agent connection` | Read the local pairing state, last successful sync, access mode and certificate expiry. |
 | `sovrel agent connection --test` | Authenticate and send a status report. This can renew the client certificate. The test itself does not apply remote proposals. |
+| `sovrel agent connection --reconcile` | With Console 2.2.1 or later, confirm plans removed locally and detach only those references from this pairing. Check active plans with `sovrel plan list` afterward. |
 | `sovrel agent permissions` | List the selected plans and any delegated permissions. |
 | `sovrel agent unpair` | Remove the local connection. Also revoke the device in the console. |
 
@@ -140,6 +141,10 @@ Use `agent control updates off` to revoke this permission. Local scheduled updat
 
 In **Servers**, open the machine and choose **Settings → Update**, or open **Servers → Updates → Update all agents** to select a project and machines. Choose the number per wave, a local start time and a window from 5 minutes to 24 hours. An administrator with a recent login confirms with a fresh authenticator code. Scheduled requests survive sign-out. Cancel pending requests in the console to stop future launches.
 
+If the agent is busy or offline, choose **When available**. The default window is 24 hours and you can shorten it before confirmation. This schedules one request. It does not extend an existing signature or repeat a failed installation. If the agent reports a specific cause, check the latest request for details. The diagnostic uses a fixed code and contains no local path or service log.
+
+On Linux, the full installer registers a dedicated systemd path and service for signed requests. The existing timer remains separate. Older installs still use the previous systemd service until you run the full installer. The worker rechecks local permission and the channel before applying the release. A timer and a console action cannot install simultaneously.
+
 The window limits when an idle agent can accept an update. A running installation can finish later. Each wave waits for the preceding agents to report an up-to-date installation or reconnect on the new version. Failures and missing confirmations stop later waves. Review the history and resolve the problem before scheduling a new rollout. Existing backups and restores take priority. Failed executable health checks trigger local rollback. A missing heartbeat alone does not trigger a downgrade. An open desktop app uses the installed version on its next launch.
 
 ## Local controls
@@ -167,3 +172,9 @@ To also delegate specific directories, use `sovrel agent pair --manage` locally 
 For example, authorize `media=/srv/media` at pairing. In **Servers → Open → Add source → Folders**, choose `media` and enter `photos/2026`. Submit the proposal and check `sovrel agent permissions` on the server. Once applied, the folder joins the **next** scheduled full-plan backup. Check `sovrel list files` for its active job name. Confirm that it has a restore point with [the server CLI](cli.md#browse-and-restore-a-folder).
 
 Changing modes requires a new pairing. Revoking a certificate stops future communication. Unpair locally as well to block activation of pending changes. Previously applied schedules and folders stay active. Review them before removing any delegated coverage.
+
+### Removed plans
+
+An agent running 1.0.1 reports a removed plan only when its private removal marker exists and its active configuration is absent. Console 2.2.1 closes that plan’s alerts and cancels its expected deadlines while retaining historical events. A missing file by itself leaves the alert open.
+
+Use `sovrel agent connection --reconcile` on the original profile to stop advertising retired plans after the console acknowledges them. This does not restore deleted plans or enable future backups. A machine can remain connected with no active plans. If a valid plan is missing, check its configuration and permissions before making any changes.

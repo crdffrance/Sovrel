@@ -280,11 +280,11 @@ func TestLargeFileCountOnlyForecast(t *testing.T) {
 			t.Fatal("predicted from an incomplete sample")
 		}
 	}
-	if _, label := p.projection(st, now); label != "Overall ~99.97% files · file 46.9% ETA ~2m16s" {
+	if _, label := p.projection(st, now); label != "Overall ~99.97% files · file 46.9% · file ETA ~2m16s · overall ETA pending" {
 		t.Fatal(label)
 	}
 	p.files = 0
-	if _, label := p.projection(st, now); label != "file 46.9% ETA ~2m16s" {
+	if _, label := p.projection(st, now); label != "file 46.9% · file ETA ~2m16s" {
 		t.Fatal(label)
 	}
 	for _, d := range []time.Duration{-time.Second, transferIdleTimeout} {

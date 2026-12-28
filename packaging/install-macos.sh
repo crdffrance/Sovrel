@@ -205,7 +205,7 @@ done
 exec '/Library/Application Support/Sovrel-System/bin/sovrel' update --scheduled
 </string></array>
 <key>RunAtLoad</key><true/>
-<key>StartInterval</key><integer>86400</integer>
+<key>StartInterval</key><integer>14400</integer>
 <key>ExitTimeOut</key><integer>180</integer>
 </dict></plist>
 EOF

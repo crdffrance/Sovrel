@@ -14,11 +14,23 @@ type UpdateStatus struct {
 	Pending       bool `json:",omitempty"`
 	Request       int64
 	Result        string
+	Cause         string `json:",omitempty"`
+}
+
+func ValidUpdateCause(code string) bool {
+	switch code {
+	case "service", "busy", "policy", "limit", "verification", "timeout", "network", "permission", "certificate", "space", "quota", "readonly", "dns", "restart":
+		return true
+	}
+	return false
 }
 
 func (u *UpdateStatus) Valid() bool {
 	if u == nil {
 		return true
+	}
+	if u.Cause != "" && (!ValidUpdateCause(u.Cause) || u.Result != "failed" && u.Result != "refused") {
+		return false
 	}
 	if u.Pending && !u.Busy {
 		return false

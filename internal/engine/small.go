@@ -28,6 +28,7 @@ type smallScratch struct {
 	reads  []smallRead
 	files  map[string]*cachedFile
 	chunks map[string]string
+	writes [2 * smallBatchSize]any
 }
 
 type smallRead struct {
@@ -248,6 +249,7 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 		c.group = nil
 		c.prefetched = nil
 		c.batchChunks = nil
+		clear(c.fileWrites)
 		c.fileWrites = nil
 	}()
 	// ID consumes its input synchronously. Reuse the host prefix and path
@@ -309,14 +311,14 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 		}
 		miss = append(miss, j)
 	}
-	c.fileWrites = make([]any, 0, 2*len(miss))
+	c.fileWrites = c.scratch.writes[:0]
 	workers := b.readConcurrency()
 	start := time.Now()
 	var readTime time.Duration
 	// Keep ownership of SQLite, stats and pack publication on this thread.
 	// The second half reads only its own slots, within the original byte cap.
 	// Wait for every speculative read before returning or recycling buffers.
-	if len(miss) >= 64 && workers >= 3 && !b.slowRead && b.stats.DiskBusyPercent < 92 {
+	if len(miss) >= 64 && workers >= 3 && !b.slowRead && (b.stats.DiskBusyPercent < 92 || b.localReadsFast()) {
 		half := len(miss) / 2
 		split := miss[half]
 		if err := b.readMisses(items, reads, miss[:half], workers); err != nil {
@@ -350,9 +352,7 @@ func (b *writer) smallFiles(items []sourceItem, handle func(sourceItem, error) e
 			return err
 		}
 	}
-	if readTime > time.Duration(max(8, len(miss)))*4*time.Millisecond {
-		b.slowRead = true
-	}
+	b.observeReadBatch(len(miss), readTime)
 	if c.timing != nil {
 		c.timing.smallReads += readTime
 	}
@@ -417,12 +417,22 @@ func (b *writer) readMisses(items []sourceItem, reads []smallRead, miss []int, w
 	read := func() {
 		chunkID := b.v.BatchID("chunk")
 		for b.ctx.Err() == nil {
-			k := int(next.Add(1)) - 1
+			// Group adjacent opens to reduce atomic contention on hot trees.
+			// Preserve individual identity checks and the ordered result slots.
+			groupSize := 4
+			if len(miss) < workers*4 {
+				groupSize = 1
+			}
+			k := int(next.Add(int32(groupSize))) - groupSize
 			if k >= len(miss) {
 				return
 			}
-			j := miss[k]
-			reads[j].err = b.readSmall(b.ctx, items[j], &reads[j], chunkID)
+			for _, j := range miss[k:min(k+groupSize, len(miss))] {
+				if b.ctx.Err() != nil {
+					return
+				}
+				reads[j].err = b.readSmall(b.ctx, items[j], &reads[j], chunkID)
+			}
 		}
 	}
 	var group sync.WaitGroup

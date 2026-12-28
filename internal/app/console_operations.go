@@ -53,6 +53,12 @@ func (s *daemonState) beginReport(base, path string, c Config, task string, at t
 		}
 		s.terminal = cliTarget{tables: controls(base, a).Tables, base: base, owner: a.ID, plan: plan, at: at, task: task, jobs: s.traceJobs}
 		s.ActiveRun = &fleet.Run{Task: task, At: at.UTC(), Total: count, Number: request}
+		if task == "backup" {
+			m := &fleet.RunMetrics{Version: Version, Storage: consoleStorage(c.Repository)}
+			if m.Valid() {
+				s.ActiveRun.Metrics = m
+			}
+		}
 		s.ActiveRun.Add(at, "start", "", 0)
 		return
 	}
@@ -122,6 +128,14 @@ func (s *daemonState) traceProgress(p OperationProgress, now time.Time) {
 		r.Add(now, "commit", id, 0)
 	case PhaseSaved:
 		r.Finished++
+		if r.Metrics != nil {
+			// Previous progress snapshots may still be read by the console publisher.
+			m := *r.Metrics
+			m.Hits += p.Stats.CacheHitFiles
+			m.Reads += p.Stats.SourceReadFiles
+			m.Metadata += p.Stats.MetadataBytes
+			r.Metrics = &m
+		}
 		r.Bytes += p.Stats.ProcessedBytes
 		r.Uploaded += p.Stats.UploadedBytes
 		r.Saved += max(0, p.Stats.SavedBytes)

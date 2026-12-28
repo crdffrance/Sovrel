@@ -443,7 +443,9 @@ if (-not (Test-Path -LiteralPath $policy)) {
 $updateAction = ScheduledTasks\New-ScheduledTaskAction -Execute $installedCLI -Argument 'update --scheduled' -WorkingDirectory $install
 $updateTriggers = @(
     ScheduledTasks\New-ScheduledTaskTrigger -AtStartup
-    ScheduledTasks\New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours(3))
+    foreach ($hour in @(3,7,11,15,19,23)) {
+        ScheduledTasks\New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours($hour)) -RandomDelay (New-TimeSpan -Minutes 2)
+    }
 )
 $updateSettings = ScheduledTasks\New-ScheduledTaskSettingsSet -Disable -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
 $updateAccount = ScheduledTasks\New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest

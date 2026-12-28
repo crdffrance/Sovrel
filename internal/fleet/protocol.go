@@ -45,6 +45,8 @@ type Report struct {
 // Inventory is a projection of local policy and health, never credentials,
 // endpoints, paths, database names, job names, or raw diagnostic strings.
 type Inventory struct {
+	Deferred                                                                 bool   `json:",omitempty"`
+	ConfiguredCipher                                                         string `json:",omitempty"`
 	Files, MySQL, MariaDB, PostgreSQL, Captures                              int
 	Storage, Replica, LockMode, ReplicaLockMode, Drill                       string
 	LockDays, ReplicaLockDays, Days, Daily, Weekly, Monthly, Pinned, Forever int
@@ -97,6 +99,7 @@ type Event struct {
 	DurationMS, Uploaded int64
 }
 type Answer struct {
+	Retired     []string `json:",omitempty"`
 	Inquiry     *Signed  `json:",omitempty"`
 	Update      *Signed  `json:",omitempty"`
 	Automation  []Signed `json:",omitempty"`

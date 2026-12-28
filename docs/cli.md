@@ -556,6 +556,10 @@ sovrel update --automatic-policy=preview
 sovrel update --automatic-policy=off
 ```
 
+With the new full installers, the system updater checks at startup and roughly every four hours on Linux with systemd, Windows and macOS. Busy machines skip the check and try at the next trigger. Installing an executable alone keeps the existing system schedule. The full installer also registers the Linux `sovrel-update-request.path` unit for signed console requests.
+
+The updater retries interrupted reads and temporary HTTP errors up to three times per resource. It restarts an incomplete archive from zero and verifies it against the signed digest. Long server cooldowns are left for a later check. A failed signature, checksum or certificate check stops the attempt. The updater never retries the executable swap automatically within the same request.
+
 The scheduler runs the installed CLI and verifies the signed release. A desktop rollback requires the previous CLI and GUI to match a protected SHA-256 seal created during the preceding update; older unsealed rollback files are refused. The backup agent and an open desktop app can finish using the already-loaded binaries. An existing desktop window shows the new version on its next launch. Linux personal plans remain under the user's systemd session. macOS runs separate system and personal agents. Each needs access to its own sources.
 
 ## Uninstall

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -204,10 +205,12 @@ func updateStatus(base string, a connection, busy bool) *fleet.UpdateStatus {
 	u := &fleet.UpdateStatus{Policy: policy, Busy: busy, Grant: updateGrant(controls(base, a), policy)}
 	if u.Grant != "" && !busy {
 		u.Busy = operationActive(base) || !updateIdle(base)
+
 	}
 	var prev updateReceipt
 	if err := privateRead(base+".last-update", &prev); err == nil && prev.Agent == a.ID {
 		state, active := prev.status(time.Now())
+		u.Cause = lastUpdateCause(base, prev, state)
 		u.Request, u.Result, u.Busy = prev.ID, state, u.Busy || active
 		if !u.Valid() {
 			return &fleet.UpdateStatus{Policy: "invalid"}
@@ -248,7 +251,15 @@ func deliverUpdate(ctx context.Context, base string, a connection, sig *fleet.Si
 	default:
 		return
 	}
+	// Do not consume a signed request while the timer is already checking.
+	// The next heartbeat can redeliver the same authorization until expiry.
+	gate, err := acquireWorker(base)
+	if err != nil {
+		<-slots
+		return
+	}
 	rec, err := claimUpdate(base, a, *sig, updatePolicy(base), time.Now())
+	gate.Close()
 	if err != nil {
 		<-slots
 		return
@@ -259,18 +270,44 @@ func deliverUpdate(ctx context.Context, base string, a connection, sig *fleet.Si
 		// /usr in the daemon. No shell, sudo, arbitrary arguments or service restart.
 		ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
 		defer cancel()
+		var launchErr error
 		if runtime.GOOS == "linux" && base != dsmConfig {
-			_ = exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-ask-password", "start", "sovrel-update.service").Run()
-		} else if cli, err := os.Executable(); err == nil {
-			_ = exec.CommandContext(ctx, cli, "update", "--scheduled").Run()
+			// Wait briefly for a path-activated worker before using the legacy
+			// service. The monitor continues to publish heartbeats meanwhile.
+			unit := "sovrel-update.service"
+			if fi, e := os.Lstat("/etc/systemd/system/sovrel-update-request.path"); e == nil && fi.Mode().IsRegular() {
+				unit = "sovrel-update-request.service"
+				if waitForPickup(ctx, base, rec, 4*time.Second) {
+					waitForResult(ctx, base, rec)
+					return
+				}
+			}
+			launchErr = exec.CommandContext(ctx, "/usr/bin/systemctl", "--no-ask-password", "start", unit).Run()
+		} else if cli, e := os.Executable(); e == nil {
+			launchErr = exec.CommandContext(ctx, cli, "update", "--requested").Run()
+		} else {
+			launchErr = e
 		}
-		// An old unit, a denied start or missing system bus may have left no result.
+		// A simultaneous timer or second OS worker may already be handling it.
+		if waitForPickup(ctx, base, rec, 2*time.Second) {
+			waitForResult(ctx, base, rec)
+			return
+		}
 		policyLock.Lock()
 		defer policyLock.Unlock()
+		worker, e := acquireWorker(base)
+		if e != nil {
+			return
+		}
+		defer worker.Close()
 		var last updateReceipt
 		if privateRead(base+".last-update", &last) == nil && last.Nonce == rec.Nonce && last.State == "requested" {
+			code := "service"
+			if errors.Is(launchErr, os.ErrPermission) {
+				code = "permission"
+			}
 			last.State = "failed"
-			_ = privateWrite(base+".last-update", last)
+			_ = rememberFailure(base, last, code)
 		}
 	}()
 }
@@ -312,18 +349,38 @@ func idleUpdateGate(base string) (*operationLease, error) {
 	return f, nil
 }
 
-func scheduledUpdate(ctx context.Context, out io.Writer) error {
+func runScheduledWorker(ctx context.Context, out io.Writer, requestOnly bool) error {
 	layout, err := installedSetupLayout()
 	if err != nil {
 		return err
 	}
 	base := layout.config
+	worker, err := acquireWorker(base)
+	if requestOnly && errors.Is(err, filelock.ErrBusy) {
+		// The .path unit can wake before the publisher releases the receipt lock.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+		worker, err = acquireWorker(base)
+	}
+	if errors.Is(err, filelock.ErrBusy) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer worker.Close()
 	path := base + ".last-update"
 	var rec updateReceipt
 	if err = privateRead(path, &rec); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	pending := rec.State == "requested" && time.Since(rec.At) < updateTimeout
+	if requestOnly && !pending {
+		return nil
+	}
 	a, err := readConnection(base)
 	unpaired := os.IsNotExist(err) && !pending
 	if err != nil && !unpaired {
@@ -355,11 +412,11 @@ func scheduledUpdate(ctx context.Context, out io.Writer) error {
 	x, err := rec.Signed.Update(a.Signer, a.ID, grant, time.Now())
 	if err != nil || rec.Agent != a.ID || rec.ID != x.ID || rec.Nonce != x.Nonce {
 		rec.State = "refused"
-		return errors.Join(errPolicy, privateWrite(path, rec))
+		return errors.Join(errPolicy, rememberFailure(base, rec, "policy"))
 	}
 	if operationActive(base) || !updateIdle(base) {
 		rec.State = "refused"
-		return privateWrite(path, rec)
+		return rememberFailure(base, rec, "busy")
 	}
 	rec.State = "running"
 	if err = privateWrite(path, rec); err != nil {
@@ -374,8 +431,8 @@ func scheduledUpdate(ctx context.Context, out io.Writer) error {
 	check := func() error {
 		current, e := readConnection(base)
 		var last updateReceipt
-		if e != nil || current.ID != a.ID || updateGrant(controls(base, current), updatePolicy(base)) != grant ||
-			privateRead(path, &last) != nil || last.Nonce != rec.Nonce || last.State != "running" || !updateIdle(base) {
+		if e != nil || current.ID != a.ID || !bytes.Equal(current.Signer, a.Signer) || updateGrant(controls(base, current), updatePolicy(base)) != grant ||
+			privateRead(path, &last) != nil || last.Agent != rec.Agent || last.ID != rec.ID || last.Nonce != rec.Nonce || last.State != "running" {
 			return errPolicy
 		}
 		return nil
@@ -386,24 +443,22 @@ func scheduledUpdate(ctx context.Context, out io.Writer) error {
 		}
 		var e error
 		gate, e = idleUpdateGate(base)
-		if e != nil {
-			return errPolicy
-		}
-		return nil
+		return e
 	})
 	switch {
-	case errors.Is(err, errPolicy):
+	case errors.Is(err, errPolicy), errors.Is(err, filelock.ErrBusy):
 		rec.State = "refused"
 	case errors.Is(err, update.ErrAgentIncompatible):
 		rec.State = "incompatible"
 	case err != nil:
 		rec.State = "failed"
 	case rec.Target == "" && check() != nil:
+		err = errPolicy
 		rec.State = "refused"
 	case rec.Target == "":
 		rec.State = "current"
 	default:
 		rec.State = "restarting"
 	}
-	return errors.Join(err, privateWrite(path, rec))
+	return errors.Join(err, rememberFailure(base, rec, workerFailure(err)))
 }

@@ -89,7 +89,7 @@ func TestSourceReadSummary(t *testing.T) {
 		t.Fatal("no sample")
 	}
 	got := sourceReadSummary(model.Stats{CacheHitFiles: 99999, SourceReadFiles: 1, ReadBytes: 1024, DiskBusyPercent: 98, MetadataBytes: 42, ReusedBytes: 1024})
-	for _, s := range []string{"99999/100000", ">99.9%", "read 1 file (1.0 KiB)", "metadata sent 42 B", "cache disk 98% busy"} {
+	for _, s := range []string{"99999/100000", ">99.9%", "read 1 file (1.0 KiB)", "metadata sent 42 B", "shared disk 98% busy"} {
 		if !strings.Contains(got, s) {
 			t.Fatal(got)
 		}

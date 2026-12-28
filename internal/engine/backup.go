@@ -32,39 +32,44 @@ const minChunk = 256 << 10
 const splitPolynomial chunker.Pol = 0x3DA3358B4DC173
 
 type writer struct {
-	live         *liveRead
-	activity     resourceSample
-	packBudget   int64
-	layout       *pagePlacement
-	slowRead     bool
-	readers      int
-	nextBudget   time.Time
-	changes      *changeIndex
-	packNumbers  map[string]uint32
-	pageBytes    int
-	ctx          context.Context
-	s            store.Store
-	v            *vault.Vault
-	cache        *cache
-	opt          model.Options
-	snap         model.Snapshot
-	stats        model.Stats
-	pending      map[string][]byte
-	pendingBytes int
-	packGoal     int
-	links        map[[2]uint64]linkRecord
-	lastReport   time.Time
-	packs        int64
-	packCtx      context.Context
-	cancelPacks  context.CancelFunc
-	packTasks    chan repositoryTask
-	waitingPages []pendingPage
-	pageHints    map[string]string
-	pageResults  []chan pageResult
-	packResults  chan packResult
-	packWorkers  sync.WaitGroup
-	inflight     int
-	queued       map[string]struct{}
+	live          *liveRead
+	activity      resourceSample
+	packBudget    int64
+	layout        *pagePlacement
+	slowRead      bool
+	fastBatches   int
+	readers       int
+	nextBudget    time.Time
+	changes       *changeIndex
+	packNumbers   map[string]uint32
+	pageBytes     int
+	ctx           context.Context
+	s             store.Store
+	v             *vault.Vault
+	cache         *cache
+	opt           model.Options
+	snap          model.Snapshot
+	stats         model.Stats
+	pending       map[string][]byte
+	pendingBytes  int
+	packGoal      int
+	links         map[[2]uint64]linkRecord
+	lastReport    time.Time
+	packs         int64
+	packCtx       context.Context
+	cancelPacks   context.CancelFunc
+	packTasks     chan repositoryTask
+	waitingPages  []pendingPage
+	pageHints     map[string]string
+	pageResults   []chan pageResult
+	packResults   chan packResult
+	packWorkers   sync.WaitGroup
+	verifyWorkers sync.WaitGroup
+	readbacks     chan stagedUpload
+	packedRatio   float64
+	ratioSamples  int
+	inflight      int
+	queued        map[string]struct{}
 }
 type packResult struct {
 	id    string
@@ -148,7 +153,29 @@ func (b *writer) startPacks(workers int) {
 	}
 	b.packCtx, b.cancelPacks = context.WithCancel(b.ctx)
 	b.packTasks = make(chan repositoryTask)
-	b.packResults = make(chan packResult, workers)
+	// Only a directly connected, request-limited S3 store can overlap stages.
+	// At most four extra encoded packs, never an extra network permission.
+	extra := 0
+	backend := b.s
+	if timed, ok := backend.(*uploadTiming); ok {
+		backend = timed.Store
+	}
+	if hint, ok := backend.(interface{ S3Pipeline() bool }); ok && workers >= 2 && b.opt.PaceSource == nil && hint.S3Pipeline() {
+		extra = max(0, min(4, workers, int(parallel.MemoryBudget()/(128<<20))-workers))
+	}
+	b.packResults = make(chan packResult, workers+extra)
+	if extra > 0 {
+		b.readbacks = make(chan stagedUpload, extra)
+		for range workers {
+			b.verifyWorkers.Go(func() {
+				for p := range b.readbacks {
+					var st model.Stats
+					id, index, err := p.verify(b.packCtx, b.s, b.v, &st)
+					b.packResults <- packResult{id: id, index: index, stats: st, err: err}
+				}
+			})
+		}
+	}
 	b.queued = make(map[string]struct{})
 	for range workers {
 		b.packWorkers.Add(1)
@@ -157,6 +184,15 @@ func (b *writer) startPacks(workers int) {
 			for task := range b.packTasks {
 				if task.pageDone != nil {
 					task.pageDone <- b.publishPage(b.packCtx, task.page)
+					continue
+				}
+				if b.readbacks != nil {
+					p, e := uploadPack(b.packCtx, b.s, b.v, task.chunks, b.opt.Compression)
+					if e != nil {
+						b.packResults <- packResult{err: e}
+					} else {
+						b.readbacks <- p
+					}
 					continue
 				}
 				var st model.Stats
@@ -171,6 +207,10 @@ func (b *writer) stopPacks() {
 		b.cancelPacks()
 		close(b.packTasks)
 		b.packWorkers.Wait()
+		if b.readbacks != nil {
+			close(b.readbacks)
+			b.verifyWorkers.Wait()
+		}
 	}
 }
 func (b *writer) collectPack() error {
@@ -231,6 +271,15 @@ func (b *writer) registerPack(result packResult) error {
 	// cache. Count reuse only after writePack verified both readbacks.
 	if result.stats.UploadedBytes > 0 {
 		b.stats.SavedBytes += result.stats.SavedBytes
+		if b.readbacks != nil && result.stats.UploadedBytes+result.stats.SavedBytes >= targetPack/2 {
+			ratio := float64(result.stats.UploadedBytes) / float64(result.stats.UploadedBytes+result.stats.SavedBytes)
+			if b.ratioSamples == 0 {
+				b.packedRatio = ratio
+			} else {
+				b.packedRatio = .75*b.packedRatio + .25*ratio
+			}
+			b.ratioSamples++
+		}
 	}
 	b.stats.UploadedBytes += result.stats.UploadedBytes
 	b.stats.MetadataBytes += result.stats.MetadataBytes
@@ -417,6 +466,13 @@ func (b *writer) acceptChunk(data []byte, owned bool, id string) (string, error)
 		}
 		if hint, ok := backend.(interface{ S3ShortPacks() bool }); ok && hint.S3ShortPacks() {
 			b.packGoal = targetPack / 2
+			// Compression can already bring a full pack below the wire target.
+			// Keep retry backoff authoritative even after a run of compressible data.
+			if b.ratioSamples >= 3 && b.packedRatio <= 0.45 {
+				if hint, ok := backend.(interface{ S3Pipeline() bool }); ok && hint.S3Pipeline() {
+					b.packGoal = targetPack
+				}
+			}
 		}
 	}
 	if (b.packGoal > 0 && b.pendingBytes >= b.packGoal) || len(b.pending) >= maxItems {

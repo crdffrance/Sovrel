@@ -271,7 +271,7 @@ func openBackupCache(ctx context.Context, s store.Store, v *vault.Vault, opt mod
 		c.close()
 		return nil, e
 	}
-	if e = c.sync(ctx, s, v, stats, opt.Workers, opt.Debug, opt.CacheProgress, allowDeferred); e != nil {
+	if e = c.sync(ctx, s, v, stats, opt, allowDeferred); e != nil {
 		c.close()
 		return nil, e
 	}
@@ -597,7 +597,8 @@ func (c *cache) addBatch(ctx context.Context, args []any) error {
 	return err
 }
 
-func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, workers int, debug func(string), report func(int, int), allowDeferred bool) error {
+func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *model.Stats, opt model.Options, allowDeferred bool) error {
+	workers, debug, report := opt.Workers, opt.Debug, opt.CacheProgress
 	var packs, indexes []string
 	prefixes := []string{"packs/", "indexes/"}
 	e := parallel.Each(ctx, workers, len(prefixes), func(ctx context.Context, i int) ([]string, error) {
@@ -661,22 +662,40 @@ func (c *cache) sync(ctx context.Context, s store.Store, v *vault.Vault, stats *
 		c.small = make(map[[32]byte]struct{})
 	}
 	c.livePacks = make(map[string]bool, len(cached))
+	var stale []string
 	for id := range cached {
-		if remote[id] {
+		indexed, exists := remote[id]
+		if indexed {
 			c.livePacks[id] = true
 		}
-		if _, ok := remote[id]; !ok {
-			if c.packed {
-				if err := c.forgetDense(ctx, id); err != nil {
-					return err
-				}
+		if !exists {
+			stale = append(stale, id)
+		}
+	}
+	if len(stale) > 0 {
+		if len(remote) == 0 {
+			// A valid recovery envelope can outlive every object it protects.
+			// Preserve the local index if the entire backup history vanished.
+			commits, err := s.List(ctx, "commits/")
+			if err != nil {
+				return err
 			}
-			if _, e = c.tx.ExecContext(ctx, "DELETE FROM chunks WHERE pack=?", id); e != nil {
-				return e
+			if len(commits) == 0 {
+				return fmt.Errorf("repository lists no restore points or data packs but the local cache records %d packs. Cache preserved. Check the destination and run sovrel verify --full before retrying", len(stale))
 			}
-			if _, e = c.tx.ExecContext(ctx, "DELETE FROM packs WHERE id=?", id); e != nil {
-				return e
-			}
+		}
+		// A near-total rotation can leave millions of random chunk keys
+		// to delete but only a handful of indexes to reload. Bound the
+		// extra reads and authenticate all surviving indexes again.
+		rebuild := len(stale) >= 1024 && len(remote) > 0 && len(remote) <= deferIndexThreshold
+		if err := c.retirePacks(ctx, stale, rebuild, opt.CacheCleanupProgress); err != nil {
+			return err
+		}
+		if rebuild {
+			clear(cached)
+			clear(c.livePacks)
+			c.packed, c.textIndex = false, false
+			c.small = make(map[[32]byte]struct{})
 		}
 	}
 	// A small file job can write and verify its own content without importing

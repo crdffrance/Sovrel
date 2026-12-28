@@ -19,10 +19,10 @@ import (
 
 func runUpdate(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
 	if len(args) == 1 {
-		if args[0] == "--scheduled" {
+		if args[0] == "--scheduled" || args[0] == "--requested" {
 			ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 			defer cancel()
-			return scheduledUpdate(ctx, out)
+			return runScheduledWorker(ctx, out, args[0] == "--requested")
 		}
 		if policy, ok := strings.CutPrefix(args[0], "--automatic-policy="); ok {
 			return update.SetAutomaticPolicy(policy)

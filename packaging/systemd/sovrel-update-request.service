@@ -1,0 +1,11 @@
+# Managed by Sovrel.
+[Unit]
+Description=Validate and process a signed Sovrel update request
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sovrel update --requested
+TimeoutStartSec=20min
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0077

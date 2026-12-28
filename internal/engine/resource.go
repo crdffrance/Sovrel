@@ -113,6 +113,24 @@ func payloadBudget(previous int64, workers int, available uint64, pressure bool)
 
 // The writer owns sampling. No probing the source volume, benchmark writes
 // or timers per file. A slow read batch is a portable backpressure signal.
+func (b *writer) observeReadBatch(count int, elapsed time.Duration) {
+	if count == 0 {
+		return
+	}
+	if elapsed > time.Duration(max(8, count))*4*time.Millisecond {
+		b.slowRead = true
+		b.nextBudget = time.Time{}
+	}
+	if count >= 32 && elapsed <= time.Duration(count)*500*time.Microsecond {
+		b.fastBatches = min(3, b.fastBatches+1)
+	} else {
+		b.fastBatches = 0
+	}
+}
+func (b *writer) localReadsFast() bool {
+	return b.fastBatches >= 3 && !b.slowRead && !b.stats.MemoryPressure && !b.stats.IOPressure
+}
+
 func (b *writer) sampleResources() {
 	if !b.nextBudget.IsZero() && time.Until(b.nextBudget) > 0 {
 		return
@@ -124,8 +142,12 @@ func (b *writer) sampleResources() {
 	b.stats.MemoryPressure = b.activity.memoryPressure || budget < 128<<20
 	b.stats.IOPressure = b.activity.ioPressure
 	b.packBudget = payloadBudget(b.packBudget, cap(b.packResults), budget, b.stats.MemoryPressure)
-	limit := readerLimit(cap(b.packResults), runtime.GOMAXPROCS(0), budget)
-	saturated := b.activity.sustainedBusy(busy)
+	readLimit := cap(b.packResults)
+	if b.readbacks != nil {
+		readLimit -= cap(b.readbacks)
+	}
+	limit := readerLimit(readLimit, runtime.GOMAXPROCS(0), budget)
+	saturated := b.activity.sustainedBusy(busy) && !b.localReadsFast()
 	b.readers = adjustReaders(b.readers, limit, b.slowRead || saturated, load)
 	// On a continuously active SSD retain a second outstanding read when
 	// latency is low. PSI, low memory and a slow batch always win.

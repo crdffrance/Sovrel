@@ -43,6 +43,7 @@ type OperationProgress struct {
 	fileSeconds           int64
 	estimatedFiles        int64
 	networkBackoff        bool
+	s3IndexMS             int64
 	consoleCode           string
 	consoleCount          int64
 	consoleFailure        bool
@@ -257,7 +258,7 @@ func sourceReadSummary(st model.Stats) string {
 		details += fmt.Sprintf("  discarded %s", readableBytes(st.DiscardedBytes))
 	}
 	if st.DiskBusyPercent > 0 {
-		details += fmt.Sprintf("  cache disk %d%% busy", st.DiskBusyPercent)
+		details += fmt.Sprintf("  shared disk %d%% busy", st.DiskBusyPercent)
 	}
 	return details
 }

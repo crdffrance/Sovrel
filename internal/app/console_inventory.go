@@ -7,6 +7,7 @@ import (
 	"sovrel.local/sovrel/internal/fleet"
 	"sovrel.local/sovrel/internal/model"
 	"sovrel.local/sovrel/internal/store"
+	"sovrel.local/sovrel/internal/vault"
 )
 
 func consoleKind(j model.Job) string {
@@ -41,6 +42,9 @@ func consoleStorage(c store.Config) string {
 
 func consoleInventory(c Config) *fleet.Inventory {
 	i := &fleet.Inventory{Storage: consoleStorage(c.Repository), LockMode: c.Repository.ObjectLockMode, LockDays: c.Repository.ObjectLockDays, Days: c.RetentionDays, Pinned: len(c.PinnedSnapshots), Hold: c.CleanupPaused, Drill: c.RestoreDrill}
+	if !c.encryptionDefaulted && c.Encryption != "" {
+		i.ConfiguredCipher, _ = vault.NormalizeEncryption(c.Encryption)
+	}
 	if c.Replica != nil {
 		i.Replica = consoleStorage(*c.Replica)
 		i.ReplicaLockMode = c.Replica.ObjectLockMode
