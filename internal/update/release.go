@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -74,14 +75,34 @@ type Client struct {
 	ReleaseURL    string
 }
 
+// A cold TLS handshake on macOS can outlast the standard 10-second
+// timeout. Share a separate pool for release requests only. Keep the system
+// trust store, proxy, protocol negotiation and caller cancellation intact.
+var releaseTransport = func() http.RoundTripper {
+	if runtime.GOOS != "darwin" {
+		return nil // http.Client uses the default transport.
+	}
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil
+	}
+	tr := base.Clone()
+	tr.TLSHandshakeTimeout = 25 * time.Second
+	return tr
+}()
+
 func NewClient() *Client {
 	return &Client{
-		HTTP: &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > 5 || req.URL.Scheme != "https" {
-				return errors.New("insecure update redirect")
-			}
-			return nil
-		}},
+		HTTP: &http.Client{
+			Transport: releaseTransport,
+			Timeout:   5 * time.Minute,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) > 5 || req.URL.Scheme != "https" {
+					return errors.New("insecure update redirect")
+				}
+				return nil
+			},
+		},
 		LatestURL: latestURL, PreviewURL: previewURL, ReleaseURL: repositoryURL + "/releases/download",
 	}
 }

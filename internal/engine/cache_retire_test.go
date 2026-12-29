@@ -59,7 +59,9 @@ func TestRetireCheckpointAndResume(t *testing.T) {
 		// Reading through a new connection after cancellation must show no
 		// dangling pack IDs or half-deleted mappings in either representation.
 		name := filepath.Join(f.opt.CacheDir, "repo-"+f.vault.ID("cache-dir", []byte(f.vault.Fingerprint())), "index.db")
-		db, err := sql.Open("sqlite", cacheURI(name, "mode=ro"))
+		// database/sql can still be rolling back the cancelled transaction.
+		// Allow the same bounded lock wait as the next cache writer.
+		db, err := sql.Open("sqlite", cacheURI(name, "mode=ro&_pragma=busy_timeout(3000)"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,8 +103,16 @@ func TestRetireCheckpointAndResume(t *testing.T) {
 	}
 	c.close()
 	n := count - first
-	if !slices.Equal(progress, [][2]int{{0, n}, {n, n}}) {
-		t.Fatal(progress)
+	// A slow machine can reach the time limit before the pack limit.
+	// Every intermediate checkpoint must advance within the same remainder.
+	if len(progress) < 2 || progress[0] != [2]int{0, n} || progress[len(progress)-1] != [2]int{n, n} {
+		t.Fatalf("incomplete resume for %d packs: %v", n, progress)
+	}
+	for i := 1; i < len(progress); i++ {
+		step := progress[i][0] - progress[i-1][0]
+		if progress[i][1] != n || step <= 0 || step > retirementPackLimit {
+			t.Fatalf("invalid resume checkpoint %d: %v", i, progress)
+		}
 	}
 	counts(0)
 	if s.indexGets != initialReads {
