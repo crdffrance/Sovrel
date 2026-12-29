@@ -32,6 +32,7 @@ const minChunk = 256 << 10
 const splitPolynomial chunker.Pol = 0x3DA3358B4DC173
 
 type writer struct {
+	prefix        *filePrefix
 	live          *liveRead
 	activity      resourceSample
 	packBudget    int64
@@ -515,6 +516,9 @@ func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err e
 	if size >= 4*targetPack && b.opt.PaceSource == nil && b.cache != nil && b.cache.batchChunks == nil && b.readConcurrency() > 1 {
 		return b.readLarge(r)
 	}
+	if b.prefix != nil {
+		ids, count = b.prefix.chunks, b.prefix.offset
+	}
 	splitter := newSplitter(r)
 	var scratch []byte
 	for {
@@ -531,6 +535,9 @@ func (b *writer) read(r io.Reader, size int64) (ids []string, count int64, err e
 		}
 		ids = append(ids, id)
 		count += int64(len(c.Data))
+		if err := b.checkpointPrefix(ids, count); err != nil {
+			return nil, count, err
+		}
 		scratch = c.Data[:0]
 	}
 	return ids, count, nil
@@ -665,7 +672,15 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 		b.live = &liveRead{item: i, file: f, original: stat, next: b.stats.ReadBytes + targetPack/2, until: time.Now().Add(time.Second)}
 		defer func() { b.live = nil }()
 	}
-	reader := io.LimitReader(sourceReader{ctx: b.ctx, file: f}, entry.Size+1)
+	remain := entry.Size
+	if large && !i.Cautious && !i.Cloud && i.Archive == nil && cacheStat.Inode != 0 && cacheStat.Ctime != 0 {
+		defer func() { b.prefix = nil }()
+		if e = b.beginPrefix(f, id, cacheStat); e != nil {
+			return entry, e
+		}
+		remain -= b.prefix.offset
+	}
+	reader := io.LimitReader(sourceReader{ctx: b.ctx, file: f}, remain+1)
 	var chunks []string
 	var n int64
 	if i.Archive != nil && i.Archive.ValidateStream != nil {
@@ -690,7 +705,7 @@ func (b *writer) regular(i sourceItem) (model.Entry, error) {
 		if release != nil {
 			release()
 		}
-		if current.Inode != 0 && current != cacheStat {
+		if current.Inode != 0 && current != cacheStat || b.prefix != nil && b.prefix.offset > 0 && current != cacheStat {
 			return entry, errSourceChanged
 		}
 		cacheStat = current
@@ -904,7 +919,11 @@ func (b *writer) dump(job model.Job) error {
 		return errors.New("database dump runner unavailable")
 	}
 	var entry model.Entry
-	b.stats.CurrentPath = job.Name + ".sql"
+	name := job.Name + ".sql"
+	if job.Database.Engine == "sqlite" {
+		name = job.Name + ".sqlite"
+	}
+	b.stats.CurrentPath = name
 	b.report(true)
 	b.debugf("Starting database dump for %q", job.Name)
 	e := b.opt.Dump(b.ctx, job, func(r io.Reader, captured time.Time) error {
@@ -915,7 +934,7 @@ func (b *writer) dump(job model.Job) error {
 		if !captured.IsZero() {
 			b.snap.Created = captured.UTC()
 		}
-		entry = model.Entry{Path: job.Name + ".sql", Kind: "file", Mode: 0600, UID: os.Getuid(), GID: os.Getgid(), Mtime: b.snap.Created, Size: n, Chunks: chunks}
+		entry = model.Entry{Path: name, Kind: "file", Mode: 0600, UID: os.Getuid(), GID: os.Getgid(), Mtime: b.snap.Created, Size: n, Chunks: chunks}
 		return nil
 	})
 	if e != nil {

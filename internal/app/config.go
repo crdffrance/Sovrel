@@ -370,7 +370,7 @@ func readConfig(path string) (Config, error) {
 			if err := sqlbackup.ValidateScope(*db); err != nil {
 				return c, fmt.Errorf("%s: %w", j.Name, err)
 			}
-			if db.Engine != "mysql" && db.Engine != "mariadb" && db.Engine != "postgresql" {
+			if db.Engine != "mysql" && db.Engine != "mariadb" && db.Engine != "postgresql" && db.Engine != "sqlite" {
 				return c, fmt.Errorf("%s: unknown database engine", j.Name)
 			}
 			if db.Name == "" || strings.HasPrefix(db.Name, "-") || strings.ContainsAny(db.Name, "\x00\r\n") {

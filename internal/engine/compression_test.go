@@ -102,3 +102,15 @@ func TestMediaProbeChecksContent(t *testing.T) {
 		t.Fatal("changed content", err)
 	}
 }
+
+func TestArchiveProbeUsesContents(t *testing.T) {
+	samples := compressionSamples()
+	for _, sig := range []string{"7z\xbc\xaf", "Rar!", "BZh9", "\x04\x22\x4d\x18", "PK\x07\x08"} {
+		if !compressedMedia(append([]byte(sig), samples["gzip"]...)) {
+			t.Fatalf("missed %q", sig)
+		}
+		if compressedMedia(append([]byte(sig), samples["logs"]...)) {
+			t.Fatalf("trusted header %q", sig)
+		}
+	}
+}

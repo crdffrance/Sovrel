@@ -100,7 +100,7 @@ func markID(ctx context.Context, s store.Store, v *vault.Vault, prefix, id strin
 // consult just that ID's permanent expiration receipt. Retain the identity of
 // an unresolved failure remotely until a full scan confirms its resolution,
 // so a fresh verifier cannot dismiss another machine's known data loss.
-func checkHistory(ctx context.Context, s store.Store, v *vault.Vault, previous, current, retiring map[string]bool, full bool, workers int) ([]string, error) {
+func checkHistory(ctx context.Context, s store.Store, v *vault.Vault, previous, current, retiring map[string]bool, full bool, workers int, review *review) ([]string, error) {
 	wanted := make(map[string]bool)
 	for id := range previous {
 		if !current[id] {
@@ -136,8 +136,10 @@ func checkHistory(ctx context.Context, s store.Store, v *vault.Vault, previous, 
 			return nil
 		}
 		id := check[i]
-		if e := markID(ctx, s, v, missingPrefix, id); e != nil {
-			return errors.Join(receiptErr, e)
+		if review == nil {
+			if e := markID(ctx, s, v, missingPrefix, id); e != nil {
+				return errors.Join(receiptErr, e)
+			}
 		}
 		if !errors.Is(receiptErr, store.ErrNotFound) {
 			return receiptErr
@@ -147,6 +149,9 @@ func checkHistory(ctx context.Context, s store.Store, v *vault.Vault, previous, 
 	})
 	if err != nil {
 		return nil, err
+	}
+	if review != nil {
+		return witnesses, review.prepare(v, lost, current)
 	}
 	if len(lost) > 0 {
 		return nil, fmt.Errorf("%d previously verified snapshot(s) disappeared without an authenticated expiration, including %s", len(lost), lost[0])

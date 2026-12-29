@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -78,7 +79,26 @@ func capacityTrend(series []capacitySample, sample capacitySample) ([]capacitySa
 	if delta <= 0 {
 		return rows, 0
 	}
-	return rows, max(1, (sample.FreeMiB*(sample.Day-rows[0].Day)+delta-1)/delta)
+	// A median of pairwise daily losses resists one staging spike or
+	// an atypical first sample. Consider recent acceleration separately.
+	if sample.FreeMiB > rows[len(rows)-2].FreeMiB {
+		return rows, 0
+	}
+	rate := func(window []capacitySample) float64 {
+		var rates []float64
+		for i, a := range window {
+			for _, b := range window[i+1:] {
+				rates = append(rates, float64(a.FreeMiB-b.FreeMiB)/float64(b.Day-a.Day))
+			}
+		}
+		slices.Sort(rates)
+		return rates[(len(rates)-1)/2]
+	}
+	daily := max(rate(rows), rate(rows[max(0, len(rows)-5):]))
+	if daily <= 0 {
+		return rows, 0
+	}
+	return rows, max(1, int64(math.Ceil(float64(sample.FreeMiB)/daily)))
 }
 func observeCapacity(c Config, o *fleet.Operations, now time.Time) {
 	b, err := space.Available(c.CacheDir)

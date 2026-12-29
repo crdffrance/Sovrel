@@ -818,6 +818,7 @@ type fileStamp struct {
 	Birthtime          int64 `json:",omitempty"`
 }
 type cachedFile struct {
+	Offset int64 `json:",omitempty"`
 	Stat   fileStamp
 	Chunks []string
 	// An interrupted run may cache the file before its change baseline
@@ -905,7 +906,7 @@ func (c *cache) saveFile(ctx context.Context, v *vault.Vault, id string, f cache
 		return e
 	}
 	delete(c.prefetched, id)
-	if c.fileWrites != nil && len(cipher) <= 8192 {
+	if f.Offset == 0 && c.fileWrites != nil && len(cipher) <= 8192 {
 		c.fileWrites = append(c.fileWrites, id, cipher)
 		return nil
 	}

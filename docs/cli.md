@@ -304,6 +304,37 @@ Sovrel removes its own temporary names after successful recovery. Files left by 
 
 Scheduled verification and scheduled cleanup test recovery before reporting success or deleting history. Desktop full verification does the same. Run `sovrel verify --restore-test` or `sovrel verify --full --restore-test` from the CLI. For the latest snapshot of each host and job, Sovrel rotates the sample daily, writes one nonempty file up to 16 MiB and 4,096 chunks into a private temporary directory, syncs and rereads it, checks the authenticated chunk IDs and removes the sample. When all files exceed either limit, it tests one chunk up to 2 MiB. The log distinguishes a file, a chunk and an empty snapshot. This exercises file recovery. Use a full drill to exercise all files in the latest point of each configured job.
 
+### Resuming large files
+
+Rerun the same backup with the same profile and cache. For ordinary local files of at least 256 MiB with a reliable identity and change time, Sovrel periodically saves a verified prefix at a chunk boundary. The 128 MiB checkpoint interval is a target. Pending uploads or readbacks can delay it. A checkpoint is local and is never published as a restore point. If the file changed or its blocks are unavailable, expect a fresh read. Cloud placeholders, cautious reads and database archive streams are excluded.
+
+The overall estimate prefers bytes. A file count alone cannot predict how long the last large file will take. The CLI can show an unknown total and individual file progress until a volume estimate is available. Automatic compression also recognizes common archive headers and checks content before skipping compression. With adaptive workers enabled, S3 transfer size, latency and throughput guide concurrency. Repeated local errors can delay retries up to 12 hours. A manual retry remains available after correcting the cause.
+
+### Live SQLite databases
+
+Create a dedicated local job with an absolute path and a short job name.
+
+```sh
+sovrel database add --engine sqlite --database /srv/telemetry/live.db telemetry
+sovrel backup telemetry
+sovrel snapshots
+sovrel restore SNAPSHOT_ID --to /tmp/telemetry-recovery
+```
+
+Choose the telemetry point and a fresh destination. The restored file is `telemetry.sqlite`. Test it away from the running application. A dedicated job does not change file exclusions. If the enclosing folder is backed up, review its exclusions for the database and companion files after testing the dedicated job.
+
+Sovrel opens the database read-only and uses SQLite online backup. It includes committed WAL data, checks the standalone copy with `PRAGMA integrity_check` and closes the source before upload. The agent needs SQLite read access including companion files. Use a local filesystem with working SQLite locks. Protected files and symbolic links to the database are refused. Busy retries are bounded and the copy phase has a 30-minute limit.
+
+Allow at least the database page volume plus 64 MiB free in the private cache, with extra room for growth. The temporary copy contains plaintext even when repository encryption is on. Sovrel removes it on return, including cancellation. After a crash check for leftover private `.sqlite-copy-*` directories before reusing the machine. A full restore drill checks the restored SQLite file directly, without Docker.
+
+### Review missing history
+
+If `sovrel verify --full` records missing unexpired points, first confirm the account, endpoint, bucket, prefix and repository identity. Investigate storage failures and try version recovery or a second copy first. Preserve the local cache and vault. With the original profile, run `sovrel verify --reconcile` to list missing points and obtain a confirmation token. The preview does not accept loss.
+
+**Only after reviewing every missing ID and confirming that recovery is impossible**, run `sovrel verify --reconcile --accept-loss TOKEN` locally with that exact token. This acknowledges permanent loss and can allow retention to resume. It cannot recover deleted data. A changed inventory requires another preview. A missing repository header, an empty repository or an invalid surviving backup requires recovery separately. Never initialize over the affected prefix.
+
+Confirmation requires the primary repository lock. Sovrel verifies the remaining packs, tests temporary restore samples and records an authenticated receipt before updating the local history. A receipt does not authorize future losses. Check the result with `sovrel verify --full --restore-drill` to exercise the latest point of every configured job. Allow for downloads and temporary disk usage. A sample alone cannot prove a complete restore.
+
 ### System backups
 
 Use `sovrel capture list` to see configured system jobs. See [system recovery](system-recovery.md) for software inventories, Docker, offline disk images, Proxmox and read-only recovery.

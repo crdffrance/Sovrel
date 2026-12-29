@@ -52,7 +52,7 @@ func chooseSample(samples map[sampleKey]sample, snap model.Snapshot, c *catalog,
 	samples[key] = pick
 }
 
-func testRestoreSamples(ctx context.Context, s store.Store, v *vault.Vault, cache string, c *catalog, workers int, samples map[sampleKey]sample, report func(RestoreTestResult)) (err error) {
+func testRestoreSamples(ctx context.Context, s store.Store, v *vault.Vault, cache string, c *catalog, workers int, samples map[sampleKey]sample, sampled map[string]bool, report func(RestoreTestResult)) (err error) {
 	if len(samples) == 0 {
 		report(RestoreTestResult{Skipped: true})
 		return nil
@@ -81,6 +81,17 @@ func testRestoreSamples(ctx context.Context, s store.Store, v *vault.Vault, cach
 			started := time.Now()
 			if err := exerciseFile(ctx, r, dir, pick.entry, &buf); err != nil {
 				return fmt.Errorf("snapshot %s: %w", pick.result.Snapshot, err)
+			}
+			if sampled != nil {
+				// This reader starts empty. Only complete packs validated by
+				// catalog.readPack enter its cache. Evicted packs are reread.
+				r.mu.Lock()
+				for _, pack := range r.packs[:r.cacheSize] {
+					if pack.id != "" && pack.chunks != nil {
+						sampled[pack.id] = true
+					}
+				}
+				r.mu.Unlock()
 			}
 			pick.result.Duration = time.Since(started)
 		}

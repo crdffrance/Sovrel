@@ -59,6 +59,10 @@ func (r *retrySeries) record(reason string, now time.Time) {
 
 func (r retrySeries) delay() time.Duration {
 	switch r.Reason {
+	case "io", "denied", "space", "quota", "readonly", "certificate", "vault", "missing", "source", "sql-exit":
+		// Back off repeated local failures, including an unresolved integrity
+		// latch. Keep the first retry prompt and allow immediate manual checks.
+		return min(12*time.Hour, daemonRetry<<min(6, max(0, r.Attempts-1)))
 	case "destination", "header", "network", "timeout", "dns":
 		if r.Returned {
 			return 0

@@ -62,11 +62,9 @@ func formatRemaining(seconds int64) string {
 }
 
 func (p *backupProgress) work(st model.Stats) (done, total int64, byFiles bool) {
-	// Learn the file rate while a count is in flight. On a large tree
-	// of tiny files, metadata work dominates and byte sizes can be skewed.
-	// Multi-job forecasts must retain a common unit across jobs.
-	manySmall := p.single && p.files >= largeInventory && p.bytes/p.files <= 32<<10
-	if manySmall || p.bytes == 0 && (p.files > 0 || p.single) {
+	// Use logical bytes whenever the plan has a volume estimate. A count
+	// of paths alone cannot represent the cost of a few large archives.
+	if p.bytes == 0 && (p.files > 0 || p.single) {
 		return st.Files, p.files, true
 	}
 	return st.ProcessedBytes, p.bytes, false
@@ -155,7 +153,9 @@ func (p *backupProgress) project(st model.Stats, now time.Time) fleet.Forecast {
 	if f.Overall {
 		settled += p.before
 	}
-	f.ETASeconds = p.forecast.remaining(now, settled, f.Total)
+	if p.forecast.byFiles == byFiles {
+		f.ETASeconds = p.forecast.remaining(now, settled, f.Total)
+	}
 	if p.single {
 		if seconds := p.history.estimate(now, st, p.files, p.bytes); seconds > 0 {
 			f.ETASeconds = seconds
@@ -192,23 +192,18 @@ func (p *backupProgress) projection(st model.Stats, now time.Time) (percent int,
 	}
 	// A single selection is the whole command. Keep Overall and ByFiles
 	// mutually exclusive on the wire for older consoles.
-	if f.Overall || p.single {
+	if f.Overall || p.single && !(f.ByFiles && p.bytes == 0 && st.FileSize > 0) {
 		label = "Overall " + label
 	}
 	if f.ByFiles {
 		label += " files"
-		// In very skewed trees the two counters may be hours apart. Keep
-		// actual units separate and the original console protocol intact.
-		if p.bytes > 0 && st.ProcessedBytes <= p.bytes && p.files >= 1_000_000 {
-			volume := float64(st.ProcessedBytes) * 100 / float64(p.bytes)
-			if math.Abs(volume-ratio) >= 5 {
-				prefix := ""
-				if p.approx {
-					prefix = "~"
-				}
-				label += fmt.Sprintf(" · %s%.2f%% bytes", prefix, min(99.99, volume))
-			}
+		if st.FileSize > 0 && p.bytes == 0 {
+			percent = -1
+			label = "Volume unknown · " + label
 		}
+	} else if p.single && p.files >= 1_000_000 && st.Files <= p.files {
+		label += " bytes"
+		label += fmt.Sprintf(" · %.2f%% files", min(99.99, 100*float64(st.Files)/float64(p.files)))
 	}
 	if f.ETASeconds > 0 {
 		label += "  " + formatRemaining(f.ETASeconds)

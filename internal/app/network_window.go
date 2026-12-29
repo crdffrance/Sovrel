@@ -25,10 +25,12 @@ type networkWindow struct {
 	fixedCeiling bool
 	ceiling      int
 	holdUntil    time.Time
+	lastCut      time.Time
 }
 
 type rateSamples struct {
 	baseline float64
+	latency  time.Duration
 	slow     int
 	samples  uint32
 }
@@ -170,7 +172,15 @@ func (w *networkWindow) finishAttempt(err error, pack bool) {
 		w.packWrites--
 	}
 	if store.Transient(err) {
-		w.decrease()
+		// A single VPN interruption may terminate all in-flight requests.
+		// Treat the burst as one congestion event rather than halving once
+		// per worker. Continued failures still drive the pool down to one.
+		now := time.Now()
+		if !w.s3 || now.Sub(w.lastCut) >= time.Second {
+			w.decrease()
+			w.lastCut = now
+		}
+		w.good = 0
 	} else if err == nil && (!w.s3 || (w.fixedCeiling && w.active+1 >= w.limit && w.limit < w.ceiling && time.Now().After(w.holdUntil))) {
 		// Fixed pools must recover even on restores made of small objects.
 		// Count only concurrent demand after the cooldown. The configured
@@ -213,9 +223,11 @@ func (w *networkWindow) sample(upload bool, size int, elapsed time.Duration) {
 	}
 	if samples.baseline == 0 {
 		samples.baseline = speed
+		samples.latency = elapsed
 		return
 	}
-	if (speed*4 < samples.baseline || w.s3 && speed*2 < samples.baseline) && elapsed >= 200*time.Millisecond {
+	congested := w.s3 && samples.samples >= 4 && samples.latency > 0 && elapsed >= 2*samples.latency && speed*4 < samples.baseline*3
+	if (speed*4 < samples.baseline || w.s3 && speed*2 < samples.baseline || congested) && elapsed >= 200*time.Millisecond {
 		if w.s3 {
 			w.good = 0
 		}
@@ -226,6 +238,7 @@ func (w *networkWindow) sample(upload bool, size int, elapsed time.Duration) {
 		return
 	}
 	samples.slow = 0
+	samples.latency += (elapsed - samples.latency) / 8
 	samples.baseline = samples.baseline*0.875 + speed*0.125
 	// A read-only recovery can run for hours without a PUT. Grow on
 	// sustained demand for large packs only; exclude isolated reads, small
