@@ -103,8 +103,16 @@ func TestRetireCheckpointAndResume(t *testing.T) {
 	}
 	c.close()
 	n := count - first
-	if !slices.Equal(progress, [][2]int{{0, n}, {n, n}}) {
-		t.Fatal(progress)
+	// A slow machine can reach the time limit before the pack limit.
+	// Every intermediate checkpoint must advance within the same remainder.
+	if len(progress) < 2 || progress[0] != [2]int{0, n} || progress[len(progress)-1] != [2]int{n, n} {
+		t.Fatalf("incomplete resume for %d packs: %v", n, progress)
+	}
+	for i := 1; i < len(progress); i++ {
+		step := progress[i][0] - progress[i-1][0]
+		if progress[i][1] != n || step <= 0 || step > retirementPackLimit {
+			t.Fatalf("invalid resume checkpoint %d: %v", i, progress)
+		}
 	}
 	counts(0)
 	if s.indexGets != initialReads {
