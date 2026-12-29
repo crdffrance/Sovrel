@@ -1,9 +1,21 @@
-param([Parameter(Mandatory = $true)][string]$Binary)
+param(
+    [Parameter(Mandatory = $true)][string]$Binary,
+    [string]$Previous,
+    [ValidateSet('aes-256-gcm','xchacha20-poly1305','off')]
+    [string]$Encryption = 'xchacha20-poly1305'
+)
 
 $ErrorActionPreference = 'Stop'
 $testRoot = Join-Path $env:TEMP ('SovrelCliE2E-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
+$candidate = $Binary
+if ($Previous) { $Binary = $Previous }
+New-Item -ItemType Directory -Path $testRoot | Out-Null
 try {
+    # A service account may inherit writable Users permissions from Windows Temp.
+    # Restrict only this new test directory before creating keys or repositories.
+    $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    & icacls.exe $testRoot /inheritance:r /grant:r "*$($currentSid):(OI)(CI)(F)" '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not secure the test directory' }
     $source = Join-Path $testRoot 'source'
     $extra = Join-Path $testRoot 'extra'
     $repository = Join-Path $testRoot 'repository'
@@ -28,13 +40,12 @@ local_vault: $(& $yamlPath (Join-Path $testRoot 'vault.json'))
 secret_file: $(& $yamlPath $secret)
 secret_mode: phrase
 recovery_public_key: $(& $yamlPath $public)
-encryption: xchacha20-poly1305
+encryption: $Encryption
 retention_days: 30
 backups:
   - name: source
     path: $(& $yamlPath $source)
 "@ | Set-Content -Encoding utf8 $config
-    $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     foreach ($privatePath in @($secret, $config)) {
         & icacls.exe $privatePath /inheritance:r /grant:r "*$($currentSid):(F)" '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Could not secure $privatePath" }
@@ -49,7 +60,8 @@ backups:
     Invoke-Sovrel @('backup', '--all') | Out-Null
     $first = (Invoke-Sovrel @('snapshots') | Select-Object -First 1).Split("`t")[0]
     if (-not $first) { throw 'missing first snapshot' }
-    Invoke-Sovrel @('verify', '--full') | Out-Null
+    $Binary = $candidate
+    Invoke-Sovrel @('verify', '--full', '--restore-drill') | Out-Null
     $firstRestore = Join-Path $testRoot 'first-restore'
     Invoke-Sovrel @('restore', $first, '--to', $firstRestore) | Out-Null
     if ((Get-Content -Raw (Join-Path $firstRestore 'source/sample.txt')) -ne "original`n") { throw 'first restore mismatch' }
@@ -57,12 +69,17 @@ backups:
     [IO.File]::WriteAllText((Join-Path $source 'sample.txt'), "revised`n")
     Invoke-Sovrel @('backup', 'files', '--path', $extra, '--name', 'extra', '--configure') | Out-Null
     Invoke-Sovrel @('backup', '--all') | Out-Null
+    if ($Previous) {
+        $Binary = $Previous
+        Invoke-Sovrel @('verify', '--full') | Out-Null
+    }
     $sourceRestore = Join-Path $testRoot 'source-restore'
     $extraRestore = Join-Path $testRoot 'extra-restore'
     Invoke-Sovrel @('restore', 'files', '--name', 'source', '--path', $sourceRestore, '--latest') | Out-Null
     Invoke-Sovrel @('restore', 'files', '--name', 'extra', '--path', $extraRestore, '--latest') | Out-Null
     if ((Get-Content -Raw (Join-Path $sourceRestore 'source/sample.txt')) -ne "revised`n") { throw 'source restore mismatch' }
     if ((Get-Content -Raw (Join-Path $extraRestore 'extra/extra.txt')) -ne "additional`n") { throw 'extra restore mismatch' }
+    $Binary = $candidate
     Invoke-Sovrel @('prune', '--dry-run') | Out-Null
     Invoke-Sovrel @('verify', '--full') | Out-Null
     Invoke-Sovrel @('prune', '--apply') | Out-Null

@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -105,6 +106,13 @@ func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id stri
 			if !e.Mtime.IsZero() && info.ModTime().Sub(e.Mtime).Abs() > 2*time.Second {
 				return fmt.Errorf("modification time differs for %q", path)
 			}
+		}
+		if job.Database != nil && job.Database.Engine == "sqlite" {
+			name := job.Name + ".sqlite"
+			if e := entries[name]; e == nil || e.Kind != "file" || e.Size < 100 || len(entries) != 1 {
+				return errors.New("expected a single SQLite image")
+			}
+			return sqlbackup.CheckSQLite(ctx, filepath.Join(dir, restoreName(outputs, name)))
 		}
 		if job.Database == nil || sql == nil {
 			return nil

@@ -234,6 +234,9 @@ func (f *cliFeed) progress(p *backupProgress, st model.Stats) {
 	}
 	projection := p.project(st, now)
 	n, total = projection.Done, projection.Total
+	if projection.ByFiles && st.FileSize > 0 {
+		total = 0
+	}
 	f.emit("INFO", "progress", p.job, pct(), readableBytes(st.ProcessedBytes), size, fmt.Sprint(st.Files), readableBytes(st.UploadedBytes), sqlRate(st.UploadedBytes, max(time.Second, now.Sub(p.start))))
 }
 

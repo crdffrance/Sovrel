@@ -21,6 +21,11 @@ var tableName = regexp.MustCompile("^[a-zA-Z_][a-zA-Z_0-9]*$")
 var pgIdentifier = regexp.MustCompile("^[a-zA-Z_0-9][a-zA-Z_0-9.-]*$")
 
 func ValidateScope(db model.Database) error {
+	if db.Engine == "sqlite" {
+		if !filepath.IsAbs(db.Name) || filepath.Clean(db.Name) != db.Name || strings.HasPrefix(filepath.ToSlash(db.Name), "//") || db.Table != "" || db.DefaultsFile != "" || db.LockTimeout != 0 || db.Consistency != "" && db.Consistency != model.SQLTransaction {
+			return errors.New("SQLite needs an absolute local database path without table, credentials or lock settings")
+		}
+	}
 	if db.PITRBase != "" || db.BinlogDir != "" {
 		if db.Engine != "mariadb" && db.Engine != "mysql" || !filepath.IsAbs(db.PITRBase) || !filepath.IsAbs(db.BinlogDir) || db.DefaultsFile != "" || db.Table != "" || db.LockTimeout != 0 || db.Consistency != "" && db.Consistency != model.SQLTransaction || !tableName.MatchString(db.Name) {
 			return errors.New("point-in-time backup requires a dedicated MySQL or MariaDB database, an absolute pitr_base and binlog_dir, and no table, credentials or lock settings")

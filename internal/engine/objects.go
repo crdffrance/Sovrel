@@ -77,7 +77,8 @@ func compressedMedia(data []byte) bool {
 		return false
 	}
 	switch string(data[:4]) {
-	case "\x28\xb5\x2f\xfd", "PK\x03\x04", "\x89PNG", "\xfd7zX":
+	case "7z\xbc\xaf", "Rar!", "BZh1", "BZh2", "BZh3", "BZh4", "BZh5", "BZh6", "BZh7", "BZh8", "BZh9", "\x04\x22\x4d\x18", "PK\x07\x08",
+		"\x28\xb5\x2f\xfd", "PK\x03\x04", "\x89PNG", "\xfd7zX":
 	default:
 		if !bytes.HasPrefix(data, []byte{0x1f, 0x8b, 8}) && !bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}) {
 			return false

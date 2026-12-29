@@ -164,8 +164,8 @@ func TestSingleTreeForecastSkewAndPendingPacks(t *testing.T) {
 		t.Fatal("invented progress", n, label)
 	}
 	p.files = 100000
-	for _, size := range []int64{0, 1 << 30} {
-		p.bytes = size
+	{
+		p.bytes = 0
 		f := p.project(st, at)
 		if f.Overall || !f.ByFiles || f.Done != 30000 || f.Total != 100000 || f.ETASeconds != 30 {
 			t.Fatal(f)
@@ -174,6 +174,11 @@ func TestSingleTreeForecastSkewAndPendingPacks(t *testing.T) {
 			t.Fatal(n, label)
 		}
 	}
+	p.bytes = 1 << 30
+	if got := p.project(st, at); got.ByFiles || got.Done != st.ProcessedBytes || got.ETASeconds != 0 {
+		t.Fatal("stale file rate after volume appeared", got)
+	}
+	p.bytes = 0
 	st.PendingChunks = st.Files
 	if f := p.project(st, at); f.ETASeconds != 0 {
 		t.Fatal(f)
@@ -249,7 +254,7 @@ func TestLargeTreeShowsSkewWithoutInventingProgress(t *testing.T) {
 	p.single, p.approx = true, true
 	st := model.Stats{Files: 11_000_000, ProcessedBytes: 46 << 30}
 	n, label := p.projection(st, p.start)
-	if n != 25 || label != "Overall ~25.00% files · ~10.00% bytes" {
+	if n != 10 || label != "Overall ~10.00% bytes · 25.00% files" {
 		t.Fatal(n, label)
 	}
 	p.bytes = 0
@@ -280,7 +285,7 @@ func TestLargeFileCountOnlyForecast(t *testing.T) {
 			t.Fatal("predicted from an incomplete sample")
 		}
 	}
-	if _, label := p.projection(st, now); label != "Overall ~99.97% files · file 46.9% · file ETA ~2m16s · overall ETA pending" {
+	if _, label := p.projection(st, now); label != "Volume unknown · ~99.97% files · file 46.9% · file ETA ~2m16s · overall ETA pending" {
 		t.Fatal(label)
 	}
 	p.files = 0
@@ -326,7 +331,7 @@ func TestLargeFileForecastWithByteInventory(t *testing.T) {
 		if !single {
 			want = 352
 		}
-		if got := p.project(st, now); got.ETASeconds != want || got.ByFiles != single {
+		if got := p.project(st, now); got.ETASeconds != want || got.ByFiles {
 			t.Fatalf("single=%v %+v", single, got)
 		}
 		p.bytes = st.FileStart + st.FileSize - 1

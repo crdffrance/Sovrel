@@ -178,3 +178,7 @@ Changing modes requires a new pairing. Revoking a certificate stops future commu
 An agent running 1.0.1 reports a removed plan only when its private removal marker exists and its active configuration is absent. Console 2.2.1 closes that plan’s alerts and cancels its expected deadlines while retaining historical events. A missing file by itself leaves the alert open.
 
 Use `sovrel agent connection --reconcile` on the original profile to stop advertising retired plans after the console acknowledges them. This does not restore deleted plans or enable future backups. A machine can remain connected with no active plans. If a valid plan is missing, check its configuration and permissions before making any changes.
+
+## Protection in Console 2.3
+
+A protected plan needs fresh backups and a recent full or SQL restore drill for the **latest point of every current job**. A new point needs its own proof. Sample checks and older drills are useful but cannot certify it. See [full restore drills](cli.md#full-restore-drills) before scheduling them. Missing evidence can require attention without indicating corruption. Review omissions, deadlines, cache forecasts and the cause shown on the alert before taking action. Lost history can only be acknowledged locally with the original profile.

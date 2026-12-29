@@ -210,7 +210,7 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 	case "add":
 		flags := flag.NewFlagSet("database add", flag.ContinueOnError)
 		flags.SetOutput(log)
-		engine := flags.String("engine", "mariadb", "mysql, mariadb or postgresql")
+		engine := flags.String("engine", "mariadb", "mysql, mariadb, postgresql or sqlite (absolute local path)")
 		table := flags.String("table", "", "single table name")
 		base := flags.String("pitr-base", "", "coordinate-bearing SQL dump for a dedicated instance")
 		logs := flags.String("binlog-dir", "", "directory with rotating binary logs")
@@ -224,13 +224,13 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 			return err
 		}
 		if flags.NArg() != 1 || !nameOK(flags.Arg(0)) || *database == "" {
-			return errors.New("use database add --engine mysql|mariadb|postgresql --database DB [--table TABLE] [--defaults-file FILE] [--consistency transaction|locked|best-effort] NAME")
+			return errors.New("use database add --engine mysql|mariadb|postgresql|sqlite --database DB [--table TABLE] [--defaults-file FILE] [--consistency transaction|locked|best-effort] NAME")
 		}
 		// Choose and persist the default only when creating a job. Existing
 		// configurations without a consistency field remain transactional.
 		if *consistency == "" {
 			*consistency = model.SQLTransaction
-			if *defaults == "" && *engine != "postgresql" && *base == "" {
+			if *defaults == "" && *engine != "postgresql" && *engine != "sqlite" && *base == "" {
 				*consistency = model.SQLBestEffort
 			}
 		}
@@ -240,10 +240,10 @@ func runDatabase(configPath string, args []string, out, log io.Writer) error {
 		if *consistency == model.SQLBestEffort && *defaults != "" {
 			return errors.New("best-effort SQL backups require local socket authentication without a defaults_file")
 		}
-		if *engine != "mysql" && *engine != "mariadb" && *engine != "postgresql" {
-			return errors.New("database engine must be mysql, mariadb or postgresql")
+		if *engine != "mysql" && *engine != "mariadb" && *engine != "postgresql" && *engine != "sqlite" {
+			return errors.New("database engine must be mysql, mariadb, postgresql or sqlite")
 		}
-		if runtime.GOOS == "windows" && *defaults == "" && *base == "" {
+		if runtime.GOOS == "windows" && *engine != "sqlite" && *defaults == "" && *base == "" {
 			return errors.New("Windows database backups require a private --defaults-file")
 		}
 		if *defaults != "" {

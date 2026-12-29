@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -85,6 +86,16 @@ func runSQLBackup(ctx context.Context, s store.Store, v *vault.Vault, opt model.
 			return fmt.Errorf("SQL export queue: %w", err)
 		}
 		defer release()
+		if job.Database.Engine == "sqlite" {
+			name := job.Database.Name
+			journal.info("Capturing an online SQLite snapshot for %q.", job.Name)
+			guard := func() (os.FileInfo, error) { return engine.CheckSQLiteSource(name, opt.ExcludePaths) }
+			return sqlbackup.SQLiteSnapshot(ctx, name, opt.CacheDir, guard, func(r io.Reader, captured time.Time) error {
+				release()
+				journal.success("SQLite integrity check passed for %q.", job.Name)
+				return consume(r, captured)
+			})
+		}
 		meter := &sqlMeter{job: job.Name, log: journal}
 		if stage != nil {
 			stage.Stored = func(n int) { meter.staged.Add(int64(n)) }

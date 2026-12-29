@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "1.0.0"
+var Version = "1.1.0"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -132,6 +132,7 @@ sovrel [--config FILE] [--plan NAME] [--debug] [--phrase-file FILE | --identity 
   restore list                          list available snapshots
   restore browse [ID|latest] [--job NAME] [--path DIR] [--recursive]  inspect archived files and folders
   restore ID --to DIR --restore-metadata  apply captured access rules and extended attributes
+  verify --reconcile [--accept-loss TOKEN] review or acknowledge missing history
   verify --repair-preview | --repair      preview or repair from the second copy
   verify --disaster-drill [--second-copy] restore without the local vault or cache
   verify [--full] [--restore-test | --restore-drill | --restore-drill-sql]  verify packs and test recovery
@@ -572,6 +573,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	var saveAs, includeGlob, excludeGlob string
 	var previewRestore bool
 	workers := parallel.DefaultWorkers
+	var reconcile bool
+	var acceptance string
 	var dest, selection, pathsJSON, token, backupJob, restoreJob, backupInclude, backupExclude string
 	parallelCommand := cmd == "backup" || cmd == "restore" || cmd == "verify" || cmd == "prune" || cmd == "status" || cmd == "snapshots"
 	if parallelCommand {
@@ -611,6 +614,8 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		flags.StringVar(&restoreJob, "job", "", "backup name for latest snapshot selection")
 		flags.BoolVar(&latest, "latest", false, "restore the latest matching snapshot")
 	case "verify":
+		flags.BoolVar(&reconcile, "reconcile", false, "review lost history")
+		flags.StringVar(&acceptance, "accept-loss", "", "confirm exact inventory after review")
 		flags.BoolVar(&drill, "restore-drill", false, "restore and reread the latest point of every configured job")
 		flags.BoolVar(&sqlDrill, "restore-drill-sql", false, "also import SQL into disposable offline containers")
 		flags.BoolVar(&restoreTest, "restore-test", false, "test a temporary restore for each latest backup")
@@ -735,6 +740,15 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if gate != nil {
 			defer gate.Close()
 		}
+	}
+	if acceptance != "" && !reconcile {
+		return errors.New("--accept-loss requires --reconcile")
+	}
+	if reconcile {
+		if offlineRecovery || *readOnly || *fromReplica || isScheduledTask(ctx) || repair || repairPreview || full || disaster || drill || sqlDrill || secondCopy || restoreTest {
+			return errors.New("use verify --reconcile alone with the local primary profile")
+		}
+		full = true
 	}
 	if secondCopy && !disaster || disaster && (repair || repairPreview || full || restoreTest || drill || sqlDrill) || repairPreview && (repair || full || restoreTest || drill || sqlDrill) || offlineRecovery && (repair || repairPreview) {
 		return errors.New("choose one verification or recovery mode; repair requires the local vault")
@@ -1088,6 +1102,12 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 	defer func() {
 		if !offlineRecovery && (cmd == "backup" || cmd == "verify" || cmd == "restore" || cmd == "prune" && apply) {
 			action := cmd
+			if reconcile {
+				action = "reconcile-preview"
+				if acceptance != "" {
+					action = "accept-loss"
+				}
+			}
 			if repairPreview {
 				action = "repair-preview"
 			} else if repair {
@@ -1138,7 +1158,26 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 		if prune := cadence(c.PruneInterval); !c.CleanupPaused && prune > 0 && (interval == 0 || prune < interval) {
 			interval = prune
 		}
-		if !isScheduledTask(ctx) && !restoreTest {
+		if reconcile {
+			plan, e := maint.Reconcile(ctx, repo, v, cache, c.VerifyDays, workers, acceptance, progress, func(r maint.RestoreTestResult) {
+				if !r.Skipped {
+					journal.info("Restore sample passed for %q (%d bytes).", r.Job, r.Bytes)
+				}
+			})
+			if e != nil {
+				return e
+			}
+			if acceptance == "" {
+				for _, id := range plan.Missing {
+					fmt.Fprintln(out, "missing", id)
+				}
+				fmt.Fprintf(out, "WARNING: %d lost points, %d surviving. Recover from replicas first. Only if loss is permanent, run verify --reconcile --accept-loss %s. This acknowledges loss and allows retention again.\n", len(plan.Missing), len(plan.Surviving), plan.Token)
+			} else {
+				journal.success("Lost history acknowledged after full verification and restore sampling. Receipt %s.", plan.Token)
+			}
+			return nil
+		}
+		if !isScheduledTask(ctx) && !restoreTest && !full {
 			return maint.VerifyAtInterval(ctx, repo, v, cache, c.VerifyDays, interval, full, progress, nil, workers)
 		}
 		return maint.VerifyAtInterval(ctx, repo, v, cache, c.VerifyDays, interval, full, progress, func(result maint.RestoreTestResult) {
@@ -1176,6 +1215,9 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			full = true
 		}
 		verifyErr := verifyRepository(s, "Verify")
+		if reconcile {
+			return verifyErr
+		}
 		if verifyErr != nil && !repair && !offlineRecovery && isScheduledTask(ctx) && c.AutoRepair && ctx.Err() == nil && !store.Operational(verifyErr) {
 			journal.warn("Verification failed: %v. Checking the second copy.", verifyErr)
 			repair = true
@@ -1437,7 +1479,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			previous := inventory.prepare(ctx, opt, j, estimate)
 			count, total = previous.Files, previous.Bytes
 			cachedEstimate = count > 0 || total > 0
-			rebuild = !estimate && !cachedEstimate && (previous.Pending || manual.interruptedInventory(j.Name))
+			rebuild = !estimate && total == 0 && (count >= largeInventory || previous.Pending || manual.interruptedInventory(j.Name))
 		}
 		journal.info("Preparing cache and backing up %s...", j.Name)
 		var snap model.Snapshot

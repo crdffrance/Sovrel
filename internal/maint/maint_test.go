@@ -941,3 +941,42 @@ func TestExpirationReceiptAcceptedByOfflineVerifier(t *testing.T) {
 		t.Fatal("plaintext expiration receipt passed")
 	}
 }
+
+func TestFullVerificationSharesOnlyCurrentSampleReads(t *testing.T) {
+	r := setup(t)
+	a := r.chunks(t, "alpha")
+	b := r.chunks(t, "bravo")
+	r.snapshot(t, "nas", "docs", 0, []model.Entry{r.file("a", "alpha"), r.file("b", "bravo")})
+	remote := &metadataReads{Store: r.s, gets: map[string]int{}, lists: map[string]int{}}
+	cache := t.TempDir()
+	count := 0
+	check := func() error {
+		return VerifyAtInterval(t.Context(), remote, r.v, cache, 30, 0, true, nil, func(result RestoreTestResult) {
+			if result.Skipped || result.Bytes != 5 {
+				t.Fatalf("invalid sample %+v", result)
+			}
+			count++
+		}, 4)
+	}
+	for pass := 1; pass <= 2; pass++ {
+		if e := check(); e != nil {
+			t.Fatal(e)
+		}
+		if count != pass || remote.gets["packs/"+a] != pass || remote.gets["packs/"+b] != pass {
+			t.Fatalf("pass %d samples %d, pack reads %d / %d", pass, count, remote.gets["packs/"+a], remote.gets["packs/"+b])
+		}
+	}
+	// No previous sample or successful full run can hide later corruption.
+	if e := r.s.Delete(t.Context(), "packs/"+a); e != nil {
+		t.Fatal(e)
+	}
+	if e := r.s.PutNew(t.Context(), "packs/"+a, []byte("corrupt")); e != nil {
+		t.Fatal(e)
+	}
+	if e := check(); e == nil {
+		t.Fatal("corrupt pack accepted")
+	}
+	if bad, e := latched(t.Context(), r.s); e != nil || !bad {
+		t.Fatal("corruption did not block cleanup", e)
+	}
+}

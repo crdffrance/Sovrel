@@ -121,6 +121,15 @@ Use **Settings → Updates**, `sovrel update --check` or [console updates](docs/
 > [!WARNING]
 > Standard uninstall removes local configuration, keys and the standard local repository. Save your recovery kit and any needed local backups elsewhere first. To reinstall while retaining local state, use [uninstall with `--keep-data`](docs/cli.md#uninstall).
 
+## What’s new in 1.1.0
+
+- [Back up a live SQLite database](docs/cli.md#live-sqlite-databases) and validate a standalone copy.
+- [Review missing restore points](docs/cli.md#review-missing-history) before acknowledging any permanent loss. Full checks now include a temporary restore sample.
+- [Resume large files](docs/cli.md#resuming-large-files) from verified blocks when the source is unchanged. Check transfer progress by volume and see when the total is still unknown.
+- [Understand the protection assessment](docs/agent-console.md#protection-in-console-23) for each plan in Console 2.3.
+
+These changes use the existing repository format. Before rolling back an agent, keep a copy of the configuration and remove SQLite job definitions from the older agent's configuration. Existing snapshots remain readable.
+
 ## What’s new in 1.0.1
 
 Agents retry transient download failures and verify each update before installation. Active backups take priority. New full installations check for updates at startup and roughly every four hours when automatic updates are enabled. Updating the binaries alone preserves existing system schedules.

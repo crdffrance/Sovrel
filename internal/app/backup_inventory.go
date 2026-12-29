@@ -102,7 +102,14 @@ func (inv fileInventory) count(ctx context.Context, opt model.Options, job model
 	}
 	go func() {
 		defer close(done)
-		files, ok, err := engine.EstimateFileCount(ctx, opt, job)
+		var files int64
+		var ok bool
+		var err error
+		// A retry needs volume, not another count-only denominator. Do one
+		// paced metadata pass instead of two competing background walks.
+		if !retry {
+			files, ok, err = engine.EstimateFileCount(ctx, opt, job)
+		}
 		if ctx.Err() != nil {
 			return
 		}

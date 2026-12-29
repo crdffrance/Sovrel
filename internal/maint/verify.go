@@ -251,6 +251,10 @@ func verificationVisits(state cycle, now time.Time, interval time.Duration) int 
 }
 
 func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, interval time.Duration, full bool, progress func(done, total int), test func(RestoreTestResult), targets map[string]bool, workerLimit ...int) (err error) {
+	return verifyReview(ctx, s, v, cacheDir, days, interval, full, progress, test, targets, nil, workerLimit...)
+}
+
+func verifyReview(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string, days int, interval time.Duration, full bool, progress func(done, total int), test func(RestoreTestResult), targets map[string]bool, review *review, workerLimit ...int) (err error) {
 	workers := parallel.DefaultWorkers
 	if len(workerLimit) > 0 {
 		workers = workerLimit[0]
@@ -261,6 +265,12 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	bad, err := latched(ctx, s)
 	if err != nil {
 		return err
+	}
+	if review != nil && (!bad || store.IsReadOnly(s)) {
+		return errors.New("reconciliation requires a recorded incident and the primary repository")
+	}
+	if bad && full && test == nil {
+		test = func(RestoreTestResult) {}
 	}
 	if bad && !full {
 		return errors.New("integrity failure recorded; repair the repository and run verify --full")
@@ -276,29 +286,55 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 			}()
 		}
 	}
+	fail := func(cause error) error {
+		if review != nil {
+			return cause
+		}
+		return failIntegrity(ctx, s, v, cause)
+	}
 	c, err := loadCatalog(ctx, s, v, workers, true)
 	if err != nil {
-		return failIntegrity(ctx, s, v, err)
+		return fail(err)
 	}
 	committed := make(map[string]bool)
 	samples := make(map[sampleKey]sample)
 	if err := verifyCommitted(ctx, s, v, c, workers, committed, samples, test != nil, targets, now.Unix()/86400); err != nil {
-		return failIntegrity(ctx, s, v, err)
+		return fail(err)
 	}
 	_, retiring, err := detached(ctx, s, v, c, committed, workers, nil)
 	if err != nil {
-		return failIntegrity(ctx, s, v, err)
+		return fail(err)
 	}
 	state, err := loadCycle(cacheDir, v)
-	if err != nil && !full {
+	if err != nil && (!full || review != nil) {
 		return err
 	}
-	witnesses, err := checkHistory(ctx, s, v, state.Committed, committed, retiring, full, workers)
+	witnesses, err := checkHistory(ctx, s, v, state.Committed, committed, retiring, full, workers, review)
 	if err != nil {
-		return failIntegrity(ctx, s, v, err)
+		return fail(err)
+	}
+	if review != nil {
+		if review.confirm == "" {
+			return nil
+		}
+		usable := false
+		for _, p := range samples {
+			if !p.result.Skipped {
+				usable = true
+			}
+		}
+		if !usable {
+			return errors.New("cannot reconcile without a restorable sample")
+		}
+	}
+	// A full check can share authenticated pack reads with its own samples.
+	// Never carry them across runs or reuse them during incident recovery.
+	var sampled map[string]bool
+	if full && test != nil && !bad && review == nil {
+		sampled = make(map[string]bool)
 	}
 	if test != nil {
-		if err := testRestoreSamples(ctx, s, v, cacheDir, c, workers, samples, test); err != nil {
+		if err := testRestoreSamples(ctx, s, v, cacheDir, c, workers, samples, sampled, test); err != nil {
 			return fmt.Errorf("restore test: %w", err)
 		}
 	}
@@ -335,6 +371,9 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 	var ledgerErr error
 	err = parallel.Each(ctx, workers, quota, func(ctx context.Context, i int) (string, error) {
 		id := pending[i]
+		if sampled[id] {
+			return id, ctx.Err()
+		}
 		_, err := c.readPack(ctx, s, v, id)
 		return id, err
 	}, func(i int, id string) error {
@@ -342,7 +381,7 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 		if progress != nil && i+1 < quota {
 			progress(i+1, quota)
 		}
-		if (i+1)%max(64, (quota+63)/64) == 0 {
+		if review == nil && (i+1)%max(64, (quota+63)/64) == 0 {
 			ledgerErr = saveCycle(cacheDir, v, state)
 			return ledgerErr
 		}
@@ -352,8 +391,16 @@ func verify(ctx context.Context, s store.Store, v *vault.Vault, cacheDir string,
 		if ledgerErr != nil {
 			return ledgerErr
 		}
+		if review != nil {
+			return err
+		}
 		saveErr := saveCycle(cacheDir, v, state)
 		return errors.Join(failIntegrity(ctx, s, v, err), saveErr)
+	}
+	if review != nil {
+		if err := review.record(ctx, s, v); err != nil {
+			return err
+		}
 	}
 	state.LastRun = today
 	if quota == len(pending) {

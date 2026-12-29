@@ -60,6 +60,9 @@ func (b *writer) readLarge(r io.Reader) ([]string, int64, error) {
 	defer func() { close(stop); <-done }()
 	var ids []string
 	var total int64
+	if b.prefix != nil {
+		ids, total = b.prefix.chunks, b.prefix.offset
+	}
 	locations := make(map[string]string, 4)
 	for next := range ready {
 		blocks := next.blocks[:next.n]
@@ -83,6 +86,9 @@ func (b *writer) readLarge(r io.Reader) ([]string, int64, error) {
 			total += int64(len(block.data))
 		}
 		b.cache.batchChunks = nil
+		if err := b.checkpointPrefix(ids, total); err != nil {
+			return nil, total, err
+		}
 		next.limit = 4
 		if b.readConcurrency() == 1 {
 			next.limit = 1
