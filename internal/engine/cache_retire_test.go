@@ -59,7 +59,9 @@ func TestRetireCheckpointAndResume(t *testing.T) {
 		// Reading through a new connection after cancellation must show no
 		// dangling pack IDs or half-deleted mappings in either representation.
 		name := filepath.Join(f.opt.CacheDir, "repo-"+f.vault.ID("cache-dir", []byte(f.vault.Fingerprint())), "index.db")
-		db, err := sql.Open("sqlite", cacheURI(name, "mode=ro"))
+		// database/sql can still be rolling back the cancelled transaction.
+		// Allow the same bounded lock wait as the next cache writer.
+		db, err := sql.Open("sqlite", cacheURI(name, "mode=ro&_pragma=busy_timeout(3000)"))
 		if err != nil {
 			t.Fatal(err)
 		}
