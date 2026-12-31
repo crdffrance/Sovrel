@@ -235,6 +235,7 @@ func TestIndependentRestore(ctx context.Context, path, phrase, kit string) (err 
 	return TestIndependentCopy(ctx, path, phrase, kit, false)
 }
 func TestIndependentCopy(ctx context.Context, path, phrase, kit string, replica bool) error {
+	reportOperation(ctx, OperationProgress{Phase: PhaseConnect})
 	c, err := readConfig(path)
 	if err != nil {
 		return err
@@ -253,6 +254,7 @@ func TestIndependentCopy(ctx context.Context, path, phrase, kit string, replica 
 		return err
 	}
 	defer closeStore()
+	reportOperation(ctx, OperationProgress{Phase: "Unlocking the backup and loading restore points…"})
 	v, err := (DesktopSetup{Phrase: phrase, RecoveryKit: kit}).recoverVault(ctx, s)
 	if err != nil {
 		return err

@@ -41,6 +41,24 @@ func TestRestoreCheckHasLocalizedProgress(t *testing.T) {
 	}
 }
 
+func TestDrillProgressPanel(t *testing.T) {
+	u := testDesktop(t)
+	u.busy = true
+	u.fx.currentAction = "Test my restore"
+	u.operationPanel.Show()
+	u.onOperationProgress(app.OperationProgress{Phase: "Loading restore points…"})
+	fyne.DoAndWait(func() {})
+	if !u.progress.Hidden || u.indeterminate.Hidden || !strings.Contains(u.progressText.Text, "Loading restore points") {
+		t.Fatal(u.progressText.Text)
+	}
+	u.onOperationProgress(app.OperationProgress{Phase: app.PhaseRestore, Job: "Documents", Done: 1, Total: 3, BytesDone: 10, BytesTotal: 40})
+	fyne.DoAndWait(func() {})
+	if u.progress.Hidden || u.progress.Value != .25 || !strings.Contains(u.progressText.Text, "Documents") || !strings.Contains(u.sessionLog.String(), "Loading restore points") {
+		t.Fatal(u.progressText.Text)
+	}
+	u.indeterminate.Stop()
+}
+
 func TestProgressPanelFollowsBackupAndVerification(t *testing.T) {
 	u := testDesktop(t)
 	u.busy = true

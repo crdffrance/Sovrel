@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -135,9 +136,39 @@ func TestDisasterAndRepair(t *testing.T) {
 	must(os.Rename(path("cache"), path("old-cache")))
 	must(run("verify", "--disaster-drill", "--second-copy"))
 	must(run("--identity", path("private.json"), "--fingerprint", v.Fingerprint(), "verify", "--disaster-drill", "--second-copy"))
-	must(TestIndependentCopy(ctx, file, phrase, "", true))
-	if TestIndependentCopy(ctx, file, phrase+"wrong", "", true) == nil {
+	var events []OperationProgress
+	tracked := WithOperationProgress(ctx, func(p OperationProgress) { events = append(events, p) })
+	must(TestIndependentCopy(tracked, file, phrase, "", true))
+	seenCheck, seenFiles := false, false
+	for _, p := range events {
+		if p.Job == "test" && p.Phase == PhaseRestoreCheck {
+			seenCheck = true
+		}
+		if p.Job == "test" && p.Phase == PhaseRestore && p.Done > 0 && p.Done == p.Total {
+			seenFiles = true
+		}
+	}
+	if !seenCheck || !seenFiles {
+		t.Fatalf("missing drill progress: %+v", events)
+	}
+	cancelled, stop := context.WithCancel(ctx)
+	defer stop()
+	cancelled = WithOperationProgress(cancelled, func(p OperationProgress) {
+		if p.Phase == PhaseRestoreCheck {
+			stop()
+		}
+	})
+	if err := TestIndependentCopy(cancelled, file, phrase, "", true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("drill cancellation: %v", err)
+	}
+	events = nil
+	if err := TestIndependentCopy(tracked, file, phrase+"wrong", "", true); !errors.Is(err, vault.ErrRecoveryMismatch) {
 		t.Fatal("wrong phrase accepted")
+	}
+	for _, p := range events {
+		if p.Phase == PhaseRestore || p.Phase == PhaseRestoreCheck {
+			t.Fatal("restore began with wrong phrase")
+		}
 	}
 	if run("verify", "--disaster-drill", "--repair") == nil {
 		t.Fatal("accepted mixed verification modes")

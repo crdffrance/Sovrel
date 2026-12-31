@@ -27,6 +27,14 @@ var (
 // SQLDrill is called only for explicitly configured SQL jobs on this host.
 type SQLDrill func(context.Context, string, io.Reader) error
 
+type drillObserverKey struct{}
+
+// WithDrillProgress sends progress for the temporary restore of each source.
+// The observer never receives the destination or recovery credentials.
+func WithDrillProgress(ctx context.Context, start func(string) func(RestoreProgress)) context.Context {
+	return context.WithValue(ctx, drillObserverKey{}, start)
+}
+
 func RestoreDrill(ctx context.Context, s store.Store, v *vault.Vault, cache, host string, jobs []model.Job, workers int, sql SQLDrill, report func(string, string, time.Duration)) error {
 	points, err := engine.ListSnapshots(ctx, s, v, workers)
 	if err != nil {
@@ -61,6 +69,9 @@ func RestoreDrill(ctx context.Context, s store.Store, v *vault.Vault, cache, hos
 		}
 		start := time.Now()
 		if err := drillJob(ctx, s, v, cache, p.ID, job, workers, sql); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			failures = append(failures, fmt.Errorf("restore drill %s (%s): %w", job.Name, p.ID, err))
 			continue
 		}
@@ -74,6 +85,10 @@ func RestoreDrill(ctx context.Context, s store.Store, v *vault.Vault, cache, hos
 func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id string, job model.Job, workers int, sql SQLDrill) (err error) {
 	// Exercise the same paged manifest and authenticated index lookup as
 	// a full restore. A drill must not assemble the manifest a second time.
+	var progress func(RestoreProgress)
+	if start, _ := ctx.Value(drillObserverKey{}).(func(string) func(RestoreProgress)); start != nil {
+		progress = start(job.Name)
+	}
 	var ordered []string
 	snap, entries, err := walkCheckedTree(ctx, s, v, id, workers, false, nil, collectOrder(&ordered, ctx))
 	if err != nil {
@@ -91,8 +106,11 @@ func drillJob(ctx context.Context, s store.Store, v *vault.Vault, cache, id stri
 	if err = privatefile.Restrict(dir, 0700); err != nil {
 		return err
 	}
-	return restoreEntries(ctx, s, v, snap, "", dir, func(string) bool { return true }, ordered, entries, c, nil, workers, func(root *os.Root, outputs map[string]string) error {
+	return restoreEntries(ctx, s, v, snap, "", dir, func(string) bool { return true }, ordered, entries, c, progress, workers, func(root *os.Root, outputs map[string]string) error {
 		for path, e := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if e.Kind != "file" && e.Kind != "dir" {
 				continue
 			}

@@ -31,7 +31,7 @@ import (
 )
 
 // Version is set to the release tag when building published archives.
-var Version = "1.1.0"
+var Version = "1.1.1"
 
 // DefaultConfigPath is shared by the CLI and the desktop application.
 func DefaultConfigPath() string {
@@ -1244,7 +1244,7 @@ func Run(ctx context.Context, args []string, out, log io.Writer) (err error) {
 			importer = importDrillSQL
 		}
 		journal.info("Starting isolated full restore drill...")
-		return maint.RestoreDrill(ctx, s, v, cache, c.Host, c.Jobs, workers, importer, func(job, id string, elapsed time.Duration) {
+		return maint.RestoreDrill(drillProgress(ctx), s, v, cache, c.Host, c.Jobs, workers, importer, func(job, id string, elapsed time.Duration) {
 			if !offlineRecovery {
 				kind := "Full restore"
 				if sqlDrill && isSQLJob(c, job) {
