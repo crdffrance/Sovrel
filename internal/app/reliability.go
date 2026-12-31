@@ -112,7 +112,7 @@ func isolatedRestore(ctx context.Context, s store.Store, v *vault.Vault, c Confi
 	if err = privatefile.Restrict(temp, 0700); err != nil {
 		return err
 	}
-	if err = maint.RestoreDrill(ctx, s, v, temp, c.Host, c.Jobs, workers, nil, report); err != nil {
+	if err = maint.RestoreDrill(drillProgress(ctx), s, v, temp, c.Host, c.Jobs, workers, nil, report); err != nil {
 		return fmt.Errorf("independent restore: %w", err)
 	}
 	key := "independent-test"

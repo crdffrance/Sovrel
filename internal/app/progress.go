@@ -460,6 +460,21 @@ func logFileProgress(journal *runLog, label, unit string, notify func(done, tota
 	}
 }
 
+func drillProgress(ctx context.Context) context.Context {
+	observer, _ := ctx.Value(progressObserverKey{}).(func(OperationProgress))
+	if observer == nil {
+		return ctx
+	}
+	reportOperation(ctx, OperationProgress{Phase: "Loading restore points…"})
+	return maint.WithDrillProgress(ctx, func(job string) func(maint.RestoreProgress) {
+		observer(OperationProgress{Phase: PhaseRestoreCheck, Job: job})
+		return observeRestore(WithOperationProgress(ctx, func(p OperationProgress) {
+			p.Job = job
+			observer(p)
+		}), nil)
+	})
+}
+
 func observeRestore(ctx context.Context, journal *runLog) func(maint.RestoreProgress) {
 	var log, check func(int, int)
 	if journal != nil {

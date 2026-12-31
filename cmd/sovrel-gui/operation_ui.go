@@ -395,6 +395,9 @@ func (u *desktopUI) presentProgress(progress app.OperationProgress, now time.Tim
 	text, fraction, known := progressPresentation(progress)
 	if key := string(progress.Phase) + "\x00" + progress.Job; key != u.fx.lastStep {
 		u.fx.lastStep = key
+		if u.fx.currentAction == "Test my restore" {
+			u.log(tr("Test my restore") + " · " + text)
+		}
 		icon := theme.MediaPlayIcon()
 		switch progress.Phase {
 		case app.PhaseConnect, app.PhaseCache:
@@ -687,6 +690,9 @@ func (u *desktopUI) finishAction(label, result string, err error, success func()
 	default:
 		entry.Outcome = needsAttentionOutcome
 		entry.Detail = app.DesktopErrorMessage(u.operationConfig, err)
+		if label == "Test my restore" && errors.Is(err, vault.ErrRecoveryMismatch) {
+			entry.Detail = recoveryHelp(err, true) + "\n" + entry.Detail
+		}
 		if updating {
 			_ = u.service.notifyFor("update", "Update failed", "See Activity for details.")
 		}

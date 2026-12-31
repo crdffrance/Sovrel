@@ -121,6 +121,12 @@ Use **Settings → Updates**, `sovrel update --check` or [console updates](docs/
 > [!WARNING]
 > Standard uninstall removes local configuration, keys and the standard local repository. Save your recovery kit and any needed local backups elsewhere first. To reinstall while retaining local state, use [uninstall with `--keep-data`](docs/cli.md#uninstall).
 
+## What’s new in 1.1.1
+
+**Test my restore** now shows the current step and source, then file and byte progress as the test restores data to temporary storage. Activity records each phase and explains when the supplied recovery credentials cannot unlock the backup. You can cancel during file metadata checks.
+
+Choose **Local vault** to test on this computer. Use the original **Secret phrase** or **Recovery kit** to check recovery without the local vault. A successful local test does not validate your recovery phrase.
+
 ## What’s new in 1.1.0
 
 - [Back up a live SQLite database](docs/cli.md#live-sqlite-databases) and validate a standalone copy.
